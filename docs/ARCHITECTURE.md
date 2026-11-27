@@ -130,10 +130,21 @@ Node 的 `fetch` 不读系统代理，而这台机器上 `www.okx.com`、`fapi.b
 1. `bars.js` 取多周期 K 线（15m/1h/4h/1d）。
 2. `regime.js` 把每个标的分类成五种阶段（上升趋势 / 下降趋势 / 区间震荡 / 收敛 / 反转）。
 3. `strategies.js` 的七套规则各打分，按阶段权重加权合成 `net`；`|net| ≥ 门槛` 才给方向。门槛：加密/美股 `0.24`、A 股 `0.18`（0.18 在 BTC 上是负期望，实测 PF 0.89）。
-4. `paper.js` 按 1%/笔风险、1.5x 杠杆、最多 6 仓记账。
-5. `risk.js` 做组合级风控（负向事件、回撤阈值、下跌速度），触发即平仓并写 `status.negative`。
+4. `paper.js` 按 1%/笔风险、1.5x 杠杆、最多 6 仓记账；每 tick 顺带跑保本与移动止损（`exitPolicy.trail`）。
+5. `risk.js` 做组合级风控（负向事件、回撤阈值、下跌速度）：**单项越线只冻结开新仓**（`FREEZE_MS` = 45 分钟），两个及以上不同触发器同时越线才停机。
 6. `execution.js` 把每一步写进流水（`logEvent`），镜像到 `archive.js`。
 7. `engine.js` 在真钱模式下再调 `venue.js` / `venue-okx.js` 下市价单。
+
+### 5.1.1 风险动作的三种粒度
+
+`risk.js` 的 `reaction()` 把「评估结论」翻译成动作，判定只看**不同触发器的个数**（`level` 由它推导）：
+
+| 情况 | 负向动作 `stop` 时 | 正向动作 `stop` 时 |
+| --- | --- | --- |
+| 单个触发器越线（`level: low`） | `freeze`：停止开新仓 45 分钟，持仓按自身止损/目标走 | `lock`：锁住一半浮盈（平半仓） |
+| 两个及以上（`medium` / `high`） | `stop`：结束本轮并写复盘 | `stop`：落袋结束本轮 |
+
+这条规则的意图是：**单项信号噪声大，多项同时出现才代表状态变了**。以前单项即停，于是「我没设边界它自己停了」；现在单项只在面板上留一条 `risk/freeze` 流水，不打断一轮。
 
 ### 5.2 纸面盘与实盘的边界
 
@@ -187,18 +198,22 @@ d01-suite/
 │           ├── strategies.js  七套规则
 │           ├── indicators.js  MA/RSI/ATR/布林/通道
 │           ├── chan.js        缠论结构（笔/中枢/买卖点）
-│           ├── paper.js       纸面账本
-│           ├── risk.js        组合风控
+│           ├── paper.js       纸面账本（含保本与移动止损）
+│           ├── risk.js        组合风控（单项冻结 / 多项停机）
 │           ├── session.js     单轮生命周期与复盘
 │           ├── archive.js     历史归档
+│           ├── notes.js       交易笔记（<归档>/notes/*.jsonl）
+│           ├── export.js      导出（JSONL + CSV + Markdown）
+│           ├── library.js     策略库读写（开关/权重/模板/校验）
 │           ├── backtest.js    规则回测
 │           ├── config.js      配置 + 密钥掩码保护
 │           ├── execution.js   流水
 │           ├── llm.js         可选的大模型复盘/决策
 │           ├── venue.js       Binance USDT-M
 │           ├── venue-okx.js   OKX 永续
-│           └── user.js        用户自定义规则加载
+│           └── user.js        用户自定义规则加载（目录热加载）
 └── docs/
+    └── STRATEGY-AUTHORING.md  自定义策略契约（也给 AI 看）
 ```
 
 ## 8. 已知边界

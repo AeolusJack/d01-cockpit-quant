@@ -27,11 +27,37 @@ import {
 } from './quant/venue-okx.js'
 import { decide as llmDecide, llmReady } from './quant/llm.js'
 import { archiveStats, getSession as getArchivedSession, listSessions, prune, tradesOf } from './quant/archive.js'
+import { addNote, listNotes, notesSummary, removeNote, updateNote } from './quant/notes.js'
+import { exportBundle } from './quant/export.js'
+import { saveStrategyFile, strategyLibrary, removeStrategyFile, strategyTemplate, toggleStrategy, setStrategyWeight } from './quant/library.js'
 import { cacheKeys, proxyInfo } from './net.js'
 
 const BASE = '/d01/api'
 
 export const inject = ['webServer']
+
+/** Read a JSON body for the few POST routes (notes, export, strategy files). */
+function readJson(req) {
+  return new Promise((resolve, reject) => {
+    let raw = ''
+    req.on('data', chunk => {
+      raw += chunk
+      if (raw.length > 2_000_000) {
+        reject(new Error('payload too large'))
+        req.destroy()
+      }
+    })
+    req.on('end', () => {
+      if (!raw) return resolve({})
+      try {
+        resolve(JSON.parse(raw))
+      } catch {
+        reject(new Error('invalid json body'))
+      }
+    })
+    req.on('error', reject)
+  })
+}
 
 function paperDefaults() {
   const config = loadConfig()
@@ -132,7 +158,7 @@ export function apply(ctx) {
               return
             }
             const url = new URL(req.url ?? '/', 'http://localhost')
-            const payload = await load(url)
+            const payload = await load(url, req)
             res.statusCode = 200
             res.setHeader('content-type', 'application/json; charset=utf-8')
             res.setHeader('cache-control', 'no-store')
@@ -444,6 +470,95 @@ export function apply(ctx) {
       logEvent({ kind: 'paper', action: 'reset', status: 'ok', note: 'paper book reset' })
       return { ok: true, resetAt: Date.now() }
     })
+
+    // ---- operator notes ----------------------------------------------------
+    // 碎片化的复盘、判断、错误，和归档写在同一个目录（archive.dir），
+    // 导出时和历史数据一起打包，方便以后拿去做策略训练。
+    endpoint('notes', async url => {
+      const params = url.searchParams
+      return {
+        ok: true,
+        ...listNotes({
+          q: params.get('q') ?? '',
+          tag: params.get('tag') ?? '',
+          kind: params.get('kind') ?? '',
+          symbol: params.get('symbol') ?? '',
+          limit: Number(params.get('limit') ?? 200),
+        }),
+        summary: notesSummary(),
+      }
+    })
+
+    endpoint('notes/add', async (_url, req) => {
+      const body = await readJson(req)
+      const result = addNote(body)
+      if (result.ok) logEvent({ kind: 'note', action: 'add', status: 'ok', note: String(body.text ?? '').slice(0, 80) })
+      return result
+    }, 'POST')
+
+    endpoint('notes/update', async (_url, req) => {
+      const body = await readJson(req)
+      return updateNote(body.id, body)
+    }, 'POST')
+
+    endpoint('notes/remove', async (_url, req) => {
+      const body = await readJson(req)
+      const result = removeNote(body.id)
+      if (result.ok) logEvent({ kind: 'note', action: 'remove', status: 'ok', note: String(body.id) })
+      return result
+    }, 'POST')
+
+    // ---- export ------------------------------------------------------------
+    endpoint('export', async (_url, req) => {
+      const body = req.method === 'POST' ? await readJson(req) : {}
+      const kinds = Array.isArray(body.kinds) && body.kinds.length ? body.kinds : undefined
+      const result = exportBundle({ kinds, dir: body.dir ?? '' })
+      if (result.ok) {
+        logEvent({
+          kind: 'export',
+          action: 'bundle',
+          status: 'ok',
+          note: `${(result.counts?.sessions ?? 0)} 轮 · ${(result.counts?.trades ?? 0)} 笔 · ${(result.counts?.notes ?? 0)} 条笔记 → ${result.dir}`,
+        })
+      }
+      return result
+    }, 'POST')
+
+    // ---- strategy library --------------------------------------------------
+    endpoint('strategies', async () => ({ ok: true, ...(await strategyLibrary()) }))
+
+    endpoint('strategies/template', async () => ({ ok: true, code: strategyTemplate() }))
+
+    endpoint('strategies/toggle', async (_url, req) => {
+      const body = await readJson(req)
+      const result = toggleStrategy(body.id, body.enabled !== false)
+      if (result.ok) logEvent({ kind: 'strategy', action: result.enabled ? 'enable' : 'disable', status: 'ok', note: String(body.id) })
+      return result
+    }, 'POST')
+
+    endpoint('strategies/weight', async (_url, req) => {
+      const body = await readJson(req)
+      return setStrategyWeight(body.id, body.weight)
+    }, 'POST')
+
+    endpoint('strategies/save', async (_url, req) => {
+      const body = await readJson(req)
+      const result = await saveStrategyFile({ filename: body.filename, code: body.code, overwrite: body.overwrite !== false })
+      logEvent({
+        kind: 'strategy',
+        action: 'save',
+        status: result.ok ? 'ok' : 'error',
+        note: `${body.filename ?? '—'}${result.ok ? ` · ${result.ids.join(', ')}` : ` · ${result.error}`}`.slice(0, 160),
+      })
+      return result
+    }, 'POST')
+
+    endpoint('strategies/remove', async (_url, req) => {
+      const body = await readJson(req)
+      const result = removeStrategyFile(body.filename)
+      if (result.ok) logEvent({ kind: 'strategy', action: 'remove', status: 'ok', note: String(body.filename) })
+      return result
+    }, 'POST')
 
     return () => { for (const dispose of disposers) dispose() }
   }, 'd01-quant: routes')

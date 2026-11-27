@@ -183,12 +183,36 @@ export function buildReview({ session, summary, events, instruments }) {
     profit: '达到止盈目标',
     loss: '触达亏损上限',
     time: '计划周期结束',
-    trades: '达到交易笔数上限',
+    trades: '达到平仓笔数上限',
     manual: '手动停止',
+    'risk-negative': '风险监控停止（多个负向信号同时触发）',
+    'risk-positive': '风险监控落袋停止',
+    'risk-negative-single': '风险监控停止',
+    'risk-positive-single': '风险监控落袋停止',
   }[session?.stopReason ?? 'manual'] ?? '停止'
+
+  // Which rules actually did the work this run: count how often each rule held a
+  // non-zero view and how much weight it carried, so the review can say
+  // "这一轮真正在用的是趋势回归 + 区间突破" instead of listing all seven.
+  const ruleWeight = new Map()
+  const ruleHits = new Map()
+  for (const item of instruments ?? []) {
+    for (const contribution of item.signal?.contributions ?? []) {
+      if (!contribution.direction) continue
+      ruleHits.set(contribution.id, (ruleHits.get(contribution.id) ?? 0) + 1)
+      ruleWeight.set(contribution.id, (ruleWeight.get(contribution.id) ?? 0) + (contribution.weight ?? 0))
+    }
+  }
+  const strategies = [...ruleHits.entries()]
+    .map(([id, hits]) => ({ id, hits, weight: Number(((ruleWeight.get(id) ?? 0) / hits).toFixed(3)) }))
+    .sort((a, b) => b.hits - a.hits)
 
   const openCount = summary?.openPositions?.length ?? 0
   const findings = []
+  if (strategies.length) {
+    const top = strategies.slice(0, 3).map(rule => rule.id).join(' · ')
+    findings.push(`这一轮真正在投票的是：${top}（按命中次数排序，全部 ${strategies.length} 条规则参与过）。`)
+  }
   findings.push(`${reasonText}：本轮从 ${Math.round(base).toLocaleString('en-US')} 到 ${Math.round(equity).toLocaleString('en-US')}，${pnl >= 0 ? '盈利' : '亏损'} ${Math.abs(pnl).toFixed(0)} U（${pnlPct >= 0 ? '+' : ''}${pnlPct.toFixed(2)}%）。`)
   if (trades.length === 0) {
     findings.push(openCount > 0
@@ -239,6 +263,7 @@ export function buildReview({ session, summary, events, instruments }) {
     })),
     findings,
     nextIdeas,
+    strategies,
     instrumentsWatched: instruments?.length ?? 0,
   }
 }

@@ -90,6 +90,14 @@ const llmState = { lastAt: 0, last: null, error: null, calls: 0 }
 const RISK_COOLDOWN_MS = 20 * 60 * 1000
 let riskActionAt = 0
 
+/**
+ * A freeze stops *opening* new positions while leaving the open book managed by
+ * its own stops and targets. It is the answer to "one trigger should not end my
+ * run": risk can still cut exposure without killing the session.
+ */
+const FREEZE_MS = 45 * 60 * 1000
+let frozenUntil = 0
+
 /** Funding / crowding inputs for the derivatives strategies. */
 async function derivatives() {
   return cached('q.deriv', 45000, async () => {
@@ -143,7 +151,7 @@ function sparkline(candles, count = 48) {
  * Evaluate one instrument. Returns a compact, UI-ready record plus the fields
  * the paper account needs to size a ticket.
  */
-export async function evaluate(def, deriv, extra = [], overlay = null) {
+export async function evaluate(def, deriv, extra = [], overlay = null, tuning = null) {
   const clock = () => (globalThis.performance?.now?.() ?? Date.now())
   const t0 = clock()
   const { fast, slow } = await barsFor(def)
@@ -164,7 +172,12 @@ export async function evaluate(def, deriv, extra = [], overlay = null) {
   const chan = def.market === 'cn' ? chanAnalyze(fast) : undefined
   const tChan = clock()
   const threshold = def.market === 'cn' ? 0.18 : 0.24
-  const combined = combine({ features, candles: fast, regime, extras, chan }, { threshold, extra })
+  const combined = combine({ features, candles: fast, regime, extras, chan }, {
+    threshold,
+    extra,
+    disabled: tuning?.disabled ?? [],
+    weights: tuning?.weights ?? {},
+  })
   // LLM overlay: a bounded nudge plus an optional veto, never a size change.
   const adjust = overlay?.adjust?.[def.key] ?? 0
   const vetoed = Array.isArray(overlay?.veto) && overlay.veto.includes(def.key)
@@ -337,7 +350,7 @@ export async function snapshot({ tick = false } = {}) {
   const overlay = llmState.last
   const llmDueNow = llmReady(config) && llmDue(llmState, config.llm.intervalMin)
 
-  const settled = await Promise.allSettled(defs.map(def => evaluate(def, deriv, user.list, overlay)))
+  const settled = await Promise.allSettled(defs.map(def => evaluate(def, deriv, user.list, overlay, config.strategies)))
   const instruments = []
   const failures = []
   settled.forEach((result, index) => {
@@ -374,6 +387,7 @@ export async function snapshot({ tick = false } = {}) {
   let risk = null
 
   if (tick && running && instruments.length) {
+    const frozen = Date.now() < frozenUntil
     const updates = instruments
       .filter(item => item.kind !== 'index' && item.market !== 'cn')
       .map(item => ({
@@ -385,21 +399,35 @@ export async function snapshot({ tick = false } = {}) {
         atr: item.features.atr,
         regime: item.regime.id,
         conviction: item.signal.conviction,
-        direction: item.signal.direction === 'flat' ? null : item.signal.direction,
+        // While frozen the engine keeps managing open positions but takes no new
+        // entries: dropping `direction` is enough, paper.step only opens on it.
+        direction: frozen || item.signal.direction === 'flat' ? null : item.signal.direction,
         stopDistance: item.plan ? Math.abs(item.plan.entry - item.plan.stop) : null,
         stop: item.plan?.stop ?? null,
         target1: item.plan?.target1 ?? null,
         target2: item.plan?.target2 ?? null,
         fundingApr: item.extras?.fundingApr ?? null,
       }))
-    const result = paper.step(state, updates, { fees: config.fees })
+    const result = paper.step(state, updates, { fees: config.fees, trail: config.exitPolicy?.trail ?? null })
     events = result.events
     current = result.state
     paper.saveState(current)
+    for (const trail of result.trails ?? []) {
+      logEvent({
+        kind: 'trail',
+        action: trail.mode === 'breakeven' ? 'breakeven' : 'trail',
+        key: trail.key,
+        label: trail.label,
+        side: trail.side,
+        price: trail.to,
+        status: 'moved',
+        venue: venueLabel(),
+        note: `止损 ${trail.from} → ${trail.to}（浮盈 ${trail.peakR}R）`,
+      })
+    }
     const opened = Object.keys(current.positions).filter(key => !state.positions[key])
     for (const key of opened) {
       const position = current.positions[key]
-      noteTrade()
       logEvent({
         kind: 'trade',
         action: 'open',
@@ -503,9 +531,19 @@ export async function snapshot({ tick = false } = {}) {
       if (touched) riskActionAt = Date.now()
       summary = paper.summarise(current, marks)
     }
+    if (act.kind === 'freeze') {
+      frozenUntil = Math.max(frozenUntil, Date.now() + FREEZE_MS)
+      logEvent({
+        kind: 'risk',
+        action: 'freeze',
+        status: risk.group,
+        note: `${risk.summary} · 暂停开新仓 ${Math.round(FREEZE_MS / 60000)} 分钟，持仓照常按止损/目标退出`,
+        reason: act.reason,
+      })
+    }
     if (act.kind === 'stop') {
       const stopped = stopSession(act.reason ?? 'risk', summary.equity)
-      logEvent({ kind: 'session', action: 'stop', status: stopped.reason, note: `风险停止 · 权益 ${Math.round(summary.equity)} U` })
+      logEvent({ kind: 'session', action: 'stop', status: stopped.reason, note: `风险停止 · ${risk.summary} · 权益 ${Math.round(summary.equity)} U` })
     }
   }
 
@@ -593,7 +631,24 @@ export async function snapshot({ tick = false } = {}) {
         : null,
       slowest: slowest ? { key: slowest.key, label: slowest.label, ms: slowest.latency?.totalMs ?? null } : null,
     },
-    user: { count: user.list.length, error: user.error ?? null },
+    user: { count: user.list.length, error: user.error ?? null, errors: user.errors ?? [], dir: user.dir ?? null },
+    strategies: {
+      disabled: config.strategies?.disabled ?? [],
+      weights: config.strategies?.weights ?? {},
+      custom: (user.list ?? []).map(rule => ({
+        id: rule.id,
+        name: rule.name,
+        explain: rule.explain,
+        family: rule.family,
+        weight: rule.weight,
+        enabled: rule.enabled !== false,
+        file: rule.file ?? null,
+      })),
+      errors: user.errors ?? [],
+      dir: user.dir ?? null,
+    },
+    frozen: Date.now() < frozenUntil,
+    frozenUntil: Date.now() < frozenUntil ? frozenUntil : null,
     venue: venueInfo(),
     config: publicConfig(),
     risk,

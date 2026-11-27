@@ -24,7 +24,10 @@ window.__ModuleLoader__.load({
     const h = React.createElement
 
     const PANEL_ID = 'd01-quant'
-    const NS = 'd01-quant'
+    // Namespace is bundle-scoped on purpose: a leftover single-package install of
+    // the same panel may already own the plain name, and a failed register would
+    // leave every label rendering as a raw key.
+    const NS = 'd01-suite-quant'
     const API = '/d01/api'
 
     const UP = '#e5484d'
@@ -109,7 +112,181 @@ window.__ModuleLoader__.load({
       archiveError: null,
       archiveDetail: null,
       archiveBusy: null,
+      notes: null,
+      notesError: null,
+      notesQuery: '',
+      notesTag: null,
+      notesKind: null,
+      notesDraft: { text: '', kind: 'insight', tags: '', symbol: '' },
+      notesBusy: null,
+      notesEditing: null,
+      notesConfirm: null,
+      rules: null,
+      rulesError: null,
+      rulesTemplate: null,
+      rulesDraftOpen: false,
+      rulesDraft: { filename: 'my-strategy.mjs', code: '' },
+      rulesBusy: null,
+      rulesNote: null,
+      rulesConfirm: null,
+      exportResult: null,
+      exportBusy: null,
     })
+
+    async function loadNotes() {
+      const current = store.get()
+      const query = new URLSearchParams()
+      if (current.notesQuery) query.set('q', current.notesQuery)
+      if (current.notesTag) query.set('tag', current.notesTag)
+      if (current.notesKind) query.set('kind', current.notesKind)
+      query.set('limit', '200')
+      try {
+        const data = await readJson(`${API}/notes?${query.toString()}`)
+        store.patch({ notes: data, notesError: null })
+      } catch (error) {
+        store.patch({ notesError: String(error?.message ?? error) })
+      }
+    }
+
+    async function postJson(path, payload) {
+      const response = await fetch(`${API}/${path}`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', accept: 'application/json' },
+        body: JSON.stringify(payload ?? {}),
+      })
+      const text = await response.text()
+      let data = null
+      try {
+        data = text ? JSON.parse(text) : null
+      } catch {
+        data = { error: text }
+      }
+      if (!response.ok) throw new Error(data?.error ?? `${response.status} ${response.statusText}`)
+      return data
+    }
+
+    async function addNote() {
+      const draft = store.get().notesDraft
+      const text = String(draft.text ?? '').trim()
+      if (!text) return
+      store.patch({ notesBusy: 'add' })
+      try {
+        const tags = String(draft.tags ?? '').split(/[,，\s]+/).map(tag => tag.trim()).filter(Boolean)
+        await postJson('notes/add', { text, kind: draft.kind, tags, symbol: draft.symbol || null })
+        store.patch({ notesDraft: { text: '', kind: draft.kind, tags: '', symbol: '' }, notesBusy: null })
+        await loadNotes()
+      } catch (error) {
+        store.patch({ notesBusy: null, notesError: String(error?.message ?? error) })
+      }
+    }
+
+    async function updateNote(id, patch) {
+      store.patch({ notesBusy: id })
+      try {
+        await postJson('notes/update', { id, ...patch })
+        store.patch({ notesBusy: null, notesEditing: null })
+        await loadNotes()
+      } catch (error) {
+        store.patch({ notesBusy: null, notesError: String(error?.message ?? error) })
+      }
+    }
+
+    async function removeNote(id) {
+      store.patch({ notesBusy: id })
+      try {
+        await postJson('notes/remove', { id })
+        store.patch({ notesBusy: null, notesConfirm: null })
+        await loadNotes()
+      } catch (error) {
+        store.patch({ notesBusy: null, notesError: String(error?.message ?? error) })
+      }
+    }
+
+    async function loadRules() {
+      try {
+        const data = await readJson(`${API}/strategies`)
+        store.patch({ rules: data, rulesError: null })
+      } catch (error) {
+        store.patch({ rulesError: String(error?.message ?? error) })
+      }
+    }
+
+    async function loadTemplate() {
+      if (store.get().rulesTemplate) return
+      try {
+        const data = await readJson(`${API}/strategies/template`)
+        const code = String(data?.code ?? '')
+        store.patch({
+          rulesTemplate: code,
+          rulesDraft: { ...store.get().rulesDraft, code: store.get().rulesDraft.code || code },
+        })
+      } catch (error) {
+        store.patch({ rulesError: String(error?.message ?? error) })
+      }
+    }
+
+    async function toggleRule(id, enabled) {
+      store.patch({ rulesBusy: id, rulesNote: null })
+      try {
+        await postJson('strategies/toggle', { id, enabled })
+        await loadRules()
+        store.patch({ rulesBusy: null })
+        await loadAll({ tick: false })
+      } catch (error) {
+        store.patch({ rulesBusy: null, rulesError: String(error?.message ?? error) })
+      }
+    }
+
+    async function weightRule(id, weight) {
+      store.patch({ rulesBusy: id, rulesNote: null })
+      try {
+        await postJson('strategies/weight', { id, weight: Number(weight) })
+        await loadRules()
+        store.patch({ rulesBusy: null })
+        await loadAll({ tick: false })
+      } catch (error) {
+        store.patch({ rulesBusy: null, rulesError: String(error?.message ?? error) })
+      }
+    }
+
+    async function saveRule() {
+      const draft = store.get().rulesDraft
+      store.patch({ rulesBusy: 'save', rulesNote: null })
+      try {
+        const data = await postJson('strategies/save', {
+          filename: String(draft.filename ?? '').trim(),
+          code: draft.code,
+          overwrite: true,
+        })
+        store.patch({ rulesBusy: null, rulesNote: { ok: true, ids: data?.ids ?? [] } })
+        await loadRules()
+        await loadAll({ tick: false })
+      } catch (error) {
+        store.patch({ rulesBusy: null, rulesNote: { ok: false, error: String(error?.message ?? error) } })
+      }
+    }
+
+    async function removeRule(filename) {
+      store.patch({ rulesBusy: filename, rulesNote: null })
+      try {
+        await postJson('strategies/remove', { filename })
+        store.patch({ rulesBusy: null, rulesConfirm: null })
+        await loadRules()
+        await loadAll({ tick: false })
+      } catch (error) {
+        store.patch({ rulesBusy: null, rulesError: String(error?.message ?? error) })
+      }
+    }
+
+    async function runExport(kinds) {
+      store.patch({ exportBusy: 'export' })
+      try {
+        const data = await postJson('export', { kinds })
+        store.patch({ exportBusy: null, exportResult: data })
+      } catch (error) {
+        store.patch({ exportBusy: null, exportResult: { error: String(error?.message ?? error) } })
+      }
+    }
 
     const runtime = { timer: null, pending: {} }
 
@@ -152,6 +329,8 @@ window.__ModuleLoader__.load({
       }
       const current = store.get()
       if (!current.archive || current.view === 'archive') void loadArchive()
+      if (current.view === 'notes' && !current.notes) void loadNotes()
+      if (current.view === 'rules' && !current.rules) void loadRules()
     }
 
     async function loadConfig() {
@@ -460,6 +639,18 @@ window.__ModuleLoader__.load({
       },
       running
         ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
+          snapshot.frozen
+            ? h('div', {
+              style: {
+                display: 'flex', alignItems: 'center', gap: 6, padding: '4px 8px', borderRadius: 8,
+                background: 'rgba(226,164,74,0.10)', border: `1px solid ${LINE}`, fontSize: 9.5, color: WARN,
+              },
+            },
+            h('span', null, t('run.frozen')),
+            snapshot.frozenUntil
+              ? h('span', { style: { color: MUTED } }, `${new Date(snapshot.frozenUntil).toLocaleTimeString()} ${t('run.frozenResume')}`)
+              : null)
+            : null,
           h('div', { style: { display: 'grid', gridTemplateColumns: 'minmax(0,1fr) auto', gap: 12, alignItems: 'center' } },
           h('div', null,
             h('div', { style: { display: 'flex', alignItems: 'flex-end', gap: 10 } },
@@ -634,6 +825,25 @@ window.__ModuleLoader__.load({
         title: t('review.title'),
         hint: `${review.reasonText} · ${review.hours}h · ${review.trades} ${t('account.trades')}`,
       },
+      h('div', {
+        style: {
+          display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', padding: '5px 9px', borderRadius: 8,
+          background: 'rgba(120,132,150,0.06)', border: `1px solid ${LINE}`,
+        },
+      },
+      h('span', { style: { fontSize: 9, color: MUTED } }, t('review.stoppedBecause')),
+      h('span', { style: { fontSize: 10.5, color: INK, fontWeight: 600 } }, review.reasonText ?? '—'),
+      review.reason
+        ? h('span', { style: { fontSize: 9, color: MUTED, fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace' } }, review.reason)
+        : null),
+      review.strategies?.length
+        ? h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' } },
+          h('span', { style: { fontSize: 9, color: MUTED } }, t('review.rulesVoted')),
+          review.strategies.map(row => h('span', {
+            key: row.id,
+            style: { fontSize: 9.5, padding: '1px 7px', borderRadius: 999, border: `1px solid ${LINE}`, color: INK, fontVariantNumeric: 'tabular-nums' },
+          }, `${row.id} ×${row.hits}`)))
+        : null,
       h('div', { style: { display: 'flex', gap: 12, flexWrap: 'wrap' } },
         h(Stat, { label: t('review.pnl'), value: `${review.pnl >= 0 ? '+' : ''}${fmtMoney(review.pnl)}`, color: pctColor(review.pnl) }),
         h(Stat, { label: t('review.pnlPct'), value: fmtPct(review.pnlPct), color: pctColor(review.pnlPct) }),
@@ -697,7 +907,18 @@ window.__ModuleLoader__.load({
               h('span', { style: { color: pctColor(item.pct24) } }, fmtPct(item.pct24)),
               item.chan?.points?.length
                 ? h('span', { style: { color: BRAND } }, t(`point.${item.chan.points[item.chan.points.length - 1].type}`))
-                : null)),
+                : null),
+            (() => {
+              const votes = Object.entries(item.signal?.contributions ?? {})
+                .filter(([, value]) => Number(value) > 0)
+                .sort((a, b) => Number(b[1]) - Number(a[1]))
+                .slice(0, 4)
+              if (votes.length === 0) return null
+              return h('span', {
+                title: Object.entries(item.signal?.contributions ?? {}).map(([id, value]) => `${id} ${Number(value).toFixed(2)}`).join('  '),
+                style: { fontSize: 8.5, color: MUTED, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' },
+              }, votes.map(([id, value]) => `${id} ${Number(value).toFixed(2)}`).join(' · '))
+            })()),
           h(RegimeChip, { regime: item.regime, t }),
           h(NetBar, { value: net }),
           h('span', { style: { fontSize: 10, color, fontWeight: 600 } }, label),
@@ -1237,6 +1458,293 @@ window.__ModuleLoader__.load({
      * This is the raw material for evolving the strategy later, so it is a
      * first-class view rather than a debug page.
      */
+    const NOTE_KINDS = ['insight', 'plan', 'review', 'mistake', 'watch']
+    let notesSearchTimer = null
+
+    const stampOf = (ts) => {
+      if (!ts) return '—'
+      const date = new Date(ts)
+      return `${String(date.getMonth() + 1).padStart(2, '0')}/${String(date.getDate()).padStart(2, '0')} ${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`
+    }
+
+    function ExportBar({ state, t, kinds, label }) {
+      const result = state.exportResult
+      const busy = state.exportBusy === 'export'
+      return h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+        h(Chip, { onClick: busy ? undefined : () => { void runExport(kinds) } }, busy ? t('export.busy') : (label ?? t('export.run'))),
+        result?.error
+          ? h('span', { style: { fontSize: 9.5, color: DOWN } }, result.error)
+          : null,
+        result && !result.error
+          ? h('span', { style: { fontSize: 9.5, color: MUTED } },
+            `${t('export.done')} · ${result.files?.length ?? 0} ${t('export.files')} · `,
+            h('span', { style: { color: INK, userSelect: 'text' } }, result.dir ?? ''))
+          : null)
+    }
+
+    function NotesView({ state, t }) {
+      const notes = state.notes ?? {}
+      const rows = notes.notes ?? []
+      const tags = notes.tags ?? []
+      const draft = state.notesDraft
+      const busy = state.notesBusy
+      const search = value => {
+        store.patch({ notesQuery: value })
+        if (notesSearchTimer) clearTimeout(notesSearchTimer)
+        notesSearchTimer = setTimeout(() => { void loadNotes() }, 300)
+      }
+      const kindLabel = kind => {
+        const key = `notes.kind.${kind}`
+        const text = t(key)
+        return text === key ? kind : text
+      }
+      const statsRow = h('div', { style: { display: 'flex', gap: 18, flexWrap: 'wrap', padding: '2px 2px 4px' } },
+        h(Stat, { label: t('notes.total'), value: String(notes.total ?? rows.length) }),
+        h(Stat, { label: t('notes.months'), value: String((notes.months ?? []).length) }),
+        h('div', { style: { minWidth: 0, flex: 1 } },
+          h('div', { style: { fontSize: 9, color: MUTED } }, t('notes.dir')),
+          h('div', { style: { fontSize: 9.5, color: INK, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }, title: notes.dir ?? '' }, notes.dir ?? '—')))
+
+      const kindRow = h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap' } },
+        NOTE_KINDS.map(kind => h(Chip, {
+          key: kind,
+          active: draft.kind === kind,
+          onClick: () => store.patch({ notesDraft: { ...draft, kind } }),
+        }, kindLabel(kind))))
+
+      const textarea = h('textarea', {
+        value: draft.text,
+        placeholder: t('notes.placeholder'),
+        onChange: event => store.patch({ notesDraft: { ...draft, text: event.target.value } }),
+        onKeyDown: event => {
+          if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent?.isComposing) {
+            event.preventDefault()
+            void addNote()
+          }
+        },
+        style: {
+          width: '100%',
+          minHeight: 64,
+          resize: 'vertical',
+          fontSize: 11,
+          lineHeight: 1.5,
+          padding: '6px 8px',
+          borderRadius: 8,
+          border: `1px solid ${LINE}`,
+          background: 'transparent',
+          color: INK,
+          fontFamily: 'inherit',
+        },
+      })
+
+      const metaRow = h('div', { style: { display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' } },
+        h(TextInput, { value: draft.tags, placeholder: t('notes.tagsPlaceholder'), width: 200, onChange: value => store.patch({ notesDraft: { ...draft, tags: value } }) }),
+        h(TextInput, { value: draft.symbol, placeholder: 'ETHUSDT', width: 110, onChange: value => store.patch({ notesDraft: { ...draft, symbol: value } }) }),
+        h(Chip, { onClick: busy === 'add' || !String(draft.text).trim() ? undefined : () => { void addNote() } }, busy === 'add' ? t('notes.saving') : t('notes.save')),
+        h('span', { style: { fontSize: 9, color: MUTED } }, t('notes.enterHint')))
+
+      const composer = h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6, padding: '4px 2px 8px' } }, [kindRow, textarea, metaRow])
+
+      const searchInput = h(TextInput, { value: state.notesQuery, placeholder: t('notes.search'), width: 180, onChange: search })
+      const tagChips = tags.slice(0, 12).map(item => h(Chip, {
+        key: item.tag,
+        active: state.notesTag === item.tag,
+        onClick: () => {
+          store.patch({ notesTag: state.notesTag === item.tag ? null : item.tag })
+          void loadNotes()
+        },
+      }, `${item.tag} ${item.count}`))
+      const clearChip = state.notesTag
+        ? h(Chip, { onClick: () => { store.patch({ notesTag: null }); void loadNotes() } }, t('notes.clearFilter'))
+        : null
+      const filterRow = h('div', { style: { display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', paddingBottom: 4 } }, [searchInput, ...tagChips, clearChip])
+
+      const errorRow = state.notesError ? h('div', { style: { fontSize: 10, color: DOWN } }, state.notesError) : null
+
+      const list = rows.length === 0
+        ? h('div', { style: { fontSize: 10.5, color: MUTED, padding: '10px 2px', lineHeight: 1.7 } }, t('notes.empty'))
+        : h('div', { style: { display: 'flex', flexDirection: 'column' } }, rows.map(row => h(NoteRow, { key: row.id, row, state, t, kindLabel })))
+
+      const head = h(Section, {
+        title: t('notes.title'),
+        hint: t('notes.hint'),
+        right: h(ExportBar, { state, t, kinds: ['notes'], label: t('notes.export') }),
+      }, [statsRow, composer, filterRow, errorRow, list])
+
+      return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10 } }, [head])
+    }
+
+    function NoteRow({ row, state, t, kindLabel }) {
+      const [editing, setEditing] = React.useState(false)
+      const [draft, setDraft] = React.useState(row.text ?? '')
+      const [confirm, setConfirm] = React.useState(false)
+      const [open, setOpen] = React.useState(false)
+      const busy = state.notesBusy === row.id
+      const long = String(row.text ?? '').length > 220
+      const expanded = open || !long
+      const remove = () => {
+        if (confirm) {
+          void removeNote(row.id)
+          return
+        }
+        setConfirm(true)
+        setTimeout(() => setConfirm(false), 3000)
+      }
+      React.useEffect(() => { setDraft(row.text ?? '') }, [row.text, row.id])
+      return h('div', {
+        style: { padding: '7px 4px', borderBottom: `1px solid ${LINE}`, display: 'flex', flexDirection: 'column', gap: 4, opacity: busy ? 0.6 : 1 },
+      },
+      h('div', { style: { display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', fontSize: 9.5, color: MUTED } },
+        h('span', { style: { color: BRAND, border: `1px solid ${LINE}`, borderRadius: 999, padding: '0 6px', fontSize: 9 } }, kindLabel(row.kind)),
+        h('span', null, stampOf(row.ts)),
+        row.symbol ? h('span', { style: { color: INK } }, row.symbol) : null,
+        (row.tags ?? []).map(tag => h('span', { key: tag, style: { color: MUTED } }, `#${tag}`)),
+        h('span', { style: { marginLeft: 'auto', display: 'flex', gap: 6 } },
+          h(Chip, { onClick: () => setEditing(!editing) }, editing ? t('notes.cancel') : t('notes.edit')),
+          h(Chip, { onClick: remove }, confirm ? t('notes.confirmDelete') : t('notes.delete')))),
+      editing
+        ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4 } },
+          h('textarea', {
+            value: draft,
+            onChange: event => setDraft(event.target.value),
+            style: {
+              width: '100%', minHeight: 60, resize: 'vertical', fontSize: 11, lineHeight: 1.6,
+              padding: '6px 8px', borderRadius: 8, border: `1px solid ${LINE}`, background: 'transparent',
+              color: INK, fontFamily: 'inherit',
+            },
+          }),
+          h('div', { style: { display: 'flex', gap: 6 } },
+            h(Chip, {
+              onClick: () => {
+                if (String(draft).trim()) void updateNote(row.id, { text: draft })
+              },
+            }, t('notes.save')),
+            h(Chip, { onClick: () => { setDraft(row.text ?? ''); setEditing(false) } }, t('notes.cancel'))))
+        : h('div', {
+          onClick: () => { if (long) setOpen(!open) },
+          style: {
+            fontSize: 11, color: INK, lineHeight: 1.65, whiteSpace: 'pre-wrap', cursor: long ? 'pointer' : 'default',
+            ...(expanded ? null : { display: '-webkit-box', WebkitLineClamp: 6, WebkitBoxOrient: 'vertical', overflow: 'hidden' }),
+          },
+        }, row.text),
+      long
+        ? h('div', { style: { fontSize: 9, color: BRAND, cursor: 'pointer' }, onClick: () => setOpen(!open) },
+          expanded ? t('notes.collapse') : t('notes.expand'))
+        : null)
+    }
+
+    function LibraryView({ state, t }) {
+      const rules = state.rules ?? {}
+      const builtin = rules.builtin ?? []
+      const custom = rules.custom ?? []
+      const disabled = new Set(rules.disabled ?? [])
+      const weights = rules.weights ?? {}
+      const errors = rules.errors ?? []
+      const busy = state.rulesBusy
+      const draft = state.rulesDraft
+      const note = state.rulesNote
+      const rows = [
+        ...builtin.map(rule => ({ ...rule, custom: false })),
+        ...custom.map(rule => ({ ...rule, file: rule.file ?? null, custom: true })),
+      ]
+      const nameOf = rule => (rule.name?.[state.locale] ?? rule.name?.zh ?? rule.id)
+      const weighOf = rule => {
+        const tuned = Number(weights[rule.id])
+        return Number.isFinite(tuned) && tuned >= 0 ? tuned : 1
+      }
+      return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
+        h(Section, {
+          title: t('rules.title'),
+          hint: t('rules.hint'),
+          right: h(Chip, { onClick: () => { void loadRules() } }, t('rules.reload')),
+        },
+        h('div', { style: { display: 'flex', gap: 18, flexWrap: 'wrap', padding: '2px 2px 4px' } },
+          h(Stat, { label: t('rules.builtin'), value: String(builtin.length) }),
+          h(Stat, { label: t('rules.custom'), value: String(custom.length) }),
+          h(Stat, { label: t('rules.disabled'), value: String(disabled.size) }),
+          h('div', { style: { minWidth: 0, flex: 1 } },
+            h('div', { style: { fontSize: 9, color: MUTED } }, t('rules.dir')),
+            h('div', { style: { fontSize: 9.5, color: INK, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }, title: rules.dir ?? '' }, rules.dir ?? '—'))),
+        errors.length
+          ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 2, padding: '2px 2px 4px' } },
+            h('div', { style: { fontSize: 9.5, color: DOWN } }, t('rules.errors')),
+            errors.map(item => h('div', { key: item.file, style: { fontSize: 9.5, color: DOWN } }, `${item.file}: ${item.error}`)))
+          : null,
+        h('div', { style: { display: 'grid', gridTemplateColumns: 'minmax(0,1fr) 76px 56px 52px 96px', gap: 6, fontSize: 9, color: MUTED, padding: '0 4px 3px' } },
+          h('span', null, t('rules.colName')),
+          h('span', { style: { textAlign: 'right' } }, t('rules.colWeight')),
+          h('span', { style: { textAlign: 'center' } }, t('rules.colVote')),
+          h('span', { style: { textAlign: 'center' } }, t('rules.colState')),
+          h('span', null, '')),
+        h('div', { style: { display: 'flex', flexDirection: 'column' } },
+          rows.map(rule => {
+            const off = disabled.has(rule.id)
+            const confirm = state.rulesConfirm === rule.id
+            return h('div', {
+              key: `${rule.id}-${rule.file ?? 'builtin'}`,
+              style: { display: 'grid', gridTemplateColumns: 'minmax(0,1fr) 76px 56px 52px 96px', gap: 6, alignItems: 'center', padding: '5px 4px', borderBottom: `1px solid ${LINE}`, opacity: off ? 0.55 : 1 },
+            },
+            h('div', { style: { minWidth: 0 } },
+              h('div', { style: { display: 'flex', gap: 6, alignItems: 'baseline' } },
+                h('span', { style: { fontSize: 10.5, color: INK } }, nameOf(rule)),
+                h('span', { style: { fontSize: 9, color: MUTED } }, rule.family ?? '—'),
+                rule.custom ? h('span', { style: { fontSize: 8.5, color: BRAND, border: `1px solid ${LINE}`, borderRadius: 999, padding: '0 5px' } }, rule.file ?? t('rules.customTag')) : null),
+              rule.explain?.[state.locale] || rule.explain?.zh
+                ? h('div', { style: { fontSize: 9, color: MUTED, lineHeight: 1.5, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }, title: rule.explain?.[state.locale] ?? rule.explain?.zh }, rule.explain?.[state.locale] ?? rule.explain?.zh)
+                : null),
+            h('div', { style: { display: 'flex', justifyContent: 'flex-end' } },
+              h(NumberInput, { value: weighOf(rule), step: 0.1, min: 0, width: 62, onCommit: value => { void weightRule(rule.id, value) } })),
+            h('div', { style: { textAlign: 'center', fontSize: 9.5, color: MUTED } }, weighOf(rule) === 0 ? '0' : '●'),
+            h('div', { style: { textAlign: 'center' } },
+              h(Chip, { active: !off, onClick: busy === rule.id ? undefined : () => { void toggleRule(rule.id, off) } }, off ? t('rules.off') : t('rules.on'))),
+            h('div', { style: { textAlign: 'right' } },
+              rule.custom
+                ? h(Chip, {
+                  onClick: () => {
+                    if (confirm) void removeRule(rule.file)
+                    else {
+                      store.patch({ rulesConfirm: rule.id })
+                      setTimeout(() => {
+                        if (store.get().rulesConfirm === rule.id) store.patch({ rulesConfirm: null })
+                      }, 3000)
+                    }
+                  },
+                }, confirm ? t('rules.confirmDelete') : t('rules.delete'))
+                : null))
+          })),
+        h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, paddingTop: 2 } },
+          h(Chip, {
+            active: state.rulesDraftOpen,
+            onClick: () => {
+              const next = !state.rulesDraftOpen
+              store.patch({ rulesDraftOpen: next })
+              if (next) void loadTemplate()
+            },
+          }, t('rules.add')),
+          h('span', { style: { fontSize: 9, color: MUTED } }, t('rules.zeroHint'))),
+        state.rulesDraftOpen
+          ? h(Section, { title: t('rules.addTitle'), hint: t('rules.addHint') },
+            h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6 } },
+              h('div', { style: { display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' } },
+                h(TextInput, { value: draft.filename, width: 200, onChange: value => store.patch({ rulesDraft: { ...draft, filename: value } }) }),
+                h(Chip, { onClick: () => store.patch({ rulesDraft: { ...draft, code: state.rulesTemplate ?? '' }, rulesNote: null }) }, t('rules.useTemplate')),
+                h(Chip, { onClick: busy === 'save' ? undefined : () => { void saveRule() } }, busy === 'save' ? t('rules.saving') : t('rules.save')),
+                note?.ok ? h('span', { style: { fontSize: 9.5, color: DOWN } }, `${t('rules.saved')}: ${(note.ids ?? []).join(', ')}`) : null,
+                note && !note.ok ? h('span', { style: { fontSize: 9.5, color: DOWN, maxWidth: 380 } }, note.error) : null),
+              h('textarea', {
+                value: draft.code,
+                spellCheck: false,
+                onChange: event => store.patch({ rulesDraft: { ...draft, code: event.target.value } }),
+                style: {
+                  width: '100%', minHeight: 240, resize: 'vertical', fontSize: 10.5, lineHeight: 1.55,
+                  padding: '8px 10px', borderRadius: 8, border: `1px solid ${LINE}`, background: 'transparent',
+                  color: INK, fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace',
+                },
+              }),
+              h('div', { style: { fontSize: 9, color: MUTED, lineHeight: 1.6 } }, t('rules.aiHint'))))
+          : null))
+    }
+
     function ArchiveView({ state, t }) {
       const archive = state.archive ?? {}
       const stats = archive.stats ?? {}
@@ -1260,7 +1768,9 @@ window.__ModuleLoader__.load({
         h(Section, {
           title: t('archive.title'),
           hint: t('archive.hint'),
-          right: h(Chip, { onClick: () => { void loadArchive() } }, t('archive.reload')),
+          right: h('div', { style: { display: 'flex', gap: 6, alignItems: 'center' } },
+            h(ExportBar, { state, t, kinds: ['sessions', 'trades', 'equity', 'events', 'notes'], label: t('archive.export') }),
+            h(Chip, { onClick: () => { void loadArchive() } }, t('archive.reload'))),
         },
         h('div', { style: { display: 'flex', gap: 18, flexWrap: 'wrap', padding: '2px 2px 6px' } },
           h(Stat, { label: t('archive.sessions'), value: String(stats.sessions ?? sessions.length) }),
@@ -1447,7 +1957,21 @@ window.__ModuleLoader__.load({
           h('span', { style: { fontSize: 9.5, color: MUTED } }, t('panel.subtitle')),
           running ? h('span', { style: { fontSize: 9.5, color: UP } }, `● ${t('status.running')}`) : null,
           h('div', { style: { marginLeft: 'auto', display: 'flex', gap: 6, alignItems: 'center' } },
-            h(Chip, { active: state.view !== 'archive', onClick: () => store.patch({ view: 'desk' }) }, t('view.desk')),
+            h(Chip, { active: state.view === 'desk', onClick: () => store.patch({ view: 'desk' }) }, t('view.desk')),
+            h(Chip, {
+              active: state.view === 'notes',
+              onClick: () => {
+                store.patch({ view: 'notes' })
+                if (!store.get().notes) void loadNotes()
+              },
+            }, t('view.notes')),
+            h(Chip, {
+              active: state.view === 'rules',
+              onClick: () => {
+                store.patch({ view: 'rules' })
+                if (!store.get().rules) void loadRules()
+              },
+            }, t('view.rules')),
             h(Chip, {
               active: state.view === 'archive',
               onClick: () => {
@@ -1461,7 +1985,11 @@ window.__ModuleLoader__.load({
         ),
         state.view === 'archive'
           ? h(ArchiveView, { state, t })
-          : h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
+          : state.view === 'notes'
+            ? h(NotesView, { state, t })
+            : state.view === 'rules'
+              ? h(LibraryView, { state, t })
+              : h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
             h(RiskStrip, { risk: state.snapshot?.risk, t }),
             h(RunCard, { state, t }),
             h('div', { style: { display: 'grid', gridTemplateColumns: 'minmax(0,1fr) minmax(0,1fr)', gap: 10, alignItems: 'start' } },
@@ -1510,9 +2038,71 @@ window.__ModuleLoader__.load({
       'suite.local': '本地目录安装，改动直接生效',
       'view.desk': '运行台',
       'view.archive': '历史库',
+      'view.notes': '交易笔记',
+      'view.rules': '策略库',
+      'notes.title': '交易笔记',
+      'notes.hint': '碎片化记录：想法、计划、复盘、错误、观察。和成交、历史数据放在同一个归档目录，可整包导出。',
+      'notes.total': '条数',
+      'notes.months': '月份',
+      'notes.dir': '目录',
+      'notes.placeholder': '写点什么… 建议一句话说清：看到什么 → 我怎么做 → 凭什么',
+      'notes.save': '记下',
+      'notes.saving': '保存中…',
+      'notes.enterHint': 'Enter 保存 · Shift+Enter 换行 · 标签用逗号分隔',
+      'notes.search': '搜索文字或标的',
+      'notes.tagsPlaceholder': '标签，逗号分隔',
+      'notes.empty': '还没有笔记。想到一句就记一句，比事后补一条长的有用。',
+      'notes.clearFilter': '清除筛选',
+      'notes.export': '导出笔记',
+      'notes.edit': '编辑',
+      'notes.delete': '删除',
+      'notes.confirmDelete': '确认删除',
+      'notes.cancel': '取消',
+      'notes.collapse': '收起',
+      'notes.expand': '展开',
+      'notes.kind.insight': '洞察',
+      'notes.kind.plan': '计划',
+      'notes.kind.review': '复盘',
+      'notes.kind.mistake': '错误',
+      'notes.kind.watch': '观察',
+      'rules.title': '策略库',
+      'rules.hint': '每一行是一条投票规则。关掉或调权重立刻影响下一轮，不用改代码；自己写的规则放在归档目录的 strategies/ 里。',
+      'rules.reload': '重新读取',
+      'rules.builtin': '内置',
+      'rules.custom': '自定义',
+      'rules.disabled': '已关闭',
+      'rules.dir': '规则目录',
+      'rules.errors': '有规则加载失败：',
+      'rules.colName': '规则',
+      'rules.colWeight': '权重',
+      'rules.colVote': '投票',
+      'rules.colState': '状态',
+      'rules.on': '启用',
+      'rules.off': '停用',
+      'rules.delete': '删除',
+      'rules.confirmDelete': '确认删除',
+      'rules.add': '新建规则',
+      'rules.zeroHint': '权重 0 表示这一轮不听它，1 是原样，2 是加倍。',
+      'rules.addTitle': '新建或覆盖一条规则',
+      'rules.addHint': '文件名用 my-idea.mjs 这种形式；保存时会真正 import 一次，报错就不写盘。',
+      'rules.useTemplate': '填入模板',
+      'rules.save': '保存并加载',
+      'rules.saving': '校验中…',
+      'rules.saved': '已加载',
+      'rules.aiHint': '想让 AI 帮你写：把 docs/STRATEGY-AUTHORING.md 第 6 节那段指令连同你的想法一起发过去，拿到代码直接粘回上面的框。',
+      'rules.customTag': '自定义',
+      'export.run': '导出数据',
+      'export.busy': '导出中…',
+      'export.done': '已导出',
+      'export.files': '个文件',
+      'run.frozen': '负向信号偏多，已暂停开新仓（持仓按各自止损与目标管理）',
+      'run.frozenResume': '恢复开仓',
+      'review.stoppedBecause': '停止原因',
+      'review.rulesVoted': '这一轮参与投票的规则',
       'archive.title': '历史库',
       'archive.hint': '每一轮的目标、权益曲线、成交与复盘都留在这里，可导出做策略演进。',
       'archive.reload': '重新读取',
+      'archive.export': '导出全部',
       'archive.sessions': '会话数',
       'archive.size': '占用',
       'archive.keep': '保留',
@@ -1792,9 +2382,71 @@ window.__ModuleLoader__.load({
       'suite.local': 'Local directory install: edits apply directly',
       'view.desk': 'Desk',
       'view.archive': 'Archive',
+      'view.notes': 'Notes',
+      'view.rules': 'Rules',
+      'notes.title': 'Trading notes',
+      'notes.hint': 'Fragmented jottings: ideas, plans, reviews, mistakes, watches. Stored next to trades and history in one archive folder, exportable as a bundle.',
+      'notes.total': 'Notes',
+      'notes.months': 'Months',
+      'notes.dir': 'Folder',
+      'notes.placeholder': 'Write it down… one line works: what I see, what I do, why',
+      'notes.save': 'Save',
+      'notes.saving': 'Saving…',
+      'notes.enterHint': 'Enter saves · Shift+Enter newline · tags comma separated',
+      'notes.search': 'Search text or symbol',
+      'notes.tagsPlaceholder': 'tags, comma separated',
+      'notes.empty': 'No notes yet. One line now beats a paragraph later.',
+      'notes.clearFilter': 'Clear filter',
+      'notes.export': 'Export notes',
+      'notes.edit': 'Edit',
+      'notes.delete': 'Delete',
+      'notes.confirmDelete': 'Confirm',
+      'notes.cancel': 'Cancel',
+      'notes.collapse': 'Collapse',
+      'notes.expand': 'Expand',
+      'notes.kind.insight': 'Insight',
+      'notes.kind.plan': 'Plan',
+      'notes.kind.review': 'Review',
+      'notes.kind.mistake': 'Mistake',
+      'notes.kind.watch': 'Watch',
+      'rules.title': 'Rule library',
+      'rules.hint': 'Every row is one voting rule. Muting or re-weighting applies to the next round without touching code; your own rules live in strategies/ inside the archive folder.',
+      'rules.reload': 'Reload',
+      'rules.builtin': 'Built-in',
+      'rules.custom': 'Custom',
+      'rules.disabled': 'Muted',
+      'rules.dir': 'Rule folder',
+      'rules.errors': 'Some rules failed to load:',
+      'rules.colName': 'Rule',
+      'rules.colWeight': 'Weight',
+      'rules.colVote': 'Vote',
+      'rules.colState': 'State',
+      'rules.on': 'On',
+      'rules.off': 'Muted',
+      'rules.delete': 'Delete',
+      'rules.confirmDelete': 'Confirm',
+      'rules.add': 'New rule',
+      'rules.zeroHint': 'Weight 0 mutes it for this round, 1 keeps it as is, 2 doubles it.',
+      'rules.addTitle': 'Create or overwrite a rule',
+      'rules.addHint': 'Use a filename like my-idea.mjs. The file is imported once before saving, so a broken rule never lands on disk.',
+      'rules.useTemplate': 'Use template',
+      'rules.save': 'Save and load',
+      'rules.saving': 'Checking…',
+      'rules.saved': 'Loaded',
+      'rules.aiHint': 'To have an AI write it: paste the prompt from section 6 of docs/STRATEGY-AUTHORING.md together with your idea, then paste the code back here.',
+      'rules.customTag': 'custom',
+      'export.run': 'Export data',
+      'export.busy': 'Exporting…',
+      'export.done': 'Exported',
+      'export.files': 'files',
+      'run.frozen': 'Negative signals clustered, new entries paused (open positions keep their own stop and target)',
+      'run.frozenResume': 'resume entries at',
+      'review.stoppedBecause': 'Stopped because',
+      'review.rulesVoted': 'Rules that voted this round',
       'archive.title': 'Archive',
       'archive.hint': 'Every run keeps its goals, equity curve, fills and review so strategies can evolve from real data.',
       'archive.reload': 'Reload',
+      'archive.export': 'Export all',
       'archive.sessions': 'Sessions',
       'archive.size': 'Size',
       'archive.keep': 'Keep',
@@ -2064,14 +2716,24 @@ window.__ModuleLoader__.load({
     return {
       inject: ['slots', 'locale'],
       apply(ctx) {
-        ctx.locale.register(NS, { zh: flattenKeys(ZH), en: flattenKeys(EN) })
+        try {
+          ctx.locale.register(NS, { zh: flattenKeys(ZH), en: flattenKeys(EN) })
+        } catch (error) {
+          // A stale duplicate install may already own this namespace. Mounting the
+          // panel still beats dying here — the user would otherwise see no sidebar.
+          console.warn(`[${NS}] locale namespace taken, mounting without it`, error)
+        }
         const t = ctx.locale.bind(NS)
         const initialLocale = typeof navigator !== 'undefined' && navigator.language?.startsWith('en') ? 'en' : 'zh'
 
+        // priority -1: if a leftover single-package install of the same panel is
+        // still in the process (it stays registered until the host restarts), the
+        // lowest priority wins the slot, so this one renders instead of being rejected.
         ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
           name: 'sidebar.panellist',
           id: PANEL_ID,
           order: 11,
+          priority: -1,
           label: () => t('panel'),
           locale: NS,
         }, PanelIcon))
@@ -2080,12 +2742,14 @@ window.__ModuleLoader__.load({
           name: 'sidebar.panellist.trailing',
           id: PANEL_ID,
           order: 11,
+          priority: -1,
           locale: NS,
         }, PanelTrailing))
 
         ctx.slots.inject('main', () => ctx.slots.register({
           name: 'main',
           key: PANEL_ID,
+          priority: -1,
           locale: NS,
           inject: () => ({ t, locale: initialLocale }),
         }, Panel))

@@ -39,7 +39,29 @@ One reads the tape, the other enforces discipline. They share one market feed (B
 
 ## Install
 
-### Through Plugin Manager (recommended)
+The repository root **is** the bundle manifest (`dsh.bundle` in `package.json`), so pasting the repo URL installs both panels at once.
+
+### From the GitHub URL (recommended)
+
+DSH Web GUI → **Plugins** → **Add plugin**, paste:
+
+```
+https://github.com/AeolusJack/d01-suite
+```
+
+Or ask the agent to install `https://github.com/AeolusJack/d01-suite`. Both **D-01 Markets** and **D-01 Quant** show up in the left rail afterwards.
+
+To install just one panel, use a git subdirectory spec: `git+https://github.com/AeolusJack/d01-suite.git#path:/packages/market-radar` (or `.../packages/d01-quant`).
+
+### Post-install self-check (30 seconds)
+
+1. Both **D-01 Markets** and **D-01 Quant** are in the left rail;
+2. **D-01 Quant** shows four tabs: `Desk / Notes / Rules / Archive`;
+3. A version badge (`v1.3.0`) sits in the panel header.
+
+If step 1 fails the client entry did not mount. The usual cause is a **leftover single-package install** on the same machine (an old `@local/d01-quant` / `@local/market-radar` directory link): it owns the `d01-quant` locale name and the panel slot first, and the new bundle throws while mounting. This suite defends three ways — bundle-scoped locale namespaces (`d01-suite-quant` / `d01-suite-markets`), a failed locale register no longer aborts mounting, each panel mounts inside its own try/catch, and slots register at `priority: -1` to win over a stale entry — so the panels still appear. To be fully clean, remove the old single-package installs in the plugin manager and restart DSH once.
+
+### Through Plugin Manager with a local directory
 
 1. Open the DSH Web GUI → **Plugins** in the left rail → **Add plugin**;
 2. Pick the package directory: `packages/market-radar` (board) and/or `packages/d01-quant` (quant);
@@ -98,6 +120,20 @@ The agent uses `plugin_manager` `install_bundle`, which installs and enables the
 
 Keys only need contract-trading permission — **never enable withdrawals**. The optional LLM overlay may nudge a net score (±0.3) or veto a symbol, but can never change stops or sizing; if it fails, the system falls back to pure quant immediately.
 
+**Which rules voted is visible.** Every symbol row expands into the live votes of that tick (`trend 0.60 · breakout 0.75 · funding 0.55`), and the review lists which rules actually carried the round and how often each fired.
+
+**The stop walks up** (on by default): at 1R the stop moves to break-even, after 1.6R it trails 0.8R behind. Getting stopped out is accepted — the trace records `stop-breakeven` / `stop-trail` — trading a little upside for no round trips. Configure or disable it in `exitPolicy.trail`.
+
+### Trading notes (v1.3.0)
+
+The second tab is **Notes**: fragmented insights, plans, reviews, mistakes and watch items, typed and tagged (plus an optional symbol), with search, filtering, inline edit and two-step delete. They live in `<archive dir>/notes/yyyy-mm.jsonl` — the **same archive directory** as the quant history and your custom strategies, so one setting moves all three.
+
+**Export to disk**: the notes tab and the history tab write sessions / trades / equity / events / notes as JSONL + CSV + Markdown into `<archive dir>/exports/<timestamp>/` and show the path, ready to hand to a model or a spreadsheet.
+
+### Strategy library (v1.3.0)
+
+The fourth tab is **Library**: the seven built-ins plus any number of your own rules. Each rule can be toggled and weighted (0–2, where 0 means off); changes apply on the next tick without a restart. "New rule" accepts a `.mjs` file (or starts from a template) and **validates it on save, rolling back on failure**. One rule = one file in `<archive dir>/strategies/`, hot-reloaded by mtime, with per-file errors listed in the panel instead of breaking the engine. To have an AI write one, send it the prompt in [`docs/STRATEGY-AUTHORING.md`](docs/STRATEGY-AUTHORING.md) §6 together with your own trading logic.
+
 ---
 
 ## Design notes
@@ -107,6 +143,8 @@ Keys only need contract-trading permission — **never enable withdrawals**. The
 **The attribution is actually computed.** The bias score is a weighted, clamped value (−100…100) built from the same snapshot that draws the charts, so the picture and the explanation cannot disagree. The full formulas for A-shares, crypto and perps — including the event penalty — live in [`packages/market-radar/docs/DETAIL.md`](packages/market-radar/docs/DETAIL.md).
 
 **Quant turns "when must I switch off" into a product decision.** A round declares its exit before it starts, stops itself when reached, and marks open positions to market at that instant so the trace and the panel never disagree. Each of the seven strategies states what it is betting on, so a non-quant reader can still judge whether the logic matches their own view.
+
+**Risk monitoring only stops a round when several bad signals agree** (since v1.3.0). Previously any single negative breach ended the round, which is why rounds appeared to stop "for no reason"; a single breach now only **freezes new entries for 45 minutes** (open positions keep their own stops and targets), and two or more distinct triggers are required to stop. The banner names the trigger.
 
 **Data hygiene first.** The crypto boards drop stablecoins, wrapped assets (WBTC/WSTETH…), tokenised equities (NVDA/TSLA/SPY…) and leveraged tokens (3L/3S, SOXL family); the movers board only admits pairs with ≥ $20M turnover and |move| ≤ 45%, so micro-caps cannot hijack it. The composite index is aligned by timestamp before normalising, so it cannot invent fake swings. Upstream failures fall back to the previous usable snapshot; when East Money's quote cluster drops out entirely (only `push2*`, the website itself stays up) sectors, fund flow and the mover boards switch to equivalent Tencent + Sina sources, and the panel says so in one grey line instead of going blank. Each side of the movers board is filtered by sign before slicing to eight — on a broad rally it lists two real losers rather than padding with the smallest gainers.
 

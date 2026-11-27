@@ -22,14 +22,20 @@ export const DEFAULT_UNIVERSE = [
 ]
 
 export const CONFIG_DEFAULTS = {
-  configVersion: 3,
+  configVersion: 4,
   universe: DEFAULT_UNIVERSE,
-  exitPolicy: { onStop: 'keep' },                 // 'keep' | 'close'
+  // 'keep' | 'close'; trail moves the stop up once a position is in profit
+  exitPolicy: { onStop: 'keep', trail: { enabled: true, beAtR: 1, trailAtR: 1.6, trailR: 0.8 } },
   margin: { mode: 'isolated', leverage: 2 },      // 逐仓 by default, 2x
   fees: { takerBps: 4, slippageBps: 2, fundingAware: true },
   risk: {
     negative: { action: 'derisk', drawdownPct: 2.5, velocityPct: 1.2, fundingApr: 120, basisBps: 45 },
     positive: { action: 'notify', givebackPct: 1.2, armPct: 1.5 },
+  },
+  // Rule library tuning: which built-in rules are off, and per-rule weight nudges.
+  strategies: {
+    disabled: [],
+    weights: {},
   },
   llm: {
     enabled: false,

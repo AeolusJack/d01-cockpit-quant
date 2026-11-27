@@ -59,8 +59,17 @@ ${sections.join('\n')}
     return {
       inject: ['slots', 'locale'],
       apply(ctx) {
-        markets.apply(ctx)
-        quant.apply(ctx)
+        // One panel failing must never take the other down. The classic case is a
+        // stale duplicate install of the old single-panel package: it registers the
+        // same locale namespace first, so this half throws on locale.register — and
+        // without isolation the user loses both sidebars ("installed but no panel").
+        for (const [name, part] of [['markets', markets], ['quant', quant]]) {
+          try {
+            part.apply(ctx)
+          } catch (error) {
+            console.warn(\`d01-suite: \${name} panel failed to mount\`, error)
+          }
+        }
       },
     }
   },

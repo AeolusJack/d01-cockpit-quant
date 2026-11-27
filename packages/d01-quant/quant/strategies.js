@@ -284,10 +284,14 @@ export function combine(ctx, options = {}) {
   const affinity = { ...(AFFINITY[regimeId] ?? AFFINITY.range) }
   if (options.affinityOverride) Object.assign(affinity, options.affinityOverride)
   const pool = options.extra?.length ? [...STRATEGIES, ...options.extra] : STRATEGIES
+  const disabled = new Set((options.disabled ?? []).map(String))
+  const tuning = options.weights ?? {}
   const contributions = []
   let weighted = 0
   let totalWeight = 0
   for (const strategy of pool) {
+    if (disabled.has(strategy.id)) continue
+    if (strategy.enabled === false) continue
     if (strategy.id === 'chan' && !ctx.chan) continue
     if (strategy.id === 'funding' && !ctx.extras) continue
     let result = null
@@ -297,7 +301,15 @@ export function combine(ctx, options = {}) {
       result = null
     }
     if (!result) continue
-    const weight = strategy.affinity?.[regimeId] ?? affinity[strategy.id] ?? 0.4
+    // Trust = regime affinity × the operator's tuning × the rule's own weight.
+    // Disabling a rule and nudging its weight are the two knobs the panel exposes,
+    // so they have to be visible in this single multiplication.
+    const base = strategy.affinity?.[regimeId] ?? affinity[strategy.id] ?? 0.4
+    const tune = Number(tuning[strategy.id])
+    const own = Number(strategy.weight)
+    const weight = base
+      * (Number.isFinite(tune) && tune >= 0 ? tune : 1)
+      * (Number.isFinite(own) && own >= 0 ? own : 1)
     if (!(weight > 0)) continue
     const signed = (result.direction ?? 0) * (result.strength ?? 0)
     weighted += signed * weight
@@ -307,11 +319,12 @@ export function combine(ctx, options = {}) {
       family: strategy.family,
       direction: result.direction,
       strength: Number(result.strength.toFixed(3)),
-      weight,
+      weight: Number(weight.toFixed(3)),
       score: Number((signed * weight).toFixed(3)),
       reason: result.reason,
       note: result.note ?? null,
       custom: strategy.custom === true,
+      file: strategy.file ?? null,
     })
   }
   const net = totalWeight > 0 ? clamp(weighted / totalWeight, -1, 1) : 0

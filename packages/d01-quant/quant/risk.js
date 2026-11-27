@@ -147,16 +147,36 @@ export function assess({ instruments = [], summary = {}, session = null, config 
   }
 }
 
-/** What the engine should actually do with a risk assessment. */
+/**
+ * What the engine should actually do with a risk assessment.
+ *
+ * Two deliberate limits keep the machine from stopping "for no reason":
+ *  - `stop` only fires when at least two independent triggers agree (`level` is
+ *    medium or high). One funding spike or one regime flip is a reason to cut
+ *    risk, not a reason to end a 24-hour run.
+ *  - `freeze` stops opening new positions but lets the open book play out by its
+ *    own stops and targets — the middle ground between "keep going" and "stop".
+ */
 export function reaction(assessment) {
   if (!assessment || assessment.group === 'neutral') return { kind: 'none' }
   if (assessment.action === 'off') return { kind: 'none' }
+  const multi = assessment.level === 'medium' || assessment.level === 'high'
   if (assessment.group === 'negative') {
-    if (assessment.action === 'stop') return { kind: 'stop', reason: 'risk-negative' }
+    if (assessment.action === 'stop') {
+      return multi
+        ? { kind: 'stop', reason: 'risk-negative' }
+        : { kind: 'freeze', reason: 'risk-negative-single' }
+    }
+    if (assessment.action === 'freeze') return { kind: 'freeze', reason: 'risk-negative' }
     if (assessment.action === 'derisk') return { kind: 'derisk', portion: 0.5, reason: 'risk-negative' }
     return { kind: 'notify', reason: 'risk-negative' }
   }
-  if (assessment.action === 'stop') return { kind: 'stop', reason: 'risk-positive' }
+  if (assessment.action === 'stop') {
+    return multi
+      ? { kind: 'stop', reason: 'risk-positive' }
+      : { kind: 'lock', portion: 0.5, reason: 'risk-positive-single' }
+  }
+  if (assessment.action === 'freeze') return { kind: 'lock', portion: 0.5, reason: 'risk-positive' }
   if (assessment.action === 'lock') return { kind: 'lock', portion: 0.5, reason: 'risk-positive' }
   return { kind: 'notify', reason: 'risk-positive' }
 }

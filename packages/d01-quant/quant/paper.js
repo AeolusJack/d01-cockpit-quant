@@ -172,10 +172,22 @@ export function closeAll(state, marks = {}, reason = 'session-stop', options = {
  * One engine tick.
  * updates: [{ key, label, price, high, low, atr, regime, conviction, direction }]
  */
-export function step(state, updates, { threshold = PAPER_DEFAULTS.threshold, ts = Date.now(), fees = null, fundingAware = undefined } = {}) {
+export function step(state, updates, { threshold = PAPER_DEFAULTS.threshold, ts = Date.now(), fees = null, fundingAware = undefined, trail = null } = {}) {
   const costs = costOf({ fees })
   const useFunding = fundingAware ?? costs.fundingAware
+  // Trailing stop is opt-out: once a position is up `beAtR` risk units the stop
+  // moves to break-even, and past `trailAtR` it follows price at `trailR` behind.
+  // The trade-off is explicit: a tighter stop gets swept more often, but the run
+  // keeps its gains instead of round-tripping a winner into a loser.
+  const trailCfg = trail === false || trail?.enabled === false
+    ? null
+    : {
+      beAtR: Number(trail?.beAtR ?? 1) || 1,
+      trailAtR: Number(trail?.trailAtR ?? 1.6) || 1.6,
+      trailR: Number(trail?.trailR ?? 0.8) || 0.8,
+    }
   const events = []
+  const trails = []
   for (const update of updates) {
     const position = state.positions[update.key]
     if (position) {
@@ -189,11 +201,39 @@ export function step(state, updates, { threshold = PAPER_DEFAULTS.threshold, ts 
         position.lastFundingAt = ts
       }
       const sign = position.side === 'long' ? 1 : -1
+      const distance = Number(position.stopDistance) > 0 ? Number(position.stopDistance) : null
+      if (trailCfg && distance) {
+        const gainR = ((update.price - position.entry) * sign) / distance
+        const peakR = Math.max(position.peakR ?? 0, gainR)
+        position.peakR = Number(peakR.toFixed(3))
+        const before = position.stop
+        if (peakR >= trailCfg.trailAtR) {
+          const target = update.price - sign * trailCfg.trailR * distance
+          position.stop = sign > 0 ? Math.max(position.stop, target) : Math.min(position.stop, target)
+          position.trail = 'trail'
+        } else if (peakR >= trailCfg.beAtR) {
+          position.stop = sign > 0 ? Math.max(position.stop, position.entry) : Math.min(position.stop, position.entry)
+          position.trail = 'breakeven'
+        }
+        if (position.stop !== before) {
+          position.trailMovedAt = ts
+          trails.push({
+            key: update.key,
+            label: position.label,
+            side: position.side,
+            from: Number(before.toFixed(6)),
+            to: Number(position.stop.toFixed(6)),
+            peakR: position.peakR,
+            mode: position.trail,
+            price: update.price,
+          })
+        }
+      }
       let exit = null
       let reason = null
       if (sign > 0 ? update.low <= position.stop : update.high >= position.stop) {
         exit = position.stop
-        reason = 'stop'
+        reason = position.trail ? `stop-${position.trail}` : 'stop'
       } else if (sign > 0 ? update.high >= position.target1 : update.low <= position.target1) {
         exit = position.target1
         reason = 'target'
@@ -241,13 +281,14 @@ export function step(state, updates, { threshold = PAPER_DEFAULTS.threshold, ts 
       conviction: update.conviction,
       lastPrice: update.price,
       unrealised: 0,
+      peakR: 0,
     }
   }
   const markEquity = state.equity + Object.values(state.positions)
     .reduce((sum, position) => sum + (position.unrealised ?? 0), 0)
   state.curve.push({ ts, equity: Number(markEquity.toFixed(2)) })
   if (state.curve.length > 2880) state.curve = state.curve.slice(-2880)
-  return { state, events, equity: markEquity }
+  return { state, events, trails, equity: markEquity }
 }
 
 function sharpe(curve) {

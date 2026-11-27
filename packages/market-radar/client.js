@@ -25,7 +25,9 @@ window.__ModuleLoader__.load({
   factory(require) {
     const React = require('react')
     const h = React.createElement
-    const NS = 'market-radar'
+    // Bundle-scoped namespace: a stale single-package install may already own the
+    // plain name, and a failed register would render every label as a raw key.
+    const NS = 'd01-suite-markets'
     const PANEL_ID = 'market-radar'
     const API = '/market-radar/api'
 
@@ -1588,7 +1590,13 @@ window.__ModuleLoader__.load({
       apply(ctx) {
         if (runtime.timer) clearInterval(runtime.timer)
         if (runtime.updateTimer) clearInterval(runtime.updateTimer)
+        try {
         ctx.locale.register(NS, { zh: flattenKeys(ZH), en: flattenKeys(EN) })
+      } catch (error) {
+        // A stale duplicate install may already own this namespace. Mounting the
+        // panel still beats dying here — the user would otherwise see no sidebar.
+        console.warn(`[${NS}] locale namespace taken, mounting without it`, error)
+      }
         const t = ctx.locale.bind(NS)
 
         // One poller feeds the panel and the sidebar tail.
@@ -1613,10 +1621,13 @@ window.__ModuleLoader__.load({
         void loadUpdate()
         runtime.updateTimer = setInterval(() => { void loadUpdate() }, 3600000)
 
+        // priority -1: a leftover single-package install of the same panel may still
+        // hold this slot until the host restarts; lowest priority wins, so this one renders.
         ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
           name: 'sidebar.panellist',
           id: PANEL_ID,
           order: 12,
+          priority: -1,
           label: () => t('panel'),
           locale: NS,
         }, PanelIcon))
@@ -1624,12 +1635,14 @@ window.__ModuleLoader__.load({
         ctx.slots.inject('sidebar.panellist.trailing', () => ctx.slots.register({
           name: 'sidebar.panellist.trailing',
           id: PANEL_ID,
+          priority: -1,
           locale: NS,
         }, PanelTrailing))
 
         ctx.slots.inject('main', () => ctx.slots.register({
           name: 'main',
           key: PANEL_ID,
+          priority: -1,
           locale: NS,
           inject: () => ({ t, locale: detectLocale() }),
         }, MarketRadarPanel))
