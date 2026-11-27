@@ -49,6 +49,8 @@ plugin_manager set_bundle target='@local/market-radar' enabled=true
 | `GET /market-radar/api/equity/forecast?key=NVDAUSDT` | 走势预测（技术面 + 资金面） | 不缓存 |
 | `GET /market-radar/api/klines?symbol=sh000001&interval=1d&limit=120` | A 股 / 指数 K 线 | 不缓存 |
 | `GET /market-radar/api/macro` | 全球资金与事件定调 | 60s |
+| `GET /market-radar/api/update` | 安装版本、最新发布版本、安装来源、上次更新结果 | 5min（提交与清单）|
+| `POST /market-radar/api/update/apply` | 让插件管理器把组合包重装到最新提交（失败原因写回 `/update`）| 不缓存 |
 
 `key` 既接受基础资产（`BTC`、`NVDA`），也接受合约符号（`BTCUSDT`、`NVDAUSDT`）。
 

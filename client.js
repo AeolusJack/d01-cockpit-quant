@@ -122,6 +122,7 @@ window.__ModuleLoader__.load({
         loading: { cn: false, crypto: false, equity: false },
         interval: '1h', klines: null, klinesSymbol: 'BTCUSDT', klinesError: null,
         detailKey: 'NVDA', detail: null, detailError: null, detailInterval: '1h',
+        update: null, updateBusy: false, updateNote: null,
       }
       const listeners = new Set()
       return {
@@ -227,6 +228,64 @@ window.__ModuleLoader__.load({
         store.patch({ detailError: String(error?.message ?? error) })
       } finally {
         runtime.pending.detail = false
+      }
+    }
+
+    /** Version state of the installed bundle, refreshed far less often than quotes. */
+    async function loadUpdate() {
+      try {
+        store.patch({ update: await readJson(`${API}/update`) })
+      } catch (error) {
+        store.patch({ update: { current: null, latest: null, behind: false, error: String(error?.message ?? error) } })
+      }
+    }
+
+    /**
+     * Ask the Host to reinstall the bundle from the published commit.
+     *
+     * The reinstall disposes this panel, so success is observed rather than
+     * returned: the poll below waits for the installed version to move.
+     */
+    async function applyUpdate() {
+      if (runtime.pending.update) return
+      const state = store.get()
+      if (!state.update?.behind || state.updateBusy) return
+      runtime.pending.update = true
+      store.patch({ updateBusy: true, updateNote: null })
+      try {
+        const response = await fetch(`${API}/update/apply`, {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: { accept: 'application/json' },
+        })
+        const body = await response.json().catch(() => ({}))
+        if (!body?.ok) {
+          store.patch({ updateBusy: false, updateNote: 'version.failed' })
+          return
+        }
+        const from = body.from
+        for (let attempt = 0; attempt < 40; attempt += 1) {
+          await new Promise(resolve => { setTimeout(resolve, 3000) })
+          try {
+            const next = await readJson(`${API}/update`)
+            store.patch({ update: next })
+            if (next?.last?.state === 'failed') {
+              store.patch({ updateBusy: false, updateNote: 'version.failed' })
+              return
+            }
+            if (next?.current && from && next.current !== from) {
+              store.patch({ updateBusy: false, updateNote: 'version.done' })
+              return
+            }
+          } catch {
+            /* the Host is restarting the plugin: keep waiting */
+          }
+        }
+        store.patch({ updateBusy: false, updateNote: 'version.failed' })
+      } catch (error) {
+        store.patch({ updateBusy: false, updateNote: String(error?.message ?? error) })
+      } finally {
+        runtime.pending.update = false
       }
     }
 
@@ -608,6 +667,63 @@ window.__ModuleLoader__.load({
       }, `${t('bias')} ${bias.score > 0 ? '+' : ''}${bias.score} · ${t(`tone.${bias.tone}`)}`)
     }
 
+    /**
+     * Installed version, and the one-click update when a newer one is published.
+     *
+     * Three states, all in the same slot: up to date (`v1.2.0`), update ready
+     * (`v1.3.0 可更新` + 更新), and a local directory install, which updates by
+     * editing the directory instead of reinstalling.
+     */
+    function VersionChip({ update, busy, note, t, onApply }) {
+      const current = update?.current
+      if (!current) return null
+      const behind = update?.behind === true
+      const updatable = update?.install?.updatable === true
+      const pending = behind && updatable
+      const label = busy
+        ? t('version.updating')
+        : pending
+          ? fill(t('version.new'), { version: update.latest })
+          : fill(t('version.current'), { version: current })
+      const hint = update?.install?.reason === 'local-install'
+        ? t('version.local')
+        : behind && !updatable
+          ? (update?.install?.reason ?? '')
+          : `${update?.repo ?? ''} · ${update?.commitShort ?? ''} ${update?.message ?? ''}`.trim()
+      const color = pending ? BRAND : MUTED
+      return h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 4, minWidth: 0 } },
+        h('span', {
+          title: `${hint}${note ? `\n${t(note)}` : ''}`,
+          style: {
+            fontSize: 9.5,
+            padding: '1px 6px',
+            borderRadius: 999,
+            border: `1px solid ${pending ? BRAND : LINE}`,
+            color: note === 'version.failed' ? WARN : color,
+            whiteSpace: 'nowrap',
+            fontVariantNumeric: 'tabular-nums',
+          },
+        }, note ? t(note) : label),
+        pending && !busy
+          ? h('button', {
+            type: 'button',
+            onClick: onApply,
+            title: t('version.update'),
+            style: {
+              fontSize: 9.5,
+              padding: '1px 7px',
+              borderRadius: 999,
+              border: `1px solid ${BRAND}`,
+              background: 'transparent',
+              color: BRAND,
+              cursor: 'pointer',
+              font: 'inherit',
+            },
+          }, t('version.update'))
+          : null,
+      )
+    }
+
     function MarketRadarPanel(props) {
       const { t, locale } = props
       const state = useStore()
@@ -660,6 +776,13 @@ window.__ModuleLoader__.load({
               },
             }, t('tab.equity')),
             h(Chip, { title: t('refresh'), onClick: refresh }, busy ? t('loading') : t('refresh')),
+            h(VersionChip, {
+              update: state.update,
+              busy: state.updateBusy,
+              note: state.updateNote,
+              t,
+              onApply: () => { void applyUpdate() },
+            }),
           ),
         ),
         h('div', { style: { overflowY: 'auto', padding: '12px 16px 22px', display: 'grid', gap: 10, alignContent: 'start' } },
@@ -1161,9 +1284,22 @@ window.__ModuleLoader__.load({
       })
       const comp = eq.composite
       const compStats = comp?.stats
+      const degraded = Array.isArray(eq.degraded) ? eq.degraded : []
+      const perpFallback = degraded.includes('stocks')
       return h(React.Fragment, null,
+        perpFallback ? h('div', {
+          style: {
+            ...card,
+            padding: '7px 10px',
+            fontSize: 11,
+            lineHeight: 1.55,
+            color: MUTED,
+            border: `1px solid ${LINE}`,
+            background: 'rgba(226,164,74,0.10)',
+          },
+        }, `${t('equityFallback')}${eq.sources?.label ? ` · ${eq.sources.label}` : ''}`) : null,
         h('div', { style: { display: 'grid', gridTemplateColumns: 'minmax(0, 1.55fr) minmax(0, 1fr)', gap: 10, alignItems: 'start' } },
-          h(Section, {
+          comp ? h(Section, {
             title: t('equity.compositeTitle'),
             hint: t('equity.compositeHint'),
             right: h('div', { style: { display: 'flex', gap: 8, fontSize: 10, alignItems: 'center' } },
@@ -1172,20 +1308,22 @@ window.__ModuleLoader__.load({
             ),
           },
             h(LineChart, {
-              series: comp ? [
+              series: [
                 { name: 'index', points: comp.points, color: BRAND, width: 1.8 },
                 ...(comp.bench ? [{ name: 'bench', points: comp.bench, color: FLAT, width: 1.2, dashed: true, t: comp.bench[0]?.t }] : []),
-              ] : [],
+              ],
               height: 158,
             }),
             h('div', { style: { display: 'flex', gap: 10, flexWrap: 'wrap', fontSize: 10, color: MUTED } },
               h('span', null, `${t('equity.relStrength')} `, h('b', { style: { color: pctColor(compStats?.relStrength) } }, compStats?.relStrength == null ? '—' : fmtPct(compStats.relStrength))),
               h('span', null, `${t('equity.members')} ${compStats?.memberCount ?? 0}`),
               h('span', null, `${t('equity.since')} ${compStats?.hours ?? 0}h`),
-              comp?.members?.length ? h('span', { style: { marginLeft: 'auto' } },
+              comp.members?.length ? h('span', { style: { marginLeft: 'auto' } },
                 `${t('equity.leader')} ${comp.members[0].name} ${fmtPct(comp.members[0].pct)} · ${t('equity.laggard')} ${comp.members[comp.members.length - 1].name} ${fmtPct(comp.members[comp.members.length - 1].pct)}`) : null,
             ),
-            comp?.outlook ? h(OutlookStrip, { outlook: comp.outlook, t }) : null,
+            comp.outlook ? h(OutlookStrip, { outlook: comp.outlook, t }) : null,
+          ) : h(Section, { title: t('equity.compositeTitle'), hint: t('equity.compositeHint') },
+            h('div', { style: { fontSize: 11, color: MUTED, lineHeight: 1.6, padding: '12px 2px' } }, t('equityCompositeOff')),
           ),
           h(Section, { title: t('equity.sectorsTitle'), hint: t('equity.sectorsHint') },
             h(SectorHeat, { sectors: eq.sectors, t, locale }),
@@ -1254,12 +1392,25 @@ window.__ModuleLoader__.load({
       refresh: '刷新',
       loading: '加载中',
       updated: '更新于',
+      version: {
+        current: 'v{{version}}',
+        new: 'v{{version}} 可更新',
+        update: '更新',
+        updating: '更新中…',
+        done: '已更新，正在重载…',
+        failed: '更新失败',
+        local: '本地目录安装，改动直接生效',
+        check: '检查更新',
+        latest: '已是最新版本',
+      },
       sources: '东方财富 · Binance · CoinGecko · DefiLlama',
       footer: '数据来自公开行情接口，仅供观察，不构成投资建议。',
       failed: '获取失败',
       empty: '暂无数据',
       cnDegraded: '板块与资金流暂时取不到（东方财富连接中断），下面只显示指数行情，稍后刷新重试。',
       cnFallback: '东方财富行情接口中断，板块与资金流已切到腾讯 / 新浪备用源，口径一致但个股明细略少。',
+      equityFallback: 'Binance 合约接口在本机不可达，已自动切到 OKX / Gate.io 的公开行情：主流币永续照常，代币化美股（TRADIFI）与持仓量历史暂时拿不到。',
+      equityCompositeOff: '综合指数需要 14 只代币化美股合约，当前行情源拿不到这一组，已隐藏。',
       tab: { cn: 'A股', crypto: '币圈', equity: '合约' },
       session: { morning: '早盘', afternoon: '午盘', lunch: '午间休市', weekend: '周末休市', 'pre-open': '待开盘', 'after-close': '已收盘' },
       up: '上涨', down: '下跌', flat: '平盘',
@@ -1333,12 +1484,25 @@ window.__ModuleLoader__.load({
       refresh: 'Refresh',
       loading: 'Loading',
       updated: 'Updated',
+      version: {
+        current: 'v{{version}}',
+        new: 'v{{version}} available',
+        update: 'Update',
+        updating: 'Updating…',
+        done: 'Updated, reloading…',
+        failed: 'Update failed',
+        local: 'Local directory install — edits apply directly',
+        check: 'Check for updates',
+        latest: 'Up to date',
+      },
       sources: 'Eastmoney · Binance · CoinGecko · DefiLlama',
       footer: 'Public market data for observation only — not investment advice.',
       failed: 'Request failed',
       empty: 'No data',
       cnDegraded: 'Sector and fund-flow data are unavailable right now (East Money connection dropped); only index quotes are shown. Refresh to retry.',
       cnFallback: 'East Money quotes dropped; sectors and fund flow fell back to Tencent / Sina. Same definitions, slightly fewer per-stock details.',
+      equityFallback: 'Binance perps are unreachable from this machine, so quotes fell back to OKX / Gate.io: major-coin perps still work, tokenised stocks (TRADIFI) and open-interest history do not.',
+      equityCompositeOff: 'The composite index needs 14 tokenised US-stock contracts; the current provider has none, so the chart is hidden.',
       tab: { cn: 'A-shares', crypto: 'Crypto', equity: 'Perps' },
       session: { morning: 'Morning', afternoon: 'Afternoon', lunch: 'Lunch break', weekend: 'Weekend', 'pre-open': 'Pre-open', 'after-close': 'Closed' },
       up: 'Up', down: 'Down', flat: 'Flat',
@@ -1411,6 +1575,7 @@ window.__ModuleLoader__.load({
       inject: ['slots', 'locale'],
       apply(ctx) {
         if (runtime.timer) clearInterval(runtime.timer)
+        if (runtime.updateTimer) clearInterval(runtime.updateTimer)
         ctx.locale.register(NS, { zh: flattenKeys(ZH), en: flattenKeys(EN) })
         const t = ctx.locale.bind(NS)
 
@@ -1432,6 +1597,9 @@ window.__ModuleLoader__.load({
           }
         }, 30000)
         void loadMarket('cn')
+        // Version checks are cheap but pointless every 30s: once now, then hourly.
+        void loadUpdate()
+        runtime.updateTimer = setInterval(() => { void loadUpdate() }, 3600000)
 
         ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
           name: 'sidebar.panellist',

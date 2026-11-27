@@ -50,13 +50,28 @@ EXOTIC_BASES    // SOXLB/SOXSB/TQQQ/SQQQ/TSLL/CONL/MSTX/NVDL/... 单列剔除
 
 ## 3. 美股合约（D-01 行情 › 合约）
 
+合约页的行情源是**三级兜底**：`Binance → OKX → Gate.io`。顺序可以用 `MARKET_RADAR_PERPS` 环境变量改写
+（例如 `MARKET_RADAR_PERPS=okx,gate` 会把 OKX 提到最前）。每一级失败都会记下原因，全部失败才回 502，
+并把三家的错误拼在报错里，便于判断是网络问题还是接口变更。
+
 | 用途 | 源 | 关键参数 / 陷阱 | TTL |
 | --- | --- | --- | --- |
-| 合约 24h 行情、资金费率 | `fapi.binance.com/fapi/v1/ticker/24hr`、`premiumIndex` | 需要代理；国内直连不通 | 15s |
-| 合约元数据（产品类型） | `fapi.binance.com/fapi/v1/exchangeInfo` | 过滤 `status === 'TRADING'`，`TRADIFI` 系列是代币化股票 | 600s |
-| 综合指数 K 线 | `https://www.okx.com/api/v5/market/candles` 等公共行情 | 只取公共接口，不签名 | 不缓存 |
+| 主源：合约 24h 行情、资金费率、持仓量 | `fapi.binance.com/fapi/v1/ticker/24hr`、`premiumIndex`、`openInterestHist` | 需要代理；国内直连不通。**只有这一家提供代币化美股（TRADIFI）与持仓量历史** | 15s |
+| 主源：合约元数据（产品类型） | `fapi.binance.com/fapi/v1/exchangeInfo` | 过滤 `status === 'TRADING'`，`TRADIFI` 系列是代币化股票 | 600s |
+| 备源 1：永续行情 | `https://www.okx.com/api/v5/market/tickers?instType=SWAP` | `instId` 形如 `BTC-USDT-SWAP`；`volCcy24h` 才是成交额基数；无基差（`markPrice = last`）| 15s |
+| 备源 1：持仓量与资金费率 | `/api/v5/public/open-interest?instType=SWAP`、`/api/v5/public/funding-rate?instId=` | 持仓量用 `oiUsd`（已是美元名义额）；资金费率必须逐合约请求 | 60s |
+| 备源 2：永续行情 | `https://api.gateio.ws/api/v4/futures/usdt/tickers` | `change_percentage` 已是百分数；持仓量 = `last × quanto_multiplier × total_size`；`contract` 形如 `BTC_USDT` | 15s |
+| K 线（三级） | Binance → OKX `/api/v5/market/candles` → Gate `/api/v4/futures/usdt/candles` | OKX 返回**最新一根在前**，必须按时间戳升序；Gate 的 `t` 是秒，要 ×1000 | 30s |
+| 综合指数 K 线 | 同上的三级 K 线 | 只取公共接口，不签名 | 不缓存 |
 | 全球资金与事件 | 新浪 `hq.sinajs.cn/list=int_dji,int_nasdaq,int_sp500,int_hangseng,int_nikkei,hf_GC,hf_CL` | 需要 `Referer: https://finance.sina.com.cn/`；指数取字段 0/1/2/3，商品取 0/7 | 60s |
 | 经济事件日历 | `nfs.faireconomy.media/ff_calendar_thisweek.json`（＋`nextweek`） | 免费、无鉴权；本周不足 3 条时并入下周 | 900s |
+
+**为什么以前整页 502**：合约数据全部走 `useProxy: true` 的代理链，`net.js` 在该模式下**跳过直连**；
+没有配置代理的机器直接抛 `no proxy available`，路由统一 catch 成 502。现在每个源各自「先直连再代理」，
+并且按顺序降级，缺数据时用一行小字说明当前用的是哪家、缺了什么，而不是整页报错。
+
+**降级时缺什么**：切到 OKX / Gate 后，代币化美股（TRADIFI）板块、综合指数、持仓量历史三项没有数据源，
+`equitySnapshot` 会在 `degraded` 里列出 `['stocks','fundingHistory']`，前端据此隐藏综合指数卡并解释原因。
 
 **综合指数怎么算**：取 14 个核心美股合约的涨跌，按等权合成，再与 SPY 对比算相对强度。**必须先按时间戳对齐再合成**——早期版本直接按下标拼，会造出根本不存在的 ±5% 波动。
 

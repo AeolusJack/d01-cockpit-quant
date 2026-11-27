@@ -1,6 +1,6 @@
 {
   "name": "d01-suite",
-  "version": "1.1.0",
+  "version": "1.2.0",
   "private": true,
   "type": "module",
   "icon": "./icon.svg",
@@ -48,7 +48,11 @@
     "locale/*.json",
     "packages",
     "docs",
-    "scripts/bundle-client.mjs"
+    "scripts/bundle-client.mjs",
+    "README.md",
+    "README.en.md",
+    "CHANGELOG.md",
+    "LICENSE"
   ],
   "dsh": {
     "bundle": {
@@ -63,5 +67,8 @@
         "@deepseek-ai/dsh-client-ui-sidebar"
       ]
     }
+  },
+  "d01Suite": {
+    "notes": "合约页多源兜底（Binance → OKX → Gate.io）与面板内一键更新。"
   }
 }

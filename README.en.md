@@ -63,6 +63,18 @@ The agent uses `plugin_manager` `install_bundle`, which installs and enables the
 
 ---
 
+## Versions and updates
+
+- The version lives in the root `package.json`; a release is a `vX.Y.Z` tag with notes, and the history is in [CHANGELOG.md](CHANGELOG.md).
+- The badge in the panel header reads three facts: the installed version (from the shipped `package.json`), the newest commit on the default branch, and that commit's version. When the published one is newer, an **Update** button appears.
+- **Update** hands the reinstall to the plugin manager's `updateBundle`, so a panel update and a manual update go through one code path. The reinstall restarts the plugin for a moment; the panel reconnects and treats a version change as success.
+- Three install shapes:
+  - **GitHub install** (recommended for other people): the panel can update itself.
+  - **Local directory install** (recommended for development): the badge says "local directory install — edits apply directly" and offers no update button, because editing files is faster than downloading.
+  - **Single panel only**: `git+https://github.com/AeolusJack/d01-suite.git#path:/packages/market-radar` — a subdirectory plugin reads no root manifest, so it carries no version badge.
+
+---
+
 ## First run
 
 ### D-01 Markets
@@ -71,6 +83,7 @@ The agent uses `plugin_manager` `install_bundle`, which installs and enables the
 - A-shares: index cards, sector heat grid (each cell names that sector's leader), advance/decline distribution, main-fund flow bars, gainers and net-inflow boards, limit-up ladder, leading concepts, attribution.
 - Crypto: major-coin cards, candles (15m/1h/4h/1d), fear & greed with market-cap structure, breadth, **market-cap top 20**, gainers/losers/turnover boards, attribution.
 - Perps: an equally weighted composite of 14 core US-equity contracts against a SPY baseline, an outlook block, sector strength, the full contract board (with annualised funding), live anomaly monitoring (price / funding / basis / open interest / long-short ratio), a single-symbol forecast (entry, stop, two targets, reward-to-risk, size per 10k U), and the global liquidity + event block.
+- The contract board falls back across three feeds — `Binance → OKX → Gate.io`. When Binance is unreachable from your network the panel switches to OKX automatically and says so in one line, including which data is missing (tokenised equities and open-interest history only exist on Binance); only when all three fail does the tab report an error.
 - Click any row to point the forecast at that symbol; switch the candle interval on the right.
 
 ### D-01 Quant
@@ -140,7 +153,8 @@ Runtime state lives in `packages/d01-quant/quant/state/` (`config.json`, `sessio
 
 - No build step: edit `index.js`, then recompose that plugin row in DSH; `client.js` changes reach open pages through Client HMR.
 - Syntax check: `node --check packages/market-radar/client.js`.
-- Read-only, anonymous debug routes: `/market-radar/api/health`, `/market-radar/api/cn|crypto|equity|macro`, `/d01/api/health|snapshot|session|execution|catalog|archive`.
+- Read-only, anonymous debug routes: `/market-radar/api/health`, `/market-radar/api/cn|crypto|equity|macro|update`, `/d01/api/health|snapshot|session|execution|catalog|archive`.
+- Release: bump `version` in the root `package.json`, add a `CHANGELOG.md` entry, commit, `git tag vX.Y.Z && git push --tags`, then write the release notes on GitHub (the panel update badge reads the newest commit on the default branch).
 
 ---
 

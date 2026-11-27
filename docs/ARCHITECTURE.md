@@ -60,12 +60,37 @@ DSH 的 `@Remote` 会生成类型化 RPC，但需要构建期代码生成；这�
 统一封装：
 
 ```js
-const endpoint = (suffix, load) =>
+const endpoint = (suffix, load, method = 'GET') =>
   ctx.webServer.register({ kind: 'exact', path: `${BASE}/${suffix}`, auth: 'anonymous' })
 ```
 
 - 成功：`200` + JSON。
 - 失败：`502` + `{ "error": "..." }`，错误信息保留上游状态码与响应片段，方便在面板上显示可读的原因。
+- 非 `GET` 的路由（目前只有 `POST /market-radar/api/update/apply`）自己校验 `req.method`，不匹配回 `405`。
+
+### 3.2.1 版本与自更新（`update.js` + `update/apply`）
+
+面板右上角的版本徽标来自 `GET /market-radar/api/update`：它读三处事实 —— 随包的 `package.json`（本机安装版本）、
+`api.github.com/.../commits/master`（最新提交）、该提交的 `package.json`（发布版本，jsDelivr 优先、
+raw.githubusercontent 兜底）。三者都是 5 分钟缓存，检查失败时返回 `error` 而不是抛错，徽标退回只显示版本号。
+
+`POST /market-radar/api/update/apply` 把重装交给运行中的插件管理器：
+
+```js
+const manager = ctx.get('pluginManager')          // 可选服务，缺失时直接说明无法自动更新
+await manager.updateBundle('d01-suite', latest, { spec: `git+${REPO}.git#${commit}` })
+```
+
+两条硬约束来自插件管理器本身：目标版本必须**严格大于**已安装版本；Git 安装的更新必须给一个
+**钉到完整 commit 的 Git spec**，且其仓库目录要和已装副本一致。因此 spec 由「最新提交 sha」拼出，而不是
+「latest 标签」。
+
+重装会 dispose 这个插件，所以请求不能等着结果：`apply` 立刻返回 `{ ok, started, from, to, commit }`，
+把 `updateBundle` 的 promise 放到后台，结果写进模块级 `lastUpdate`（下一次载入本模块时通过 `/update` 读回）。
+前端拿到 `started` 后每 3 秒轮询 `/update`，看到 `current` 变化即判定成功，看到 `last.state === 'failed'` 即报错。
+
+`link:` / `path:` 这类本地目录安装标记为 `install.reason = 'local-install'`、`updatable = false`：
+改文件比重新下载快，面板只显示版本、不给更新按钮。
 
 ### 3.3 net.js：直连优先的代理层
 

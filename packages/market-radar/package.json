@@ -12,6 +12,7 @@
     "./net": "./net.js",
     "./equity": "./equity.js",
     "./macro": "./macro.js",
+    "./update": "./update.js",
     "./locale/*.json": "./locale/*.json",
     "./icon": "./icon.svg"
   },
@@ -21,13 +22,16 @@
     "net.js",
     "equity.js",
     "macro.js",
+    "update.js",
     "cordis.patch.yml",
     "locale/*.json",
     "docs",
     "icon.svg"
   ],
   "dsh": {
-    "bundle": { "patch": "./cordis.patch.yml" },
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
     "client": {
       "platform": "web",
       "immediately": true,

@@ -22,11 +22,54 @@ const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML,
 import { equityForecast, equityKlines, equitySnapshot } from './equity.js'
 import { macroSnapshot } from './macro.js'
 import { cacheKeys as netCacheKeys, proxyInfo, request as netRequest } from './net.js'
+import { BUNDLE, REPO, installedVersion, versionState } from './update.js'
 
 /** Eastmoney asks for a quote-site referer on some endpoints. */
 const EM_HEADERS = { Referer: 'https://quote.eastmoney.com/', Accept: '*/*' }
 
 export const inject = ['webServer']
+
+/**
+ * The outcome of the last in-panel update attempt.
+ *
+ * A reinstall disposes this plugin while the request that started it is still
+ * in flight, so the result is kept in module state and read back by the next
+ * install of this module rather than returned to the caller.
+ */
+let lastUpdate = null
+
+/** The running plugin manager, when this Host has one. */
+function pluginManagerOf(ctx) {
+  const manager = typeof ctx.get === 'function' ? ctx.get('pluginManager') : ctx.pluginManager
+  return typeof manager?.updateBundle === 'function' && typeof manager?.listBundles === 'function' ? manager : undefined
+}
+
+/**
+ * How this copy of the bundle was installed, which decides whether the panel
+ * may update it: a Git install updates to a pinned commit, a local directory
+ * link cannot update itself.
+ */
+async function installState(ctx) {
+  const manager = pluginManagerOf(ctx)
+  if (manager === undefined) return { updatable: false, reason: 'no-plugin-manager' }
+  try {
+    const mine = (await manager.listBundles()).find(item => item.name === BUNDLE)
+    if (mine === undefined) return { updatable: false, reason: 'bundle-not-listed' }
+    const source = String(mine.source ?? '')
+    const local = /^(link|file|path):/i.test(source)
+    return {
+      installed: mine.installed === true,
+      version: mine.version ?? installedVersion(),
+      source: source === '' ? null : source.replace(/^git\+/, '').replace(/#.*$/, ''),
+      // `link:`/`path:` copies are edited in place; only a Git copy can be
+      // reinstalled from the published commit the update check found.
+      updatable: mine.installed === true && !local,
+      reason: local ? 'local-install' : null,
+    }
+  } catch (error) {
+    return { updatable: false, reason: String(error?.message ?? error).slice(0, 160) }
+  }
+}
 
 /** Route prefix owned by this plugin. */
 const BASE = '/market-radar/api'
@@ -910,12 +953,16 @@ function registerRoutes(ctx) {
   const disposers = []
 
   /** One JSON endpoint that warms its cache instead of failing on first error. */
-  const endpoint = (suffix, load) => disposers.push(ctx.webServer.register({
+  const endpoint = (suffix, load, method = 'GET') => disposers.push(ctx.webServer.register({
     kind: 'exact',
     path: `${BASE}/${suffix}`,
     // Public market data only: no account, no Session, nothing user-specific.
     auth: 'anonymous',
     handler: async (req, res) => {
+      if (method !== 'GET' && (req.method ?? 'GET') !== method) {
+        json(res, 405, { error: 'method not allowed' })
+        return
+      }
       try {
         json(res, 200, await load(new URL(req.url ?? '/', 'http://localhost')))
       } catch (error) {
@@ -958,6 +1005,48 @@ function registerRoutes(ctx) {
     const limit = url.searchParams.get('limit') ?? '120'
     return cached(`klines.${symbol}.${interval}.${limit}`, 20000, () => cryptoKlines(symbol, interval, limit))
   })
+  // ---- version and self-update -------------------------------------------
+  // The panel shows the installed version and, when the published one is
+  // newer, offers one click that hands the update to the running plugin
+  // manager — the same path the plugin manager UI takes, so a panel update and
+  // a manual update cannot drift apart.
+  endpoint('update', async () => ({
+    ...(await versionState()),
+    install: await installState(ctx),
+    last: lastUpdate,
+  }))
+
+  endpoint('update/apply', async () => {
+    const manager = pluginManagerOf(ctx)
+    if (manager === undefined) return { ok: false, error: 'no-plugin-manager' }
+    const state = await versionState()
+    if (state.error) return { ok: false, error: state.error }
+    if (state.current === null) return { ok: false, error: 'no-installed-version' }
+    if (!state.behind) return { ok: true, started: false, reason: 'up-to-date' }
+    const install = await installState(ctx)
+    if (!install.updatable) return { ok: false, error: install.reason ?? 'not-updatable', install }
+    const spec = `git+${REPO.replace(/^https:\/\//, 'https://')}.git#${state.commit}`
+    lastUpdate = { at: Date.now(), state: 'running', from: state.current, to: state.latest, commit: state.commit }
+    // Reinstalling the bundle disposes this plugin, so the response must not
+    // wait for the update: the caller polls `update` until the version moves.
+    void Promise.resolve()
+      .then(() => manager.updateBundle(BUNDLE, state.latest, { spec }))
+      .then(result => {
+        const application = result?.result?.application ?? 'unknown'
+        lastUpdate = {
+          ...lastUpdate,
+          state: application === 'failed' || application === 'cancelled' ? 'failed' : 'done',
+          application,
+          error: application === 'failed' ? String(result?.result?.error?.diagnostic ?? 'update failed') : null,
+          at: Date.now(),
+        }
+      })
+      .catch(error => {
+        lastUpdate = { ...lastUpdate, state: 'failed', error: String(error?.message ?? error).slice(0, 300), at: Date.now() }
+      })
+    return { ok: true, started: true, from: state.current, to: state.latest, commit: state.commit }
+  }, 'POST')
+
   endpoint('health', () => Promise.resolve({
     ok: true,
     build: 'r6-macro',

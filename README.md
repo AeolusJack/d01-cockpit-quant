@@ -91,14 +91,31 @@ node scripts/bundle-client.mjs --check  # 检查提交的 client.js 是否过期
 
 ---
 
+## 版本与更新
+
+- 版本号写在仓库根 `package.json` 的 `version`，发布时打 `vX.Y.Z` 标签并写发布说明；历史见 [CHANGELOG.md](CHANGELOG.md)。
+- 面板右上角的徽标读取三个事实：本机安装版本（随包的 `package.json`）、GitHub 默认分支最新提交、
+  以及该提交的 `package.json` 版本。落后时出现 **更新** 按钮。
+- 点 **更新** 走的是 DSH 插件管理器的 `updateBundle`：把组合包重装到最新提交，因此和你在插件管理器里
+  手动更新是同一条路径，不会出现「面板更新」与「管理器更新」两套逻辑。重装会短暂重启插件，页面自动重连；
+  轮询确认版本号变化即视为成功。
+- 三种安装形态的区别：
+  - **GitHub 安装**（推荐给别人）：面板可一键更新。
+  - **本地目录安装**（推荐自己开发）：徽标显示「本地目录安装，改动直接生效」，不出现更新按钮 —— 改文件比重新下载更快。
+  - **只装其中一个面板**：`git+https://github.com/AeolusJack/d01-suite.git#path:/packages/market-radar`，但这种装法没有版本徽标（它是子目录插件，不读根清单）。
+
+---
+
 ## 首次使用
 
 ### D-01 行情
 
 - 顶部三个页签：**A股** / **币圈** / **合约**，切页才拉数据；每 30 秒自动刷新，页面隐藏时暂停。
+- 右上角有一个版本徽标：显示当前安装的版本，GitHub 上发布更新的版本时变成 `v1.2.0 可更新`，点 **更新** 就在面板内升级（见下面的「版本与更新」）。
 - A股：指数卡片、板块热力（格子里是板块龙头）、涨跌分布、主力资金流向、涨幅榜与净流入榜、涨停梯队、领涨概念、涨跌归因。
 - 币圈：主流币卡片、K 线（15m/1h/4h/1d）、恐慌贪婪与市值结构、市场广度、**市值榜 TOP 20**、涨幅/跌幅/成交额三榜、归因。
 - 合约：14 只核心美股合约等权合成的综合指数（对 SPY 基准）、大盘展望、板块强弱、全市场合约行情（含资金费率年化）、实时监测（价格/费率/基差/持仓/多空比异动）、单标的走势预测（含入场、止损、目标、盈亏比、每万 U 手数）、全球资金与事件。
+- 合约页的行情源是三级兜底：`Binance → OKX → Gate.io`。Binance 合约接口在你所在网络不可达时会自动切到 OKX，页面顶部用一行小字说明当前用的是哪个源、以及缺了哪部分数据（代币化美股与持仓量历史只有 Binance 提供）；三个都不通才会报错。
 - 点表格任意一行即可把「走势预测」切到该标的；右侧可切换 K 线周期。
 
 ### D-01 量化
@@ -205,7 +222,8 @@ d01-suite/
 - Host 侧没有构建步骤：改 `packages/*/index.js` 后在 DSH 里重新启用该插件行即可重载；
 - 浏览器侧共用一个产物：改 `packages/<pkg>/client.js` → `node scripts/bundle-client.mjs` → 页面由 Client HMR 更新；
 - 自检：`node scripts/bundle-client.mjs --check && node --check client.js`；
-- 调试接口（只读、匿名）：`/market-radar/api/health`、`/market-radar/api/cn|crypto|equity|macro`、`/d01/api/health|snapshot|session|execution|catalog|archive`；
+- 调试接口（只读、匿名）：`/market-radar/api/health`、`/market-radar/api/cn|crypto|equity|macro|update`、`/d01/api/health|snapshot|session|execution|catalog|archive`；
+- 发版：改根 `package.json` 的 `version` + 写 `CHANGELOG.md` → 提交 → `git tag vX.Y.Z && git push --tags` → 在 GitHub 上按标签写发布说明（面板的更新提示读的就是默认分支最新提交）；
 - 全部接口清单见各包 `docs/DETAIL.md` 的「接口」一节。
 
 ---

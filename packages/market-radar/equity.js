@@ -338,17 +338,54 @@ function usSession() {
   return { state: 'closed', label: 'closed', clock }
 }
 
-async function tradifiMeta() {
-  return cached('tradifi.meta', 600000, async () => {
-    const info = await json(`${FAPI}/fapi/v1/exchangeInfo`, { timeout: 20000, useProxy: true })
-    const rows = []
-    for (const item of info.symbols ?? []) {
-      if (item.contractType !== 'TRADIFI_PERPETUAL' || item.status !== 'TRADING') continue
+/*
+ * 合约页的行情源不止 Binance 一家。TRADIFI（代币化美股）只有 Binance 提供，
+ * 但 fapi 在国内网络经常整段不可达 —— 之前这里写死 `useProxy: true`，
+ * 没有本地代理的机器会直接抛 "no proxy available"，整页 502。
+ * 现在按 binance → OKX → Gate.io 依次探测，能拿到谁就用谁，
+ * 并在 payload 的 sources 里写明实际来源，面板据此提示降级。
+ */
+const OKX = 'https://www.okx.com'
+const GATE = 'https://api.gateio.ws'
+const PROVIDER_LABEL = { binance: 'Binance', okx: 'OKX', gate: 'Gate.io' }
+let lastFeed = null
+
+const okxSwapId = symbol => `${String(symbol).replace(/USDT$/, '')}-USDT-SWAP`
+const gateContract = symbol => `${String(symbol).replace(/USDT$/, '')}_USDT`
+
+function cryptoMetaRow(symbol, pricePrecision = 4, minNotional = null) {
+  const base = String(symbol).replace(/USDT$/, '')
+  const [name, nameEn, sector] = CRYPTO_NAMES[symbol] ?? [base, base, '主流币']
+  return { key: base, symbol, type: 'CRYPTO', typeAlias: 'CRYPTO', name, nameEn, sector, pricePrecision, minNotional }
+}
+
+function toMap(list, keyFn) {
+  const map = new Map()
+  for (const row of Array.isArray(list) ? list : []) {
+    const key = keyFn(row)
+    if (key) map.set(key, row)
+  }
+  return map
+}
+
+async function binanceFeed() {
+  const [info, tickerList, premiumList] = await Promise.all([
+    cached('fapi.exchangeInfo', 600000, () => json(`${FAPI}/fapi/v1/exchangeInfo`, { timeout: 20000 })),
+    cached('fapi.ticker24', 15000, () => json(`${FAPI}/fapi/v1/ticker/24hr`, { timeout: 15000 })),
+    cached('fapi.premium', 15000, () => json(`${FAPI}/fapi/v1/premiumIndex`, { timeout: 15000 })),
+  ])
+  const stocks = []
+  const coins = []
+  const seen = new Set()
+  for (const item of info?.symbols ?? []) {
+    if (item.status !== 'TRADING') continue
+    if (item.contractType === 'TRADIFI_PERPETUAL') {
       const key = String(item.baseAsset ?? '').toUpperCase()
-      if (!key) continue
+      if (!key || seen.has(key)) continue
+      seen.add(key)
       const type = String(item.underlyingType ?? 'EQUITY')
       const meta = META.get(key)
-      rows.push({
+      stocks.push({
         key,
         symbol: item.symbol,
         type,
@@ -359,34 +396,184 @@ async function tradifiMeta() {
         pricePrecision: num(item.pricePrecision, 4),
         minNotional: num((item.filters ?? []).find(f => f.filterType === 'MIN_NOTIONAL')?.notional, null),
       })
+      continue
     }
-    const seen = new Set()
-    return rows.filter(row => (seen.has(row.key) ? false : (seen.add(row.key), true)))
-  })
+    if (!CRYPTO_KEYS.includes(item.symbol)) continue
+    coins.push(cryptoMetaRow(
+      item.symbol,
+      num(item.pricePrecision, 4),
+      num((item.filters ?? []).find(f => f.filterType === 'MIN_NOTIONAL')?.notional, null),
+    ))
+  }
+  return {
+    provider: 'binance',
+    stocks,
+    coins,
+    tickers: toMap(tickerList, row => row?.symbol),
+    premiums: toMap(premiumList, row => row?.symbol),
+    oi: new Map(),
+  }
+}
+
+/** OKX 公开接口不需要密钥：一条 tickers 就够把 12 个主流币永续的价量拿全。 */
+async function okxFeed() {
+  const [tickerBody, oiBody] = await Promise.all([
+    cached('okx.swapTickers', 15000, () => json(`${OKX}/api/v5/market/tickers?instType=SWAP`, { timeout: 15000 })),
+    cached('okx.openInterest', 60000, () => json(`${OKX}/api/v5/public/open-interest?instType=SWAP`, { timeout: 15000 }).catch(() => null)),
+  ])
+  const live = new Map()
+  for (const item of Array.isArray(tickerBody?.data) ? tickerBody.data : []) {
+    const instId = String(item?.instId ?? '')
+    if (!instId.endsWith('-USDT-SWAP')) continue
+    const symbol = `${instId.slice(0, instId.indexOf('-'))}USDT`
+    if (!CRYPTO_KEYS.includes(symbol)) continue
+    live.set(symbol, item)
+  }
+  if (!live.size) throw new Error('no USDT swaps in response')
+
+  const fundingPairs = await Promise.all([...live.keys()].map(async symbol => {
+    try {
+      const body = await cached(`okx.funding.${symbol}`, 60000, () => json(`${OKX}/api/v5/public/funding-rate?instId=${okxSwapId(symbol)}`, { timeout: 9000 }))
+      return [symbol, Array.isArray(body?.data) ? body.data[0] : null]
+    } catch {
+      return [symbol, null]
+    }
+  }))
+  const fundingBy = new Map(fundingPairs)
+
+  const tickers = new Map()
+  const premiums = new Map()
+  const coins = []
+  for (const [symbol, item] of live) {
+    const last = num(item.last)
+    const open = num(item.open24h)
+    const volBase = num(item.volCcy24h) ?? 0
+    tickers.set(symbol, {
+      symbol,
+      lastPrice: last,
+      priceChangePercent: last !== null && open ? ((last - open) / open) * 100 : null,
+      highPrice: num(item.high24h),
+      lowPrice: num(item.low24h),
+      quoteVolume: last !== null ? volBase * last : volBase,
+      count: null,
+    })
+    const fund = fundingBy.get(symbol)
+    premiums.set(symbol, {
+      symbol,
+      markPrice: last,
+      indexPrice: null,
+      lastFundingRate: fund ? num(fund.fundingRate) : null,
+      nextFundingTime: fund ? num(fund.nextFundingTime) : null,
+    })
+    coins.push(cryptoMetaRow(symbol))
+  }
+
+  const oi = new Map()
+  for (const item of Array.isArray(oiBody?.data) ? oiBody.data : []) {
+    const instId = String(item?.instId ?? '')
+    if (!instId.endsWith('-USDT-SWAP')) continue
+    const symbol = `${instId.slice(0, instId.indexOf('-'))}USDT`
+    const value = num(item.oiUsd)
+    if (value !== null) oi.set(symbol, { oiUsd: value, oiChangePct: null, oiChange24hPct: null, oiContracts: num(item.oi) })
+  }
+  return { provider: 'okx', stocks: [], coins, tickers, premiums, oi }
+}
+
+/** Gate.io 是第三顺位：它把资金费率、标记价、持仓量都放在同一条 tickers 里，字段最全。 */
+async function gateFeed() {
+  const list = await cached('gate.futuresTickers', 15000, () => json(`${GATE}/api/v4/futures/usdt/tickers`, { timeout: 15000 }))
+  const rows = (Array.isArray(list) ? list : []).filter(row => String(row?.contract ?? '').endsWith('_USDT') && CRYPTO_KEYS.includes(String(row.contract).replace('_', '')))
+  if (!rows.length) throw new Error('no USDT perps in response')
+  const tickers = new Map()
+  const premiums = new Map()
+  const oi = new Map()
+  const coins = []
+  for (const row of rows) {
+    const symbol = String(row.contract).replace('_', '')
+    const last = num(row.last)
+    const mark = num(row.mark_price)
+    const multiplier = num(row.quanto_multiplier)
+    const size = num(row.total_size)
+    tickers.set(symbol, {
+      symbol,
+      lastPrice: last,
+      priceChangePercent: num(row.change_percentage),
+      highPrice: num(row.high_24h),
+      lowPrice: num(row.low_24h),
+      quoteVolume: num(row.volume_24h_quote),
+      count: null,
+    })
+    premiums.set(symbol, {
+      symbol,
+      markPrice: mark ?? last,
+      indexPrice: num(row.index_price),
+      lastFundingRate: num(row.funding_rate),
+      nextFundingTime: null,
+    })
+    if (last !== null && multiplier && size !== null) {
+      oi.set(symbol, { oiUsd: last * multiplier * size, oiChangePct: null, oiChange24hPct: null, oiContracts: size })
+    }
+    coins.push(cryptoMetaRow(symbol))
+  }
+  return { provider: 'gate', stocks: [], coins, tickers, premiums, oi }
+}
+
+async function loadFeed() {
+  const errors = []
+  // MARKET_RADAR_PERPS=okx 可以强行指定行情源顺序，方便在受限网络里跳过被墙的那家。
+  const pinned = String(process.env.MARKET_RADAR_PERPS ?? '').split(',').map(item => item.trim().toLowerCase()).filter(item => PROVIDER_LABEL[item])
+  const order = pinned.length ? [...pinned, ...['binance', 'okx', 'gate'].filter(name => !pinned.includes(name))] : ['binance', 'okx', 'gate']
+  for (const name of order) {
+    try {
+      const feed = name === 'binance' ? await binanceFeed() : name === 'okx' ? await okxFeed() : await gateFeed()
+      if (!feed.coins.length && !feed.stocks.length) throw new Error('empty universe')
+      return { ...feed, errors }
+    } catch (error) {
+      errors.push(`${PROVIDER_LABEL[name]}: ${String(error?.message ?? error).replace(/\s+/g, ' ').slice(0, 140)}`)
+    }
+  }
+  throw new Error(`合约行情源全部不可用（${errors.join(' / ')}）`)
+}
+
+async function perpsFeed() {
+  const feed = await cached('perps.feed', 12000, loadFeed)
+  lastFeed = feed
+  return feed
+}
+
+/** 供 payload 使用：这一份快照到底走的是哪家行情、有没有拿到美股合约。 */
+export function equitySources() {
+  const provider = lastFeed?.provider ?? null
+  return {
+    perps: provider,
+    label: provider ? PROVIDER_LABEL[provider] : null,
+    stocks: (lastFeed?.stocks ?? []).length > 0,
+    errors: lastFeed?.errors ?? [],
+  }
+}
+
+async function tradifiMeta() {
+  return (await perpsFeed()).stocks
+}
+
+async function cryptoMeta() {
+  return (await perpsFeed()).coins
 }
 
 async function tickers() {
-  return cached('fapi.ticker24', 15000, async () => {
-    const list = await json(`${FAPI}/fapi/v1/ticker/24hr`, { timeout: 15000, useProxy: true })
-    const map = new Map()
-    for (const row of Array.isArray(list) ? list : [list]) map.set(row.symbol, row)
-    return map
-  })
+  return (await perpsFeed()).tickers
 }
 
 async function premiums() {
-  return cached('fapi.premium', 15000, async () => {
-    const list = await json(`${FAPI}/fapi/v1/premiumIndex`, { timeout: 15000, useProxy: true })
-    const map = new Map()
-    for (const row of Array.isArray(list) ? list : [list]) map.set(row.symbol, row)
-    return map
-  })
+  return (await perpsFeed()).premiums
 }
 
 async function openInterest(symbol) {
+  // 持仓量历史只有 Binance 提供；降级到 OKX/Gate 时用 feed 里的当前值，不再发单请求。
+  if (lastFeed?.provider !== 'binance') return null
   return cached(`fapi.oi.${symbol}`, 60000, async () => {
     try {
-      const hist = await json(`${FAPI}/futures/data/openInterestHist?symbol=${symbol}&period=1h&limit=25`, { timeout: 12000, useProxy: true })
+      const hist = await json(`${FAPI}/futures/data/openInterestHist?symbol=${symbol}&period=1h&limit=25`, { timeout: 12000 })
       const list = Array.isArray(hist) ? hist : []
       if (!list.length) return null
       const last = list[list.length - 1]
@@ -408,10 +595,11 @@ async function openInterest(symbol) {
 }
 
 async function longShort(symbol) {
+  if (lastFeed?.provider !== 'binance') return null
   return cached(`fapi.ls.${symbol}`, 120000, async () => {
     try {
-      const ratio = await json(`${FAPI}/futures/data/globalLongShortAccountRatio?symbol=${symbol}&period=1h&limit=2`, { timeout: 12000, useProxy: true })
-      const taker = await json(`${FAPI}/futures/data/takerlongshortRatio?symbol=${symbol}&period=1h&limit=2`, { timeout: 12000, useProxy: true })
+      const ratio = await json(`${FAPI}/futures/data/globalLongShortAccountRatio?symbol=${symbol}&period=1h&limit=2`, { timeout: 12000 })
+      const taker = await json(`${FAPI}/futures/data/takerlongshortRatio?symbol=${symbol}&period=1h&limit=2`, { timeout: 12000 })
       const lastRatio = Array.isArray(ratio) ? ratio[ratio.length - 1] : null
       const lastTaker = Array.isArray(taker) ? taker[taker.length - 1] : null
       return {
@@ -451,39 +639,13 @@ const CRYPTO_NAMES = {
   PEPEUSDT: ['青蛙币', 'PEPE', '主流币'],
 }
 
-async function cryptoMeta() {
-  return cached('crypto.meta', 600000, async () => {
-    const info = await json(`${FAPI}/fapi/v1/exchangeInfo`, { timeout: 20000, useProxy: true })
-    const wanted = new Set(CRYPTO_KEYS)
-    const rows = []
-    for (const item of info.symbols ?? []) {
-      if (item.status !== 'TRADING') continue
-      if (item.contractType === 'TRADIFI_PERPETUAL') continue
-      if (!wanted.has(item.symbol)) continue
-      const [name, nameEn, sector] = CRYPTO_NAMES[item.symbol] ?? [item.baseAsset, item.baseAsset, '主流币']
-      rows.push({
-        key: item.baseAsset,
-        symbol: item.symbol,
-        type: 'CRYPTO',
-        typeAlias: 'CRYPTO',
-        name,
-        nameEn,
-        sector,
-        pricePrecision: num(item.pricePrecision, 4),
-        minNotional: num((item.filters ?? []).find(f => f.filterType === 'MIN_NOTIONAL')?.notional, null),
-      })
-    }
-    return rows
-  })
-}
-
 async function buildRows() {
-  const [stockRows, coinRows, tickerMap, premiumMap] = await Promise.all([tradifiMeta(), cryptoMeta(), tickers(), premiums()])
-  const metaRows = [...stockRows, ...coinRows]
+  const feed = await perpsFeed()
+  const metaRows = [...feed.stocks, ...feed.coins]
   const rows = []
   for (const meta of metaRows) {
-    const tick = tickerMap.get(meta.symbol)
-    const prem = premiumMap.get(meta.symbol)
+    const tick = feed.tickers.get(meta.symbol)
+    const prem = feed.premiums.get(meta.symbol)
     if (!tick && !prem) continue
     const mark = num(prem?.markPrice) ?? num(tick?.lastPrice)
     if (!mark) continue
@@ -525,12 +687,14 @@ async function buildRows() {
   for (const key of COMPOSITE) detailKeys.add(key)
   const detailRows = rows.filter(row => detailKeys.has(row.key))
   await Promise.all(detailRows.map(async row => {
+    const fromFeed = feed.oi.get(row.symbol)
     const [oi, ls] = await Promise.all([openInterest(row.symbol), longShort(row.symbol)])
-    if (oi) {
-      row.oiUsd = oi.oiUsd
-      row.oiChangePct = oi.oiChangePct
-      row.oiChange24hPct = oi.oiChange24hPct
-      row.oiContracts = oi.oiContracts
+    const merged = oi ?? fromFeed ?? null
+    if (merged) {
+      row.oiUsd = merged.oiUsd
+      row.oiChangePct = merged.oiChangePct ?? null
+      row.oiChange24hPct = merged.oiChange24hPct ?? null
+      row.oiContracts = merged.oiContracts ?? null
     }
     if (ls) {
       row.longRatio = ls.longRatio
@@ -628,19 +792,43 @@ function summarize(rows) {
   }
 }
 
+const OKX_BAR = { '15m': '15m', '1h': '1H', '4h': '4H', '1d': '1D' }
+
+/** K 线同样按源降级：Binance → OKX → Gate.io，统一成 [ts,o,h,l,c,v]。 */
 async function klines(symbol, interval, limit) {
   const safeInterval = INTERVALS.has(interval) ? interval : '1h'
   const safeLimit = clamp(Math.round(limit ?? 200), 20, 400)
-  return cached(`fapi.klines.${symbol}.${safeInterval}.${safeLimit}`, 30000, async () => {
-    const raw = await json(`${FAPI}/fapi/v1/klines?symbol=${symbol}&interval=${safeInterval}&limit=${safeLimit}`, { timeout: 15000, useProxy: true })
-    return (Array.isArray(raw) ? raw : []).map(item => [
-      num(item[0]),
-      num(item[1]),
-      num(item[2]),
-      num(item[3]),
-      num(item[4]),
-      num(item[5]),
-    ])
+  return cached(`perp.klines.${symbol}.${safeInterval}.${safeLimit}`, 30000, async () => {
+    const errors = []
+    try {
+      const raw = await json(`${FAPI}/fapi/v1/klines?symbol=${symbol}&interval=${safeInterval}&limit=${safeLimit}`, { timeout: 15000 })
+      const list = (Array.isArray(raw) ? raw : []).map(item => [num(item[0]), num(item[1]), num(item[2]), num(item[3]), num(item[4]), num(item[5])])
+      if (list.length) return list
+      errors.push('Binance: empty')
+    } catch (error) {
+      errors.push(`Binance: ${String(error?.message ?? error).slice(0, 80)}`)
+    }
+    try {
+      const body = await json(`${OKX}/api/v5/market/candles?instId=${okxSwapId(symbol)}&bar=${OKX_BAR[safeInterval] ?? '1H'}&limit=${safeLimit}`, { timeout: 15000 })
+      const list = (Array.isArray(body?.data) ? body.data : [])
+        .map(item => [num(item[0]), num(item[1]), num(item[2]), num(item[3]), num(item[4]), num(item[5])])
+        .sort((a, b) => a[0] - b[0])
+      if (list.length) return list
+      errors.push('OKX: empty')
+    } catch (error) {
+      errors.push(`OKX: ${String(error?.message ?? error).slice(0, 80)}`)
+    }
+    try {
+      const raw = await json(`${GATE}/api/v4/futures/usdt/candles?contract=${gateContract(symbol)}&interval=${safeInterval}&limit=${safeLimit}`, { timeout: 15000 })
+      const list = (Array.isArray(raw) ? raw : [])
+        .map(item => [num(item.t) * 1000, num(item.o), num(item.h), num(item.l), num(item.c), num(item.v)])
+        .sort((a, b) => a[0] - b[0])
+      if (list.length) return list
+      errors.push('Gate.io: empty')
+    } catch (error) {
+      errors.push(`Gate.io: ${String(error?.message ?? error).slice(0, 80)}`)
+    }
+    throw new Error(`no candles for ${symbol} (${errors.join(' / ')})`)
   })
 }
 
@@ -808,6 +996,9 @@ export async function equitySnapshot() {
     Promise.resolve(summarize(rows)),
     composite(rows).catch(() => null),
   ])
+  const sources = equitySources()
+  const degraded = []
+  if (sources.perps && sources.perps !== 'binance') degraded.push('stocks', 'fundingHistory')
   return {
     ts: Date.now(),
     session: usSession(),
@@ -815,6 +1006,8 @@ export async function equitySnapshot() {
     ...summary,
     composite: comp,
     compositeKeys: COMPOSITE,
+    sources,
+    degraded,
   }
 }
 
