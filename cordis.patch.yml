@@ -1,0 +1,18 @@
+# D-01 suite bundle layer: one package, two plugin rows.
+#
+# Both rows resolve from this package's own `exports` (the loader resolves a row
+# name through the profile's node_modules), so one install brings both panels:
+#
+#   d01-suite/market-radar  →  packages/market-radar/index.js  (面板「D-01 行情」)
+#   d01-suite/quant         →  packages/d01-quant/index.js     (面板「D-01 量化」)
+#
+# Their browser halves are mounted together from ./client.js, because DSH keys a
+# client entry by package name — one artifact per package, two panels inside it.
+# Regenerate it with: node scripts/bundle-client.mjs
+- insert:
+    - id: market-radar
+      name: d01-suite/market-radar
+      config: {}
+    - id: d01-quant
+      name: d01-suite/quant
+      config: {}

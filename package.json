@@ -1,0 +1,66 @@
+{
+  "name": "d01-suite",
+  "version": "1.1.0",
+  "private": true,
+  "type": "module",
+  "icon": "./icon.svg",
+  "description": "D-01 suite: an A-share / crypto / perps market board and a state-adaptive quant machine, as two panels inside DeepSeek Harness.",
+  "license": "MIT",
+  "author": {
+    "name": "AeolusJack",
+    "url": "https://github.com/AeolusJack"
+  },
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/AeolusJack/d01-suite.git"
+  },
+  "homepage": "https://github.com/AeolusJack/d01-suite#readme",
+  "bugs": {
+    "url": "https://github.com/AeolusJack/d01-suite/issues"
+  },
+  "keywords": [
+    "dsh-plugin",
+    "deepseek-harness",
+    "a-shares",
+    "crypto",
+    "market-data",
+    "okx",
+    "quant",
+    "trading"
+  ],
+  "scripts": {
+    "build": "node scripts/bundle-client.mjs",
+    "check": "node scripts/bundle-client.mjs --check && node --check client.js && node --check packages/market-radar/index.js && node --check packages/d01-quant/index.js"
+  },
+  "exports": {
+    ".": "./packages/market-radar/index.js",
+    "./market-radar": "./packages/market-radar/index.js",
+    "./quant": "./packages/d01-quant/index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "client.js",
+    "cordis.patch.yml",
+    "icon.svg",
+    "locale/*.json",
+    "packages",
+    "docs",
+    "scripts/bundle-client.mjs"
+  ],
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-layout",
+        "@deepseek-ai/dsh-client-ui-sidebar"
+      ]
+    }
+  }
+}

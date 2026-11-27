@@ -2,14 +2,14 @@
 
 ![A股看板](docs/images/market-radar-cn.png)
 
-两个 DeepSeek Harness（下称 DSH）插件，一套交易工作流：
+一个仓库就是一个 DSH 组合包，装一次得到两个面板，一套交易工作流：
 
-| 包 | 侧栏入口 | 干什么 |
+| 面板 | 侧栏入口 | 干什么 |
 | --- | --- | --- |
 | [`packages/market-radar`](packages/market-radar) | **D-01 行情** | 看：A股 / 币圈 / 合约 三个页签的行情看板，板块强弱、个股龙头、资金流、市场广度、全球资金与事件驱动的多空定调，全部带图表与「为什么」的归因。 |
 | [`packages/d01-quant`](packages/d01-quant) | **D-01 量化** | 做：带目标与止盈止损的合约执行面板，阶段自适应多策略组合、模拟盘与实盘通道（欧易 / 币安）、执行流水、停止时自动复盘、历史库。 |
 
-一个是「读懂今天」，一个是「按纪律执行」，共用同一份行情口径（币安 TRADIFI 永续 + 主流币永续），状态目录彼此独立：开着看板不影响正在跑的一轮量化。
+一个是「读懂今天」，一个是「按纪律执行」，共用同一份行情口径（币安 TRADIFI 永续 + 主流币永续），状态目录彼此独立：开着看板不影响正在跑的一轮量化。两个面板是同一个包里的两行插件，可以分别停用。
 
 - 纯 Node 标准库，**零第三方依赖、零构建步骤**，图表是手写 SVG。
 - 全部行情走 Host 侧匿名只读路由，浏览器不跨域、不暴露请求指纹。
@@ -39,21 +39,41 @@
 
 ## 安装
 
-### 方式一：插件管理器（推荐）
+仓库根目录的 `package.json` 就是组合包清单（`dsh.bundle`），所以**直接贴仓库地址就能装**。
 
-1. 打开 DSH Web GUI → 左侧 **插件** → **添加插件**；
-2. 选择本仓库里的包目录：`packages/market-radar`（行情）和 / 或 `packages/d01-quant`（量化）；
-3. 启用后，左侧栏出现 **D-01 行情** / **D-01 量化** 两个入口。
+### 方式一：从 GitHub 地址（推荐）
 
-DSH 以链接方式安装本地目录，因此改完源码不需要重新安装，重载插件行即可生效。
+DSH Web GUI → 左侧 **插件** → **添加插件**，粘贴：
 
-### 方式二：命令行（在 DSH 会话里让 Agent 执行）
+```
+https://github.com/AeolusJack/d01-suite
+```
 
-对 Agent 说：
+也可以直接对 Agent 说：
 
-> 安装 `D:\path\to\d01-suite\packages\market-radar` 和 `D:\path\to\d01-suite\packages\d01-quant` 这两个本地插件包。
+> 用 https://github.com/AeolusJack/d01-suite 这个地址安装 D-01 组合包并启用。
 
-Agent 会用 `plugin_manager` 的 `install_bundle` 完成安装与启用。
+装完左侧栏出现 **D-01 行情** 与 **D-01 量化** 两个入口，两行插件可以分别启用 / 停用。
+
+> 早期版本把两个插件放在 `packages/` 子目录、仓库根目录没有 `package.json`，直接贴仓库地址会报「这个包没有声明组合包，不能作为插件管理」。现在根目录就是组合包清单，这条提示不会再出现。
+> 只想装其中一个时，用 git 子目录 spec：`git+https://github.com/AeolusJack/d01-suite.git#path:/packages/market-radar`（量化换成 `packages/d01-quant`）。
+
+### 方式二：本地目录（改代码用这个）
+
+插件管理器 → 添加插件 → 选择本仓库根目录（或 `packages/market-radar`、`packages/d01-quant` 单独装）。
+
+DSH 以**链接**方式安装本地目录，因此改完源码不需要重新安装：改 Host 代码后重载插件行，改浏览器代码由 Client HMR 推送。改了 `packages/*/client.js` 之后要重新生成浏览器包 —— 两个面板共用一个浏览器产物，见下一节。
+
+### 浏览器包（`client.js` 是生成物）
+
+DSH 的客户端入口按**包名**取一份产物，所以一个包装两个面板时必须由同一个 `client.js` 注册两个面板：
+
+```bash
+node scripts/bundle-client.mjs          # 由 packages/*/client.js 生成根目录 client.js
+node scripts/bundle-client.mjs --check  # 检查提交的 client.js 是否过期
+```
+
+两个面板的源码仍各自住在 `packages/<pkg>/client.js`，生成物只是把它们各自包进一个闭包（所以同名工具函数不会互相覆盖）。**不要直接改根目录的 `client.js`**。
 
 ### 环境要求
 
@@ -124,6 +144,11 @@ Node 的 `fetch` 不读系统代理，插件自带代理探测：`MARKET_RADAR_P
 
 ```
 d01-suite/
+├── package.json               # 组合包清单：dsh.bundle.patch + dsh.client
+├── cordis.patch.yml           # 两行插件：d01-suite/market-radar、d01-suite/quant
+├── client.js                  # 浏览器包（生成物）：两个面板共用一个产物
+├── scripts/bundle-client.mjs  # 生成器 + --check
+├── icon.svg  locale/{zh,en}.json
 ├── README.md                  # 本文件
 ├── README.en.md               # English
 ├── LICENSE                    # MIT
@@ -132,18 +157,18 @@ d01-suite/
 │   ├── DATA-SOURCES.md        # 数据源清单、鉴权怪癖、可用性实测
 │   └── images/                # 截图
 └── packages/
-    ├── market-radar/          # @local/market-radar  「D-01 行情」
+    ├── market-radar/          # 面板「D-01 行情」，行名 d01-suite/market-radar
     │   ├── index.js           #   Host：路由、缓存、行情聚合、归因
-    │   ├── client.js          #   Client：侧栏面板与全部图表（手写 SVG）
+    │   ├── client.js          #   Client 源：侧栏面板与全部图表（手写 SVG）
     │   ├── equity.js          #   美股 TRADIFI 合约 + 主流币永续
     │   ├── macro.js           #   全球资金与事件驱动定调
     │   ├── net.js             #   带代理探测的 HTTP 客户端
-    │   ├── cordis.patch.yml   #   插件行（id / name / config）
+    │   ├── cordis.patch.yml   #   单独安装这个子目录时用的清单
     │   ├── locale/{zh,en}.json#   插件元信息
     │   └── docs/DETAIL.md     #   产品说明与全部算法
-    └── d01-quant/             # @local/d01-quant    「D-01 量化」
+    └── d01-quant/             # 面板「D-01 量化」，行名 d01-suite/quant
         ├── index.js           #   Host：/d01/api/* 路由
-        ├── client.js          #   Client：量化面板
+        ├── client.js          #   Client 源：量化面板
         ├── net.js
         ├── quant/             #   引擎：阶段、策略、模拟盘、通道、风控、归档
         │   ├── regime.js      #     五态市场阶段
@@ -168,8 +193,9 @@ d01-suite/
 
 ## 开发
 
-- 没有构建步骤：改 `index.js` 后在 DSH 里重新启用该插件行（Host 侧重载），改 `client.js` 由 Client HMR 推送到已打开的页面；
-- 语法自检：`node --check packages/market-radar/client.js`；
+- Host 侧没有构建步骤：改 `packages/*/index.js` 后在 DSH 里重新启用该插件行即可重载；
+- 浏览器侧共用一个产物：改 `packages/<pkg>/client.js` → `node scripts/bundle-client.mjs` → 页面由 Client HMR 更新；
+- 自检：`node scripts/bundle-client.mjs --check && node --check client.js`；
 - 调试接口（只读、匿名）：`/market-radar/api/health`、`/market-radar/api/cn|crypto|equity|macro`、`/d01/api/health|snapshot|session|execution|catalog|archive`；
 - 全部接口清单见各包 `docs/DETAIL.md` 的「接口」一节。
 
