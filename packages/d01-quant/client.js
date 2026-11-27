@@ -45,7 +45,13 @@ window.__ModuleLoader__.load({
       if (Math.abs(value) >= 1) return Number(value).toFixed(3)
       return Number(value).toFixed(5)
     }
-    const fmtMoney = value => (value == null ? '—' : Number(value).toLocaleString('en-US', { maximumFractionDigits: 0 }))
+    // Small amounts keep two decimals: a 7.39 USDT live balance must not read "7".
+    const fmtMoney = value => (value == null
+      ? '—'
+      : Number(value).toLocaleString('en-US', {
+        minimumFractionDigits: Math.abs(Number(value)) < 1000 ? 2 : 0,
+        maximumFractionDigits: Math.abs(Number(value)) < 1000 ? 2 : 0,
+      }))
 
     function flattenKeys(source, prefix = '', target = {}) {
       for (const [key, value] of Object.entries(source ?? {})) {
