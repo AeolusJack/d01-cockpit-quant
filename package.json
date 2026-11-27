@@ -1,6 +1,6 @@
 {
   "name": "d01-suite",
-  "version": "1.2.2",
+  "version": "1.2.3",
   "private": true,
   "type": "module",
   "icon": "./icon.svg",
@@ -69,6 +69,6 @@
     }
   },
   "d01Suite": {
-    "notes": "修从仓库地址安装后点「更新」被拒的问题。"
+    "notes": "文档：说明第一次点更新会钉住 commit，以及如何回退版本。"
   }
 }

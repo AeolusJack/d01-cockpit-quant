@@ -99,8 +99,14 @@ node scripts/bundle-client.mjs --check  # 检查提交的 client.js 是否过期
 - 点 **更新** 走的是 DSH 插件管理器的 `updateBundle`：把组合包重装到最新提交，因此和你在插件管理器里
   手动更新是同一条路径，不会出现「面板更新」与「管理器更新」两套逻辑。重装会短暂重启插件，页面自动重连；
   轮询确认版本号变化即视为成功。
+- 关于「钉住 commit」：粘贴仓库地址安装时，依赖会记成跟随分支的 `github:AeolusJack/d01-suite`，而插件管理器
+  只更新「注册表安装」或「钉到完整 commit 的 Git 安装」。所以**第一次**点更新时，面板会自己走
+  移除 → 按当前提交重装 →（失败则装回原 spec）的流程 —— 这一步顺带把安装钉到具体 commit，之后每次都是快速路径。
+  失败时诊断原文写在 `/market-radar/api/update` 的 `last.error` 里，面板显示「更新失败」。
+- 想回退到旧版本：把 spec 钉到那个提交即可，例如
+  `git+https://github.com/AeolusJack/d01-suite.git#<完整 40 位 commit>`，再点一次更新到较新的版本也能正常走。
 - 三种安装形态的区别：
-  - **GitHub 安装**（推荐给别人）：面板可一键更新。
+  - **GitHub 安装**（推荐给别人）：面板可一键更新，第一次更新会自动钉住 commit。
   - **本地目录安装**（推荐自己开发）：徽标显示「本地目录安装，改动直接生效」，不出现更新按钮 —— 改文件比重新下载更快。
   - **只装其中一个面板**：`git+https://github.com/AeolusJack/d01-suite.git#path:/packages/market-radar`，但这种装法没有版本徽标（它是子目录插件，不读根清单）。
 

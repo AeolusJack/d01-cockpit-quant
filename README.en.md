@@ -68,8 +68,10 @@ The agent uses `plugin_manager` `install_bundle`, which installs and enables the
 - The version lives in the root `package.json`; a release is a `vX.Y.Z` tag with notes, and the history is in [CHANGELOG.md](CHANGELOG.md).
 - The badge in the panel header reads three facts: the installed version (from the shipped `package.json`), the newest commit on the default branch, and that commit's version. When the published one is newer, an **Update** button appears.
 - **Update** hands the reinstall to the plugin manager's `updateBundle`, so a panel update and a manual update go through one code path. The reinstall restarts the plugin for a moment; the panel reconnects and treats a version change as success.
+- About pinning: pasting the repository URL saves the dependency as the branch-following `github:AeolusJack/d01-suite`, and the plugin manager only updates a registry copy or a Git copy pinned to a full commit. So on the **first** update the panel runs the same remove → reinstall-at-commit → (restore the old spec on failure) sequence itself, which also pins the install; later updates take the fast path. A failure keeps the diagnostic in `last.error` of `/market-radar/api/update`, and the badge shows "Update failed".
+- To roll back, pin the spec to that commit (`git+https://github.com/AeolusJack/d01-suite.git#<full 40-char commit>`); updating forward again works the same way.
 - Three install shapes:
-  - **GitHub install** (recommended for other people): the panel can update itself.
+  - **GitHub install** (recommended for other people): the panel can update itself, and the first update pins the commit.
   - **Local directory install** (recommended for development): the badge says "local directory install — edits apply directly" and offers no update button, because editing files is faster than downloading.
   - **Single panel only**: `git+https://github.com/AeolusJack/d01-suite.git#path:/packages/market-radar` — a subdirectory plugin reads no root manifest, so it carries no version badge.
 
