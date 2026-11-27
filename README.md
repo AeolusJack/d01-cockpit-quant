@@ -64,9 +64,17 @@ https://github.com/AeolusJack/d01-suite
 
 DSH 以**链接**方式安装本地目录，因此改完源码不需要重新安装：改 Host 代码后重载插件行，改浏览器代码由 Client HMR 推送。改了 `packages/*/client.js` 之后要重新生成浏览器包 —— 两个面板共用一个浏览器产物，见下一节。
 
-### 浏览器包（`client.js` 是生成物）
+### 三个插件行，一份浏览器包
 
-DSH 的客户端入口按**包名**取一份产物，所以一个包装两个面板时必须由同一个 `client.js` 注册两个面板：
+`cordis.patch.yml` 插入三行，缺一不可：
+
+| 行名 | 挂什么 | 作用 |
+| --- | --- | --- |
+| `d01-suite` | `host.js`（空插件） | 让本包的 `dsh.client` 进入浏览器图谱，从而加载 `./client.js` |
+| `d01-suite/market-radar` | `packages/market-radar/index.js` | 行情 Host：`/market-radar/api/*` |
+| `d01-suite/quant` | `packages/d01-quant/index.js` | 量化 Host：`/d01/api/*` |
+
+DSH 只把**裸包名**的行当作客户端入口的载体（`resolveMeta` → `exactPackageSpecifier`，子路径返回 `undefined`），所以两行子路径插件本身不会带来任何浏览器产物 —— 这也是第一版装好后 Host 路由全通、侧栏却一个面板都没有的原因。又因为客户端入口按**包名**取产物（一个包一份），两个面板必须由同一个 `client.js` 注册：
 
 ```bash
 node scripts/bundle-client.mjs          # 由 packages/*/client.js 生成根目录 client.js
@@ -145,7 +153,8 @@ Node 的 `fetch` 不读系统代理，插件自带代理探测：`MARKET_RADAR_P
 ```
 d01-suite/
 ├── package.json               # 组合包清单：dsh.bundle.patch + dsh.client
-├── cordis.patch.yml           # 两行插件：d01-suite/market-radar、d01-suite/quant
+├── cordis.patch.yml           # 三行插件：d01-suite（浏览器行）、d01-suite/market-radar、d01-suite/quant
+├── host.js                    # 裸行宿主：空插件，只为让 dsh.client 进入图谱
 ├── client.js                  # 浏览器包（生成物）：两个面板共用一个产物
 ├── scripts/bundle-client.mjs  # 生成器 + --check
 ├── icon.svg  locale/{zh,en}.json
