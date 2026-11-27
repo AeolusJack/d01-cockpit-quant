@@ -2958,6 +2958,94 @@ window.__ModuleLoader__.load({
       )
     }
 
+    /**
+     * Suite version badge. The markets panel owns `/market-radar/api/update`;
+     * this panel reuses it, and hides itself when that route is absent (a
+     * standalone quant install has no markets row).
+     */
+    function SuiteVersion({ t }) {
+      const [info, setInfo] = React.useState(null)
+      const [busy, setBusy] = React.useState(false)
+      const [note, setNote] = React.useState(null)
+
+      const read = React.useCallback(async () => {
+        try {
+          const response = await fetch('/market-radar/api/update', { credentials: 'same-origin', headers: { accept: 'application/json' } })
+          if (!response.ok) { setInfo(null); return }
+          setInfo(await response.json())
+        } catch {
+          setInfo(null)
+        }
+      }, [])
+
+      React.useEffect(() => { void read() }, [read])
+
+      const apply = async () => {
+        if (busy) return
+        setBusy(true)
+        setNote(null)
+        try {
+          const response = await fetch('/market-radar/api/update/apply', {
+            method: 'POST', credentials: 'same-origin', headers: { accept: 'application/json' },
+          })
+          const body = await response.json().catch(() => ({}))
+          if (!body?.ok) {
+            setBusy(false)
+            setNote('failed')
+            return
+          }
+          // The reinstall restarts the plugin: wait for the version to move, then reload.
+          const from = body.from
+          for (let attempt = 0; attempt < 40; attempt += 1) {
+            await new Promise(resolve => { setTimeout(resolve, 3000) })
+            try {
+              const next = await (await fetch('/market-radar/api/update', { credentials: 'same-origin' })).json()
+              if (next?.last?.state === 'failed') { setBusy(false); setNote('failed'); return }
+              if (next?.current && from && next.current !== from) {
+                setNote('done')
+                setTimeout(() => { try { location.reload() } catch { /* noop */ } }, 800)
+                return
+              }
+            } catch {
+              /* Host restarting the plugin */
+            }
+          }
+          setBusy(false)
+          setNote('failed')
+        } catch {
+          setBusy(false)
+          setNote('failed')
+        }
+      }
+
+      const current = info?.current
+      if (!current) return null
+      const pending = info?.behind === true && info?.install?.updatable === true
+      return h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 4 } },
+        h('span', {
+          title: info?.install?.reason === 'local-install' ? t('suite.local') : `${info?.repo ?? ''} · ${info?.commitShort ?? ''}`,
+          style: {
+            fontSize: 9.5,
+            padding: '1px 6px',
+            borderRadius: 999,
+            border: `1px solid ${pending ? BRAND : LINE}`,
+            color: note === 'failed' ? DOWN : pending ? BRAND : MUTED,
+            whiteSpace: 'nowrap',
+          },
+        }, busy ? t('suite.updating') : note ? t(`suite.${note}`) : `v${current}`),
+        pending && !busy
+          ? h('button', {
+            type: 'button',
+            onClick: () => { void apply() },
+            style: {
+              fontSize: 9.5, padding: '1px 7px', borderRadius: 999, border: `1px solid ${BRAND}`,
+              background: 'transparent', color: BRAND, cursor: 'pointer', font: 'inherit',
+            },
+          }, t('suite.update'))
+          : null,
+      )
+    }
+
     function Panel({ t, locale }) {
       const state = useStore()
       const session = state.session ?? {}
@@ -2977,6 +3065,7 @@ window.__ModuleLoader__.load({
               },
             }, t('view.archive')),
             state.error ? h('span', { style: { fontSize: 9.5, color: DOWN, maxWidth: 260, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, state.error) : null,
+            h(SuiteVersion, { t }),
             h(Chip, { onClick: () => { void loadAll({ tick: running }) } }, t('panel.refresh'))),
         ),
         state.view === 'archive'
@@ -3023,6 +3112,11 @@ window.__ModuleLoader__.load({
       'panel.title': 'D-01 量化',
       'panel.subtitle': '阶段自适应 · 合约执行 · 全程留痕',
       'panel.refresh': '刷新',
+      'suite.update': '更新',
+      'suite.updating': '更新中…',
+      'suite.done': '已更新',
+      'suite.failed': '更新失败',
+      'suite.local': '本地目录安装，改动直接生效',
       'view.desk': '运行台',
       'view.archive': '历史库',
       'archive.title': '历史库',
@@ -3300,6 +3394,11 @@ window.__ModuleLoader__.load({
       'panel.title': 'D-01 quant',
       'panel.subtitle': 'Regime-adaptive · perp execution · fully traced',
       'panel.refresh': 'Refresh',
+      'suite.update': 'Update',
+      'suite.updating': 'Updating…',
+      'suite.done': 'Updated',
+      'suite.failed': 'Update failed',
+      'suite.local': 'Local directory install: edits apply directly',
       'view.desk': 'Desk',
       'view.archive': 'Archive',
       'archive.title': 'Archive',

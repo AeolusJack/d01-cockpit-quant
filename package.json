@@ -1,6 +1,6 @@
 {
   "name": "d01-suite",
-  "version": "1.2.0",
+  "version": "1.2.1",
   "private": true,
   "type": "module",
   "icon": "./icon.svg",
@@ -69,6 +69,6 @@
     }
   },
   "d01Suite": {
-    "notes": "合约页多源兜底（Binance → OKX → Gate.io）与面板内一键更新。"
+    "notes": "量化面板也显示版本号，并可一键更新。"
   }
 }
