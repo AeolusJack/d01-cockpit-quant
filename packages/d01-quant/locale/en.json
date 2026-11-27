@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "D-01 Quant",
+    "description": "A perp trading machine with explicit start/stop and goals: regime-adaptive strategy mix, paper and live venues, an execution trace and a review written at stop time."
+  }
+}

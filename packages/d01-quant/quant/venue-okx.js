@@ -1,0 +1,383 @@
+/**
+ * OKX v5 swap adapter — the execution venue the user actually trades on.
+ *
+ * One job: turn engine intent into OKX REST calls, and expose enough
+ * read-back (balance, positions, instrument spec) for the panel to prove it
+ * works before a single real order is sent.
+ *
+ * Sizing note: OKX counts size in *contracts*, and one contract is worth
+ * `ctVal` of the base currency (0.01 BTC, 1 NVDA). The engine works in base
+ * units, so orders are converted here and never anywhere else.
+ */
+
+import { cached, request, requestRaw } from '../net.js'
+import { loadConfig, saveConfig, secretsOf } from './config.js'
+
+const LIVE = 'https://www.okx.com'
+const OKX_COOLDOWN = 4000
+
+/**
+ * OKX returns every auth failure as HTTP 401, and the only useful information is
+ * in the JSON body (`code` + `msg`). Mapping the handful that actually happen
+ * turns "测试连通 401" into an actionable sentence in the panel.
+ */
+const ERROR_HINTS = {
+  50101: 'API Key 与当前环境不匹配：实盘密钥不能勾选「模拟盘」，模拟盘密钥也进不了实盘',
+  50102: '时间戳过期（与服务器相差超过 30 秒），请校准系统时间',
+  50103: '缺少 OK-ACCESS-KEY 请求头',
+  50105: 'Passphrase 不正确（注意大小写与结尾符号，必须与创建密钥时一字不差）',
+  50111: 'API Key 无效（已删除、被重置，或复制时多带了空格）',
+  50113: '签名无效（Secret Key 不对，或密钥里混入了换行/空格）',
+  50114: 'Passphrase 为空',
+  51001: '交易对不存在或已下线',
+  51008: '账户余额不足',
+  51010: '当前账户模式不支持该操作（请在 OKX 切换为「合约模式」或「多币种保证金模式」）',
+  51121: '下单数量必须是张数的整数倍',
+  51169: '该交易对已暂停交易',
+}
+
+function okxError(code, msg, simulated) {
+  const hint = ERROR_HINTS[String(code)] ?? null
+  const error = new Error(`okx ${code}: ${msg}${hint ? ` — ${hint}` : ''}`)
+  error.code = String(code)
+  error.msg = msg
+  error.hint = hint
+  error.simulated = simulated
+  return error
+}
+
+
+function num(value, fallback = null) {
+  const parsed = Number(value)
+  return Number.isFinite(parsed) ? parsed : fallback
+}
+
+function okxOf(config = loadConfig()) {
+  const secrets = secretsOf(config)
+  return {
+    apiKey: secrets.okxKey ?? null,
+    apiSecret: secrets.okxSecret ?? null,
+    passphrase: secrets.okxPassphrase ?? null,
+    simulated: config.trading?.okx?.simulated !== false,
+  }
+}
+
+function apiBase() {
+  // OKX serves demo trading from the same host with a header, not a subdomain.
+  return LIVE
+}
+
+async function sign(apiKey, apiSecret, passphrase, method, path, body) {
+  const timestamp = new Date().toISOString()
+  const payload = `${timestamp}${method.toUpperCase()}${path}${body ?? ''}`
+  const key = await crypto.subtle.importKey(
+    'raw',
+    new TextEncoder().encode(apiSecret),
+    { name: 'HMAC', hash: 'SHA-256' },
+    false,
+    ['sign'],
+  )
+  const signature = await crypto.subtle.sign('HMAC', key, new TextEncoder().encode(payload))
+  const signed = btoa(String.fromCharCode(...new Uint8Array(signature)))
+  return {
+    'OK-ACCESS-KEY': apiKey,
+    'OK-ACCESS-SIGN': signed,
+    'OK-ACCESS-TIMESTAMP': timestamp,
+    'OK-ACCESS-PASSPHRASE': passphrase,
+  }
+}
+
+/** Public endpoint helper (no credentials). */
+async function pub(path) {
+  const url = `${apiBase()}${path}`
+  return cached(`okx.pub.${path}`, OKX_COOLDOWN, async () => {
+    const text = await request(url, { timeout: 15000, useProxy: true })
+    const body = JSON.parse(text)
+    if (body.code !== '0') throw new Error(`okx ${body.code}: ${body.msg}`)
+    return body
+  })
+}
+
+/**
+ * Signed helper: returns parsed data[0] or the raw array.
+ * `simulatedOverride` lets the connectivity test retry the same call against the
+ * other environment without touching the saved config.
+ */
+async function signedCall(method, path, payload, simulatedOverride) {
+  const config = loadConfig()
+  const { apiKey, apiSecret, passphrase, simulated: stored } = okxOf(config)
+  if (!apiKey || !apiSecret || !passphrase) throw new Error('okx keys missing')
+  const simulated = typeof simulatedOverride === 'boolean' ? simulatedOverride : stored
+  const raw = payload ? JSON.stringify(payload) : ''
+  const headers = await sign(apiKey, apiSecret, passphrase, method, path, raw)
+  if (simulated) headers['x-simulated-trading'] = '1'
+  headers['Content-Type'] = 'application/json'
+  const res = await requestRaw(`${apiBase()}${path}`, {
+    method,
+    headers,
+    body: payload ? raw : undefined,
+    timeout: 15000,
+    useProxy: true,
+  })
+  let body = null
+  try {
+    body = JSON.parse(res.text)
+  } catch {
+    throw new Error(`okx http ${res.status}: ${String(res.text ?? '').slice(0, 120)}`)
+  }
+  if (body.code !== '0') throw okxError(body.code, body.msg, simulated)
+  return { rows: body.data ?? [], simulated, status: res.status }
+}
+
+async function signed(method, path, payload) {
+  const { rows } = await signedCall(method, path, payload)
+  return rows
+}
+
+
+/** Instrument catalogue: instId → {ctVal, lotSz, minSz, tickSz, maxLever, ccy}. */
+export async function instruments() {
+  const body = await pub('/api/v5/public/instruments?instType=SWAP')
+  const map = new Map()
+  for (const row of body.data ?? []) {
+    if (row.state !== 'live') continue
+    map.set(row.instId, {
+      instId: row.instId,
+      ctVal: num(row.ctVal, 1) ?? 1,
+      ccy: row.ctValCcy,
+      lotSz: num(row.lotSz, 0.01) ?? 0.01,
+      minSz: num(row.minSz, 0.01) ?? 0.01,
+      tickSz: num(row.tickSz, 0.01) ?? 0.01,
+      maxLever: num(row.lever, 1) ?? 1,
+    })
+  }
+  return map
+}
+
+/** Binance-style key (NVDAUSDT) → OKX instId (NVDA-USDT-SWAP). */
+export function instIdOf(key) {
+  const raw = String(key ?? '').toUpperCase()
+  if (raw.endsWith('-SWAP')) return raw
+  const base = raw.replace(/USDT$/, '')
+  return `${base}-USDT-SWAP`
+}
+
+/** How many base units one contract holds; missing instrument means "not listed here". */
+export async function contractOf(key) {
+  const map = await instruments()
+  const instId = instIdOf(key)
+  return map.get(instId) ?? null
+}
+
+function floorTo(value, step) {
+  if (!(step > 0)) return value
+  return Math.floor(value / step) * step
+}
+
+/** Base units → whole contracts, respecting lotSz and minSz. */
+export async function contractsFor(key, baseQty) {
+  const spec = await contractOf(key)
+  if (!spec) return null
+  const raw = Number(baseQty) / spec.ctVal
+  const lots = floorTo(raw, spec.lotSz)
+  if (!(lots >= spec.minSz)) return null
+  return Number(lots.toFixed(8))
+}
+
+export async function setLeverage(key, leverage, mgnMode = 'isolated') {
+  const instId = instIdOf(key)
+  const rows = await signed('POST', '/api/v5/account/set-leverage', {
+    instId,
+    lever: String(leverage),
+    mgnMode,
+  })
+  return { instId, mgnMode, leverage, ok: rows.length > 0 }
+}
+
+export async function marketOrder({ key, side, qty, reduceOnly = false }) {
+  const sz = await contractsFor(key, qty)
+  if (!sz) return { ok: false, error: `size below OKX minimum for ${instIdOf(key)}` }
+  const config = loadConfig()
+  const mgnMode = config.margin?.mode === 'cross' ? 'cross' : 'isolated'
+  const payload = {
+    instId: instIdOf(key),
+    tdMode: mgnMode,
+    side: side === 'long' || side === 'BUY' ? 'buy' : 'sell',
+    ordType: 'market',
+    sz: String(sz),
+  }
+  if (reduceOnly) payload.reduceOnly = 'true'
+  const rows = await signed('POST', '/api/v5/trade/order', payload)
+  const row = rows[0] ?? {}
+  if (row.sCode && row.sCode !== '0') return { ok: false, error: `okx ${row.sCode}: ${row.sMsg}` }
+  return { ok: true, orderId: row.ordId, sz, instId: payload.instId }
+}
+
+function walletOf(row) {
+  const details = row?.details ?? []
+  const usdt = details.find(item => item.ccy === 'USDT') ?? {}
+  return {
+    balance: num(row?.totalEq, 0) ?? 0,
+    available: num(usdt.availBal ?? usdt.cashBal, 0) ?? 0,
+    unrealised: num(row?.upl, 0) ?? 0,
+    currency: 'USDT',
+  }
+}
+
+export async function balance() {
+  const rows = await signed('GET', '/api/v5/account/balance')
+  return walletOf(rows[0])
+}
+
+export async function positions() {
+  const rows = await signed('GET', '/api/v5/account/positions?instType=SWAP')
+  return rows
+    .filter(row => num(row.pos, 0))
+    .map(row => ({
+      symbol: row.instId,
+      key: String(row.instId).replace('-USDT-SWAP', 'USDT'),
+      amt: num(row.pos, 0) ?? 0,
+      side: num(row.pos, 0) > 0 ? 'long' : 'short',
+      entryPrice: num(row.avgPx, 0) ?? 0,
+      markPrice: num(row.markPx, 0) ?? 0,
+      unrealised: num(row.upl, 0) ?? 0,
+      leverage: num(row.lever, 1) ?? 1,
+      marginMode: row.mgnMode ?? 'isolated',
+      liquidationPrice: num(row.liqPx, 0) ?? 0,
+    }))
+}
+
+/** Apply leverage to every pool symbol; returns per-symbol result rows. */
+export async function applySettings(keys, config) {
+  const leverage = Math.max(1, Math.round(config.margin?.leverage ?? 2))
+  const mgnMode = config.margin?.mode === 'cross' ? 'cross' : 'isolated'
+  const rows = []
+  for (const key of keys) {
+    try {
+      const spec = await contractOf(key)
+      if (!spec) {
+        rows.push({ key, ok: false, error: 'not listed on OKX' })
+        continue
+      }
+      const capped = Math.min(leverage, spec.maxLever)
+      await setLeverage(key, capped, mgnMode)
+      rows.push({ key, instId: spec.instId, ok: true, leverage: capped, mgnMode })
+    } catch (error) {
+      rows.push({ key, ok: false, error: String(error?.message ?? error).slice(0, 120) })
+    }
+  }
+  return rows
+}
+
+/**
+ * Connectivity self-check shown in the panel.
+ *
+ * Distinguishes three outcomes that used to look identical ("401"):
+ *   • public reachable, keys absent      → ok, keys:false
+ *   • keys valid in the saved environment → ok, balance filled
+ *   • keys valid in the *other* environment (OKX 50101) → auto-correct `simulated`
+ *     and report which账 was actually read, instead of leaving the user stuck.
+ */
+export async function test() {
+  const config = loadConfig()
+  const { apiKey, apiSecret, passphrase, simulated } = okxOf(config)
+  const started = Date.now()
+  const out = {
+    venue: 'okx',
+    ok: false,
+    base: apiBase(),
+    simulated,
+    env: simulated ? 'demo' : 'live',
+    envLabel: simulated ? '模拟盘' : '实盘',
+    keys: Boolean(apiKey && apiSecret && passphrase),
+    keyMask: apiKey ? `${apiKey.slice(0, 4)}••••${apiKey.slice(-4)}` : null,
+    latencyMs: null,
+    instruments: null,
+    balance: null,
+    openPositions: null,
+    error: null,
+    code: null,
+    hint: null,
+    corrected: null,
+  }
+
+  const fillWallet = async (rows, usedSimulated) => {
+    out.simulated = usedSimulated
+    out.env = usedSimulated ? 'demo' : 'live'
+    out.envLabel = usedSimulated ? '模拟盘' : '实盘'
+    out.balance = walletOf(rows[0])
+    try {
+      const open = await positions()
+      out.openPositions = open.length
+    } catch {
+      out.openPositions = null
+    }
+  }
+
+  try {
+    // Public first: it proves the network path and the proxy, independent of keys.
+    const spec = await instruments()
+    out.instruments = spec.size
+  } catch (error) {
+    out.latencyMs = Date.now() - started
+    out.error = String(error?.message ?? error).slice(0, 200)
+    out.hint = '连不上 OKX 公共接口，通常是网络/代理问题，可先运行 health 查看代理状态'
+    return out
+  }
+
+  if (!out.keys) {
+    out.latencyMs = Date.now() - started
+    out.ok = true
+    out.hint = '未配置密钥，仅公共行情可达（行情与看板不需要密钥）'
+    return out
+  }
+
+  try {
+    const res = await signedCall('GET', '/api/v5/account/balance')
+    await fillWallet(res.rows, res.simulated)
+    out.latencyMs = Date.now() - started
+    out.ok = true
+    return out
+  } catch (error) {
+    const code = error?.code ?? null
+    if (code === '50101') {
+      // 环境不匹配：用另一个环境再打一次，成功就顺手把配置改正。
+      const alt = !simulated
+      try {
+        const res = await signedCall('GET', '/api/v5/account/balance', null, alt)
+        saveConfig({ trading: { okx: { simulated: alt } } })
+        await fillWallet(res.rows, alt)
+        out.latencyMs = Date.now() - started
+        out.ok = true
+        out.corrected = alt ? 'demo' : 'live'
+        out.hint = alt
+          ? '这把密钥属于模拟盘环境，已自动切换为「模拟盘」'
+          : '这把密钥属于实盘环境，已自动关闭「模拟盘」，现在读到的是实盘账户'
+        return out
+      } catch (second) {
+        out.latencyMs = Date.now() - started
+        out.error = String(second?.message ?? second).slice(0, 200)
+        out.code = second?.code ?? null
+        out.hint = second?.hint ?? '实盘与模拟盘都认证失败，请确认密钥未被重置'
+        return out
+      }
+    }
+    out.latencyMs = Date.now() - started
+    out.error = String(error?.message ?? error).slice(0, 200)
+    out.code = code
+    out.hint = error?.hint ?? null
+    return out
+  }
+}
+
+
+/** Funding rate for one swap (public), used when Binance data is unavailable. */
+export async function fundingRate(key) {
+  try {
+    const body = await pub(`/api/v5/public/funding-rate?instId=${instIdOf(key)}`)
+    const row = body.data?.[0] ?? {}
+    return num(row.fundingRate, null)
+  } catch {
+    return null
+  }
+}

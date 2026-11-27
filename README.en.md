@@ -1,0 +1,157 @@
+# D-01 Markets & Quant — DeepSeek Harness plugin suite
+
+![A-share board](docs/images/market-radar-cn.png)
+
+Two [DeepSeek Harness](https://github.com/deepseek-ai) (DSH) plugins that form one trading workflow:
+
+| Package | Sidebar entry | Purpose |
+| --- | --- | --- |
+| [`packages/market-radar`](packages/market-radar) | **D-01 Markets** | *Read*: a three-tab board (A-shares / crypto / perps) with sector heat, single-name leaders, fund flows, market breadth, and a global-liquidity + event-calendar bias call — every block charted and explained. |
+| [`packages/d01-quant`](packages/d01-quant) | **D-01 Quant** | *Act*: a contract execution panel with explicit take-profit / stop-loss / horizon goals, a regime-adaptive strategy mix, paper and live venues (OKX / Binance), a full execution trace, auto-review at stop, and an archive. |
+
+One reads the tape, the other enforces discipline. They share one market feed (Binance TRADIFI perps + major-coin perps) and keep separate state directories, so leaving the board open never disturbs a running round.
+
+- Node standard library only — **zero dependencies, zero build step**; every chart is hand-written SVG.
+- All market data flows through anonymous read-only Host routes: no CORS in the browser, no request fingerprint leaked.
+- Quant secrets stay on the local machine in `quant/state/config.json`; the panel only ever renders a mask.
+
+---
+
+## Screenshots
+
+**A-shares: sector heat → leaders → flows → sentiment → attribution**
+
+![A-share tab](docs/images/market-radar-cn.png)
+
+**Crypto: majors, candles, sentiment, market-cap top 20, movers**
+
+![Crypto tab](docs/images/market-radar-crypto.png)
+
+**Perps: composite index, global liquidity & events, contract strength, forecast**
+
+![Perp tab](docs/images/market-radar-equity.png)
+
+**Quant: goal → run → auto-stop → review**
+
+![Quant panel](docs/images/d01-quant.png)
+
+---
+
+## Install
+
+### Through Plugin Manager (recommended)
+
+1. Open the DSH Web GUI → **Plugins** in the left rail → **Add plugin**;
+2. Pick the package directory: `packages/market-radar` (board) and/or `packages/d01-quant` (quant);
+3. Once enabled, **D-01 Markets** / **D-01 Quant** appear in the left rail.
+
+DSH installs local directories as links, so source edits need no reinstall — recomposing the plugin row is enough.
+
+### Through the agent
+
+Ask the DSH agent:
+
+> Install the two local plugin packages at `D:\path\to\d01-suite\packages\market-radar` and `D:\path\to\d01-suite\packages\d01-quant`.
+
+The agent uses `plugin_manager` `install_bundle`, which installs and enables them.
+
+### Requirements
+
+- DSH 1.x with the Web GUI, Node 18+;
+- No `pnpm install`: neither package declares npm dependencies;
+- A local proxy if your network cannot reach Binance / East Money / Sina (see *Network & proxy*).
+
+---
+
+## First run
+
+### D-01 Markets
+
+- Three tabs — **A-shares**, **Crypto**, **Perps**. Data is fetched per tab and on symbol change; refreshes every 30 s and pauses while the page is hidden.
+- A-shares: index cards, sector heat grid (each cell names that sector's leader), advance/decline distribution, main-fund flow bars, gainers and net-inflow boards, limit-up ladder, leading concepts, attribution.
+- Crypto: major-coin cards, candles (15m/1h/4h/1d), fear & greed with market-cap structure, breadth, **market-cap top 20**, gainers/losers/turnover boards, attribution.
+- Perps: an equally weighted composite of 14 core US-equity contracts against a SPY baseline, an outlook block, sector strength, the full contract board (with annualised funding), live anomaly monitoring (price / funding / basis / open interest / long-short ratio), a single-symbol forecast (entry, stop, two targets, reward-to-risk, size per 10k U), and the global liquidity + event block.
+- Click any row to point the forecast at that symbol; switch the candle interval on the right.
+
+### D-01 Quant
+
+1. **Settings → Exchange keys**: paste an OKX or Binance API key (OKX also needs a passphrase), then **Test connection** — latency, contract count and balance confirm it.
+2. Choose **Paper** or **Live** (live without keys runs in shadow mode: decisions are logged, nothing is sent).
+3. Set **take profit % / stop loss % / horizon h / max trades**, then **Start**.
+4. While running the panel shows equity, distance to take-profit and stop-loss, marked-to-market positions, regimes and signals, and the execution trace.
+5. The round stops itself on target, stop, horizon or trade count, and writes a review plus next-round advice. Manual stop needs a **second confirmation** click within 9 s.
+
+Keys only need contract-trading permission — **never enable withdrawals**. The optional LLM overlay may nudge a net score (±0.3) or veto a symbol, but can never change stops or sizing; if it fails, the system falls back to pure quant immediately.
+
+---
+
+## Design notes
+
+**The board is ordered by reading order, not by data source**: sector strength → leader position → money direction → sentiment level → one attribution sentence. Three seconds to judge the tape, one layer down for detail. All blocks share one visual language (red up / green down, sector heat, horizontal flow bars, hand-written SVG) so no screen mixes two semantics.
+
+**The attribution is actually computed.** The bias score is a weighted, clamped value (−100…100) built from the same snapshot that draws the charts, so the picture and the explanation cannot disagree. The full formulas for A-shares, crypto and perps — including the event penalty — live in [`packages/market-radar/docs/DETAIL.md`](packages/market-radar/docs/DETAIL.md).
+
+**Quant turns "when must I switch off" into a product decision.** A round declares its exit before it starts, stops itself when reached, and marks open positions to market at that instant so the trace and the panel never disagree. Each of the seven strategies states what it is betting on, so a non-quant reader can still judge whether the logic matches their own view.
+
+**Data hygiene first.** The crypto boards drop stablecoins, wrapped assets (WBTC/WSTETH…), tokenised equities (NVDA/TSLA/SPY…) and leveraged tokens (3L/3S, SOXL family); the movers board only admits pairs with ≥ $20M turnover and |move| ≤ 45%, so micro-caps cannot hijack it. The composite index is aligned by timestamp before normalising, so it cannot invent fake swings. Upstream failures fall back to the previous usable snapshot; when East Money's quote cluster drops out entirely (only `push2*`, the website itself stays up) sectors, fund flow and the mover boards switch to equivalent Tencent + Sina sources, and the panel says so in one grey line instead of going blank. Each side of the movers board is filtered by sign before slicing to eight — on a broad rally it lists two real losers rather than padding with the smallest gainers.
+
+---
+
+## Network & proxy
+
+Node's `fetch` ignores system proxy settings, so the plugins probe `MARKET_RADAR_PROXY` → `HTTPS_PROXY` → `ALL_PROXY` → `127.0.0.1:7897` / `7890` / `10809`, switch to a proxy when a direct call fails, and remember the choice per host for the process lifetime. `/market-radar/api/health` reports the current proxy state.
+
+- `api.binance.com` answers 451 in some regions; market data uses the official mirror `data-api.binance.vision`.
+- `fapi.binance.com` (perps) and CoinGecko usually need a proxy on restricted networks.
+- East Money (`push2.eastmoney.com`) requires `Referer: https://quote.eastmoney.com/`; Sina (`hq.sinajs.cn`) requires `Referer: https://finance.sina.com.cn/` and serves GB18030 — both handled Host-side.
+
+See [`docs/DATA-SOURCES.md`](docs/DATA-SOURCES.md) for the full source list and measured availability.
+
+---
+
+## Layout
+
+```
+d01-suite/
+├── README.md / README.en.md
+├── LICENSE
+├── docs/{ARCHITECTURE.md, DATA-SOURCES.md, images/}
+└── packages/
+    ├── market-radar/     # @local/market-radar  — "D-01 Markets"
+    │   ├── index.js      #   Host: routes, caches, aggregation, attribution
+    │   ├── client.js     #   Client: sidebar panel, all charts
+    │   ├── equity.js     #   US TRADIFI perps + major-coin perps
+    │   ├── macro.js      #   global liquidity + event bias
+    │   ├── net.js        #   HTTP client with proxy probing
+    │   ├── cordis.patch.yml, locale/, docs/DETAIL.md
+    └── d01-quant/        # @local/d01-quant    — "D-01 Quant"
+        ├── index.js      #   Host: /d01/api/* routes
+        ├── client.js     #   Client: quant panel
+        ├── quant/        #   regime, strategies, paper, engine, venues,
+        │                 #   risk, archive, config, execution …
+        └── cordis.patch.yml, locale/, docs/DETAIL.md
+```
+
+Runtime state lives in `packages/d01-quant/quant/state/` (`config.json`, `session.json`, `paper.json`, `execution.json`, `archive/`) and is **git-ignored** — it can contain exchange keys.
+
+---
+
+## Development
+
+- No build step: edit `index.js`, then recompose that plugin row in DSH; `client.js` changes reach open pages through Client HMR.
+- Syntax check: `node --check packages/market-radar/client.js`.
+- Read-only, anonymous debug routes: `/market-radar/api/health`, `/market-radar/api/cn|crypto|equity|macro`, `/d01/api/health|snapshot|session|execution|catalog|archive`.
+
+---
+
+## Limits & disclaimer
+
+- Market data is public and **read-only**; nothing reads an account, position or login state, and the board needs no API key.
+- Live order placement uses your own exchange keys — risk and compliance remain yours.
+- Attribution and forecasts are rule-based factor weighting, not statistical fitting; they carry no news or earnings input, and they are **not a promise of returns or investment advice**.
+- Pre-IPO contracts (OPENAI / ANTHROPIC / OURA / MOONSHOT) have no public equity to price against, so basis and funding distort more easily.
+- East Money's limit-up pool only has same-day data on trading days; on holidays it returns the previous session.
+
+## License
+
+[MIT](LICENSE) © 2026 AeolusJack

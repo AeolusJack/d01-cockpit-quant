@@ -1,0 +1,4 @@
+- insert:
+    - id: market-radar
+      name: '@local/market-radar'
+      config: {}

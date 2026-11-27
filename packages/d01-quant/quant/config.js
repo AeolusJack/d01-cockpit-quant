@@ -1,0 +1,278 @@
+/**
+ * One settings file for everything the panel lets you change:
+ * universe, exit policy, margin, fees, risk rules, LLM layer and API keys.
+ *
+ * `quant/state/config.json` is the single source of truth; the older
+ * `trading.json` is migrated on first read so nothing is lost.
+ */
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+
+const here = dirname(fileURLToPath(import.meta.url))
+const STATE_DIR = join(here, 'state')
+const FILE = join(STATE_DIR, 'config.json')
+const LEGACY = join(STATE_DIR, 'trading.json')
+
+export const DEFAULT_UNIVERSE = [
+  'BTCUSDT', 'ETHUSDT',
+  'NVDAUSDT', 'AAPLUSDT', 'MSFTUSDT', 'GOOGLUSDT', 'AMZNUSDT', 'METAUSDT',
+  'TSLAUSDT', 'AMDUSDT', 'AVGOUSDT', 'MUUSDT', 'PLTRUSDT', 'COINUSDT', 'MSTRUSDT',
+  'SPCXUSDT', 'SPYUSDT', 'QQQUSDT',
+]
+
+export const CONFIG_DEFAULTS = {
+  configVersion: 3,
+  universe: DEFAULT_UNIVERSE,
+  exitPolicy: { onStop: 'keep' },                 // 'keep' | 'close'
+  margin: { mode: 'isolated', leverage: 2 },      // 逐仓 by default, 2x
+  fees: { takerBps: 4, slippageBps: 2, fundingAware: true },
+  risk: {
+    negative: { action: 'derisk', drawdownPct: 2.5, velocityPct: 1.2, fundingApr: 120, basisBps: 45 },
+    positive: { action: 'notify', givebackPct: 1.2, armPct: 1.5 },
+  },
+  llm: {
+    enabled: false,
+    intervalMin: 10,
+    baseUrl: 'https://api.deepseek.com/v1',
+    apiKey: null,
+    model: 'deepseek-chat',
+    maxTweak: 0.3,
+    timeoutMs: 25000,
+  },
+  trading: {
+    venue: 'okx',                                   // 'okx' | 'binance'
+    mode: 'paper',
+    liveEnabled: false,
+    testnet: true,
+    maxNotionalUsd: 500,
+    apiKey: null,
+    apiSecret: null,
+    okx: { apiKey: null, apiSecret: null, passphrase: null, simulated: true },
+  },
+  archive: {
+    dir: null,                                      // null → quant/state/archive
+    enabled: true,
+    keepDays: 0,                                    // 0 → keep forever
+  },
+}
+
+function ensureDir() {
+  if (!existsSync(STATE_DIR)) mkdirSync(STATE_DIR, { recursive: true })
+}
+
+function readRaw() {
+  try {
+    return JSON.parse(readFileSync(FILE, 'utf8'))
+  } catch {
+    return null
+  }
+}
+
+function deepMerge(base, patch) {
+  if (patch === null || patch === undefined) return base
+  if (Array.isArray(base) || Array.isArray(patch)) return patch
+  if (typeof base !== 'object' || typeof patch !== 'object') return patch
+  const next = { ...base }
+  for (const [key, value] of Object.entries(patch)) {
+    next[key] = key in base ? deepMerge(base[key], value) : value
+  }
+  return next
+}
+
+function writeRaw(value) {
+  ensureDir()
+  const tmp = `${FILE}.tmp`
+  writeFileSync(tmp, JSON.stringify(value, null, 2))
+  renameSync(tmp, FILE)
+  return value
+}
+
+/** Migrate the legacy trading.json into config.trading once. */
+function migrateLegacy(config) {
+  if (existsSync(FILE)) return config
+  let legacy = null
+  try {
+    legacy = JSON.parse(readFileSync(LEGACY, 'utf8'))
+  } catch {
+    legacy = null
+  }
+  if (!legacy) return config
+  return { ...config, trading: { ...config.trading, ...legacy } }
+}
+
+export function loadConfig() {
+  const raw = readRaw()
+  if (!raw) {
+    const fresh = writeRaw(CONFIG_DEFAULTS)
+    return deepMerge(CONFIG_DEFAULTS, migrateLegacy(CONFIG_DEFAULTS).trading ? {} : {})
+  }
+  const merged = deepMerge(CONFIG_DEFAULTS, raw)
+  // v1 shipped an A-share heavy default pool; v2 is contract-only (A-shares stay
+  // available as analysis instruments but are no longer pre-selected).
+  if ((raw.configVersion ?? 1) < 3) {
+    merged.universe = DEFAULT_UNIVERSE
+    merged.configVersion = 3
+    try {
+      writeRaw(merged)
+    } catch {
+      /* keep the in-memory migration even if the write fails */
+    }
+  }
+  return merged
+}
+
+/**
+ * 面板显示的是掩码（如 `***REMOVED***`），如果用户不改它、直接把整份配置回存，
+ * 掩码就会覆盖真密钥——这正是「已配置却提示未配密钥」的根因。
+ * 这里统一拦一道：空串、null、掩码一律视为「不要改动」。
+ */
+const SECRET_PATHS = [
+  ['trading', 'apiKey'],
+  ['trading', 'apiSecret'],
+  ['trading', 'okx', 'apiKey'],
+  ['trading', 'okx', 'apiSecret'],
+  ['trading', 'okx', 'passphrase'],
+  ['llm', 'apiKey'],
+]
+
+export function isMasked(value) {
+  if (typeof value !== 'string') return false
+  return value.includes('•') || /^\*+$/.test(value)
+}
+
+function readAt(source, path) {
+  return path.reduce((node, key) => (node && typeof node === 'object' ? node[key] : undefined), source)
+}
+
+function writeAt(target, path, value) {
+  let node = target
+  for (const key of path.slice(0, -1)) {
+    if (!node[key] || typeof node[key] !== 'object') node[key] = {}
+    node = node[key]
+  }
+  node[path[path.length - 1]] = value
+}
+
+/** 保留旧密钥：把 patch 里被清空或被掩码污染的秘密字段还原成磁盘上的原值。 */
+function guardSecrets(patch) {
+  const base = loadConfig()
+  for (const path of SECRET_PATHS) {
+    const incoming = readAt(patch, path)
+    if (incoming === undefined) continue
+    const blank = incoming === null || incoming === '' || isMasked(incoming)
+    if (!blank) continue
+    const previous = readAt(base, path) ?? null
+    if (previous === null) {
+      // 本来就没有，删掉这个键，避免默认值把它写成 null 之外的东西
+      writeAt(patch, path, null)
+      continue
+    }
+    writeAt(patch, path, previous)
+  }
+  return patch
+}
+
+export function saveConfig(patch) {
+  const next = deepMerge(loadConfig(), guardSecrets(patch))
+  return writeRaw(next)
+}
+
+/** 显式清除密钥（只在用户点「清除」时调用，避免空值被当成清空）。 */
+const SECRET_FIELDS = {
+  okxKey: ['trading', 'okx', 'apiKey'],
+  okxSecret: ['trading', 'okx', 'apiSecret'],
+  okxPassphrase: ['trading', 'okx', 'passphrase'],
+  binanceKey: ['trading', 'apiKey'],
+  binanceSecret: ['trading', 'apiSecret'],
+  llmKey: ['llm', 'apiKey'],
+}
+
+export function clearSecrets(which = 'all') {
+  const config = loadConfig()
+  if (SECRET_FIELDS[which]) {
+    writeAt(config, SECRET_FIELDS[which], null)
+    return writeRaw(config)
+  }
+  const targets = which === 'all'
+    ? SECRET_PATHS
+    : SECRET_PATHS.filter(path => (which === 'okx' ? path[1] === 'okx' : which === 'binance' ? path[0] === 'trading' && path[1] !== 'okx' : path[0] === which))
+  for (const path of targets) writeAt(config, path, null)
+  return writeRaw(config)
+}
+
+export function resetConfig() {
+  return writeRaw(CONFIG_DEFAULTS)
+}
+
+/** Public view: secrets are replaced by a masked label plus boolean flags, never echoed back in full. */
+export function publicConfig() {
+  const config = loadConfig()
+  const mask = value => (value ? `${String(value).slice(0, 4)}••••${String(value).slice(-4)}` : null)
+  const okx = config.trading.okx ?? {}
+  return {
+    ...config,
+    trading: {
+      ...config.trading,
+      apiKey: null,
+      apiSecret: null,
+      keyMask: config.trading.apiKey ? mask(config.trading.apiKey) : null,
+      hasKeys: Boolean(config.trading.apiKey && config.trading.apiSecret),
+      has: {
+        apiKey: Boolean(config.trading.apiKey),
+        apiSecret: Boolean(config.trading.apiSecret),
+      },
+      okx: {
+        ...okx,
+        apiKey: null,
+        apiSecret: null,
+        passphrase: null,
+        keyMask: okx.apiKey ? mask(okx.apiKey) : null,
+        hasKeys: Boolean(okx.apiKey && okx.apiSecret && okx.passphrase),
+        has: {
+          apiKey: Boolean(okx.apiKey),
+          apiSecret: Boolean(okx.apiSecret),
+          passphrase: Boolean(okx.passphrase),
+        },
+        missing: [
+          okx.apiKey ? null : 'apiKey',
+          okx.apiSecret ? null : 'apiSecret',
+          okx.passphrase ? null : 'passphrase',
+        ].filter(Boolean),
+      },
+    },
+    llm: {
+      ...config.llm,
+      apiKey: null,
+      keyMask: config.llm.apiKey ? mask(config.llm.apiKey) : null,
+      hasKey: Boolean(config.llm.apiKey),
+    },
+  }
+}
+
+/** Internal helper: real secrets for signing, preferring the environment. */
+export function secretsOf(config = loadConfig()) {
+  const okx = config.trading?.okx ?? {}
+  return {
+    key: process.env.D01_BINANCE_KEY || process.env.MARKET_RADAR_BINANCE_KEY || config.trading?.apiKey || null,
+    secret: process.env.D01_BINANCE_SECRET || process.env.MARKET_RADAR_BINANCE_SECRET || config.trading?.apiSecret || null,
+    okxKey: process.env.D01_OKX_KEY || okx.apiKey || null,
+    okxSecret: process.env.D01_OKX_SECRET || okx.apiSecret || null,
+    okxPassphrase: process.env.D01_OKX_PASSPHRASE || okx.passphrase || null,
+  }
+}
+
+/** Which venue the keys belong to, and whether that venue is ready. */
+export function venueOf(config = loadConfig()) {
+  const secrets = secretsOf(config)
+  const venue = config.trading?.venue === 'binance' ? 'binance' : 'okx'
+  const ready = venue === 'okx'
+    ? Boolean(secrets.okxKey && secrets.okxSecret && secrets.okxPassphrase)
+    : Boolean(secrets.key && secrets.secret)
+  return { venue, ready, mode: config.trading?.mode ?? 'paper', liveEnabled: Boolean(config.trading?.liveEnabled) }
+}
+
+export function universeOf(config = loadConfig()) {
+  const list = Array.isArray(config.universe) ? config.universe.filter(Boolean) : []
+  return list.length ? list : DEFAULT_UNIVERSE
+}

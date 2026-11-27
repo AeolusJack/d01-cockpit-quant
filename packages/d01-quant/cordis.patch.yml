@@ -1,0 +1,4 @@
+- insert:
+    - id: d01-quant
+      name: '@local/d01-quant'
+      config: {}

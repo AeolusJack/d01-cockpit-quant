@@ -1,0 +1,41 @@
+{
+  "name": "@local/market-radar",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "icon": "./icon.svg",
+  "description": "D-01 Markets: an A-share / US-equity / crypto market board (sector heat, leaders, breadth, global flows, event-driven outlook) rendered inside DeepSeek Harness.",
+  "license": "MIT",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./net": "./net.js",
+    "./equity": "./equity.js",
+    "./macro": "./macro.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "net.js",
+    "equity.js",
+    "macro.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "docs",
+    "icon.svg"
+  ],
+  "dsh": {
+    "bundle": { "patch": "./cordis.patch.yml" },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-layout",
+        "@deepseek-ai/dsh-client-ui-sidebar"
+      ]
+    }
+  }
+}

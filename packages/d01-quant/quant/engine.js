@@ -1,0 +1,638 @@
+/**
+ * Quant engine — ties the data layer, the regime classifier, Chan structure and
+ * the strategy combiner into one snapshot, and drives the (paper or live) book.
+ *
+ * One snapshot answers: what phase is each market in, what do the rules think
+ * right now, why (per-rule contributions), what would the ticket look like,
+ * how is the account doing, what risk is on, and what the LLM overlay said.
+ */
+import * as bars from './bars.js'
+import { featureSet } from './indicators.js'
+import { describeRegime } from './regime.js'
+import { analyze as chanAnalyze } from './chan.js'
+import { catalog, combine, planFor } from './strategies.js'
+import * as paper from './paper.js'
+import { logDecision, logEvent, recentEvents, venueInfo } from './execution.js'
+import { userStrategies } from './user.js'
+import { buildReview, getSession, markEquity, noteTrade, progressOf, saveReview, stop as stopSession } from './session.js'
+import { recordEquity as archiveEquity, recordSession } from './archive.js'
+import { loadConfig, publicConfig, universeOf } from './config.js'
+import { assess as assessRisk, reaction as riskReaction } from './risk.js'
+import { decide as llmDecide, llmDue, llmReady } from './llm.js'
+import { marketOrder } from './venue.js'
+import { marketOrder as okxMarketOrder, applySettings as okxApplySettings, test as okxTest } from './venue-okx.js'
+import { cached, json } from '../net.js'
+
+/** Instruments the engine can trade or report on. */
+export const UNIVERSE = [
+  { key: 'BTCUSDT', label: 'BTC', zh: '比特币', market: 'crypto', kind: 'perp', symbol: 'BTCUSDT' },
+  { key: 'ETHUSDT', label: 'ETH', zh: '以太坊', market: 'crypto', kind: 'perp', symbol: 'ETHUSDT' },
+  { key: 'NVDAUSDT', label: 'NVDA', zh: '英伟达', market: 'us', kind: 'perp', symbol: 'NVDAUSDT' },
+  { key: 'TSLAUSDT', label: 'TSLA', zh: '特斯拉', market: 'us', kind: 'perp', symbol: 'TSLAUSDT' },
+  { key: 'SPCXUSDT', label: 'SPCX', zh: 'SpaceX', market: 'us', kind: 'perp', symbol: 'SPCXUSDT' },
+  { key: 'AAPLUSDT', label: 'AAPL', zh: '苹果', market: 'us', kind: 'perp', symbol: 'AAPLUSDT' },
+  { key: 'METAUSDT', label: 'META', zh: 'Meta', market: 'us', kind: 'perp', symbol: 'METAUSDT' },
+  { key: 'MUUSDT', label: 'MU', zh: '美光', market: 'us', kind: 'perp', symbol: 'MUUSDT' },
+  { key: 'MSFTUSDT', label: 'MSFT', zh: '微软', market: 'us', kind: 'perp', symbol: 'MSFTUSDT' },
+  { key: 'GOOGLUSDT', label: 'GOOGL', zh: '谷歌', market: 'us', kind: 'perp', symbol: 'GOOGLUSDT' },
+  { key: 'AMZNUSDT', label: 'AMZN', zh: '亚马逊', market: 'us', kind: 'perp', symbol: 'AMZNUSDT' },
+  { key: 'AMDUSDT', label: 'AMD', zh: '超威半导体', market: 'us', kind: 'perp', symbol: 'AMDUSDT' },
+  { key: 'AVGOUSDT', label: 'AVGO', zh: '博通', market: 'us', kind: 'perp', symbol: 'AVGOUSDT' },
+  { key: 'PLTRUSDT', label: 'PLTR', zh: 'Palantir', market: 'us', kind: 'perp', symbol: 'PLTRUSDT' },
+  { key: 'COINUSDT', label: 'COIN', zh: 'Coinbase', market: 'us', kind: 'perp', symbol: 'COINUSDT' },
+  { key: 'MSTRUSDT', label: 'MSTR', zh: 'Strategy', market: 'us', kind: 'perp', symbol: 'MSTRUSDT' },
+  { key: 'SPYUSDT', label: 'SPY', zh: '标普500ETF', market: 'us', kind: 'perp', symbol: 'SPYUSDT' },
+  { key: 'QQQUSDT', label: 'QQQ', zh: '纳指100ETF', market: 'us', kind: 'perp', symbol: 'QQQUSDT' },
+  { key: '600519', label: '600519', zh: '贵州茅台', market: 'cn', kind: 'stock', secid: '1.600519' },
+  { key: '300750', label: '300750', zh: '宁德时代', market: 'cn', kind: 'stock', secid: '0.300750' },
+  { key: '000001', label: '000001', zh: '平安银行', market: 'cn', kind: 'stock', secid: '0.000001' },
+  { key: 'SH000001', label: 'SH', zh: '上证指数', market: 'cn', kind: 'index', secid: '1.000001' },
+]
+
+/**
+ * Resolve any pool symbol to an instrument definition, so the panel can add
+ * contracts that are not in the curated list. USDT perps are derived by
+ * stripping the quote; 6-digit codes and SH/SZ prefixed codes are A-shares.
+ */
+export function defOf(key) {
+  const wanted = String(key ?? '').trim().toUpperCase()
+  const known = UNIVERSE.find(def => def.key === wanted)
+  if (known) return known
+  if (/^[A-Z0-9]{2,15}USDT$/.test(wanted)) {
+    const base = wanted.slice(0, -4)
+    return { key: wanted, label: base, zh: base, market: 'crypto', kind: 'perp', symbol: wanted }
+  }
+  const cnMatch = wanted.match(/^(SH|SZ)?(\d{6})$/)
+  if (cnMatch) {
+    const prefix = cnMatch[1] ?? (String(cnMatch[2]).startsWith('6') ? 'SH' : 'SZ')
+    const code = cnMatch[2]
+    return {
+      key: wanted,
+      label: code,
+      zh: code,
+      market: 'cn',
+      kind: 'stock',
+      secid: `${prefix === 'SH' ? '1' : '0'}.${code}`,
+    }
+  }
+  return null
+}
+
+const FAST_INTERVAL = '1h'
+const SLOW_INTERVAL = '1d'
+const FAST_LIMIT = 300
+const SLOW_LIMIT = 150
+
+/** LLM overlay state: last answer, last attempt, last error. */
+const llmState = { lastAt: 0, last: null, error: null, calls: 0 }
+
+/** Risk actions cool down so a persistent drawdown cannot drain the book tick by tick. */
+const RISK_COOLDOWN_MS = 20 * 60 * 1000
+let riskActionAt = 0
+
+/** Funding / crowding inputs for the derivatives strategies. */
+async function derivatives() {
+  return cached('q.deriv', 45000, async () => {
+    const [premiums, ...ratioRows] = await Promise.all([
+      json('https://fapi.binance.com/fapi/v1/premiumIndex', { useProxy: true, timeout: 12000 }).catch(() => []),
+      ...['BTCUSDT', 'ETHUSDT'].map(symbol => json(
+        `https://futures/data/globalLongShortAccountRatio?symbol=${symbol}&period=1h&limit=1`,
+        { useProxy: true, timeout: 12000 },
+      ).catch(() => [])),
+    ])
+    const funding = new Map()
+    const premium = new Map()
+    for (const row of Array.isArray(premiums) ? premiums : []) {
+      const rate = Number(row?.lastFundingRate)
+      if (row?.symbol && Number.isFinite(rate)) funding.set(row.symbol, rate * 3 * 365 * 100)
+      const mark = Number(row?.markPrice)
+      const index = Number(row?.indexPrice)
+      if (row?.symbol && mark > 0 && index > 0) premium.set(row.symbol, Number((((mark - index) / index) * 10000).toFixed(2)))
+    }
+    const ratio = new Map()
+    ;['BTCUSDT', 'ETHUSDT'].forEach((symbol, index) => {
+      const rows = ratioRows[index]
+      const row = Array.isArray(rows) && rows.length ? rows[rows.length - 1] : null
+      const value = Number(row?.longAccount)
+      if (Number.isFinite(value)) ratio.set(symbol, value)
+    })
+    return { funding, ratio, premium }
+  })
+}
+
+async function barsFor(def) {
+  if (def.market === 'cn') {
+    const [fast, slow] = await Promise.all([
+      bars.ashareBars(def.secid, FAST_LIMIT, 60),
+      bars.ashareBars(def.secid, SLOW_LIMIT, 101),
+    ])
+    return { fast, slow }
+  }
+  const [fast, slow] = await Promise.all([
+    bars.perpBars(def.symbol, FAST_INTERVAL, FAST_LIMIT),
+    bars.perpBars(def.symbol, SLOW_INTERVAL, SLOW_LIMIT),
+  ])
+  return { fast, slow }
+}
+
+function sparkline(candles, count = 48) {
+  return candles.slice(-count).map(candle => Number(candle[4].toFixed(6)))
+}
+
+/**
+ * Evaluate one instrument. Returns a compact, UI-ready record plus the fields
+ * the paper account needs to size a ticket.
+ */
+export async function evaluate(def, deriv, extra = [], overlay = null) {
+  const clock = () => (globalThis.performance?.now?.() ?? Date.now())
+  const t0 = clock()
+  const { fast, slow } = await barsFor(def)
+  const tBars = clock()
+  if (!fast || fast.length < 40) throw new Error(`not enough bars for ${def.key}`)
+  const features = featureSet(fast)
+  const tFeatures = clock()
+  const extras = (() => {
+    if (def.market === 'cn') return undefined
+    const apr = deriv.funding.get(def.symbol)
+    const longRatio = deriv.ratio.get(def.symbol)
+    const premiumBps = deriv.premium?.get(def.symbol)
+    if (apr === undefined && longRatio === undefined && premiumBps === undefined) return undefined
+    return { fundingApr: apr ?? null, longRatio: longRatio ?? null, premiumBps: premiumBps ?? null, pricePct: features.ret24 ?? 0 }
+  })()
+  const regime = describeRegime(fast, slow, { breadth: null }, def.key)
+  const tRegime = clock()
+  const chan = def.market === 'cn' ? chanAnalyze(fast) : undefined
+  const tChan = clock()
+  const threshold = def.market === 'cn' ? 0.18 : 0.24
+  const combined = combine({ features, candles: fast, regime, extras, chan }, { threshold, extra })
+  // LLM overlay: a bounded nudge plus an optional veto, never a size change.
+  const adjust = overlay?.adjust?.[def.key] ?? 0
+  const vetoed = Array.isArray(overlay?.veto) && overlay.veto.includes(def.key)
+  const net = vetoed ? 0 : Number((combined.net + adjust).toFixed(4))
+  const direction = vetoed ? 'flat' : net >= threshold ? 'long' : net <= -threshold ? 'short' : 'flat'
+  const shaped = { ...combined, net, direction, baseNet: combined.net, llmAdjust: adjust || null, vetoed }
+  const plan = planFor(shaped, { price: features.price, atrValue: features.atr })
+  const reference = plan ?? (Math.abs(net) >= 0.02
+    ? planFor({ net, direction: net > 0 ? 'long' : 'short' }, { price: features.price, atrValue: features.atr })
+    : null)
+  const tCombine = clock()
+  const lastSlow = slow?.[slow.length - 1] ?? null
+  return {
+    key: def.key,
+    label: def.label,
+    zh: def.zh,
+    market: def.market,
+    kind: def.kind,
+    price: features.price,
+    pct24: (() => {
+      if (def.market === 'cn') {
+        const prev = fast[fast.length - 2]
+        return prev && prev[4] ? Number((((features.price / prev[4]) - 1) * 100).toFixed(2)) : null
+      }
+      const prev = fast[fast.length - 25] ?? fast[0]
+      return prev && prev[4] ? Number((((features.price / prev[4]) - 1) * 100).toFixed(2)) : null
+    })(),
+    regime,
+    features: {
+      rsi: features.rsi,
+      adx: features.adx,
+      atrPct: features.atrPct,
+      atr: features.atr,
+      ema20: features.ema20,
+      ema50: features.ema50,
+      ret6: features.ret6,
+      ret24: features.ret24,
+      widthPctile: features.widthPctile,
+      atrPctile: features.atrPctile,
+    },
+    extras: extras ?? null,
+    signal: {
+      net,
+      baseNet: combined.net,
+      direction,
+      conviction: Math.abs(net),
+      llmAdjust: adjust || null,
+      vetoed,
+      contributions: combined.contributions.slice(0, 5),
+      affinity: combined.affinity,
+    },
+    plan,
+    reference,
+    chan: chan ? {
+      trend: chan.trend,
+      points: chan.points.slice(-3).map(point => ({
+        type: point.type, index: point.index, price: point.price, ts: point.ts, note: point.note ?? null,
+      })),
+      centers: chan.centers.slice(-2).map(center => ({
+        zg: center.zg, zd: center.zd, startIndex: center.startIndex, endIndex: center.endIndex,
+      })),
+    } : null,
+    spark: sparkline(fast),
+    lastBar: (() => {
+      const bar = fast[fast.length - 1]
+      return bar ? { ts: bar[0], open: bar[1], high: bar[2], low: bar[3], close: bar[4], volume: bar[5] } : null
+    })(),
+    slow: lastSlow ? { close: lastSlow[4], ts: lastSlow[0] } : null,
+    latency: {
+      totalMs: Number((tCombine - t0).toFixed(1)),
+      stages: {
+        bars: Number((tBars - t0).toFixed(1)),
+        features: Number((tFeatures - tBars).toFixed(1)),
+        regime: Number((tRegime - tFeatures).toFixed(1)),
+        chan: Number((tChan - tRegime).toFixed(1)),
+        combine: Number((tCombine - tChan).toFixed(1)),
+      },
+    },
+    updatedAt: Date.now(),
+  }
+}
+
+let lastSnapshot = null
+let lastError = null
+
+/** Log label: the real venue once armed, otherwise the paper book. */
+function venueLabel() {
+  const info = venueInfo()
+  return info.live ? info.venue : 'paper'
+}
+
+/** Mirror a paper action onto the live venue when live trading is armed. */
+async function mirrorOrder({ position, side, qty, reduceOnly, reason }) {
+  const info = venueInfo()
+  if (!info.live) return null
+  const venue = info.venue
+  // The book is sized from paper equity, which can be far larger than a real
+  // account. Refuse anything above the per-order notional cap instead of
+  // letting the exchange reject it later with an unreadable error.
+  const price = Number(position.lastPrice ?? position.entry ?? 0)
+  const notional = Number((Number(qty) * price).toFixed(2))
+  const cap = Number(info.maxNotionalUsd ?? 0)
+  if (!reduceOnly && cap > 0 && notional > cap) {
+    logEvent({
+      kind: 'order',
+      key: position.key,
+      label: position.label,
+      side,
+      qty,
+      price,
+      notional,
+      cap,
+      status: 'rejected',
+      venue,
+      reason,
+      error: `单笔名义额 ${notional} U 超过上限 ${cap} U —— 实盘请把本金改成「跟实盘权益」，或调高 trading.maxNotionalUsd`,
+    })
+    return null
+  }
+  try {
+    const order = venue === 'okx'
+      ? await okxMarketOrder({ key: position.key, side, qty, reduceOnly })
+      : await marketOrder({ symbol: position.key, side, qty, reduceOnly })
+    logEvent({ kind: 'order', key: position.key, label: position.label, side, qty, price: position.lastPrice ?? position.entry, status: order?.ok === false ? 'rejected' : 'sent', venue, reason, orderId: order?.orderId ?? null, error: order?.error ?? null })
+    return order
+  } catch (error) {
+    logEvent({ kind: 'order', key: position.key, label: position.label, side, qty, status: 'rejected', venue, reason, error: String(error?.message ?? error) })
+    return null
+  }
+}
+
+/** Close everything (paper + live) — used by the exit policy on stop. */
+async function closeEverything(state, marks, config, reason, ts) {
+  const closed = paper.closeAll(state, marks, reason, { fees: config.fees, ts })
+  for (const trade of closed) {
+    logEvent({
+      kind: 'trade',
+      action: 'close',
+      key: trade.key,
+      label: trade.label,
+      side: trade.side,
+      qty: trade.qty,
+      price: trade.exit,
+      pnl: trade.pnl,
+      fee: trade.fee,
+      funding: trade.funding,
+      status: 'filled',
+      venue: venueLabel(),
+      reason,
+      note: `${reason} · 费用 ${trade.fee} · 资金费 ${trade.funding}`,
+    })
+    await mirrorOrder({ position: { key: trade.key, label: trade.label, lastPrice: trade.exit }, side: trade.side === 'long' ? 'SELL' : 'BUY', qty: trade.qty, reduceOnly: true, reason })
+  }
+  paper.saveState(state)
+  return closed
+}
+
+/** Full snapshot for the panel; also ticks the book and applies risk reactions. */
+export async function snapshot({ tick = false } = {}) {
+  const startedAt = globalThis.performance?.now?.() ?? Date.now()
+  const config = loadConfig()
+  const active = universeOf(config)
+  const defs = active.map(defOf).filter(Boolean)
+  const deriv = await derivatives().catch(() => ({ funding: new Map(), ratio: new Map(), premium: new Map() }))
+  const user = await userStrategies().catch(() => ({ list: [], error: 'user strategies failed to load' }))
+
+  // ---- LLM overlay (cadence-limited, never blocking) ----------------------
+  // The overlay from the previous call is applied to this evaluation; a fresh
+  // answer lands at the end of the tick and takes effect on the next one.
+  const overlay = llmState.last
+  const llmDueNow = llmReady(config) && llmDue(llmState, config.llm.intervalMin)
+
+  const settled = await Promise.allSettled(defs.map(def => evaluate(def, deriv, user.list, overlay)))
+  const instruments = []
+  const failures = []
+  settled.forEach((result, index) => {
+    if (result.status === 'fulfilled') instruments.push(result.value)
+    else failures.push({ key: defs[index].key, error: String(result.reason?.message ?? result.reason) })
+  })
+
+  // One LLM call per interval, using the freshly evaluated picture.
+  if (llmDueNow) {
+    const marksNow = Object.fromEntries(instruments.map(item => [item.key, item.price]))
+    const answer = await llmDecide({
+      instruments,
+      summary: paper.summarise(paper.loadState(), marksNow),
+      risk: null,
+      config,
+    })
+    llmState.lastAt = Date.now()
+    if (answer.ok) {
+      llmState.last = answer
+      llmState.error = null
+      logEvent({ kind: 'llm', action: 'decide', status: 'ok', note: `${answer.bias}${answer.note ? ` · ${answer.note}` : ''}`, latencyMs: answer.latencyMs })
+    } else {
+      llmState.error = answer.error
+      logEvent({ kind: 'llm', action: 'decide', status: 'error', note: String(answer.error).slice(0, 160) })
+    }
+  }
+
+  const state = paper.loadState()
+  let current = state
+  let events = []
+  const sessionBefore = getSession()
+  const running = sessionBefore.status === 'running'
+  const marks = Object.fromEntries(instruments.map(item => [item.key, item.price]))
+  let risk = null
+
+  if (tick && running && instruments.length) {
+    const updates = instruments
+      .filter(item => item.kind !== 'index' && item.market !== 'cn')
+      .map(item => ({
+        key: item.key,
+        label: item.label,
+        price: item.price,
+        high: item.lastBar?.high ?? item.price,
+        low: item.lastBar?.low ?? item.price,
+        atr: item.features.atr,
+        regime: item.regime.id,
+        conviction: item.signal.conviction,
+        direction: item.signal.direction === 'flat' ? null : item.signal.direction,
+        stopDistance: item.plan ? Math.abs(item.plan.entry - item.plan.stop) : null,
+        stop: item.plan?.stop ?? null,
+        target1: item.plan?.target1 ?? null,
+        target2: item.plan?.target2 ?? null,
+        fundingApr: item.extras?.fundingApr ?? null,
+      }))
+    const result = paper.step(state, updates, { fees: config.fees })
+    events = result.events
+    current = result.state
+    paper.saveState(current)
+    const opened = Object.keys(current.positions).filter(key => !state.positions[key])
+    for (const key of opened) {
+      const position = current.positions[key]
+      noteTrade()
+      logEvent({
+        kind: 'trade',
+        action: 'open',
+        key,
+        label: position.label,
+        side: position.side,
+        qty: Number(position.qty.toFixed(6)),
+        price: position.entry,
+        stop: position.stop,
+        target: position.target1,
+        fee: position.entryFee,
+        status: 'filled',
+        venue: venueLabel(),
+        reason: position.regime ? `regime:${position.regime}` : null,
+        note: `成本 ${position.entryFee} U`,
+        latencyMs: Math.round(Number(instruments.find(item => item.key === key)?.latency?.totalMs ?? 0)),
+      })
+      await mirrorOrder({ position, side: position.side === 'long' ? 'BUY' : 'SELL', qty: position.qty, reduceOnly: false, reason: 'entry' })
+    }
+    for (const event of events) {
+      if (!event || !event.key) continue
+      noteTrade()
+      logEvent({
+        kind: 'trade',
+        action: 'close',
+        key: event.key,
+        label: event.label,
+        side: event.side,
+        qty: Number((event.qty ?? 0).toFixed(6)),
+        price: event.exit,
+        pnl: event.pnl,
+        fee: event.fee,
+        funding: event.funding,
+        status: 'filled',
+        venue: venueLabel(),
+        reason: event.reason,
+        note: `费用 ${event.fee} · 资金费 ${event.funding}`,
+      })
+      await mirrorOrder({ position: { key: event.key, label: event.label, lastPrice: event.exit }, side: event.side === 'long' ? 'SELL' : 'BUY', qty: event.qty, reduceOnly: true, reason: event.reason })
+    }
+    const seen = new Map()
+    for (const entry of recentEvents(160).events) {
+      if (!entry.key || entry.kind !== 'decision') continue
+      if ((seen.get(entry.key) ?? 0) < entry.ts) seen.set(entry.key, entry.ts)
+    }
+    for (const item of instruments) {
+      if (item.kind === 'index') continue
+      if (item.market === 'cn') {
+        if (item.signal.direction === 'flat') continue
+        const lastAt = seen.get(item.key) ?? 0
+        if (Date.now() - lastAt < 30 * 60 * 1000) continue
+        logDecision({ key: item.key, label: item.label, action: 'pick', status: 'analysis-only', conviction: item.signal.conviction, reason: `A股仅分析选股 · net ${item.signal.net}` })
+        continue
+      }
+      const gate = item.market === 'cn' ? 0.18 : 0.24
+      if (item.signal.direction !== 'flat') continue
+      if (item.signal.conviction < gate - 0.06) continue
+      const lastAt = seen.get(item.key) ?? 0
+      if (Date.now() - lastAt < 10 * 60 * 1000) continue
+      logDecision({ key: item.key, label: item.label, action: 'watch', status: 'near-threshold', conviction: item.signal.conviction, threshold: gate, reason: `net ${item.signal.net}` })
+    }
+  }
+
+  let summary = paper.summarise(current, marks)
+
+  // ---- risk monitor: negative pain and positive give-back -----------------
+  const fundingByKey = {}
+  const premiumByKey = {}
+  for (const item of instruments) {
+    if (item.extras?.fundingApr !== undefined) fundingByKey[item.key] = item.extras.fundingApr
+    if (item.extras?.premiumBps !== undefined) premiumByKey[item.key] = item.extras.premiumBps
+  }
+  risk = assessRisk({ instruments, summary, session: sessionBefore, config, extras: { fundingByKey, premiumByKey } })
+  if (running) {
+    const act = riskReaction(risk)
+    // De-risking and locking only make sense once; repeat the same cut every tick
+    // and the book is drained in a few minutes. Cooldown per action kind.
+    const cooling = (act.kind === 'derisk' || act.kind === 'lock')
+      && Date.now() - riskActionAt < RISK_COOLDOWN_MS
+    if (act.kind !== 'none' && !cooling) {
+      logEvent({ kind: 'risk', action: act.kind, status: risk.group, note: risk.summary, reason: act.reason })
+    }
+    if ((act.kind === 'derisk' || act.kind === 'lock') && !cooling) {
+      const targets = risk.triggers.filter(item => item.key)
+      const keys = act.kind === 'lock'
+        ? (summary.openPositions ?? []).filter(position => position.unrealised > 0).map(position => position.key)
+        : targets.length ? targets.map(item => item.key) : (summary.openPositions ?? []).map(position => position.key)
+      let touched = 0
+      for (const key of keys) {
+        const price = marks[key] ?? current.positions[key]?.lastPrice ?? current.positions[key]?.entry
+        const trade = paper.closeInstrument(current, key, price, act.kind === 'lock' ? 'risk-lock' : 'risk-derisk', {
+          fees: config.fees,
+          portion: act.portion ?? 0.5,
+        })
+        if (!trade) continue
+        touched += 1
+        paper.saveState(current)
+        logEvent({ kind: 'trade', action: 'close', key, label: trade.label, side: trade.side, qty: trade.qty, price: trade.exit, pnl: trade.pnl, fee: trade.fee, funding: trade.funding, status: 'filled', venue: venueLabel(), reason: trade.reason, note: `风险处置 · 平 ${Math.round((act.portion ?? 0.5) * 100)}%` })
+        await mirrorOrder({ position: { key, label: trade.label, lastPrice: trade.exit }, side: trade.side === 'long' ? 'SELL' : 'BUY', qty: trade.qty, reduceOnly: true, reason: trade.reason })
+      }
+      if (touched) riskActionAt = Date.now()
+      summary = paper.summarise(current, marks)
+    }
+    if (act.kind === 'stop') {
+      const stopped = stopSession(act.reason ?? 'risk', summary.equity)
+      logEvent({ kind: 'session', action: 'stop', status: stopped.reason, note: `风险停止 · 权益 ${Math.round(summary.equity)} U` })
+    }
+  }
+
+  let session = getSession()
+  const fresh = session.review && session.review.sessionStartedAt && session.review.sessionStartedAt === session.startedAt
+  let review = fresh ? session.review : null
+  if (running && session.status === 'running') {
+    const outcome = markEquity(summary.equity)
+    session = outcome.session ?? getSession()
+    if (outcome.stopped) {
+      if (config.exitPolicy?.onStop === 'close' && Object.keys(current.positions).length) {
+        await closeEverything(current, marks, config, `session-stop:${outcome.reason}`, Date.now())
+        summary = paper.summarise(current, marks)
+      }
+      review = buildReview({ session, summary, events, instruments })
+      saveReview(review)
+      session = getSession()
+      logEvent({ kind: 'session', action: 'stop', status: outcome.reason, note: `权益 ${Math.round(summary.equity)} U` })
+    }
+  } else if (session.status === 'stopped' && !session.review) {
+    review = buildReview({ session, summary, events, instruments })
+    saveReview(review)
+    session = getSession()
+  }
+
+  const progress = progressOf(session, summary.equity)
+
+  // Archive every tick: equity marks plus a rolling session snapshot, so the
+  // history survives a crash and later strategy work has real raw material.
+  // Equity marks only accumulate while a run is live; a stopped run would
+  // otherwise write the same flat line forever.
+  const openKeys = Object.keys(current.positions ?? {})
+  const exposure = Object.values(current.positions ?? {}).reduce((sum, position) => {
+    const price = position.lastPrice ?? position.entry ?? 0
+    return sum + Math.abs((position.qty ?? 0) * price)
+  }, 0)
+  if (session.status === 'running') {
+    archiveEquity({
+      ts: Date.now(),
+      equity: Number((summary.equity ?? 0).toFixed(2)),
+      pnl: Number((summary.pnl ?? 0).toFixed(2)),
+      pnlPct: summary.pnlPct ?? null,
+      open: openKeys.length,
+      exposure: Number(exposure.toFixed(2)),
+      running: true,
+    })
+  }
+  recordSession({
+    session,
+    review,
+    summary,
+    curve: summary.curve,
+    instruments,
+    events,
+  })
+  const byMarket = {}
+  for (const item of instruments) {
+    const bucket = byMarket[item.market] ?? { count: 0, long: 0, short: 0, flat: 0, avgConviction: 0 }
+    bucket.count += 1
+    bucket[item.signal.direction] += 1
+    bucket.avgConviction += item.signal.conviction
+    byMarket[item.market] = bucket
+  }
+  for (const bucket of Object.values(byMarket)) {
+    bucket.avgConviction = Number((bucket.avgConviction / Math.max(1, bucket.count)).toFixed(3))
+  }
+  const totalMs = Number(((globalThis.performance?.now?.() ?? Date.now()) - startedAt).toFixed(0))
+  const sortedByLatency = [...instruments].sort((a, b) => (b.latency?.totalMs ?? 0) - (a.latency?.totalMs ?? 0))
+  const slowest = sortedByLatency[0] ?? null
+  lastSnapshot = {
+    ts: Date.now(),
+    instruments,
+    failures,
+    byMarket,
+    stats: summary,
+    events,
+    catalog: catalog(),
+    universeSize: defs.length,
+    universe: (defs.length ? defs : UNIVERSE).map(def => ({ key: def.key, label: def.label, zh: def.zh, market: def.market, kind: def.kind, active: active.includes(def.key) })),
+    library: UNIVERSE.map(def => ({ key: def.key, label: def.label, zh: def.zh, market: def.market })),
+    timing: {
+      totalMs,
+      avgMs: instruments.length
+        ? Number((instruments.reduce((sum, item) => sum + (item.latency?.totalMs ?? 0), 0) / instruments.length).toFixed(0))
+        : null,
+      slowest: slowest ? { key: slowest.key, label: slowest.label, ms: slowest.latency?.totalMs ?? null } : null,
+    },
+    user: { count: user.list.length, error: user.error ?? null },
+    venue: venueInfo(),
+    config: publicConfig(),
+    risk,
+    llm: {
+      enabled: Boolean(config.llm?.enabled),
+      ready: llmReady(config),
+      intervalMin: config.llm?.intervalMin ?? 10,
+      last: llmState.last,
+      error: llmState.error,
+      calls: llmState.calls,
+    },
+    session,
+    progress,
+    review,
+  }
+  lastError = null
+  return lastSnapshot
+}
+
+export function lastGood() {
+  return lastSnapshot
+}
+
+export function setError(error) {
+  lastError = String(error?.message ?? error)
+}
+
+export function errorOf() {
+  return lastError
+}
+
+/** Regime of a single instrument, for the routing layer. */
+export async function regimeOf(key) {
+  const def = defOf(key)
+  if (!def) throw new Error(`unknown instrument ${key}`)
+  const deriv = await derivatives().catch(() => ({ funding: new Map(), ratio: new Map(), premium: new Map() }))
+  return evaluate(def, deriv)
+}
+
+export function catalogOf() {
+  return catalog()
+}

@@ -1,0 +1,15 @@
+# runtime state — never commit (contains exchange keys and personal books)
+packages/d01-quant/quant/state/
+packages/market-radar/quant/state/
+
+# dependencies / build output
+node_modules/
+*.log
+tmp-*.mjs
+*.bak.js
+
+# editor & OS noise
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

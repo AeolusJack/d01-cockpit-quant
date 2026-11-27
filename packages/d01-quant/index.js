@@ -1,0 +1,471 @@
+/**
+ * D-01 quant - Host half.
+ *
+ * Owns the trading machine: regime detection, the strategy combiner, the paper
+ * or live book, the execution trace, the run session (start / stop / goals /
+ * review), the settings store, the risk monitor and the optional LLM overlay.
+ * All state lives next to this package, so the panel can be opened, closed or
+ * reloaded without losing a run.
+ *
+ * Routes are anonymous same-origin JSON under /d01/api.
+ */
+import { snapshot as quantSnapshot, setError as setQuantError, catalogOf, lastGood, UNIVERSE } from './quant/engine.js'
+import { backtest as runBacktestSeries } from './quant/backtest.js'
+import { ashareBars, perpBars } from './quant/bars.js'
+import { PAPER_DEFAULTS, loadState, resetState as resetPaperState, summarise, closeAll, closeInstrument, saveState } from './quant/paper.js'
+import { logEvent, recentEvents, venueInfo } from './quant/execution.js'
+import { getSession, start as startSession, stop as stopSession } from './quant/session.js'
+import { userStrategyInfo } from './quant/user.js'
+import { clearSecrets, isMasked, loadConfig, publicConfig, saveConfig, resetConfig, universeOf, secretsOf } from './quant/config.js'
+import { applySettings, positions as venuePositions, balance as venueBalance, marketOrder, test as venueTest } from './quant/venue.js'
+import {
+  applySettings as okxApplySettings,
+  balance as okxBalance,
+  instruments as okxInstruments,
+  positions as okxPositions,
+  test as okxTest,
+} from './quant/venue-okx.js'
+import { decide as llmDecide, llmReady } from './quant/llm.js'
+import { archiveStats, getSession as getArchivedSession, listSessions, prune, tradesOf } from './quant/archive.js'
+import { cacheKeys, proxyInfo } from './net.js'
+
+const BASE = '/d01/api'
+
+export const inject = ['webServer']
+
+function paperDefaults() {
+  const config = loadConfig()
+  return {
+    startEquity: PAPER_DEFAULTS.startEquity,
+    riskPerTrade: PAPER_DEFAULTS.riskPerTrade,
+    maxLeverage: PAPER_DEFAULTS.maxLeverage,
+    maxPositions: PAPER_DEFAULTS.maxPositions,
+    threshold: { crypto: 0.24, us: 0.24, cn: 0.18 },
+    feeBps: config.fees?.takerBps ?? PAPER_DEFAULTS.feeBps,
+    slippageBps: config.fees?.slippageBps ?? PAPER_DEFAULTS.slippageBps,
+  }
+}
+
+function marksOf() {
+  const snapshot = lastGood()
+  return snapshot
+    ? Object.fromEntries(snapshot.instruments.map(item => [item.key, item.price]))
+    : {}
+}
+
+function equityNow() {
+  const state = loadState()
+  const summary = summarise(state, marksOf())
+  return { equity: summary.equity ?? state.equity, summary, state }
+}
+
+async function closePaper(keys, reason) {
+  const state = loadState()
+  const marks = marksOf()
+  const config = loadConfig()
+  const trades = []
+  if (!keys || keys.includes('all')) {
+    trades.push(...closeAll(state, marks, reason, { fees: config.fees }))
+  } else {
+    for (const key of keys) {
+      const price = marks[key] ?? state.positions[key]?.lastPrice ?? state.positions[key]?.entry
+      const trade = closeInstrument(state, key, price, reason, { fees: config.fees })
+      if (trade) trades.push(trade)
+    }
+  }
+  saveState(state)
+  for (const trade of trades) {
+    logEvent({
+      kind: 'trade',
+      action: 'close',
+      key: trade.key,
+      label: trade.label,
+      side: trade.side,
+      qty: trade.qty,
+      price: trade.exit,
+      pnl: trade.pnl,
+      fee: trade.fee,
+      funding: trade.funding,
+      status: 'filled',
+      venue: venueInfo().live ? 'binance' : 'paper',
+      reason: trade.reason,
+      note: `费用 ${trade.fee} · 资金费 ${trade.funding}`,
+    })
+    if (venueInfo().live) {
+      try {
+        await marketOrder({ symbol: trade.key, side: trade.side === 'long' ? 'SELL' : 'BUY', qty: trade.qty, reduceOnly: true })
+      } catch (error) {
+        logEvent({ kind: 'order', key: trade.key, status: 'rejected', venue: 'binance', note: String(error?.message ?? error).slice(0, 160) })
+      }
+    }
+  }
+  return trades
+}
+
+async function runBacktest(key, limit, step) {
+  const def = UNIVERSE.find(item => item.key === key) ?? UNIVERSE[0]
+  const bars = def.market === 'cn'
+    ? await ashareBars(def.secid ?? def.key, limit, 101)
+    : await perpBars(def.symbol, '1h', limit)
+  return runBacktestSeries(bars, {
+    key: def.key,
+    warmup: 150,
+    step: Math.min(6, Math.max(1, step)),
+    threshold: def.market === 'cn' ? 0.18 : 0.24,
+    chan: def.market === 'cn',
+  })
+}
+
+export function apply(ctx) {
+  ctx.effect(() => {
+    const disposers = []
+    const endpoint = (suffix, load, method = 'GET') => {
+      disposers.push(ctx.webServer.register({
+        kind: 'exact',
+        path: `${BASE}/${suffix}`,
+        auth: 'anonymous',
+        handler: async (req, res) => {
+          try {
+            if (req.method && req.method !== method && req.method !== 'HEAD') {
+              res.statusCode = 405
+              res.end(JSON.stringify({ ok: false, error: 'method not allowed' }))
+              return
+            }
+            const url = new URL(req.url ?? '/', 'http://localhost')
+            const payload = await load(url)
+            res.statusCode = 200
+            res.setHeader('content-type', 'application/json; charset=utf-8')
+            res.setHeader('cache-control', 'no-store')
+            res.end(JSON.stringify(payload))
+          } catch (error) {
+            res.statusCode = 500
+            res.setHeader('content-type', 'application/json; charset=utf-8')
+            res.end(JSON.stringify({ ok: false, error: String(error?.message ?? error) }))
+          }
+        },
+      }))
+    }
+
+    endpoint('health', async () => {
+      const config = loadConfig()
+      return {
+        ok: true,
+        build: 'd01-r3',
+        session: getSession().status,
+        venue: venueInfo(),
+        config: { universe: universeOf(config).length, margin: config.margin, onStop: config.exitPolicy?.onStop, llm: { enabled: config.llm?.enabled, ready: llmReady(config), intervalMin: config.llm?.intervalMin } },
+        proxy: proxyInfo(),
+        cached: cacheKeys(),
+        universe: UNIVERSE.length,
+      }
+    })
+
+    endpoint('snapshot', async (url) => quantSnapshot({ tick: url.searchParams.get('tick') === '1' }))
+
+    endpoint('config', async (url) => {
+      const params = url.searchParams
+      const patch = {}
+      const num = value => (value === null || value === '' ? null : Number(value))
+      if (params.has('onStop')) patch.exitPolicy = { onStop: params.get('onStop') === 'close' ? 'close' : 'keep' }
+      if (params.has('margin') || params.has('leverage')) {
+        const current = loadConfig().margin
+        patch.margin = {
+          mode: params.get('margin') === 'cross' ? 'cross' : (params.get('margin') === 'isolated' ? 'isolated' : current.mode),
+          leverage: Number.isFinite(num(params.get('leverage'))) ? num(params.get('leverage')) : current.leverage,
+        }
+      }
+      if (params.has('takerBps') || params.has('slippageBps') || params.has('fundingAware')) {
+        const current = loadConfig().fees
+        patch.fees = {
+          takerBps: Number.isFinite(num(params.get('takerBps'))) ? num(params.get('takerBps')) : current.takerBps,
+          slippageBps: Number.isFinite(num(params.get('slippageBps'))) ? num(params.get('slippageBps')) : current.slippageBps,
+          fundingAware: params.has('fundingAware') ? params.get('fundingAware') === '1' : current.fundingAware,
+        }
+      }
+      if (params.has('universe')) {
+        const list = String(params.get('universe') ?? '').split(',').map(item => item.trim().toUpperCase()).filter(Boolean)
+        patch.universe = [...new Set(list)].slice(0, 40)
+      }
+      if (params.has('venue') || params.has('okxSimulated') || params.has('testnet') || params.has('liveEnabled')) {
+        const current = loadConfig().trading
+        patch.trading = {
+          ...current,
+          venue: params.get('venue') === 'binance' ? 'binance' : params.get('venue') === 'okx' ? 'okx' : current.venue,
+          testnet: params.has('testnet') ? params.get('testnet') === '1' : current.testnet,
+          liveEnabled: params.has('liveEnabled') ? params.get('liveEnabled') === '1' : current.liveEnabled,
+          okx: {
+            ...(current.okx ?? {}),
+            simulated: params.has('okxSimulated') ? params.get('okxSimulated') === '1' : (current.okx?.simulated !== false),
+          },
+        }
+      }
+      if (params.has('llmEnabled') || params.has('llmInterval') || params.has('llmBaseUrl') || params.has('llmModel') || params.has('llmKey') || params.has('llmMaxTweak')) {
+        const current = loadConfig().llm
+        patch.llm = {
+          enabled: params.has('llmEnabled') ? params.get('llmEnabled') === '1' : current.enabled,
+          intervalMin: Number.isFinite(num(params.get('llmInterval'))) ? num(params.get('llmInterval')) : current.intervalMin,
+          baseUrl: params.get('llmBaseUrl') || current.baseUrl,
+          model: params.get('llmModel') || current.model,
+          apiKey: params.get('llmKey') || current.apiKey,
+          maxTweak: Number.isFinite(num(params.get('llmMaxTweak'))) ? num(params.get('llmMaxTweak')) : current.maxTweak,
+          timeoutMs: current.timeoutMs,
+        }
+      }
+      if (params.has('negativeAction') || params.has('drawdownPct') || params.has('velocityPct') || params.has('fundingApr') || params.has('basisBps')) {
+        const current = loadConfig().risk.negative
+        patch.risk = {
+          ...loadConfig().risk,
+          negative: {
+            action: params.get('negativeAction') || current.action,
+            drawdownPct: Number.isFinite(num(params.get('drawdownPct'))) ? num(params.get('drawdownPct')) : current.drawdownPct,
+            velocityPct: Number.isFinite(num(params.get('velocityPct'))) ? num(params.get('velocityPct')) : current.velocityPct,
+            fundingApr: Number.isFinite(num(params.get('fundingApr'))) ? num(params.get('fundingApr')) : current.fundingApr,
+            basisBps: Number.isFinite(num(params.get('basisBps'))) ? num(params.get('basisBps')) : current.basisBps,
+          },
+        }
+      }
+      if (params.has('positiveAction') || params.has('givebackPct') || params.has('armPct')) {
+        const config = loadConfig()
+        patch.risk = {
+          ...(patch.risk ?? config.risk),
+          positive: {
+            action: params.get('positiveAction') || config.risk.positive.action,
+            givebackPct: Number.isFinite(num(params.get('givebackPct'))) ? num(params.get('givebackPct')) : config.risk.positive.givebackPct,
+            armPct: Number.isFinite(num(params.get('armPct'))) ? num(params.get('armPct')) : config.risk.positive.armPct,
+          },
+        }
+      }
+      if (params.has('archiveDir') || params.has('archiveEnabled') || params.has('archiveKeepDays')) {
+        const current = loadConfig().archive ?? {}
+        patch.archive = {
+          dir: params.has('archiveDir') ? (params.get('archiveDir') || null) : (current.dir ?? null),
+          enabled: params.has('archiveEnabled') ? params.get('archiveEnabled') === '1' : current.enabled !== false,
+          keepDays: Number.isFinite(num(params.get('archiveKeepDays'))) ? num(params.get('archiveKeepDays')) : (current.keepDays ?? 0),
+        }
+      }
+      if (params.get('reset') === '1') {
+        resetConfig()
+        logEvent({ kind: 'config', action: 'reset', status: 'ok', note: 'settings reset to defaults' })
+        return { ok: true, config: publicConfig() }
+      }
+      if (Object.keys(patch).length) {
+        saveConfig(patch)
+        logEvent({ kind: 'config', action: 'save', status: 'ok', reason: Object.keys(patch)[0] ?? 'config', note: Object.keys(patch).join(' · ') })
+      }
+      return { ok: true, config: publicConfig() }
+    })
+
+    endpoint('keys', async (url) => {
+      const params = url.searchParams
+      const current = loadConfig().trading
+      const patch = { trading: { ...current, okx: { ...(current.okx ?? {}) } } }
+      // 只接受「真的新值」：空串代表「这次没改」，掩码代表「原样回显」，都不能覆盖已存密钥。
+      const wanted = name => {
+        if (!params.has(name)) return null
+        const value = String(params.get(name) ?? '').trim()
+        if (!value || isMasked(value)) return null
+        return value
+      }
+      const key = wanted('key')
+      const secret = wanted('secret')
+      const okxKey = wanted('okxKey')
+      const okxSecret = wanted('okxSecret')
+      const okxPassphrase = wanted('okxPassphrase')
+      if (key) patch.trading.apiKey = key
+      if (secret) patch.trading.apiSecret = secret
+      if (params.has('testnet')) patch.trading.testnet = params.get('testnet') === '1'
+      if (params.has('liveEnabled')) patch.trading.liveEnabled = params.get('liveEnabled') === '1'
+      if (okxKey) patch.trading.okx.apiKey = okxKey
+      if (okxSecret) patch.trading.okx.apiSecret = okxSecret
+      if (okxPassphrase) patch.trading.okx.passphrase = okxPassphrase
+      if (params.has('okxSimulated')) patch.trading.okx.simulated = params.get('okxSimulated') === '1'
+      if (params.get('clear')) clearSecrets(params.get('clear'))
+      const touched = ['key', 'secret', 'testnet', 'liveEnabled', 'okxKey', 'okxSecret', 'okxPassphrase', 'okxSimulated']
+        .filter(name => params.has(name))
+      const applied = [key && 'bnKey', secret && 'bnSecret', okxKey && 'okxKey', okxSecret && 'okxSecret', okxPassphrase && 'okxPassphrase']
+        .filter(Boolean)
+      if (touched.length) {
+        saveConfig(patch)
+        const secrets = secretsOf()
+        logEvent({
+          kind: 'venue',
+          action: 'keys',
+          status: secrets.okxKey || secrets.key ? 'configured' : 'cleared',
+          note: applied.length ? applied.join(', ') : 'no new secret supplied',
+        })
+      }
+      return { ok: true, applied, config: publicConfig(), venue: venueInfo() }
+    })
+
+    endpoint('venue/test', async (url) => {
+      const venue = url.searchParams.get('venue') === 'binance'
+        ? 'binance'
+        : url.searchParams.get('venue') === 'okx' ? 'okx' : (venueInfo().venue ?? 'okx')
+      const result = venue === 'okx' ? await okxTest() : await venueTest()
+      logEvent({ kind: 'venue', action: 'test', status: result.ok ? 'ok' : 'error', note: `${venue}${result.ok ? ` 延迟 ${result.latencyMs}ms` : ` ${String(result.error ?? '').slice(0, 140)}`}` })
+      return result
+    })
+
+    endpoint('venue/apply', async () => {
+      const config = loadConfig()
+      const symbols = universeOf(config)
+      if ((config.trading?.venue ?? 'okx') === 'okx') {
+        const rows = await okxApplySettings(symbols, config)
+        const ok = rows.filter(row => row.ok).length
+        logEvent({ kind: 'venue', action: 'apply', status: 'ok', note: `${ok}/${rows.length} 个合约已下发 ${config.margin.leverage}x / ${config.margin.mode}（OKX）` })
+        return { ok: true, rows, margin: config.margin, venue: 'okx' }
+      }
+      const perps = symbols.filter(key => UNIVERSE.find(def => def.key === key && def.kind === 'perp'))
+      const rows = await applySettings(perps, config)
+      logEvent({ kind: 'venue', action: 'apply', status: 'ok', note: `${rows.length} 个合约已下发 ${config.margin.leverage}x / ${config.margin.mode}（币安）` })
+      return { ok: true, rows, margin: config.margin, venue: 'binance' }
+    })
+
+    endpoint('venue/positions', async (url) => {
+      const venue = url.searchParams.get('venue') ?? venueInfo().venue ?? 'okx'
+      try {
+        if (venue === 'okx') {
+          const [list, bal] = await Promise.all([okxPositions(), okxBalance()])
+          return { ok: true, venue, positions: list, balance: bal }
+        }
+        const [list, bal] = await Promise.all([venuePositions(), venueBalance()])
+        return { ok: true, venue, positions: list, balance: bal }
+      } catch (error) {
+        return { ok: false, venue, error: String(error?.message ?? error), positions: [], balance: null }
+      }
+    })
+
+    endpoint('venue/instruments', async (url) => {
+      const venue = url.searchParams.get('venue') ?? 'okx'
+      if (venue !== 'okx') return { ok: true, venue, contracts: [] }
+      const map = await okxInstruments()
+      return { ok: true, venue, count: map.size, sample: [...map.keys()].filter(id => /^(NVDA|TSLA|BTC|ETH|SPY|QQQ|SPCX)-/.test(id)).slice(0, 12) }
+    })
+
+    endpoint('session', async () => {
+      const { equity, summary } = equityNow()
+      return { session: getSession(), equity, stats: summary, venue: venueInfo(), config: publicConfig() }
+    })
+
+    endpoint('start', async (url) => {
+      const { equity } = equityNow()
+      const result = startSession({
+        profitPct: url.searchParams.get('profit'),
+        lossPct: url.searchParams.get('loss'),
+        hours: url.searchParams.get('hours'),
+        maxTrades: url.searchParams.get('trades'),
+        equity,
+      })
+      const config = loadConfig()
+      if (config.margin) {
+        const symbols = universeOf(config).filter(key => UNIVERSE.find(def => def.key === key && def.kind === 'perp'))
+        applySettings(symbols, config).catch(() => null)
+      }
+      logEvent({
+        kind: 'session',
+        action: 'start',
+        status: 'running',
+        note: `止盈 ${result.session?.goals?.profitPct ?? '—'}% · 止损 ${result.session?.goals?.lossPct ?? '—'}% · 周期 ${result.session?.goals?.hours ?? '—'}h · 最多 ${result.session?.goals?.maxTrades ?? '—'} 笔`,
+      })
+      return result
+    })
+
+    endpoint('stop', async (url) => {
+      const reason = url.searchParams.get('reason') ?? 'manual'
+      const config = loadConfig()
+      const { equity, state } = equityNow()
+      const result = stopSession(reason, equity)
+      let closed = []
+      if (config.exitPolicy?.onStop === 'close' && Object.keys(state.positions).length) {
+        closed = await closePaper(['all'], 'session-stop')
+      }
+      logEvent({ kind: 'session', action: 'stop', status: reason, note: `权益 ${Math.round(equity)} U${closed.length ? ` · 平掉 ${closed.length} 个仓位` : ''}` })
+      const snap = await quantSnapshot({ tick: false })
+      return { ...result, closed: closed.length, review: snap.review ?? null }
+    })
+
+    endpoint('close', async (url) => {
+      const key = url.searchParams.get('key')
+      const trades = await closePaper(key ? [key] : ['all'], 'manual-close')
+      return { ok: true, trades, stats: equityNow().summary }
+    })
+
+    endpoint('execution', async (url) => {
+      const limit = Math.min(200, Math.max(1, Number(url.searchParams.get('limit') ?? '40')))
+      return { ...recentEvents(limit), venue: venueInfo(), user: userStrategyInfo(), session: getSession().status, config: publicConfig() }
+    })
+
+    endpoint('catalog', async () => ({ strategies: catalogOf(), paper: paperDefaults() }))
+
+    // ---- archive: the long-term record used for strategy evolution ----
+    endpoint('archive', async (url) => {
+      const limit = Math.min(200, Math.max(1, Number(url.searchParams.get('limit') ?? '60')))
+      return { stats: archiveStats(), sessions: listSessions(limit) }
+    })
+
+    endpoint('archive/session', async (url) => {
+      const id = url.searchParams.get('id')
+      const session = getArchivedSession(id)
+      if (!session) return { ok: false, error: 'not found' }
+      return { ok: true, session, trades: tradesOf(new Date(session.startedAt ?? Date.now()).toISOString().slice(0, 10)) }
+    })
+
+    endpoint('archive/trades', async (url) => ({ trades: tradesOf(url.searchParams.get('day')) }))
+
+    endpoint('archive/prune', async () => prune())
+
+    endpoint('backtest', async (url) => {
+      const key = url.searchParams.get('key') ?? 'BTCUSDT'
+      const limit = Number(url.searchParams.get('limit') ?? '700')
+      const step = Number(url.searchParams.get('step') ?? '2')
+      return runBacktest(key, limit, step)
+    })
+
+    endpoint('llm/test', async () => {
+      const snap = lastGood()
+      if (!snap) return { ok: false, error: '还没有行情快照，先刷新一次' }
+      const answer = await llmDecide({ instruments: snap.instruments, summary: snap.stats, risk: snap.risk, config: loadConfig() })
+      logEvent({ kind: 'llm', action: 'test', status: answer.ok ? 'ok' : 'error', note: answer.ok ? `${answer.bias} · ${answer.note ?? ''}` : String(answer.error).slice(0, 160), latencyMs: answer.latencyMs })
+      return answer
+    })
+
+    endpoint('mode', async (url) => {
+      const mode = url.searchParams.get('set')
+      if (mode !== 'paper' && mode !== 'live') {
+        return { ok: false, error: 'set must be paper or live', venue: venueInfo() }
+      }
+      saveConfig({ trading: mode === 'live' ? { mode: 'live', liveEnabled: true } : { mode: 'paper', liveEnabled: false } })
+      logEvent({ kind: 'venue', action: 'switch', status: mode, note: 'mode changed via panel' })
+      return { ok: true, venue: venueInfo(), config: publicConfig() }
+    })
+
+    endpoint('reset', async () => {
+      resetPaperState()
+      logEvent({ kind: 'paper', action: 'reset', status: 'ok', note: 'paper book reset' })
+      return { ok: true, resetAt: Date.now() }
+    })
+
+    return () => { for (const dispose of disposers) dispose() }
+  }, 'd01-quant: routes')
+
+  // The machine only trades while a session is running; the loop itself is cheap.
+  ctx.effect(() => {
+    const loop = { timer: null, busy: false }
+    const tick = async () => {
+      if (loop.busy) return
+      if (getSession().status !== 'running') return
+      loop.busy = true
+      try {
+        await quantSnapshot({ tick: true })
+      } catch (error) {
+        setQuantError(error)
+        ctx.logger?.warn?.(`[d01-quant] tick failed: ${error?.message ?? error}`)
+      } finally {
+        loop.busy = false
+      }
+    }
+    loop.timer = setInterval(() => { void tick() }, 60000)
+    loop.timer.unref?.()
+    return () => { if (loop.timer) clearInterval(loop.timer) }
+  }, 'd01-quant: session loop')
+}

@@ -1,0 +1,44 @@
+{
+  "name": "@local/d01-quant",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "icon": "./icon.svg",
+  "description": "D-01 Quant: a state-adaptive, contract-executing trading machine for Binance USDT-M and OKX perpetuals, with a visible execution trace, a paper book, an exchange-agnostic venue layer and a review written at stop time.",
+  "license": "MIT",
+  "main": "index.js",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./net": "./net.js",
+    "./quant/*": "./quant/*",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "net.js",
+    "cordis.patch.yml",
+    "quant/*.js",
+    "quant/*.mjs",
+    "locale/*.json",
+    "docs",
+    "icon.svg"
+  ],
+  "dsh": {
+    "icon": "./icon.svg",
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-layout",
+        "@deepseek-ai/dsh-client-ui-sidebar"
+      ]
+    }
+  }
+}

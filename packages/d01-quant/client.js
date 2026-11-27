@@ -1,0 +1,2009 @@
+/**
+ * D-01 quant - browser half.
+ *
+ * One sidebar entry ("D-01 quant") and one panel built around a single question:
+ * should the machine be running right now, and if it is, what is it doing?
+ *
+ * Layout
+ * - Run card: state pill, goals (profit / loss / hours / trades), venue chips,
+ *   a start button; while running it turns into equity + progress-to-goal bars
+ *   and a two-step stop button.
+ * - Account card: equity, this-run P&L, realised vs open, peak, drawdown, win
+ *   rate, profit factor, open positions.
+ * - Review card: written when a run stops: what happened per regime and what
+ *   to change next run.
+ * - Signal table, execution trace, strategy library, backtest.
+ *
+ * Every number comes from this plugin's own Host routes (/d01/api/*).
+ */
+window.__ModuleLoader__.load({
+  id: '@local/d01-quant',
+  factory(require) {
+    const React = require('react')
+    const { useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } = React
+    const h = React.createElement
+
+    const PANEL_ID = 'd01-quant'
+    const NS = 'd01-quant'
+    const API = '/d01/api'
+
+    const UP = '#e5484d'
+    const DOWN = '#30a46c'
+    const FLAT = '#8b8d98'
+    const LINE = 'var(--dsw-alias-border-l1)'
+    const INK = 'var(--dsw-alias-label-primary)'
+    const MUTED = 'var(--dsw-alias-label-secondary)'
+    const BRAND = 'var(--dsw-alias-brand-primary)'
+    const WARN = 'var(--dsw-alias-state-warn-primary, #d9a636)'
+
+    const pctColor = value => (value == null ? MUTED : value > 0 ? UP : value < 0 ? DOWN : MUTED)
+    const fmtPct = value => (value == null || Number.isNaN(value) ? '—' : `${value > 0 ? '+' : ''}${Number(value).toFixed(2)}%`)
+    const fmtPrice = value => {
+      if (value == null || Number.isNaN(value)) return '—'
+      if (Math.abs(value) >= 1000) return Number(value).toFixed(1)
+      if (Math.abs(value) >= 10) return Number(value).toFixed(2)
+      if (Math.abs(value) >= 1) return Number(value).toFixed(3)
+      return Number(value).toFixed(5)
+    }
+    const fmtMoney = value => (value == null ? '—' : Number(value).toLocaleString('en-US', { maximumFractionDigits: 0 }))
+
+    function flattenKeys(source, prefix = '', target = {}) {
+      for (const [key, value] of Object.entries(source ?? {})) {
+        const path = prefix ? `${prefix}.${key}` : key
+        if (value && typeof value === 'object' && !Array.isArray(value)) flattenKeys(value, path, target)
+        else target[path] = value
+      }
+      return target
+    }
+
+    async function readJson(url) {
+      const response = await fetch(url, { headers: { accept: 'application/json' } })
+      if (!response.ok) throw new Error(`${response.status} ${response.statusText}`)
+      return response.json()
+    }
+
+    function createStore(initial) {
+      let state = initial
+      const listeners = new Set()
+      return {
+        get: () => state,
+        patch: (partial) => {
+          state = { ...state, ...partial }
+          for (const listener of listeners) listener()
+        },
+        subscribe: (listener) => {
+          listeners.add(listener)
+          return () => listeners.delete(listener)
+        },
+      }
+    }
+
+    const store = createStore({
+      locale: 'zh',
+      session: null,
+      snapshot: null,
+      execution: null,
+      catalog: null,
+      backtest: null,
+      backtestKey: 'BTCUSDT',
+      backtestBusy: false,
+      venue: null,
+      review: null,
+      error: null,
+      loading: true,
+      confirmStop: false,
+      config: null,
+      settingsOpen: false,
+      venueCheck: null,
+      llmCheck: null,
+      busy: null,
+      form: { profit: 3, loss: 2, hours: 24, trades: 40 },
+      view: 'desk',
+      archive: null,
+      archiveError: null,
+      archiveDetail: null,
+      archiveBusy: null,
+    })
+
+    const runtime = { timer: null, pending: {} }
+
+    async function loadArchive(limit = 60) {
+      try {
+        const data = await readJson(`${API}/archive?limit=${limit}`)
+        store.patch({ archive: data, archiveError: null })
+      } catch (error) {
+        store.patch({ archiveError: String(error?.message ?? error) })
+      }
+    }
+
+    async function loadArchiveSession(id) {
+      if (!id) return
+      store.patch({ archiveBusy: id })
+      try {
+        const data = await readJson(`${API}/archive/session?id=${encodeURIComponent(id)}`)
+        store.patch({ archiveDetail: data?.session ? data : null, archiveBusy: null, archiveError: data?.ok === false ? String(data.error) : null })
+      } catch (error) {
+        store.patch({ archiveBusy: null, archiveError: String(error?.message ?? error) })
+      }
+    }
+
+    async function loadAll({ tick = false } = {}) {
+      try {
+        const snapshot = await readJson(`${API}/snapshot${tick ? '?tick=1' : ''}`)
+        const execution = await readJson(`${API}/execution?limit=30`)
+        store.patch({
+          snapshot,
+          execution,
+          venue: snapshot.venue ?? execution.venue ?? null,
+          session: snapshot.session ?? null,
+          review: snapshot.review ?? null,
+          config: snapshot.config ?? store.get().config,
+          error: null,
+          loading: false,
+        })
+      } catch (error) {
+        store.patch({ error: String(error?.message ?? error), loading: false })
+      }
+      const current = store.get()
+      if (!current.archive || current.view === 'archive') void loadArchive()
+    }
+
+    async function loadConfig() {
+      try {
+        const data = await readJson(`${API}/config`)
+        store.patch({ config: data.config ?? null })
+      } catch (error) {
+        store.patch({ error: String(error?.message ?? error) })
+      }
+    }
+
+    /** Save any settings patch as query params; the server returns the full config. */
+    async function saveSettings(params, busyKey = 'settings') {
+      const query = new URLSearchParams()
+      for (const [key, value] of Object.entries(params)) {
+        if (value === undefined || value === null) continue
+        query.set(key, typeof value === 'boolean' ? (value ? '1' : '0') : String(value))
+      }
+      store.patch({ busy: busyKey })
+      try {
+        const data = await readJson(`${API}/config?${query.toString()}`)
+        store.patch({ config: data.config ?? null, busy: null, error: null })
+      } catch (error) {
+        store.patch({ error: String(error?.message ?? error), busy: null })
+      }
+    }
+
+    async function saveKeys({ key, secret, testnet, okxKey, okxSecret, okxPassphrase, okxSimulated }) {
+      const query = new URLSearchParams()
+      if (key !== undefined) query.set('key', key)
+      if (secret !== undefined) query.set('secret', secret)
+      if (testnet !== undefined) query.set('testnet', testnet ? '1' : '0')
+      if (okxKey !== undefined) query.set('okxKey', okxKey)
+      if (okxSecret !== undefined) query.set('okxSecret', okxSecret)
+      if (okxPassphrase !== undefined) query.set('okxPassphrase', okxPassphrase)
+      if (okxSimulated !== undefined) query.set('okxSimulated', okxSimulated ? '1' : '0')
+      store.patch({ busy: 'keys' })
+      try {
+        const data = await readJson(`${API}/keys?${query.toString()}`)
+        store.patch({ config: data.config ?? null, venue: data.venue ?? store.get().venue, busy: null, error: null })
+      } catch (error) {
+        store.patch({ error: String(error?.message ?? error), busy: null })
+      }
+    }
+
+    async function testVenue(venue) {
+      store.patch({ busy: 'venueTest', venueCheck: null })
+      try {
+        const data = await readJson(`${API}/venue/test?venue=${encodeURIComponent(venue ?? store.get().venue?.venue ?? 'okx')}`)
+        store.patch({ venueCheck: data, busy: null })
+        await loadAll({ tick: false })
+      } catch (error) {
+        store.patch({ venueCheck: { ok: false, error: String(error?.message ?? error) }, busy: null })
+      }
+    }
+
+    async function applyVenue() {
+      store.patch({ busy: 'venueApply' })
+      try {
+        const data = await readJson(`${API}/venue/apply`)
+        store.patch({ busy: null, venueCheck: { ok: data.ok, applied: data.rows?.length ?? 0, margin: data.margin } })
+      } catch (error) {
+        store.patch({ error: String(error?.message ?? error), busy: null })
+      }
+    }
+
+    async function testLlm() {
+      store.patch({ busy: 'llmTest', llmCheck: null })
+      try {
+        const data = await readJson(`${API}/llm/test`)
+        store.patch({ llmCheck: data, busy: null })
+      } catch (error) {
+        store.patch({ llmCheck: { ok: false, error: String(error?.message ?? error) }, busy: null })
+      }
+    }
+
+    async function closePositions(key) {
+      store.patch({ busy: 'close' })
+      try {
+        const data = await readJson(`${API}/close${key ? `?key=${encodeURIComponent(key)}` : ''}`)
+        store.patch({ busy: null })
+        await loadAll({ tick: false })
+        return data
+      } catch (error) {
+        store.patch({ error: String(error?.message ?? error), busy: null })
+      }
+    }
+
+    async function loadCatalog() {
+      try {
+        const catalog = await readJson(`${API}/catalog`)
+        store.patch({ catalog })
+      } catch (error) {
+        store.patch({ error: String(error?.message ?? error) })
+      }
+    }
+
+    async function startRun() {
+      const form = store.get().form
+      const query = new URLSearchParams({
+        profit: String(form.profit),
+        loss: String(form.loss),
+        hours: String(form.hours),
+        trades: String(form.trades),
+      })
+      try {
+        await readJson(`${API}/start?${query.toString()}`)
+        await loadAll({ tick: true })
+      } catch (error) {
+        store.patch({ error: String(error?.message ?? error) })
+      }
+    }
+
+    async function stopRun() {
+      try {
+        await readJson(`${API}/stop?reason=manual`)
+        store.patch({ confirmStop: false })
+        await loadAll({ tick: false })
+      } catch (error) {
+        store.patch({ error: String(error?.message ?? error) })
+      }
+    }
+
+    async function switchVenue(mode) {
+      try {
+        await readJson(`${API}/mode?set=${mode}`)
+        await loadAll({ tick: false })
+      } catch (error) {
+        store.patch({ error: String(error?.message ?? error) })
+      }
+    }
+
+    async function runBacktest(key) {
+      store.patch({ backtestKey: key, backtestBusy: true })
+      try {
+        const data = await readJson(`${API}/backtest?key=${encodeURIComponent(key)}&limit=700`)
+        store.patch({ backtest: data, backtestBusy: false })
+      } catch (error) {
+        store.patch({ error: String(error?.message ?? error), backtestBusy: false })
+      }
+    }
+
+    function useStore() {
+      return useSyncExternalStore(store.subscribe, store.get, store.get)
+    }
+
+    // ---- primitives -------------------------------------------------------
+    function Section({ title, hint, right, children }) {
+      return h('section', {
+        style: {
+          border: `1px solid ${LINE}`,
+          borderRadius: 10,
+          padding: '10px 12px 12px',
+          background: 'var(--dsw-alias-bg-layer-1)',
+          display: 'flex',
+          flexDirection: 'column',
+          gap: 8,
+        },
+      },
+      h('div', { style: { display: 'flex', alignItems: 'baseline', gap: 8 } },
+        h('span', { style: { fontSize: 11.5, fontWeight: 600, color: INK } }, title),
+        hint ? h('span', { style: { fontSize: 9.5, color: MUTED } }, hint) : null,
+        right ? h('div', { style: { marginLeft: 'auto' } }, right) : null,
+      ),
+      children,
+      )
+    }
+
+    function Chip({ children, active, onClick, title, tone }) {
+      return h('button', {
+        type: 'button',
+        title,
+        onClick,
+        style: {
+          appearance: 'none',
+          cursor: 'pointer',
+          fontSize: 10,
+          padding: '2px 9px',
+          borderRadius: 999,
+          border: `1px solid ${active ? (tone ?? BRAND) : LINE}`,
+          background: active ? (tone ?? BRAND) : 'transparent',
+          color: active ? '#fff' : MUTED,
+          fontWeight: active ? 600 : 400,
+        },
+      }, children)
+    }
+
+    function Stat({ label, value, color, bold }) {
+      return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 1, minWidth: 56 } },
+        h('span', { style: { fontSize: 9.5, color: MUTED } }, label),
+        h('span', { style: { fontSize: 13, fontWeight: bold ?? 600, color: color ?? INK, fontVariantNumeric: 'tabular-nums' } }, value),
+      )
+    }
+
+    function Spark({ points, color, height = 26 }) {
+      if (!points || points.length < 2) return h('div', { style: { height } })
+      const values = points.map(point => (typeof point === 'number' ? point : point.v))
+      const min = Math.min(...values)
+      const max = Math.max(...values)
+      const span = max - min || 1
+      const path = values.map((value, index) => {
+        const x = (index / (values.length - 1)) * 100
+        const y = height - ((value - min) / span) * height
+        return `${index === 0 ? 'M' : 'L'}${x.toFixed(2)},${y.toFixed(2)}`
+      }).join(' ')
+      return h('svg', { viewBox: `0 0 100 ${height}`, preserveAspectRatio: 'none', style: { width: '100%', height } },
+        h('path', { d: path, fill: 'none', stroke: color ?? BRAND, strokeWidth: 1.4, vectorEffect: 'non-scaling-stroke' }))
+    }
+
+    function LineChart({ points, height = 96, base = null, area = false }) {
+      if (!points || points.length < 2) return h('div', { style: { height } })
+      const values = points.map(point => point.v)
+      const min = Math.min(...values, ...(base === null ? [] : [base]))
+      const max = Math.max(...values, ...(base === null ? [] : [base]))
+      const flat = max - min < Math.max(1e-9, Math.abs(max) * 1e-7)
+      const span = flat ? 1 : max - min
+      const width = 100
+      const yOf = value => (flat ? height / 2 : height - ((value - min) / span) * (height - 8) - 4)
+      const path = points.map((point, index) => {
+        const x = (index / (points.length - 1)) * width
+        return `${index === 0 ? 'M' : 'L'}${x.toFixed(2)},${yOf(point.v).toFixed(2)}`
+      }).join(' ')
+      const areaPath = `${path} L${width},${height} L0,${height} Z`
+      return h('svg', { viewBox: `0 0 ${width} ${height}`, preserveAspectRatio: 'none', style: { width: '100%', height } },
+        area ? h('path', { d: areaPath, fill: BRAND, opacity: 0.08, stroke: 'none' }) : null,
+        base === null ? null : h('line', {
+          x1: 0, x2: width, y1: yOf(base), y2: yOf(base),
+          stroke: LINE, strokeWidth: 1, strokeDasharray: '3 3', vectorEffect: 'non-scaling-stroke',
+        }),
+        h('path', { d: path, fill: 'none', stroke: BRAND, strokeWidth: 1.6, vectorEffect: 'non-scaling-stroke' }),
+      )
+    }
+
+    function RegimeChip({ regime, t }) {
+      if (!regime) return null
+      const color = regime.tone === 'bull' ? UP : regime.tone === 'bear' ? DOWN : regime.tone === 'warn' ? WARN : FLAT
+      return h('span', {
+        style: { fontSize: 9.5, padding: '1px 7px', borderRadius: 999, border: `1px solid ${color}`, color, whiteSpace: 'nowrap' },
+      }, `${t(`regime.${regime.id}`)}${regime.confidence ? ` ${Math.round(regime.confidence * 100)}%` : ''}`)
+    }
+
+    function NetBar({ value }) {
+      const net = Number(value ?? 0)
+      const width = Math.min(100, Math.abs(net) * 100)
+      const color = net > 0 ? UP : net < 0 ? DOWN : FLAT
+      return h('div', { style: { display: 'flex', alignItems: 'center', gap: 5 } },
+        h('div', { style: { position: 'relative', flex: 1, height: 4, borderRadius: 2, background: LINE } },
+          h('div', {
+            style: {
+              position: 'absolute',
+              top: 0,
+              bottom: 0,
+              left: net >= 0 ? '50%' : `${50 - width / 2}%`,
+              width: `${width / 2}%`,
+              background: color,
+              borderRadius: 2,
+            },
+          }),
+        ),
+        h('span', { style: { fontSize: 10, color, fontVariantNumeric: 'tabular-nums', width: 34, textAlign: 'right' } }, net.toFixed(2)),
+      )
+    }
+
+    function ProgressBar({ value, color, label }) {
+      return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 3 } },
+        h('div', { style: { display: 'flex', justifyContent: 'space-between', fontSize: 9.5, color: MUTED } },
+          h('span', null, label.left), h('span', null, label.right)),
+        h('div', { style: { height: 5, borderRadius: 3, background: LINE, overflow: 'hidden' } },
+          h('div', { style: { height: '100%', width: `${Math.round(Math.max(0, Math.min(1, value)) * 100)}%`, background: color } })),
+      )
+    }
+
+    // ---- panel ------------------------------------------------------------
+    function RunCard({ state, t }) {
+      const session = state.session ?? {}
+      const snapshot = state.snapshot ?? {}
+      const stats = snapshot.stats ?? {}
+      const progress = snapshot.progress
+      const venue = state.venue ?? {}
+      const running = session.status === 'running'
+      const stopped = session.status === 'stopped'
+      const live = venue.live === true
+      const shadow = venue.shadow === true
+      const equity = stats.equity ?? session.baselineEquity ?? 0
+      const base = session.baselineEquity ?? equity
+      const runPnl = equity - base
+      const runPct = base ? (runPnl / base) * 100 : 0
+      const statusText = running ? t('status.running') : stopped ? t('status.stopped') : t('status.idle')
+      const statusColor = running ? UP : stopped ? WARN : MUTED
+
+      const setField = (field) => (event) => {
+        const value = Number(event.target.value)
+        store.patch({ form: { ...store.get().form, [field]: Number.isFinite(value) ? value : 0 } })
+      }
+
+      return h(Section, {
+        title: t('run.title'),
+        hint: running ? `${t('run.goalLine', {
+          profit: session.goals?.profitPct,
+          loss: session.goals?.lossPct,
+          hours: session.goals?.hours,
+        })}` : t('run.hint'),
+        right: h('span', {
+          style: { fontSize: 10, padding: '1px 9px', borderRadius: 999, border: `1px solid ${statusColor}`, color: statusColor },
+        }, statusText),
+      },
+      running
+        ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
+          h('div', { style: { display: 'grid', gridTemplateColumns: 'minmax(0,1fr) auto', gap: 12, alignItems: 'center' } },
+          h('div', null,
+            h('div', { style: { display: 'flex', alignItems: 'flex-end', gap: 10 } },
+              h('span', { style: { fontSize: 24, fontWeight: 650, fontVariantNumeric: 'tabular-nums' } }, fmtMoney(equity)),
+              h('span', { style: { fontSize: 12, color: pctColor(runPnl), paddingBottom: 4 } },
+                `${runPnl >= 0 ? '+' : ''}${fmtMoney(runPnl)} · ${fmtPct(runPct)}`),
+            ),
+            h('div', { style: { display: 'flex', gap: 14, marginTop: 6, flexWrap: 'wrap' } },
+              h(Stat, { label: t('account.elapsed'), value: `${progress?.elapsedHours ?? 0}h / ${session.goals?.hours ?? 0}h` }),
+              h(Stat, { label: t('account.trades'), value: `${progress?.trades ?? 0} / ${session.goals?.maxTrades ?? 0}` }),
+              h(Stat, { label: t('account.positions'), value: `${stats.openPositions?.length ?? 0}` }),
+            ),
+          ),
+          h('div', { style: { display: 'flex', flexDirection: 'column', gap: 7, alignItems: 'flex-end' } },
+            h('div', { style: { display: 'flex', gap: 6, alignItems: 'center' } },
+              h(Chip, { active: !live, onClick: () => { void switchVenue('paper') } }, t('venue.paper')),
+              h(Chip, { active: live, onClick: () => { void switchVenue('live') } }, t('venue.live')),
+              shadow ? h('span', { style: { fontSize: 9.5, color: WARN } }, t('venue.shadow')) : null,
+            ),
+            state.confirmStop
+              ? h('div', { style: { display: 'flex', gap: 6, alignItems: 'center' } },
+                h('span', { style: { fontSize: 9.5, color: WARN } }, t('run.confirmHint')),
+                h('button', {
+                  type: 'button',
+                  onClick: () => { void stopRun() },
+                  style: {
+                    fontSize: 11, fontWeight: 650, padding: '6px 14px', borderRadius: 7,
+                    border: `1px solid ${DOWN}`, background: DOWN, color: '#fff', cursor: 'pointer',
+                  },
+                }, t('run.confirmStop')),
+                h(Chip, { onClick: () => store.patch({ confirmStop: false }) }, t('run.cancel')),
+              )
+              : h('button', {
+                type: 'button',
+                onClick: () => {
+                  store.patch({ confirmStop: true })
+                  setTimeout(() => { if (store.get().confirmStop) store.patch({ confirmStop: false }) }, 9000)
+                },
+                style: {
+                  fontSize: 11, fontWeight: 600, padding: '6px 16px', borderRadius: 7,
+                  border: `1px solid ${DOWN}`, background: 'transparent', color: DOWN, cursor: 'pointer',
+                },
+              }, t('run.stop')),
+          ),
+          ),
+          h('div', { style: { display: 'grid', gridTemplateColumns: 'minmax(0,1fr) minmax(0,1fr)', gap: 16 } },
+            h(ProgressBar, {
+              value: progress?.progressToProfit ?? 0,
+              color: UP,
+              label: { left: t('run.toProfit'), right: `${Math.max(0, progress?.changePct ?? 0).toFixed(2)}% / ${session.goals?.profitPct}%` },
+            }),
+            h(ProgressBar, {
+              value: progress?.progressToLoss ?? 0,
+              color: DOWN,
+              label: { left: t('run.toLoss'), right: `${Math.max(0, -(progress?.changePct ?? 0)).toFixed(2)}% / ${session.goals?.lossPct}%` },
+            }),
+          ),
+        )
+        : h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0,1fr)) 120px', gap: 10, alignItems: 'end' } },
+          h('label', { style: { display: 'flex', flexDirection: 'column', gap: 3, fontSize: 9.5, color: MUTED } },
+            t('form.profit'),
+            h('input', {
+              type: 'number', value: state.form.profit, min: 0.5, step: 0.5, onChange: setField('profit'),
+              style: { fontSize: 12, padding: '5px 7px', borderRadius: 6, border: `1px solid ${LINE}`, background: 'transparent', color: INK },
+            }),
+          ),
+          h('label', { style: { display: 'flex', flexDirection: 'column', gap: 3, fontSize: 9.5, color: MUTED } },
+            t('form.loss'),
+            h('input', {
+              type: 'number', value: state.form.loss, min: 0.5, step: 0.5, onChange: setField('loss'),
+              style: { fontSize: 12, padding: '5px 7px', borderRadius: 6, border: `1px solid ${LINE}`, background: 'transparent', color: INK },
+            }),
+          ),
+          h('label', { style: { display: 'flex', flexDirection: 'column', gap: 3, fontSize: 9.5, color: MUTED } },
+            t('form.hours'),
+            h('input', {
+              type: 'number', value: state.form.hours, min: 1, step: 1, onChange: setField('hours'),
+              style: { fontSize: 12, padding: '5px 7px', borderRadius: 6, border: `1px solid ${LINE}`, background: 'transparent', color: INK },
+            }),
+          ),
+          h('label', { style: { display: 'flex', flexDirection: 'column', gap: 3, fontSize: 9.5, color: MUTED } },
+            t('form.trades'),
+            h('input', {
+              type: 'number', value: state.form.trades, min: 1, step: 1, onChange: setField('trades'),
+              style: { fontSize: 12, padding: '5px 7px', borderRadius: 6, border: `1px solid ${LINE}`, background: 'transparent', color: INK },
+            }),
+          ),
+          h('div', { style: { display: 'flex', flexDirection: 'column', gap: 5 } },
+            h('div', { style: { display: 'flex', gap: 5 } },
+              h(Chip, { active: !live, onClick: () => { void switchVenue('paper') } }, t('venue.paper')),
+              h(Chip, { active: live, onClick: () => { void switchVenue('live') } }, t('venue.live')),
+            ),
+            h('button', {
+              type: 'button',
+              onClick: () => { void startRun() },
+              style: {
+                fontSize: 11.5, fontWeight: 650, padding: '7px 12px', borderRadius: 7,
+                border: `1px solid ${UP}`, background: UP, color: '#fff', cursor: 'pointer',
+              },
+            }, t('run.start')),
+          ),
+        ),
+      stopped && state.review
+        ? h('div', { style: { fontSize: 10, color: MUTED } }, `${t('run.lastStop')} ${state.review.reasonText} · ${fmtPct(state.review.pnlPct)}`)
+        : null,
+      shadow ? h('div', { style: { fontSize: 9.5, color: WARN } }, t('venue.shadowHint')) : null,
+      )
+    }
+
+    function AccountCard({ state, t }) {
+      const snapshot = state.snapshot ?? {}
+      const stats = snapshot.stats ?? {}
+      const session = state.session ?? {}
+      const curve = (stats.curve ?? []).map(point => ({ t: point.ts, v: point.equity }))
+      const equity = stats.equity ?? 0
+      const base = session.baselineEquity ?? equity
+      const runPnl = equity - base
+      const open = stats.openPositions ?? []
+      const unrealised = open.reduce((sum, position) => sum + (position.unrealised ?? 0), 0)
+      const realised = (stats.pnl ?? 0) - unrealised
+      return h(Section, { title: t('account.title'), hint: t('account.hint') },
+        h('div', { style: { display: 'flex', alignItems: 'flex-end', gap: 10 } },
+          h('span', { style: { fontSize: 22, fontWeight: 650, fontVariantNumeric: 'tabular-nums' } }, fmtMoney(equity)),
+          h('span', { style: { fontSize: 11.5, color: pctColor(runPnl), paddingBottom: 3 } },
+            `${runPnl >= 0 ? '+' : ''}${fmtMoney(runPnl)} · ${fmtPct(base ? (runPnl / base) * 100 : 0)}`),
+        ),
+        curve.length > 1
+          ? h(LineChart, { points: curve, height: 84, base: base || null, area: true })
+          : h('div', { style: { fontSize: 10, color: MUTED, padding: '10px 0 6px' } }, t('account.flat')),
+        h('div', { style: { display: 'flex', gap: 12, flexWrap: 'wrap' } },
+          h(Stat, { label: t('account.realised'), value: fmtMoney(realised), color: pctColor(realised) }),
+          h(Stat, { label: t('account.unrealised'), value: fmtMoney(unrealised), color: pctColor(unrealised) }),
+          h(Stat, { label: t('account.peak'), value: fmtMoney(stats.peakEquity ?? equity) }),
+          h(Stat, { label: t('account.drawdown'), value: `${(stats.maxDrawdownPct ?? 0).toFixed(2)}%`, color: (stats.maxDrawdownPct ?? 0) > 10 ? WARN : INK }),
+          h(Stat, { label: t('account.winRate'), value: stats.winRate == null ? '—' : `${stats.winRate}%` }),
+          h(Stat, { label: t('account.pf'), value: stats.profitFactor ?? '—' }),
+        ),
+        open.length
+          ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 2, marginTop: 2 } },
+            h('div', { style: { display: 'flex', alignItems: 'center', gap: 6 } },
+              h('span', { style: { fontSize: 9.5, color: MUTED } }, t('account.positions')),
+              h('span', { style: { marginLeft: 'auto' } }, h(Chip, {
+                onClick: () => { void closePositions() },
+              }, state.busy === 'close' ? t('account.closing') : t('account.closeAll'))),
+            ),
+            open.map(position => h('div', {
+              key: position.key,
+              style: { display: 'grid', gridTemplateColumns: '1fr 44px 76px 74px 44px', gap: 4, fontSize: 10, borderBottom: `1px solid ${LINE}`, padding: '2px 0' },
+            },
+            h('span', null, position.label ?? position.key),
+            h('span', { style: { color: position.side === 'long' ? UP : DOWN } }, position.side === 'long' ? t('side.long') : t('side.short')),
+            h('span', { style: { textAlign: 'right', color: MUTED, fontVariantNumeric: 'tabular-nums' } }, fmtPrice(position.entry)),
+            h('span', { style: { textAlign: 'right', color: pctColor(position.unrealised), fontVariantNumeric: 'tabular-nums' } },
+              `${(position.unrealised ?? 0) >= 0 ? '+' : ''}${fmtMoney(position.unrealised ?? 0)}`),
+            h('span', { style: { textAlign: 'right' } }, h('button', {
+              type: 'button',
+              onClick: () => { void closePositions(position.key) },
+              style: {
+                fontSize: 9, padding: '1px 6px', borderRadius: 6, cursor: 'pointer',
+                border: `1px solid ${LINE}`, background: 'transparent', color: MUTED,
+              },
+            }, t('account.closeOne'))),
+            )),
+          )
+          : null,
+      )
+    }
+
+    function ReviewCard({ review, t }) {
+      if (!review) return null
+      return h(Section, {
+        title: t('review.title'),
+        hint: `${review.reasonText} · ${review.hours}h · ${review.trades} ${t('account.trades')}`,
+      },
+      h('div', { style: { display: 'flex', gap: 12, flexWrap: 'wrap' } },
+        h(Stat, { label: t('review.pnl'), value: `${review.pnl >= 0 ? '+' : ''}${fmtMoney(review.pnl)}`, color: pctColor(review.pnl) }),
+        h(Stat, { label: t('review.pnlPct'), value: fmtPct(review.pnlPct), color: pctColor(review.pnlPct) }),
+        h(Stat, { label: t('account.winRate'), value: review.winRate == null ? '—' : `${review.winRate}%` }),
+        h(Stat, { label: t('account.pf'), value: review.profitFactor ?? '—' }),
+        h(Stat, { label: t('review.goals'), value: `${review.goals.profitPct}% / -${review.goals.lossPct}%` }),
+      ),
+      review.byRegime?.length
+        ? h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap' } },
+          review.byRegime.map(row => h('span', {
+            key: row.regime,
+            style: { fontSize: 9.5, padding: '1px 7px', borderRadius: 999, border: `1px solid ${pctColor(row.pnl)}`, color: pctColor(row.pnl) },
+          }, `${t(`regime.${row.regime}`)} ${row.n} · ${row.winRate ?? 0}% · ${row.pnl >= 0 ? '+' : ''}${row.pnl.toFixed(0)}`)),
+        )
+        : null,
+      h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4 } },
+        review.findings.map((line, index) => h('div', { key: index, style: { fontSize: 10.5, color: INK, lineHeight: 1.6 } }, `· ${line}`)),
+      ),
+      h('div', { style: { display: 'flex', flexDirection: 'column', gap: 3, borderTop: `1px dashed ${LINE}`, paddingTop: 6 } },
+        h('span', { style: { fontSize: 9.5, color: MUTED } }, t('review.next')),
+        review.nextIdeas.map((line, index) => h('div', { key: index, style: { fontSize: 10.5, color: BRAND, lineHeight: 1.6 } }, `→ ${line}`)),
+      ),
+      )
+    }
+
+    function SignalTable({ state, t }) {
+      const snapshot = state.snapshot ?? {}
+      const instruments = [...(snapshot.instruments ?? [])].sort((a, b) => Math.abs(b.signal?.net ?? 0) - Math.abs(a.signal?.net ?? 0))
+      const top = instruments[0]
+      const topNet = Math.abs(top?.signal?.net ?? 0)
+      return h(Section, {
+        title: t('signals.title'),
+        hint: top
+          ? `${t('signals.hint')} · ${t('signals.top')} ${top.zh ?? top.key} ${topNet.toFixed(2)} / ${t('signals.gate')} ${top.market === 'cn' ? 0.18 : 0.24}`
+          : t('signals.hint'),
+        right: h('span', { style: { fontSize: 9.5, color: MUTED } },
+          `${t('signals.latency')} ${snapshot.timing?.totalMs ?? '—'}ms`),
+      },
+      h('div', {
+        style: { display: 'grid', gridTemplateColumns: 'minmax(0,1.2fr) 86px 92px 54px 1fr', gap: 6, fontSize: 9, color: MUTED, padding: '0 4px 3px' },
+      },
+      h('span', null, t('signals.name')), h('span', null, t('signals.regime')), h('span', null, t('signals.net')),
+      h('span', null, t('signals.side')), h('span', { style: { textAlign: 'right' } }, `${t('signals.entry')} / ${t('signals.stop')} · ${t('signals.target')}`)),
+      h('div', { style: { maxHeight: 330, overflowY: 'auto' } },
+        instruments.map(item => {
+          const net = item.signal?.net ?? 0
+          const gate = item.market === 'cn' ? 0.18 : 0.24
+          const side = item.signal?.direction
+          const near = side === 'flat' && Math.abs(net) >= gate - 0.06
+          const color = side === 'long' ? UP : side === 'short' ? DOWN : near ? WARN : FLAT
+          const label = side === 'long' ? t('side.long') : side === 'short' ? t('side.short') : near ? t('side.near') : t('side.flat')
+          const plan = item.plan
+          return h('div', {
+            key: item.key,
+            style: { display: 'grid', gridTemplateColumns: 'minmax(0,1.2fr) 86px 92px 54px 1fr', gap: 6, alignItems: 'center', padding: '3px 4px', borderBottom: `1px solid ${LINE}` },
+          },
+          h('div', { style: { display: 'flex', flexDirection: 'column', minWidth: 0 } },
+            h('span', { style: { fontSize: 11, fontWeight: 550, color: INK, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, item.zh ?? item.label),
+            h('span', { style: { fontSize: 9, color: MUTED, display: 'flex', gap: 5 } },
+              h('span', null, t(`market.${item.market}`)),
+              h('span', { style: { color: pctColor(item.pct24) } }, fmtPct(item.pct24)),
+              item.chan?.points?.length
+                ? h('span', { style: { color: BRAND } }, t(`point.${item.chan.points[item.chan.points.length - 1].type}`))
+                : null)),
+          h(RegimeChip, { regime: item.regime, t }),
+          h(NetBar, { value: net }),
+          h('span', { style: { fontSize: 10, color, fontWeight: 600 } }, label),
+          h('span', {
+            style: { fontSize: 9.5, color: plan ? INK : MUTED, textAlign: 'right', fontVariantNumeric: 'tabular-nums' },
+            title: plan ? '' : t('signals.reference'),
+          },
+          (() => {
+            const levels = plan ?? item.reference
+            if (!levels) return '—'
+            return `${fmtPrice(levels.entry)} / ${fmtPrice(levels.stop)} · ${fmtPrice(levels.target1)}`
+          })()),
+          )
+        }),
+      ),
+      )
+    }
+
+    function ExecutionTable({ state, t }) {
+      const execution = state.execution ?? {}
+      const events = execution.events ?? []
+      const stamp = (ts) => {
+        if (!ts) return '—'
+        const date = new Date(ts)
+        return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}:${String(date.getSeconds()).padStart(2, '0')}`
+      }
+      const detailText = (event) => {
+        if (event.note) return event.note
+        if (!event.reason) return ''
+        const key = `note.${event.reason}`
+        const text = t(key)
+        return text === key ? String(event.reason) : text
+      }
+      return h(Section, {
+        title: t('exec.title'),
+        hint: t('exec.hint'),
+        right: h('span', { style: { fontSize: 9.5, color: MUTED } }, `${t('exec.count')} ${execution.total ?? 0}`),
+      },
+      h('div', { style: { display: 'grid', gridTemplateColumns: '54px minmax(0,1fr) 54px 1fr 70px 52px', gap: 6, fontSize: 9, color: MUTED, padding: '0 4px 3px' } },
+        h('span', null, t('exec.time')), h('span', null, t('exec.name')), h('span', null, t('exec.action')),
+        h('span', null, t('exec.detail')), h('span', { style: { textAlign: 'right' } }, t('exec.price')), h('span', { style: { textAlign: 'right' } }, t('exec.latency'))),
+      h('div', { style: { maxHeight: 190, overflowY: 'auto' } },
+        events.length === 0
+          ? h('div', { style: { fontSize: 10.5, color: MUTED, padding: '12px 2px' } }, t('exec.empty'))
+          : events.map(event => h('div', {
+            key: event.id,
+            style: { display: 'grid', gridTemplateColumns: '54px minmax(0,1fr) 54px 1fr 70px 52px', gap: 6, alignItems: 'center', fontSize: 10, padding: '3px 4px', borderBottom: `1px solid ${LINE}` },
+          },
+          h('span', { style: { color: MUTED, fontVariantNumeric: 'tabular-nums' } }, stamp(event.ts)),
+          h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, event.label ?? event.key ?? '—'),
+          h('span', { style: { color: event.status === 'rejected' ? DOWN : INK } }, t(`action.${event.action}`)),
+          h('span', { style: { color: MUTED, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } },
+            event.kind === 'trade'
+              ? `${event.side === 'long' ? t('side.long') : t('side.short')} ${event.qty ?? ''}${event.pnl == null ? '' : ` · ${event.pnl >= 0 ? '+' : ''}${event.pnl}`}`
+              : detailText(event)),
+          h('span', { style: { textAlign: 'right', color: event.pnl == null ? MUTED : pctColor(event.pnl), fontVariantNumeric: 'tabular-nums' } },
+            event.price == null ? t(`status.${event.status}`) : fmtPrice(event.price)),
+          h('span', { style: { textAlign: 'right', color: MUTED, fontVariantNumeric: 'tabular-nums' } },
+            event.latencyMs == null ? '—' : `${Math.round(event.latencyMs)}ms`),
+          )),
+      ),
+      )
+    }
+
+    function StrategyCard({ state, t }) {
+      const catalog = state.catalog ?? {}
+      const strategies = catalog.strategies ?? []
+      const bt = state.backtest
+      return h('div', { style: { display: 'grid', gridTemplateColumns: 'minmax(0,1.6fr) minmax(0,1fr)', gap: 10, alignItems: 'start' } },
+        h(Section, { title: t('strategy.title') },          h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(180px, 1fr))', gap: 7 } },
+            strategies.map(strategy => h('div', {
+              key: strategy.id,
+              style: { border: `1px solid ${LINE}`, borderRadius: 8, padding: '6px 8px', display: 'flex', flexDirection: 'column', gap: 2 },
+            },
+            h('div', { style: { display: 'flex', gap: 5, alignItems: 'baseline' } },
+              h('span', { style: { fontSize: 11, fontWeight: 600, color: INK } }, strategy.name?.zh ?? strategy.id),
+              h('span', { style: { fontSize: 8.5, color: MUTED, border: `1px solid ${LINE}`, borderRadius: 999, padding: '0 5px' } }, t(`family.${strategy.family}`))),
+            h('span', { style: { fontSize: 9.5, color: MUTED, lineHeight: 1.5 } }, strategy.explain?.zh ?? ''),
+            )),
+          ),
+        ),
+        h(Section, {
+          title: t('backtest.title'),
+          hint: t('backtest.hint'),
+          right: h('div', { style: { display: 'flex', gap: 4 } },
+            ['BTCUSDT', 'ETHUSDT', 'NVDAUSDT', '600519'].map(key => h(Chip, {
+              key,
+              active: state.backtestKey === key,
+              onClick: () => { void runBacktest(key) },
+            }, key === '600519' ? '600519' : key.replace('USDT', '')))),
+        },
+        state.backtestBusy
+          ? h('div', { style: { fontSize: 10.5, color: MUTED } }, t('backtest.busy'))
+          : bt
+            ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6 } },
+              h('div', { style: { display: 'flex', gap: 10, flexWrap: 'wrap' } },
+                h(Stat, { label: t('account.trades'), value: bt.trades?.length ?? 0 }),
+                h(Stat, { label: t('account.winRate'), value: bt.winRate == null ? '—' : `${bt.winRate}%` }),
+                h(Stat, { label: t('account.pf'), value: bt.profitFactor ?? '—' }),
+                h(Stat, { label: t('backtest.pnl'), value: fmtPct(bt.totalPnlPct), color: pctColor(bt.totalPnlPct) }),
+                h(Stat, { label: t('account.drawdown'), value: `${(bt.maxDrawdownPct ?? 0).toFixed(2)}%` }),
+              ),
+              h('div', { style: { display: 'flex', gap: 5, flexWrap: 'wrap' } },
+                Object.entries(bt.byRegime ?? {}).map(([regime, row]) => h('span', {
+                  key: regime,
+                  style: { fontSize: 9, padding: '1px 6px', borderRadius: 999, border: `1px solid ${pctColor(row.totalPnlPct)}`, color: pctColor(row.totalPnlPct) },
+                }, `${t(`regime.${regime}`)} ${row.trades} · ${row.winRate ?? 0}% · ${fmtPct(row.totalPnlPct)}`)),
+              ),
+            )
+            : h('div', { style: { fontSize: 10.5, color: MUTED } }, t('backtest.idle')),
+        ),
+      )
+    }
+
+    function RiskStrip({ risk, t }) {
+      if (!risk) return null
+      const tone = risk.group === 'negative' ? DOWN : risk.group === 'positive' ? UP : FLAT
+      const actionLabel = {
+        derisk: t('risk.act.derisk'),
+        lock: t('risk.act.lock'),
+        stop: t('risk.act.stop'),
+        notify: t('risk.act.notify'),
+        off: t('risk.act.off'),
+      }[risk.action] ?? risk.action
+      return h('div', {
+        style: {
+          display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap',
+          border: `1px solid ${risk.group === 'neutral' ? LINE : tone}`, borderRadius: 8, padding: '5px 8px',
+        },
+      },
+      h('span', { style: { fontSize: 10, fontWeight: 600, color: tone } },
+        risk.group === 'neutral' ? t('risk.calm') : `${risk.group === 'negative' ? t('risk.negative') : t('risk.positive')} · ${actionLabel}`),
+      risk.triggers.length
+        ? risk.triggers.slice(0, 4).map(trigger => h('span', {
+          key: `${trigger.id}-${trigger.key ?? ''}`,
+          style: { fontSize: 9.5, color: MUTED, border: `1px solid ${LINE}`, borderRadius: 999, padding: '0 6px' },
+          title: trigger.key ?? '',
+        }, `${t(`risk.rule.${trigger.id}`)}${typeof trigger.value === 'number' ? ` ${trigger.value.toFixed(2)}` : ''}`))
+        : null,
+      h('span', { style: { fontSize: 9.5, color: MUTED, marginLeft: 'auto' } },
+        `${t('risk.dd')} ${(risk.drawdownPct ?? 0).toFixed(2)}% · ${t('risk.vel')} ${(risk.velocityPct ?? 0).toFixed(2)}%`),
+      )
+    }
+
+    /** Small circled "?" whose tooltip explains the setting next to it. */
+    function Hint({ text }) {
+      if (!text) return null
+      return h('span', {
+        title: text,
+        style: {
+          display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
+          width: 11, height: 11, borderRadius: '50%', border: `1px solid ${LINE}`,
+          fontSize: 8, lineHeight: 1, color: MUTED, cursor: 'help', flex: '0 0 auto',
+        },
+      }, '?')
+    }
+
+    /**
+     * 连通测试结果。以前 401 只能显示成一串英文，用户无法判断是 passphrase 还是
+     * 实盘/模拟盘搞错了——这里把「哪个环境、哪个错误码、该怎么修」直接摊开。
+     */
+    function VenueCheck({ check, t }) {
+      if (!check) return null
+      const tone = check.ok ? UP : DOWN
+      const head = check.ok
+        ? `${t('settings.ok')} ${check.latencyMs ?? 0}ms · ${check.instruments ?? 0} 合约${check.envLabel ? ` · ${check.envLabel}` : ''}${check.keys ? '' : ` · ${t('settings.publicOnly')}`}${check.balance ? ` · ${fmtMoney(check.balance.balance)} U` : ''}`
+        : `${check.code ? `#${check.code} ` : ''}${String(check.error ?? '').slice(0, 90)}`
+      return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0, maxWidth: 420 } },
+        h('span', { style: { fontSize: 9, color: tone, lineHeight: 1.45 } }, head),
+        check.hint ? h('span', { style: { fontSize: 9, color: check.ok ? MUTED : WARN, lineHeight: 1.45 } }, check.hint) : null,
+        check.corrected
+          ? h('span', { style: { fontSize: 9, color: UP, lineHeight: 1.45 } },
+            check.corrected === 'live' ? t('settings.envSwitchedLive') : t('settings.envSwitchedDemo'))
+          : null,
+        check.balance
+          ? h('span', { style: { fontSize: 9, color: MUTED, lineHeight: 1.45 } },
+            `${t('settings.available')} ${fmtMoney(check.balance.available)} U · ${t('settings.openPositions')} ${check.openPositions ?? 0}`)
+          : null,
+      )
+    }
+
+    function Field({ label, hint, children }) {
+      return h('label', { style: { display: 'flex', flexDirection: 'column', gap: 3, fontSize: 9.5, color: MUTED, minWidth: 0 } },
+        h('span', { title: hint ?? '', style: { display: 'flex', alignItems: 'center', gap: 3 } }, label, h(Hint, { text: hint })),
+        children)
+    }
+
+    function NumberInput({ value, onCommit, step = 0.5, min = 0, width = 74 }) {
+      return h('input', {
+        type: 'number',
+        defaultValue: value ?? '',
+        step,
+        min,
+        onBlur: event => {
+          const parsed = Number(event.target.value)
+          if (Number.isFinite(parsed)) onCommit(parsed)
+        },
+        style: { fontSize: 11, padding: '4px 6px', borderRadius: 6, border: `1px solid ${LINE}`, background: 'transparent', color: INK, width },
+      })
+    }
+
+    function TextInput({ value, placeholder, onCommit, onChange, width = 150, password }) {
+      const controlled = typeof onChange === 'function'
+      const shared = {
+        type: password ? 'password' : 'text',
+        placeholder: placeholder ?? '',
+        style: { fontSize: 11, padding: '4px 6px', borderRadius: 6, border: `1px solid ${LINE}`, background: 'transparent', color: INK, width },
+      }
+      if (controlled) {
+        return h('input', {
+          ...shared,
+          value: value ?? '',
+          onChange: event => onChange(event.target.value),
+          onBlur: onCommit ? event => onCommit(event.target.value) : undefined,
+        })
+      }
+      return h('input', { ...shared, defaultValue: value ?? '', onBlur: event => onCommit(event.target.value) })
+    }
+
+    function SettingsCard({ state, t }) {
+      const config = state.config ?? {}
+      const open = Boolean(state.settingsOpen)
+      const busy = state.busy
+      const margin = config.margin ?? { mode: 'isolated', leverage: 2 }
+      const fees = config.fees ?? { takerBps: 4, slippageBps: 2, fundingAware: true }
+      const llm = config.llm ?? { enabled: false, intervalMin: 10, baseUrl: '', model: '', hasKey: false }
+      const risk = config.risk ?? { negative: {}, positive: {} }
+      const exitOnStop = config.exitPolicy?.onStop ?? 'keep'
+      const active = new Set(config.universe ?? [])
+      const venueName = config.trading?.venue === 'binance' ? 'binance' : 'okx'
+      const okx = config.trading?.okx ?? {}
+      // 密钥只在用户真的输入新值时提交：输入框永远留空，已配置只显示掩码，
+      // 避免把掩码（或空串）当成新密钥回存，把真密钥覆盖掉。
+      const [draft, setDraft] = useState({ okxKey: '', okxSecret: '', okxPassphrase: '', key: '', secret: '' })
+      const updateDraft = (patch) => setDraft(previous => ({ ...previous, ...patch }))
+      const saveDraftKeys = async (venueName) => {
+        const payload = venueName === 'okx'
+          ? {
+            okxKey: draft.okxKey.trim() || undefined,
+            okxSecret: draft.okxSecret.trim() || undefined,
+            okxPassphrase: draft.okxPassphrase.trim() || undefined,
+          }
+          : { key: draft.key.trim() || undefined, secret: draft.secret.trim() || undefined }
+        const filled = Object.values(payload).some(Boolean)
+        if (filled) {
+          await saveKeys(payload)
+          setDraft(previous => ({ ...previous, okxKey: '', okxSecret: '', okxPassphrase: '', key: '', secret: '' }))
+        }
+        await testVenue(venueName)
+      }
+      const library = (state.snapshot?.library ?? []).filter(item => !/^(SH|SZ)?\d{6}$/.test(item.key))
+      const allKeys = [...new Set([...active, ...library.map(item => item.key)])].filter(key => !/^(SH|SZ)?\d{6}$/.test(key))
+      const toggleUniverse = key => {
+        const next = new Set(active)
+        if (next.has(key)) next.delete(key)
+        else next.add(key)
+        if (!next.size) return
+        void saveSettings({ universe: [...next].join(',') }, 'universe')
+      }
+      const addSymbol = raw => {
+        const code = String(raw ?? '').trim().toUpperCase()
+        if (!code) return
+        if (!/^[A-Z0-9]{2,20}$/.test(code)) return
+        const next = new Set(active)
+        next.add(code)
+        void saveSettings({ universe: [...next].join(',') }, 'universe')
+      }
+      const header = h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+        h('span', { style: { fontSize: 12.5, fontWeight: 650, color: INK } }, t('settings.title')),
+        h('span', { style: { fontSize: 9.5, color: MUTED } }, t('settings.hint')),
+        busy ? h('span', { style: { fontSize: 9.5, color: BRAND } }, t('settings.saving')) : null,
+        h('div', { style: { marginLeft: 'auto', display: 'flex', gap: 6 } },
+          h(Chip, { onClick: () => store.patch({ settingsOpen: !open }) }, open ? t('settings.collapse') : t('settings.expand')),
+        ),
+      )
+      if (!open) {
+        return h('section', {
+          style: { border: `1px solid ${LINE}`, borderRadius: 10, padding: '8px 10px', display: 'flex', flexDirection: 'column', gap: 6 },
+        }, header, h('div', { style: { display: 'flex', gap: 10, flexWrap: 'wrap', fontSize: 9.5, color: MUTED } },
+          h('span', null, `${t('settings.exitLabel')} ${exitOnStop === 'close' ? t('settings.exitClose') : t('settings.exitKeep')}`),
+          h('span', null, `${t('settings.margin')} ${margin.mode === 'cross' ? t('settings.cross') : t('settings.isolated')} ${margin.leverage}x`),
+          h('span', null, `${t('settings.fee')} ${fees.takerBps}+${fees.slippageBps}bp`),
+          h('span', null, `${t('settings.pool')} ${active.size}`),
+          h('span', null, `${t('settings.llm')} ${llm.enabled ? `${llm.intervalMin}min` : t('settings.off')}`),
+        ))
+      }
+      return h('section', {
+        style: { border: `1px solid ${LINE}`, borderRadius: 10, padding: '8px 10px', display: 'flex', flexDirection: 'column', gap: 10 },
+      },
+      header,
+      h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: 12 } },
+        // ---- execution policy
+        h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6 } },
+          h('span', { style: { fontSize: 10, fontWeight: 600, color: INK, display: 'flex', alignItems: 'center', gap: 4 } },
+            t('settings.execTitle'), h(Hint, { text: t('settings.execTip') })),
+          h('div', { style: { display: 'flex', gap: 5, flexWrap: 'wrap' } },
+            h(Chip, { active: exitOnStop === 'keep', onClick: () => { void saveSettings({ onStop: 'keep' }) } }, t('settings.exitKeep')),
+            h(Chip, { active: exitOnStop === 'close', onClick: () => { void saveSettings({ onStop: 'close' }) } }, t('settings.exitClose')),
+          ),
+          h('div', { style: { display: 'flex', gap: 6, alignItems: 'flex-end', flexWrap: 'wrap' } },
+            h(Field, { label: t('settings.margin'), hint: t('settings.marginTip') },
+              h('div', { style: { display: 'flex', gap: 4 } },
+                h(Chip, { active: margin.mode !== 'cross', onClick: () => { void saveSettings({ margin: 'isolated' }) } }, t('settings.isolated')),
+                h(Chip, { active: margin.mode === 'cross', onClick: () => { void saveSettings({ margin: 'cross' }) } }, t('settings.cross')),
+              )),
+            h(Field, { label: t('settings.leverage'), hint: t('settings.leverageTip') },
+              h(NumberInput, { value: margin.leverage, step: 1, min: 1, onCommit: value => { void saveSettings({ leverage: value }) } })),
+            h(Chip, { onClick: () => { void applyVenue() } }, busy === 'venueApply' ? t('settings.saving') : t('settings.applyVenue')),
+          ),
+          h('span', { style: { fontSize: 9, color: MUTED, lineHeight: 1.5 } }, t('settings.marginHint')),
+        ),
+        // ---- costs
+        h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6 } },
+          h('span', { style: { fontSize: 10, fontWeight: 600, color: INK, display: 'flex', alignItems: 'center', gap: 4 } },
+            t('settings.costTitle'), h(Hint, { text: t('settings.costTip') })),
+          h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap' } },
+            h(Field, { label: t('settings.taker'), hint: t('settings.takerTip') },
+              h(NumberInput, { value: fees.takerBps, step: 0.5, onCommit: value => { void saveSettings({ takerBps: value }) } })),
+            h(Field, { label: t('settings.slippage'), hint: t('settings.slippageTip') },
+              h(NumberInput, { value: fees.slippageBps, step: 0.5, onCommit: value => { void saveSettings({ slippageBps: value }) } })),
+            h(Field, { label: t('settings.funding'), hint: t('settings.fundingTip') },
+              h('div', { style: { display: 'flex', gap: 4 } },
+                h(Chip, { active: fees.fundingAware !== false, onClick: () => { void saveSettings({ fundingAware: true }) } }, t('settings.on')),
+                h(Chip, { active: fees.fundingAware === false, onClick: () => { void saveSettings({ fundingAware: false }) } }, t('settings.off')),
+              )),
+          ),
+          h('span', { style: { fontSize: 9, color: MUTED, lineHeight: 1.5 } }, t('settings.costHint')),
+        ),
+        // ---- keys
+        h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6 } },
+          h('span', { style: { fontSize: 10, fontWeight: 600, color: INK } },
+            `${t('settings.keysTitle')} · ${t(`settings.venueName.${venueName}`)}`),
+          h('div', { style: { display: 'flex', gap: 4, flexWrap: 'wrap', alignItems: 'center' } },
+            h('span', { style: { fontSize: 9, color: MUTED, display: 'flex', alignItems: 'center', gap: 3 } },
+              t('settings.venueLabel'), h(Hint, { text: t('settings.venueTip') })),
+            h(Chip, { active: venueName === 'okx', onClick: () => { void saveSettings({ venue: 'okx' }) } }, 'OKX 欧易'),
+            h(Chip, { active: venueName === 'binance', onClick: () => { void saveSettings({ venue: 'binance' }) } }, 'Binance 币安'),
+          ),
+          venueName === 'okx'
+            ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6 } },
+              h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap' } },
+                h(Field, { label: 'API Key', hint: t('settings.okxKeyTip') },
+                  h(TextInput, {
+                    value: draft.okxKey,
+                    placeholder: okx.keyMask ?? t('settings.noKeys'),
+                    width: 132,
+                    onChange: value => updateDraft({ okxKey: value }),
+                  })),
+                h(Field, { label: 'Secret', hint: t('settings.okxSecretTip') },
+                  h(TextInput, {
+                    value: draft.okxSecret,
+                    placeholder: okx.has?.apiSecret ? '••••••••' : t('settings.noKeys'),
+                    password: true,
+                    width: 132,
+                    onChange: value => updateDraft({ okxSecret: value }),
+                  })),
+                h(Field, { label: 'Passphrase', hint: t('settings.okxPassTip') },
+                  h(TextInput, {
+                    value: draft.okxPassphrase,
+                    placeholder: okx.has?.passphrase ? '••••••••' : t('settings.noKeys'),
+                    password: true,
+                    width: 116,
+                    onChange: value => updateDraft({ okxPassphrase: value }),
+                  })),
+              ),
+              h('div', { style: { display: 'flex', gap: 5, flexWrap: 'wrap', alignItems: 'center' } },
+                h(Chip, { active: okx.simulated !== false, onClick: () => { void saveKeys({ okxSimulated: okx.simulated === false }) } }, t('settings.simulated')),
+                h(Chip, { onClick: () => { void saveDraftKeys('okx') } }, busy === 'venueTest' ? t('settings.testing') : t('settings.saveTest')),
+                h(Chip, { onClick: () => { void testVenue('okx') } }, t('settings.testOnly')),
+                okx.hasKeys
+                  ? h('span', { style: { fontSize: 9, color: UP } }, t('settings.keysReady'))
+                  : h('span', { style: { fontSize: 9, color: WARN } }, `${t('settings.keysMissing')} ${(okx.missing ?? []).join(' / ') || t('settings.noKeys')}`),
+                state.venueCheck && (state.venueCheck.venue ?? 'okx') === 'okx'
+                  ? h(VenueCheck, { check: state.venueCheck, t })
+                  : null,
+              ),
+            )
+            : h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6 } },
+              h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap' } },
+                h(Field, { label: 'API Key', hint: t('settings.binanceKeyTip') },
+                  h(TextInput, {
+                    value: draft.key,
+                    placeholder: config.trading?.keyMask ?? t('settings.noKeys'),
+                    width: 140,
+                    onChange: value => updateDraft({ key: value }),
+                  })),
+                h(Field, { label: 'Secret', hint: t('settings.binanceSecretTip') },
+                  h(TextInput, {
+                    value: draft.secret,
+                    placeholder: config.trading?.has?.apiSecret ? '••••••••' : t('settings.noKeys'),
+                    password: true,
+                    width: 140,
+                    onChange: value => updateDraft({ secret: value }),
+                  })),
+              ),
+              h('div', { style: { display: 'flex', gap: 5, flexWrap: 'wrap', alignItems: 'center' } },
+                h(Chip, { active: config.trading?.testnet !== false, onClick: () => { void saveKeys({ testnet: config.trading?.testnet === false }) } }, t('settings.testnet')),
+                h(Chip, { onClick: () => { void saveDraftKeys('binance') } }, busy === 'venueTest' ? t('settings.testing') : t('settings.saveTest')),
+                h(Chip, { onClick: () => { void testVenue('binance') } }, t('settings.testOnly')),
+                config.trading?.hasKeys
+                  ? h('span', { style: { fontSize: 9, color: UP } }, t('settings.keysReady'))
+                  : h('span', { style: { fontSize: 9, color: WARN } }, t('settings.keysMissing')),
+                state.venueCheck && state.venueCheck.venue === 'binance'
+                  ? h(VenueCheck, { check: state.venueCheck, t })
+                  : null,
+              ),
+            ),
+          h('span', { style: { fontSize: 9, color: MUTED, lineHeight: 1.5 } }, t('settings.keysHint')),
+        ),
+        // ---- LLM
+        h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6 } },
+          h('span', { style: { fontSize: 10, fontWeight: 600, color: INK, display: 'flex', alignItems: 'center', gap: 4 } },
+            t('settings.llmTitle'), h(Hint, { text: t('settings.llmIntervalTip') })),
+          h('div', { style: { display: 'flex', gap: 5, flexWrap: 'wrap', alignItems: 'center' } },
+            h(Chip, { active: Boolean(llm.enabled), onClick: () => { void saveSettings({ llmEnabled: !llm.enabled }) } }, t('settings.llmOn')),
+            llm.enabled ? h('div', { style: { display: 'flex', gap: 4 } },
+              [5, 10, 15, 30].map(minutes => h(Chip, {
+                key: minutes,
+                active: Number(llm.intervalMin) === minutes,
+                onClick: () => { void saveSettings({ llmInterval: minutes }) },
+              }, `${minutes}m`))) : null,
+          ),
+          h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap' } },
+            h(Field, { label: 'Base URL' }, h(TextInput, { value: llm.baseUrl, width: 160, onCommit: value => { void saveSettings({ llmBaseUrl: value }) } })),
+            h(Field, { label: t('settings.llmModel') }, h(TextInput, { value: llm.model, width: 110, onCommit: value => { void saveSettings({ llmModel: value }) } })),
+            h(Field, { label: 'Key' }, h(TextInput, { placeholder: llm.hasKey ? '••••••' : 'sk-...', password: true, width: 120, onCommit: value => { void saveSettings({ llmKey: value }) } })),
+          ),
+          h('div', { style: { display: 'flex', gap: 5, alignItems: 'center', flexWrap: 'wrap' } },
+            h(Chip, { onClick: () => { void testLlm() } }, busy === 'llmTest' ? t('settings.testing') : t('settings.llmTest')),
+            state.llmCheck
+              ? h('span', { style: { fontSize: 9, color: state.llmCheck.ok ? UP : DOWN } },
+                state.llmCheck.ok ? `${state.llmCheck.bias} · ${state.llmCheck.note ?? ''}` : String(state.llmCheck.error ?? '').slice(0, 60))
+              : null,
+          ),
+          h('span', { style: { fontSize: 9, color: MUTED, lineHeight: 1.5 } }, t('settings.llmHint')),
+        ),
+        // ---- risk rules
+        h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6 } },
+          h('span', { style: { fontSize: 10, fontWeight: 600, color: INK, display: 'flex', alignItems: 'center', gap: 4 } },
+            t('settings.riskTitle'), h(Hint, { text: t('settings.riskTip') })),
+          h('div', { style: { display: 'flex', gap: 4, flexWrap: 'wrap', alignItems: 'center' } },
+            h('span', { style: { fontSize: 9, color: MUTED, display: 'flex', alignItems: 'center', gap: 3 } },
+              t('risk.negative'), h(Hint, { text: t('settings.negativeTip') })),
+            ['notify', 'derisk', 'stop'].map(action => h(Chip, {
+              key: action,
+              active: (risk.negative?.action ?? 'derisk') === action,
+              onClick: () => { void saveSettings({ negativeAction: action }) },
+            }, t(`risk.act.${action}`)))),
+          h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap' } },
+            h(Field, { label: t('risk.dd'), hint: t('settings.ddTip') },
+              h(NumberInput, { value: risk.negative?.drawdownPct, step: 0.5, onCommit: value => { void saveSettings({ drawdownPct: value }) } })),
+            h(Field, { label: t('risk.vel'), hint: t('settings.velTip') },
+              h(NumberInput, { value: risk.negative?.velocityPct, step: 0.2, onCommit: value => { void saveSettings({ velocityPct: value }) } })),
+          ),
+          h('div', { style: { display: 'flex', gap: 4, flexWrap: 'wrap', alignItems: 'center' } },
+            h('span', { style: { fontSize: 9, color: MUTED, display: 'flex', alignItems: 'center', gap: 3 } },
+              t('risk.positive'), h(Hint, { text: t('settings.positiveTip') })),
+            ['notify', 'lock', 'stop'].map(action => h(Chip, {
+              key: action,
+              active: (risk.positive?.action ?? 'notify') === action,
+              onClick: () => { void saveSettings({ positiveAction: action }) },
+            }, t(`risk.act.${action}`)))),
+          h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap' } },
+            h(Field, { label: t('risk.giveback'), hint: t('settings.givebackTip') },
+              h(NumberInput, { value: risk.positive?.givebackPct, step: 0.2, onCommit: value => { void saveSettings({ givebackPct: value }) } })),
+            h(Field, { label: t('risk.arm'), hint: t('settings.armTip') },
+              h(NumberInput, { value: risk.positive?.armPct, step: 0.2, onCommit: value => { void saveSettings({ armPct: value }) } })),
+          ),
+        ),
+      ),
+      // ---- universe
+      h('div', { style: { display: 'flex', flexDirection: 'column', gap: 5 } },
+        h('span', { style: { fontSize: 10, fontWeight: 600, color: INK, display: 'flex', alignItems: 'center', gap: 4 } },
+          `${t('settings.poolTitle')} · ${active.size}`, h(Hint, { text: t('settings.poolTip') })),
+        h('div', { style: { display: 'flex', gap: 5, flexWrap: 'wrap' } },
+          allKeys.map(key => {
+            const on = active.has(key)
+            const label = key.endsWith('USDT') ? key.slice(0, -4) : key
+            return h('span', {
+              key,
+              style: {
+                display: 'inline-flex', alignItems: 'center', gap: 4, padding: '2px 4px 2px 7px',
+                borderRadius: 999, fontSize: 9.5, cursor: 'pointer',
+                border: `1px solid ${on ? UP : LINE}`, color: on ? UP : MUTED,
+                background: on ? 'rgba(229,72,77,0.07)' : 'transparent',
+              },
+            },
+            h('span', { onClick: () => toggleUniverse(key) }, label),
+            on ? h('span', {
+              onClick: () => toggleUniverse(key),
+              title: t('settings.poolRemove'),
+              style: { fontSize: 10, lineHeight: 1, color: MUTED, padding: '0 2px' },
+            }, '×') : null)
+          })),
+        h('div', { style: { display: 'flex', gap: 5, alignItems: 'center', flexWrap: 'wrap' } },
+          h(TextInput, {
+            placeholder: 'NVDAUSDT / SOLUSDT',
+            width: 150,
+            onCommit: value => addSymbol(value),
+          }),
+          h('span', { style: { fontSize: 9, color: MUTED } }, t('settings.poolAddHint')),
+        ),
+        h('span', { style: { fontSize: 9, color: MUTED } }, t('settings.poolHint')),
+      ),
+      // ---- archive
+      h('div', { style: { display: 'flex', flexDirection: 'column', gap: 5 } },
+        h('span', { style: { fontSize: 10, fontWeight: 600, color: INK, display: 'flex', alignItems: 'center', gap: 4 } },
+          t('settings.archiveTitle'), h(Hint, { text: t('settings.archiveTip') })),
+        h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'flex-end' } },
+          h(Field, { label: t('settings.archiveDir'), hint: t('settings.archiveDirTip') },
+            h(TextInput, {
+              value: config.archive?.dir ?? '',
+              placeholder: 'D:\\d01-archive',
+              width: 220,
+              onCommit: value => { void saveSettings({ archiveDir: value.trim() }) },
+            })),
+          h(Field, { label: t('settings.archiveKeep'), hint: t('settings.archiveKeepTip') },
+            h(NumberInput, { value: config.archive?.keepDays ?? 0, step: 30, onCommit: value => { void saveSettings({ archiveKeepDays: value }) } })),
+          h(Chip, {
+            active: config.archive?.enabled !== false,
+            onClick: () => { void saveSettings({ archiveEnabled: !(config.archive?.enabled !== false) }) },
+          }, config.archive?.enabled !== false ? t('settings.on') : t('settings.off'))),
+        h('div', { style: { fontSize: 9, color: MUTED, display: 'flex', gap: 8, flexWrap: 'wrap' } },
+          h('span', null, `${t('archive.dir')}: ${state.archive?.stats?.dir ?? t('archive.unknown')}`),
+          h('span', null, `${t('archive.sessions')}: ${state.archive?.stats?.sessions ?? 0}`),
+          h('span', null, `${t('archive.size')}: ${state.archive?.stats?.bytes ? `${(state.archive.stats.bytes / 1024).toFixed(0)} KB` : '0 KB'}`),
+          h('span', {
+            style: { color: BRAND, cursor: 'pointer' },
+            onClick: () => { void readJson(`${API}/archive/prune`).then(() => loadArchive()) },
+          }, t('settings.archivePrune'))),
+      ),
+      )
+    }
+
+    /**
+     * History view: every archived run, with its curve, review and fills.
+     * This is the raw material for evolving the strategy later, so it is a
+     * first-class view rather than a debug page.
+     */
+    function ArchiveView({ state, t }) {
+      const archive = state.archive ?? {}
+      const stats = archive.stats ?? {}
+      const sessions = archive.sessions ?? []
+      const detail = state.archiveDetail?.session ?? null
+      const detailTrades = state.archiveDetail?.trades ?? []
+      const size = stats.bytes ? `${(stats.bytes / 1024).toFixed(0)} KB` : '0 KB'
+      const reasonText = (reason) => {
+        if (!reason) return '—'
+        const key = `archive.reason.${reason}`
+        const text = t(key)
+        return text === key ? String(reason) : text
+      }
+      const stamp = (ts) => {
+        if (!ts) return '—'
+        const date = new Date(ts)
+        return `${String(date.getMonth() + 1).padStart(2, '0')}/${String(date.getDate()).padStart(2, '0')} ${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}`
+      }
+      const detailCurve = (detail?.curve ?? []).map(point => ({ t: point.ts, v: point.equity }))
+      return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
+        h(Section, {
+          title: t('archive.title'),
+          hint: t('archive.hint'),
+          right: h(Chip, { onClick: () => { void loadArchive() } }, t('archive.reload')),
+        },
+        h('div', { style: { display: 'flex', gap: 18, flexWrap: 'wrap', padding: '2px 2px 6px' } },
+          h(Stat, { label: t('archive.sessions'), value: String(stats.sessions ?? sessions.length) }),
+          h(Stat, { label: t('archive.size'), value: size }),
+          h(Stat, { label: t('archive.keep'), value: stats.keepDays ? `${stats.keepDays} ${t('archive.days')}` : t('archive.forever') }),
+          h('div', { style: { minWidth: 0, flex: 1 } },
+            h('div', { style: { fontSize: 9, color: MUTED } }, t('archive.dir')),
+            h('div', { style: { fontSize: 9.5, color: INK, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }, title: stats.dir ?? '' }, stats.dir ?? '—'))),
+        sessions.length === 0
+          ? h('div', { style: { fontSize: 10.5, color: MUTED, padding: '10px 2px' } }, t('archive.empty'))
+          : h('div', null,
+            h('div', { style: { display: 'grid', gridTemplateColumns: '104px 62px 88px 52px 52px minmax(0,1fr)', gap: 6, fontSize: 9, color: MUTED, padding: '0 4px 3px' } },
+              h('span', null, t('archive.colTime')),
+              h('span', null, t('archive.colStatus')),
+              h('span', { style: { textAlign: 'right' } }, t('archive.colPnl')),
+              h('span', { style: { textAlign: 'right' } }, t('archive.colTrades')),
+              h('span', { style: { textAlign: 'right' } }, t('archive.colWin')),
+              h('span', null, t('archive.colReview'))),
+            h('div', { style: { maxHeight: 260, overflowY: 'auto' } },
+              sessions.map(row => h('div', {
+                key: row.id,
+                onClick: () => { void loadArchiveSession(row.id) },
+                style: {
+                  display: 'grid',
+                  gridTemplateColumns: '104px 62px 88px 52px 52px minmax(0,1fr)',
+                  gap: 6,
+                  alignItems: 'center',
+                  fontSize: 10,
+                  padding: '4px',
+                  borderBottom: `1px solid ${LINE}`,
+                  cursor: 'pointer',
+                  background: detail?.id === row.id ? 'var(--dsw-alias-bg-layer-2)' : 'transparent',
+                },
+              },
+              h('span', { style: { color: MUTED, fontVariantNumeric: 'tabular-nums' } }, stamp(row.startedAt)),
+              h('span', { style: { color: row.status === 'running' ? UP : MUTED } }, t(`status.${row.status}`)),
+              h('span', { style: { textAlign: 'right', color: row.pnl == null ? MUTED : pctColor(row.pnl), fontVariantNumeric: 'tabular-nums' } },
+                row.pnl == null ? '—' : `${row.pnl >= 0 ? '+' : ''}${fmtMoney(row.pnl)}`),
+              h('span', { style: { textAlign: 'right', color: MUTED } }, String(row.trades ?? 0)),
+              h('span', { style: { textAlign: 'right', color: MUTED } }, row.winRate == null ? '—' : `${Number(row.winRate).toFixed(0)}%`),
+              h('span', { style: { color: MUTED, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } },
+                row.review?.headline ?? reasonText(row.stopReason))))))),
+        detail
+          ? h(Section, {
+            title: `${t('archive.detail')} · ${stamp(detail.startedAt)}`,
+            hint: detail.review?.headline ?? '',
+            right: h(Chip, { onClick: () => store.patch({ archiveDetail: null }) }, t('archive.close')),
+          },
+          h('div', { style: { display: 'grid', gridTemplateColumns: 'minmax(0,1.2fr) minmax(0,1fr)', gap: 12, alignItems: 'start' } },
+            h('div', null,
+              detailCurve.length > 1
+                ? h(LineChart, { points: detailCurve, height: 92, base: detail.baselineEquity ?? null, area: true })
+                : h('div', { style: { fontSize: 10, color: MUTED } }, t('archive.noCurve')),
+              h('div', { style: { display: 'flex', gap: 16, flexWrap: 'wrap', paddingTop: 6 } },
+                h(Stat, { label: t('archive.baseline'), value: fmtMoney(detail.baselineEquity) }),
+                h(Stat, { label: t('archive.final'), value: fmtMoney(detail.equity), color: pctColor((detail.equity ?? 0) - (detail.baselineEquity ?? 0)) }),
+                h(Stat, { label: t('archive.colTrades'), value: String(detail.summary?.trades ?? 0) }),
+                h(Stat, { label: t('archive.colWin'), value: detail.summary?.winRate == null ? '—' : `${Number(detail.summary.winRate).toFixed(0)}%` }),
+                h(Stat, { label: t('account.pf'), value: detail.summary?.profitFactor ?? '—' }),
+                h(Stat, { label: t('account.mdd'), value: detail.summary?.maxDrawdownPct == null ? '—' : `${Number(detail.summary.maxDrawdownPct).toFixed(2)}%` })),
+              detail.review?.findings?.length
+                ? h('div', { style: { paddingTop: 8 } },
+                  h('div', { style: { fontSize: 9, color: MUTED, paddingBottom: 3 } }, t('archive.findings')),
+                  detail.review.findings.map((line, index) => h('div', { key: index, style: { fontSize: 10, color: INK, paddingBottom: 2 } }, `· ${line}`)))
+                : null,
+              detail.review?.nextIdeas?.length
+                ? h('div', { style: { paddingTop: 6 } },
+                  h('div', { style: { fontSize: 9, color: MUTED, paddingBottom: 3 } }, t('archive.next')),
+                  detail.review.nextIdeas.map((line, index) => h('div', { key: index, style: { fontSize: 10, color: MUTED, paddingBottom: 2 } }, `· ${line}`)))
+                : null),
+            h('div', null,
+              h('div', { style: { fontSize: 9, color: MUTED, paddingBottom: 3 } }, t('archive.detailTrades')),
+              detailTrades.length === 0
+                ? h('div', { style: { fontSize: 10, color: MUTED } }, t('archive.noTrades'))
+                : h('div', { style: { maxHeight: 220, overflowY: 'auto' } },
+                  detailTrades.map((trade, index) => h('div', {
+                    key: index,
+                    style: { display: 'grid', gridTemplateColumns: '52px minmax(0,1fr) 60px 60px', gap: 6, fontSize: 9.5, padding: '3px 2px', borderBottom: `1px solid ${LINE}` },
+                  },
+                  h('span', { style: { color: MUTED } }, stamp(trade.ts)),
+                  h('span', null, `${trade.label ?? trade.key ?? ''}`),
+                  h('span', { style: { textAlign: 'right', color: trade.pnl == null ? MUTED : pctColor(trade.pnl) } }, trade.pnl == null ? '—' : `${trade.pnl >= 0 ? '+' : ''}${Number(trade.pnl).toFixed(1)}`),
+                  h('span', { style: { textAlign: 'right', color: MUTED } }, trade.fee == null ? '—' : `-${Number(trade.fee).toFixed(2)}`)))))),
+          )
+          : null,
+      )
+    }
+
+    function Panel({ t, locale }) {
+      const state = useStore()
+      const session = state.session ?? {}
+      const running = session.status === 'running'
+      return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10, padding: '10px 12px 16px', overflowY: 'auto', height: '100%' } },
+        h('div', { style: { display: 'flex', alignItems: 'center', gap: 8 } },
+          h('span', { style: { fontSize: 13, fontWeight: 650, color: INK } }, t('panel.title')),
+          h('span', { style: { fontSize: 9.5, color: MUTED } }, t('panel.subtitle')),
+          running ? h('span', { style: { fontSize: 9.5, color: UP } }, `● ${t('status.running')}`) : null,
+          h('div', { style: { marginLeft: 'auto', display: 'flex', gap: 6, alignItems: 'center' } },
+            h(Chip, { active: state.view !== 'archive', onClick: () => store.patch({ view: 'desk' }) }, t('view.desk')),
+            h(Chip, {
+              active: state.view === 'archive',
+              onClick: () => {
+                store.patch({ view: 'archive' })
+                if (!store.get().archive) void loadArchive()
+              },
+            }, t('view.archive')),
+            state.error ? h('span', { style: { fontSize: 9.5, color: DOWN, maxWidth: 260, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, state.error) : null,
+            h(Chip, { onClick: () => { void loadAll({ tick: running }) } }, t('panel.refresh'))),
+        ),
+        state.view === 'archive'
+          ? h(ArchiveView, { state, t })
+          : h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
+            h(RiskStrip, { risk: state.snapshot?.risk, t }),
+            h(RunCard, { state, t }),
+            h('div', { style: { display: 'grid', gridTemplateColumns: 'minmax(0,1fr) minmax(0,1fr)', gap: 10, alignItems: 'start' } },
+              h(AccountCard, { state, t }),
+              state.review ? h(ReviewCard, { review: state.review, t }) : h(SignalTable, { state, t }),
+            ),
+            state.review ? h(SignalTable, { state, t }) : null,
+            h(SettingsCard, { state, t }),
+            h(ExecutionTable, { state, t }),
+            h(StrategyCard, { state, t })),
+        h('div', { style: { fontSize: 9.5, color: MUTED, textAlign: 'center', paddingTop: 2 } }, t('panel.footer')),
+      )
+    }
+
+    function PanelIcon({ size = 18, active }) {
+      const color = active ? 'var(--dsw-alias-brand-primary)' : 'currentColor'
+      return h('svg', { width: size, height: size, viewBox: '0 0 24 24', fill: 'none', 'aria-hidden': true },
+        h('circle', { cx: 12, cy: 12, r: 8.2, stroke: color, strokeWidth: 1.6, opacity: 0.75 }),
+        h('circle', { cx: 12, cy: 12, r: 3.2, stroke: color, strokeWidth: 1.6 }),
+        h('path', { d: 'M12 3.8v3M12 17.2v3M3.8 12h3M17.2 12h3', stroke: color, strokeWidth: 1.6, strokeLinecap: 'round' }),
+      )
+    }
+
+    function PanelTrailing({ active, t }) {
+      const state = useStore()
+      const session = state.session ?? {}
+      if (session.status !== 'running') return null
+      const stats = state.snapshot?.stats ?? {}
+      const base = session.baselineEquity ?? stats.equity ?? 0
+      const pct = base ? ((stats.equity - base) / base) * 100 : 0
+      return h('span', {
+        title: t('status.running'),
+        style: { fontSize: 9.5, color: active ? INK : MUTED, fontVariantNumeric: 'tabular-nums' },
+      }, fmtPct(pct))
+    }
+
+    const ZH = {
+      panel: 'D-01 量化',
+      'panel.title': 'D-01 量化',
+      'panel.subtitle': '阶段自适应 · 合约执行 · 全程留痕',
+      'panel.refresh': '刷新',
+      'view.desk': '运行台',
+      'view.archive': '历史库',
+      'archive.title': '历史库',
+      'archive.hint': '每一轮的目标、权益曲线、成交与复盘都留在这里，可导出做策略演进。',
+      'archive.reload': '重新读取',
+      'archive.sessions': '会话数',
+      'archive.size': '占用',
+      'archive.keep': '保留',
+      'archive.days': '天',
+      'archive.forever': '永久',
+      'archive.dir': '目录',
+      'archive.empty': '还没有归档记录，启动一轮并跑几分钟就会生成。',
+      'archive.colTime': '开始时间',
+      'archive.colStatus': '状态',
+      'archive.colPnl': '本轮盈亏',
+      'archive.colTrades': '笔数',
+      'archive.colWin': '胜率',
+      'archive.colReview': '复盘结论',
+      'archive.detail': '单轮详情',
+      'archive.close': '收起',
+      'archive.baseline': '起始权益',
+      'archive.final': '结束权益',
+      'archive.findings': '复盘发现',
+      'archive.next': '下一轮建议',
+      'archive.detailTrades': '当日成交',
+      'archive.noTrades': '这一天没有成交记录。',
+      'archive.noCurve': '这一轮没有留下权益曲线。',
+      'archive.reason.profit': '止盈达标停止',
+      'archive.reason.loss': '止损触发停止',
+      'archive.reason.time': '周期结束停止',
+      'archive.reason.trades': '笔数达标停止',
+      'archive.reason.manual': '手动停止',
+      'archive.reason.risk-negative': '风险停止（负向）',
+      'archive.reason.risk-positive': '风险停止（正向）',
+      'archive.reason.session-stop-risk-negative': '风险停止（负向）',
+      'archive.reason.session-stop-risk-positive': '风险停止（正向）',
+      'panel.footer': '数据来自币安合约与现货；A 股仅用于分析与选股，不参与执行。',
+      'run.title': '运行控制',
+      'run.hint': '设定目标后启动：达到止盈、触达止损、周期结束或笔数上限会自动停止并写复盘。',
+      'run.goalLine': '目标 止盈 {{profit}}% · 止损 {{loss}}% · 周期 {{hours}}h',
+      'run.start': '启动量化',
+      'run.stop': '停止',
+      'run.confirmStop': '确认停止',
+      'run.confirmHint': '再点一次才真正停机',
+      'run.cancel': '取消',
+      'run.toProfit': '距止盈',
+      'run.toLoss': '距止损',
+      'run.lastStop': '上轮结束：',
+      'form.profit': '止盈目标 %',
+      'form.loss': '止损上限 %',
+      'form.hours': '运行周期 h',
+      'form.trades': '最多笔数',
+      'status.idle': '未启动',
+      'status.running': '运行中',
+      'status.stopped': '已停止',
+      'venue.paper': '模拟盘',
+      'venue.live': '实盘',
+      'venue.shadow': '影子模式',
+      'venue.shadowHint': '实盘已选但没有币安 API 密钥，订单只记录不发送；配置后即真实下单。',
+      'account.title': '账户与盈亏',
+      'account.hint': '本轮实时变动汇总',
+      'account.elapsed': '已运行',
+      'account.trades': '笔数',
+      'account.positions': '持仓',
+      'account.realised': '已实现',
+      'account.unrealised': '浮动盈亏',
+      'account.peak': '峰值权益',
+      'account.drawdown': '最大回撤',
+      'account.winRate': '胜率',
+      'account.pf': '盈亏比',
+      'account.flat': '还没有权益曲线，启动后每轮刷新一次。',
+      'review.title': '本轮复盘',
+      'review.pnl': '本轮盈亏',
+      'review.pnlPct': '收益率',
+      'review.goals': '目标',
+      'review.next': '下一轮建议',
+      'signals.title': '阶段与信号',
+      'signals.hint': '净分为各策略按阶段加权后的合成值',
+      'signals.name': '标的',
+      'signals.regime': '阶段',
+      'signals.net': '净分',
+      'signals.side': '方向',
+      'signals.entry': '入场',
+      'signals.stop': '止损',
+      'signals.target': '目标',
+      'signals.latency': '本轮耗时',
+      'signals.top': '最高净分',
+      'signals.gate': '门槛',
+      'exec.title': '执行流水',
+      'exec.hint': '每次开平仓、观察与通道切换都留痕',
+      'exec.count': '共',
+      'exec.time': '时间',
+      'exec.name': '标的',
+      'exec.action': '动作',
+      'exec.detail': '明细',
+      'exec.price': '价格',
+      'exec.latency': '耗时',
+      'exec.empty': '还没有执行记录，启动后第一笔动作会出现在这里。',
+      'settings.title': '设置',
+      'settings.hint': '所有改动即时保存，重启后仍生效',
+      'settings.expand': '展开',
+      'settings.collapse': '收起',
+      'settings.saving': '保存中…',
+      'settings.execTitle': '执行与仓位',
+      'settings.exitLabel': '停止时',
+      'settings.exitKeep': '保留仓位',
+      'settings.exitClose': '自动平仓',
+      'settings.margin': '保证金模式',
+      'settings.isolated': '逐仓',
+      'settings.cross': '全仓',
+      'settings.leverage': '杠杆倍数',
+      'settings.applyVenue': '下发到币安',
+      'settings.marginHint': '逐仓把每个合约的风险隔开，单笔最多亏掉该仓保证金，适合这套多标的轮动策略；杠杆只影响保证金占用，不改变止损距离。',
+      'settings.costTitle': '成本',
+      'settings.taker': '手续费 bp',
+      'settings.slippage': '滑点 bp',
+      'settings.funding': '资金费',
+      'settings.on': '计入',
+      'settings.off': '不计',
+      'settings.costHint': '开仓即扣一次进出手续费与滑点，持仓按小时累计资金费，平仓时一起结算，模拟盘与实盘用同一套成本。',
+      'settings.keysTitle': '交易所密钥',
+      'settings.applyVenue': '下发到交易所',
+      'settings.venueName.okx': '欧易 OKX',
+      'settings.venueName.binance': '币安 Binance',
+      'settings.venueLabel': '交易通道',
+      'settings.venueTip': '实盘下单走哪个交易所。欧易的股票永续合约更多，标普与纳指类 ETF 也更全。',
+      'settings.okxKeyTip': '欧易 API Key。在欧易「账户 - API」创建，权限勾选「交易」，不要开「提现」。',
+      'settings.okxSecretTip': '欧易 API Secret，创建时只显示一次，丢了只能重建。',
+      'settings.okxPassTip': '欧易 API Passphrase，创建密钥时自己设置的口令，不是登录密码。',
+      'settings.binanceKeyTip': '币安 API Key。在币安「API 管理」创建，只勾选合约交易权限。',
+      'settings.binanceSecretTip': '币安 API Secret，创建时只显示一次。',
+      'settings.simulated': '模拟盘',
+      'settings.noKeys': '未配密钥，仅公共行情可达',
+      'settings.publicOnly': '仅公共行情可达',
+      'settings.saveTest': '保存并测试',
+      'settings.testOnly': '只测连通',
+      'settings.keysReady': '密钥已配置',
+      'settings.keysMissing': '缺少字段',
+      'settings.available': '可用',
+      'settings.openPositions': '持仓',
+      'settings.envSwitchedLive': '已自动切换为实盘：这把密钥属于实盘环境，模拟盘头会让 OKX 拒绝。',
+      'settings.envSwitchedDemo': '已自动切换为模拟盘：这把密钥属于模拟盘环境。',
+      'settings.keysHint': '只申请合约交易权限，不要开提现；测试网/模拟盘密钥与主网密钥互不通用。密钥只存在本机 quant/state/config.json。',
+      'settings.testnet': '测试网',
+      'settings.test': '测试连接',
+      'settings.testing': '测试中…',
+      'settings.ok': '已连通',
+      'settings.llmTitle': '大模型决策',
+      'settings.llmOn': '启用',
+      'settings.llmModel': '模型',
+      'settings.llmTest': '测试一次',
+      'settings.llmHint': '开启后每隔设定分钟让模型看一遍盘面，只能微调净分或否决个别标的，不能改止损与仓位规则；模型失败或超时会自动退回纯量化。',
+      'settings.riskTitle': '风险规则',
+      'settings.poolTitle': '量化池',
+      'settings.poolHint': '只对勾选的标的开仓；A 股标的仅做信号分析，不参与执行。',
+      'settings.archiveTitle': '数据归档',
+      'settings.archiveTip': '每轮的目标、权益曲线、成交、决策与复盘都会写进这里，可改目录、可长期保留，用来做策略迭代。',
+      'settings.archiveDir': '目录',
+      'settings.archiveDirTip': '留空用默认目录（插件内 quant/state/archive）；填绝对路径可放大盘或同步盘。',
+      'settings.archiveKeep': '保留天数',
+      'settings.archiveKeepTip': '0 表示永久保留；填 30 就只留最近 30 天的成交与权益明细（会话文件不删）。',
+      'settings.archivePrune': '清理过期',
+      'archive.unknown': '未知',
+      'settings.poolTip': '这里决定引擎每轮要评估哪些标的。点名字切换开关，× 从池里移除，下面的输入框可以直接加任何币安/欧易合约符号。',
+      'settings.poolRemove': '从量化池移除',
+      'settings.poolAddHint': '输入合约符号回车添加，例如 SOLUSDT、NVDAUSDT、DOGEUSDT',
+      'settings.execTip': '停止量化时是否顺手平掉仓位，以及保证金模式与杠杆：这两项会下发到交易所。',
+      'settings.marginTip': '逐仓 = 每个合约独立保证金，最多亏掉这一仓；全仓 = 所有仓位共用保证金，抗回撤但可能被连环爆仓。',
+      'settings.leverageTip': '杠杆决定占用多少保证金，不改变止损距离；止损由 ATR 决定，所以杠杆越大，同样风险对应的名义额越大。',
+      'settings.costTip': '模拟盘与实盘共用同一套成本口径，回测里已经扣掉这些摩擦。',
+      'settings.takerTip': '开仓与平仓各收一次手续费，单位是基点（bp，万分之一）。欧易永续 taker 约 5bp，币安约 4bp。',
+      'settings.slippageTip': '市价单成交价与盘口的差，按 bp 估算；流动性差的股票合约要调大。',
+      'settings.fundingTip': '永续合约每 8 小时收一次资金费，多头付给空头或反之；开启后按持仓小时数累加进盈亏。',
+      'settings.llmIntervalTip': '大模型每隔多少分钟介入一次。间隔越短越灵敏，但也更贵；只在有持仓或接近开仓时才值得调小。',
+      'settings.riskTip': '负向管亏钱，正向管利润回吐。触发后的动作只允许提示、减半、停机，监控层不会自己乱下单。',
+      'settings.negativeTip': '亏钱方向的风险：触发后可选择只提示、砍掉一半仓位、或直接停掉本轮量化。',
+      'settings.positiveTip': '赚钱方向的风险：利润回吐过多时提示、锁盈减半或停机，防止一波回调把浮盈还回去。',
+      'settings.ddTip': '从本轮权益最高点回撤多少个百分点算风险，默认 2.5%。',
+      'settings.velTip': '最近几个点位的下跌速度，跌太快即使总回撤不大也算风险，默认 1.2%。',
+      'settings.givebackTip': '曾经赚到过锁盈起点后，从最高浮盈回吐多少就触发，默认 1.2%。',
+      'settings.armTip': '本轮收益率达到多少才算「进入盈利保护」，默认 1.5%。',
+      'risk.negative': '负向',
+      'risk.positive': '正向',
+      'risk.calm': '风险平稳',
+      'risk.dd': '回撤阈值',
+      'risk.vel': '下跌速度',
+      'risk.giveback': '回吐阈值',
+      'risk.arm': '锁盈起点',
+      'risk.act.notify': '仅提示',
+      'risk.act.derisk': '减半',
+      'risk.act.lock': '锁盈减半',
+      'risk.act.stop': '停止',
+      'risk.act.off': '不动作',
+      'risk.rule.drawdown': '权益回撤',
+      'risk.rule.velocity': '急跌',
+      'risk.rule.funding': '资金费过高',
+      'risk.rule.basis': '基差偏离',
+      'risk.rule.regimeFlip': '阶段反转',
+      'risk.rule.giveback': '利润回吐',
+      'risk.rule.exhaustion': '动能衰竭',
+      'account.closeAll': '全部平仓',
+      'account.closeOne': '平',
+      'account.closing': '平仓中…',
+      'strategy.title': '策略库',
+      'strategy.hint': '七套规则，各写清它在赌什么',
+      'backtest.title': '历史回放',
+      'backtest.hint': '同一套规则在历史 K 线上的表现',
+      'backtest.idle': '选一个标的跑一遍',
+      'backtest.busy': '回放中…',
+      'backtest.pnl': '总收益',
+      'side.long': '做多',
+      'side.short': '做空',
+      'side.flat': '观望',
+      'side.near': '临近',
+      'market.crypto': '加密',
+      'market.us': '美股合约',
+      'market.cn': 'A股',
+      'action.open': '开仓',
+      'action.close': '平仓',
+      'action.watch': '观察',
+      'action.pick': '选股',
+      'action.start': '启动',
+      'action.stop': '停止',
+      'action.switch': '切换',
+      'action.reset': '重置',
+      'action.keys': '密钥',
+      'action.test': '连通测试',
+      'action.apply': '下发参数',
+      'action.closeAll': '全部平仓',
+      'action.save': '保存设置',
+      'note.universe': '量化池',
+      'note.trading': '交易通道',
+      'note.margin': '保证金与杠杆',
+      'note.fees': '成本',
+      'note.risk': '风险规则',
+      'note.llm': '大模型',
+      'note.exitPolicy': '停止策略',
+      'note.config': '设置',
+      'status.ok': '正常',
+      'status.configured': '已保存',
+      'status.cleared': '已清除',
+      'status.filled': '已成交',
+      'status.rejected': '被拒',
+      'status.simulated': '模拟',
+      'status.shadow': '影子',
+      'status.near-threshold': '临近',
+      'status.analysis-only': '仅分析',
+      'status.running-order': '运行中',
+      'status.manual': '手动',
+      'status.paper': '模拟盘',
+      'status.live': '实盘',
+      'signals.reference': '观望标的显示的是「若触发」的参考位，仅作参考',
+      'regime.trendUp': '上升趋势',
+      'regime.trendDown': '下降趋势',
+      'regime.range': '区间',
+      'regime.squeeze': '收敛',
+      'regime.shock': '冲击',
+      'family.trend': '趋势',
+      'family.momentum': '动量',
+      'family.reversion': '回归',
+      'family.event': '事件',
+      'family.derivatives': '资金面',
+      'family.structure': '结构',
+      'family.custom': '我的规则',
+      'point.buy1': '一买',
+      'point.buy2': '二买',
+      'point.buy3': '三买',
+      'point.sell1': '一卖',
+      'point.sell2': '二卖',
+      'point.sell3': '三卖',
+    }
+
+    const EN = {
+      panel: 'D-01 quant',
+      'panel.title': 'D-01 quant',
+      'panel.subtitle': 'Regime-adaptive · perp execution · fully traced',
+      'panel.refresh': 'Refresh',
+      'view.desk': 'Desk',
+      'view.archive': 'Archive',
+      'archive.title': 'Archive',
+      'archive.hint': 'Every run keeps its goals, equity curve, fills and review so strategies can evolve from real data.',
+      'archive.reload': 'Reload',
+      'archive.sessions': 'Sessions',
+      'archive.size': 'Size',
+      'archive.keep': 'Keep',
+      'archive.days': 'days',
+      'archive.forever': 'forever',
+      'archive.dir': 'Directory',
+      'archive.empty': 'Nothing archived yet — start a run for a few minutes and it will appear here.',
+      'archive.colTime': 'Started',
+      'archive.colStatus': 'Status',
+      'archive.colPnl': 'P&L',
+      'archive.colTrades': 'Trades',
+      'archive.colWin': 'Win',
+      'archive.colReview': 'Review',
+      'archive.detail': 'Run detail',
+      'archive.close': 'Close',
+      'archive.baseline': 'Start equity',
+      'archive.final': 'End equity',
+      'archive.findings': 'Findings',
+      'archive.next': 'Next round',
+      'archive.detailTrades': 'Fills that day',
+      'archive.noTrades': 'No fills recorded for that day.',
+      'archive.noCurve': 'This run left no equity curve.',
+      'archive.reason.profit': 'Stopped on profit target',
+      'archive.reason.loss': 'Stopped on loss limit',
+      'archive.reason.time': 'Stopped at period end',
+      'archive.reason.trades': 'Stopped on trade cap',
+      'archive.reason.manual': 'Manual stop',
+      'archive.reason.risk-negative': 'Stopped by risk (negative)',
+      'archive.reason.risk-positive': 'Stopped by risk (positive)',
+      'archive.reason.session-stop-risk-negative': 'Stopped by risk (negative)',
+      'archive.reason.session-stop-risk-positive': 'Stopped by risk (positive)',
+      'panel.footer': 'Data from Binance spot and perps; A-shares are analysis-only and never executed.',
+      'run.title': 'Run control',
+      'run.hint': 'Set goals, then start: profit target, loss limit, planned hours or trade cap stops the run and writes the review.',
+      'run.goalLine': 'Goals: +{{profit}}% / -{{loss}}% / {{hours}}h',
+      'run.start': 'Start',
+      'run.stop': 'Stop',
+      'run.confirmStop': 'Confirm stop',
+      'run.confirmHint': 'click again to stop',
+      'run.cancel': 'Cancel',
+      'run.toProfit': 'To target',
+      'run.toLoss': 'To limit',
+      'run.lastStop': 'Last run:',
+      'form.profit': 'Profit target %',
+      'form.loss': 'Loss limit %',
+      'form.hours': 'Hours',
+      'form.trades': 'Max trades',
+      'status.idle': 'Idle',
+      'status.running': 'Running',
+      'status.stopped': 'Stopped',
+      'venue.paper': 'Paper',
+      'venue.live': 'Live',
+      'venue.shadow': 'shadow',
+      'venue.shadowHint': 'Live selected but no Binance keys: orders are logged, never sent.',
+      'account.title': 'Account',
+      'account.hint': 'This-run summary',
+      'account.elapsed': 'Elapsed',
+      'account.trades': 'Trades',
+      'account.positions': 'Positions',
+      'account.realised': 'Realised',
+      'account.unrealised': 'Open P&L',
+      'account.peak': 'Peak equity',
+      'account.drawdown': 'Max DD',
+      'account.winRate': 'Win rate',
+      'account.pf': 'Profit factor',
+      'account.flat': 'No equity curve yet — it refreshes once the run starts.',
+      'review.title': 'Run review',
+      'review.pnl': 'P&L',
+      'review.pnlPct': 'Return',
+      'review.goals': 'Goals',
+      'review.next': 'Next run',
+      'signals.title': 'Regime and signals',
+      'signals.hint': 'Net score is the regime-weighted blend of all rules',
+      'signals.name': 'Instrument',
+      'signals.regime': 'Regime',
+      'signals.net': 'Net',
+      'signals.side': 'Side',
+      'signals.entry': 'Entry',
+      'signals.stop': 'Stop',
+      'signals.target': 'Target',
+      'signals.latency': 'Pass',
+      'signals.top': 'Top net',
+      'signals.gate': 'gate',
+      'exec.title': 'Execution trace',
+      'exec.hint': 'Every open, close, watch and venue switch is logged',
+      'exec.count': 'total',
+      'exec.time': 'Time',
+      'exec.name': 'Name',
+      'exec.action': 'Action',
+      'exec.detail': 'Detail',
+      'exec.price': 'Price',
+      'exec.latency': 'ms',
+      'exec.empty': 'No execution yet — the first action appears here after start.',
+      'settings.title': 'Settings',
+      'settings.hint': 'every change saves immediately and survives restarts',
+      'settings.expand': 'Open',
+      'settings.collapse': 'Close',
+      'settings.saving': 'saving…',
+      'settings.execTitle': 'Execution and margin',
+      'settings.exitLabel': 'on stop',
+      'settings.exitKeep': 'keep positions',
+      'settings.exitClose': 'close all',
+      'settings.margin': 'margin mode',
+      'settings.isolated': 'isolated',
+      'settings.cross': 'cross',
+      'settings.leverage': 'leverage',
+      'settings.applyVenue': 'push to Binance',
+      'settings.marginHint': 'Isolated keeps each contract risk separate — a single trade can only lose that position margin, which suits rotating multi-symbol flow. Leverage only changes margin usage, not stop distance.',
+      'settings.costTitle': 'Costs',
+      'settings.taker': 'taker bp',
+      'settings.slippage': 'slippage bp',
+      'settings.funding': 'funding',
+      'settings.on': 'counted',
+      'settings.off': 'ignored',
+      'settings.costHint': 'Entry pays fees and slippage at once, open positions accrue funding hourly, and everything settles on close — paper and live share the same cost model.',
+      'settings.keysTitle': 'Exchange keys',
+      'settings.venueName.okx': 'OKX',
+      'settings.venueName.binance': 'Binance',
+      'settings.venueLabel': 'venue',
+      'settings.venueTip': 'Which exchange receives live orders. OKX lists more equity perps plus SPY/QQQ style ETFs.',
+      'settings.okxKeyTip': 'OKX API key: create under Account → API, grant trade permission only.',
+      'settings.okxSecretTip': 'OKX API secret, shown once at creation.',
+      'settings.okxPassTip': 'OKX API passphrase set when the key was created — not your login password.',
+      'settings.binanceKeyTip': 'Binance API key with futures trading permission only.',
+      'settings.binanceSecretTip': 'Binance API secret, shown once at creation.',
+      'settings.simulated': 'demo',
+      'settings.noKeys': 'no keys — public endpoints only',
+      'settings.publicOnly': 'public endpoints only',
+      'settings.saveTest': 'save & test',
+      'settings.testOnly': 'test only',
+      'settings.keysReady': 'keys configured',
+      'settings.keysMissing': 'missing',
+      'settings.available': 'available',
+      'settings.openPositions': 'positions',
+      'settings.envSwitchedLive': 'Switched to live: these keys belong to the live environment and OKX rejects the demo header.',
+      'settings.envSwitchedDemo': 'Switched to demo: these keys belong to the demo environment.',
+      'settings.keysHint': 'Grant futures trading only, never withdrawals; demo keys differ from production. Keys stay in the local quant/state/config.json.',
+      'settings.testnet': 'testnet',
+      'settings.test': 'check',
+      'settings.testing': 'checking…',
+      'settings.ok': 'connected',
+      'settings.llmTitle': 'Model overlay',
+      'settings.llmOn': 'enable',
+      'settings.llmModel': 'model',
+      'settings.llmTest': 'run once',
+      'settings.llmHint': 'When enabled the model reviews the tape at the chosen interval and may only nudge net scores or veto symbols; it cannot change stops or sizing, and falls back to pure quant on failure.',
+      'settings.riskTitle': 'Risk rules',
+      'settings.poolTitle': 'Quant pool',
+      'settings.poolHint': 'Only ticked symbols are traded; A-shares stay analysis-only.',
+      'settings.archiveTitle': 'Archive',
+      'settings.archiveTip': 'Goals, equity curve, fills, decisions and reviews are written here for later strategy work.',
+      'settings.archiveDir': 'Directory',
+      'settings.archiveDirTip': 'Empty uses the plugin default (quant/state/archive); an absolute path works too.',
+      'settings.archiveKeep': 'Keep days',
+      'settings.archiveKeepTip': '0 keeps everything; 30 keeps only the last 30 days of fills and equity marks (session files stay).',
+      'settings.archivePrune': 'Prune',
+      'archive.unknown': 'unknown',
+      'settings.poolTip': 'Pick what the engine evaluates each round. Click a name to toggle, × removes it, and the box below adds any Binance/OKX contract symbol.',
+      'settings.poolRemove': 'remove from pool',
+      'settings.poolAddHint': 'Type a contract symbol and press Enter, e.g. SOLUSDT, NVDAUSDT',
+      'settings.execTip': 'Whether a stop also flattens positions, plus margin mode and leverage — the last two are pushed to the exchange.',
+      'settings.marginTip': 'Isolated keeps each contract separate; cross shares margin across positions and survives deeper drawdowns but risks cascading liquidation.',
+      'settings.leverageTip': 'Leverage sets margin usage, not stop distance; stops come from ATR, so higher leverage means bigger notional for the same risk.',
+      'settings.costTip': 'Paper and live share one cost model, and the walk-forward backtest already pays it.',
+      'settings.takerTip': 'Fees paid on entry and exit in basis points. OKX perps are ~5bp taker, Binance ~4bp.',
+      'settings.slippageTip': 'Gap between market fill and quoted price, in bp; raise it for thin equity contracts.',
+      'settings.fundingTip': 'Perps settle funding every 8 hours; when counted, it accrues by holding hours into PnL.',
+      'settings.llmIntervalTip': 'How often the model may intervene. Shorter is more responsive but pricier.',
+      'settings.riskTip': 'Downside guards losses, upside guards giving profits back. Actions are limited to notify, halve, and stop — the monitor never places orders on its own.',
+      'settings.negativeTip': 'Loss-side triggers: notify only, cut half, or stop the session.',
+      'settings.positiveTip': 'Profit-side triggers: notify, lock half, or stop before a pullback eats the gain.',
+      'settings.ddTip': 'Equity drawdown from this session peak, default 2.5%.',
+      'settings.velTip': 'How fast equity is falling, default 1.2% over a few ticks.',
+      'settings.givebackTip': 'After arming, how much peak profit may be given back before the trigger fires, default 1.2%.',
+      'settings.armTip': 'Session return that counts as "in profit protection", default 1.5%.',
+      'risk.negative': 'downside',
+      'risk.positive': 'upside',
+      'risk.calm': 'risk calm',
+      'risk.dd': 'drawdown',
+      'risk.vel': 'velocity',
+      'risk.giveback': 'giveback',
+      'risk.arm': 'arm at',
+      'risk.act.notify': 'notify',
+      'risk.act.derisk': 'halve',
+      'risk.act.lock': 'lock half',
+      'risk.act.stop': 'stop',
+      'risk.act.off': 'none',
+      'risk.rule.drawdown': 'equity drawdown',
+      'risk.rule.velocity': 'fast drop',
+      'risk.rule.funding': 'funding heavy',
+      'risk.rule.basis': 'basis stretch',
+      'risk.rule.regimeFlip': 'regime flip',
+      'risk.rule.giveback': 'profit giveback',
+      'risk.rule.exhaustion': 'exhaustion',
+      'account.closeAll': 'close all',
+      'account.closeOne': 'close',
+      'account.closing': 'closing…',
+      'strategy.title': 'Strategy library',
+      'strategy.hint': 'Seven rule sets, each with the bet it makes',
+      'backtest.title': 'Replay',
+      'backtest.hint': 'Same rules on historical bars',
+      'backtest.idle': 'Pick an instrument',
+      'backtest.busy': 'Replaying…',
+      'backtest.pnl': 'Total',
+      'side.long': 'Long',
+      'side.short': 'Short',
+      'side.flat': 'Wait',
+      'side.near': 'Near',
+      'market.crypto': 'Crypto',
+      'market.us': 'US perp',
+      'market.cn': 'A-share',
+      'action.open': 'open',
+      'action.close': 'close',
+      'action.watch': 'watch',
+      'action.pick': 'pick',
+      'action.start': 'start',
+      'action.stop': 'stop',
+      'action.switch': 'switch',
+      'action.reset': 'reset',
+      'action.keys': 'keys',
+      'action.test': 'connection test',
+      'action.apply': 'push settings',
+      'action.closeAll': 'close all',
+      'action.save': 'save settings',
+      'note.universe': 'quant pool',
+      'note.trading': 'venue',
+      'note.margin': 'margin & leverage',
+      'note.fees': 'costs',
+      'note.risk': 'risk rules',
+      'note.llm': 'model overlay',
+      'note.exitPolicy': 'exit policy',
+      'note.config': 'settings',
+      'status.ok': 'ok',
+      'status.configured': 'saved',
+      'status.cleared': 'cleared',
+      'status.filled': 'filled',
+      'status.rejected': 'rejected',
+      'status.simulated': 'sim',
+      'status.shadow': 'shadow',
+      'status.near-threshold': 'near',
+      'status.analysis-only': 'analysis',
+      'status.running-order': 'running',
+      'status.manual': 'manual',
+      'status.paper': 'paper',
+      'status.live': 'live',
+      'signals.reference': 'Reference levels for a flat signal',
+      'regime.trendUp': 'Uptrend',
+      'regime.trendDown': 'Downtrend',
+      'regime.range': 'Range',
+      'regime.squeeze': 'Squeeze',
+      'regime.shock': 'Shock',
+      'family.trend': 'Trend',
+      'family.momentum': 'Momentum',
+      'family.reversion': 'Revert',
+      'family.event': 'Event',
+      'family.derivatives': 'Flows',
+      'family.structure': 'Structure',
+      'family.custom': 'Mine',
+      'point.buy1': 'B1',
+      'point.buy2': 'B2',
+      'point.buy3': 'B3',
+      'point.sell1': 'S1',
+      'point.sell2': 'S2',
+      'point.sell3': 'S3',
+    }
+
+    return {
+      inject: ['slots', 'locale'],
+      apply(ctx) {
+        ctx.locale.register(NS, { zh: flattenKeys(ZH), en: flattenKeys(EN) })
+        const t = ctx.locale.bind(NS)
+        const initialLocale = typeof navigator !== 'undefined' && navigator.language?.startsWith('en') ? 'en' : 'zh'
+
+        ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
+          name: 'sidebar.panellist',
+          id: PANEL_ID,
+          order: 11,
+          label: () => t('panel'),
+          locale: NS,
+        }, PanelIcon))
+
+        ctx.slots.inject('sidebar.panellist.trailing', () => ctx.slots.register({
+          name: 'sidebar.panellist.trailing',
+          id: PANEL_ID,
+          order: 11,
+          locale: NS,
+        }, PanelTrailing))
+
+        ctx.slots.inject('main', () => ctx.slots.register({
+          name: 'main',
+          key: PANEL_ID,
+          locale: NS,
+          inject: () => ({ t, locale: initialLocale }),
+        }, Panel))
+
+        void loadAll({ tick: false })
+        void loadCatalog()
+
+        if (runtime.timer) clearInterval(runtime.timer)
+        runtime.timer = setInterval(() => {
+          if (typeof document !== 'undefined' && document.hidden) return
+          const state = store.get()
+          const running = state.session?.status === 'running'
+          if (!running)// nothing to poll when idle; still refresh every 5 minutes for context
+          {
+            if (!runtime.lastIdle || Date.now() - runtime.lastIdle > 300000) {
+              runtime.lastIdle = Date.now()
+              void loadAll({ tick: false })
+            }
+            return
+          }
+          void loadAll({ tick: true })
+        }, 15000)
+      },
+    }
+  },
+})

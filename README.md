@@ -1,0 +1,188 @@
+# D-01 行情与量化 · DeepSeek Harness 插件套件
+
+![A股看板](docs/images/market-radar-cn.png)
+
+两个 DeepSeek Harness（下称 DSH）插件，一套交易工作流：
+
+| 包 | 侧栏入口 | 干什么 |
+| --- | --- | --- |
+| [`packages/market-radar`](packages/market-radar) | **D-01 行情** | 看：A股 / 币圈 / 合约 三个页签的行情看板，板块强弱、个股龙头、资金流、市场广度、全球资金与事件驱动的多空定调，全部带图表与「为什么」的归因。 |
+| [`packages/d01-quant`](packages/d01-quant) | **D-01 量化** | 做：带目标与止盈止损的合约执行面板，阶段自适应多策略组合、模拟盘与实盘通道（欧易 / 币安）、执行流水、停止时自动复盘、历史库。 |
+
+一个是「读懂今天」，一个是「按纪律执行」，共用同一份行情口径（币安 TRADIFI 永续 + 主流币永续），状态目录彼此独立：开着看板不影响正在跑的一轮量化。
+
+- 纯 Node 标准库，**零第三方依赖、零构建步骤**，图表是手写 SVG。
+- 全部行情走 Host 侧匿名只读路由，浏览器不跨域、不暴露请求指纹。
+- 量化侧密钥只存本机 `quant/state/config.json`，面板只显示掩码，永不回传明文。
+
+---
+
+## 截图
+
+**A股：板块热度 → 龙头 → 资金 → 情绪 → 归因**
+
+![A股页签](docs/images/market-radar-cn.png)
+
+**币圈：主流币、K 线、情绪、市值榜 TOP 20、异动榜**
+
+![币圈页签](docs/images/market-radar-crypto.png)
+
+**合约：综合指数、全球资金与事件、合约强弱、走势预测**
+
+![合约页签](docs/images/market-radar-equity.png)
+
+**量化：目标 → 运行 → 自动停止 → 复盘**
+
+![量化面板](docs/images/d01-quant.png)
+
+---
+
+## 安装
+
+### 方式一：插件管理器（推荐）
+
+1. 打开 DSH Web GUI → 左侧 **插件** → **添加插件**；
+2. 选择本仓库里的包目录：`packages/market-radar`（行情）和 / 或 `packages/d01-quant`（量化）；
+3. 启用后，左侧栏出现 **D-01 行情** / **D-01 量化** 两个入口。
+
+DSH 以链接方式安装本地目录，因此改完源码不需要重新安装，重载插件行即可生效。
+
+### 方式二：命令行（在 DSH 会话里让 Agent 执行）
+
+对 Agent 说：
+
+> 安装 `D:\path\to\d01-suite\packages\market-radar` 和 `D:\path\to\d01-suite\packages\d01-quant` 这两个本地插件包。
+
+Agent 会用 `plugin_manager` 的 `install_bundle` 完成安装与启用。
+
+### 环境要求
+
+- DSH 1.x（Web GUI），Node 18+；
+- 无需 `pnpm install`：两个包都没有 npm 依赖；
+- 若所在网络访问不到币安 / 东财 / 新浪，需要本机代理（见「网络与代理」）。
+
+---
+
+## 首次使用
+
+### D-01 行情
+
+- 顶部三个页签：**A股** / **币圈** / **合约**，切页才拉数据；每 30 秒自动刷新，页面隐藏时暂停。
+- A股：指数卡片、板块热力（格子里是板块龙头）、涨跌分布、主力资金流向、涨幅榜与净流入榜、涨停梯队、领涨概念、涨跌归因。
+- 币圈：主流币卡片、K 线（15m/1h/4h/1d）、恐慌贪婪与市值结构、市场广度、**市值榜 TOP 20**、涨幅/跌幅/成交额三榜、归因。
+- 合约：14 只核心美股合约等权合成的综合指数（对 SPY 基准）、大盘展望、板块强弱、全市场合约行情（含资金费率年化）、实时监测（价格/费率/基差/持仓/多空比异动）、单标的走势预测（含入场、止损、目标、盈亏比、每万 U 手数）、全球资金与事件。
+- 点表格任意一行即可把「走势预测」切到该标的；右侧可切换 K 线周期。
+
+### D-01 量化
+
+1. 在 **设置 → 交易所密钥** 里填欧易或币安的 API Key / Secret（欧易还要 Passphrase），点 **测试连接**，看到延迟、合约数与余额即为连通；
+2. 选运行模式：**模拟盘** 或 **实盘**（实盘没有密钥时是影子模式，只记录不发单）；
+3. 设定 **止盈 % / 止损 % / 周期 h / 最多笔数**，点 **启动**；
+4. 运行中面板显示权益、距止盈与距止损进度、持仓盯市、阶段与信号、执行流水；
+5. 到点自动停止（止盈 / 止损 / 周期到 / 笔数满），并写下本轮复盘与下一轮建议；也可以手动停止（**两步确认**，防误触）。
+
+密钥只需要合约交易权限，**不要开提现**。大模型决策是可选项：填 Base URL / 模型 / Key 后可让模型微调净分（±0.3）或否决个别标的，但不能改止损与仓位；模型失败立刻退回纯量化。
+
+---
+
+## 设计要点
+
+### 看板：按「读盘顺序」排布，而不是按数据源排布
+
+板块强弱 → 龙头位置 → 资金方向 → 情绪水位 → 归因句子。三秒能判断盘面状态，再往下一层才看到明细。所有区块共用一套视觉语言（涨红跌绿、板块热力、横向资金条、手写 SVG），所以同一屏里不会出现两套语义。
+
+### 归因是真的算出来的
+
+多空倾向分是加权截断值（−100…100），每个数字都出自同一份快照，因此卡片上的图与下面的解释不会互相打架。公式写在 [`packages/market-radar/docs/DETAIL.md`](packages/market-radar/docs/DETAIL.md)，包括 A股、币圈、合约三种口径与全球资金的事件扣分。
+
+### 量化：把「什么时候必须关机」写进产品
+
+一轮量化先声明「赚多少收工、亏多少收工、跑多久、最多几笔」，到点自动停机并写复盘。停止那一刻按最新行情给未平仓位盯市，所以流水里的权益和面板上的数字一致。七套策略各自标注「它在赌什么」，让非量化背景也能判断这套逻辑是否和自己的判断一致。
+
+### 数据可信度优先
+
+- 币圈榜剔除了稳定币、封装币（WBTC/WSTETH…）、代币化股票（NVDA/TSLA/SPY…）与杠杆代币（3L/3S、SOXL 系），涨幅榜只取成交额 ≥ 2000 万美元且 |涨跌| ≤ 45% 的标的，避免微盘噪音霸榜；
+- 综合指数按时间戳对齐后归一，不会造出假波动；
+- 上游失败退回上一份可用快照；东方财富行情簇整段断线时（只断 `push2*`，网站本身还活着），板块、资金流、涨跌幅榜自动切到腾讯 + 新浪的等价源，面板标一行浅灰说明，而不是整屏空掉；
+- 涨跌幅榜按符号先过滤再取前 8：普涨日宁可只列两个真跌的，也不拿「跌得最少的」凑数。
+
+---
+
+## 网络与代理
+
+Node 的 `fetch` 不读系统代理，插件自带代理探测：`MARKET_RADAR_PROXY` → `HTTPS_PROXY` → `ALL_PROXY` → `127.0.0.1:7897` / `7890` / `10809`。直连失败时自动改走代理，并在进程内记住该域名的选择；`/market-radar/api/health` 会显示当前代理状态。
+
+- `api.binance.com` 在部分地区返回 451，行情统一走官方镜像 `data-api.binance.vision`。
+- `fapi.binance.com`（合约）与 CoinGecko 在受限网络下需要代理。
+- 东方财富（`push2.eastmoney.com`）需要 `Referer: https://quote.eastmoney.com/`；新浪（`hq.sinajs.cn`）需要 `Referer: https://finance.sina.com.cn/` 且是 GB18030 编码 —— 这些都在 Host 侧处理好，浏览器侧无感。
+
+更完整的源清单与可用性实测见 [`docs/DATA-SOURCES.md`](docs/DATA-SOURCES.md)。
+
+---
+
+## 目录结构
+
+```
+d01-suite/
+├── README.md                  # 本文件
+├── README.en.md               # English
+├── LICENSE                    # MIT
+├── docs/
+│   ├── ARCHITECTURE.md        # 两个插件的架构、数据链路、状态机
+│   ├── DATA-SOURCES.md        # 数据源清单、鉴权怪癖、可用性实测
+│   └── images/                # 截图
+└── packages/
+    ├── market-radar/          # @local/market-radar  「D-01 行情」
+    │   ├── index.js           #   Host：路由、缓存、行情聚合、归因
+    │   ├── client.js          #   Client：侧栏面板与全部图表（手写 SVG）
+    │   ├── equity.js          #   美股 TRADIFI 合约 + 主流币永续
+    │   ├── macro.js           #   全球资金与事件驱动定调
+    │   ├── net.js             #   带代理探测的 HTTP 客户端
+    │   ├── cordis.patch.yml   #   插件行（id / name / config）
+    │   ├── locale/{zh,en}.json#   插件元信息
+    │   └── docs/DETAIL.md     #   产品说明与全部算法
+    └── d01-quant/             # @local/d01-quant    「D-01 量化」
+        ├── index.js           #   Host：/d01/api/* 路由
+        ├── client.js          #   Client：量化面板
+        ├── net.js
+        ├── quant/             #   引擎：阶段、策略、模拟盘、通道、风控、归档
+        │   ├── regime.js      #     五态市场阶段
+        │   ├── strategies.js  #     七套策略与合成
+        │   ├── paper.js       #     模拟盘撮合与盯市
+        │   ├── engine.js      #     一轮一轮的调度与目标判定
+        │   ├── execution.js   #     执行流水
+        │   ├── venue.js       #     币安 USDⓈ-M 通道
+        │   ├── venue-okx.js   #     欧易永续通道（含模拟盘）
+        │   ├── risk.js        #     风险监控（回撤/急跌/回吐）
+        │   ├── archive.js     #     历史库（sessions / trades / equity / events）
+        │   ├── config.js      #     配置与密钥保护（掩码/guardSecrets）
+        │   └── ...
+        ├── cordis.patch.yml
+        ├── locale/{zh,en}.json
+        └── docs/DETAIL.md
+```
+
+运行时状态目录 `packages/d01-quant/quant/state/` 含 `config.json`（可能含交易所密钥）、`session.json`、`paper.json`、`execution.json` 与 `archive/`，**已在 `.gitignore` 中排除**，不会进入仓库。
+
+---
+
+## 开发
+
+- 没有构建步骤：改 `index.js` 后在 DSH 里重新启用该插件行（Host 侧重载），改 `client.js` 由 Client HMR 推送到已打开的页面；
+- 语法自检：`node --check packages/market-radar/client.js`；
+- 调试接口（只读、匿名）：`/market-radar/api/health`、`/market-radar/api/cn|crypto|equity|macro`、`/d01/api/health|snapshot|session|execution|catalog|archive`；
+- 全部接口清单见各包 `docs/DETAIL.md` 的「接口」一节。
+
+---
+
+## 边界与免责
+
+- 行情来自公开接口，**只读**，不读取任何账号、持仓或登录态；行情侧不需要 API key。
+- 量化侧的实盘下单需要你自己的交易所密钥，风险与合规责任由使用者承担。
+- 归因与预测是规则化的因子加权，不做统计拟合、不含新闻与财报事件；给出的是当下多空力量的相对位置与风控参数，**不是收益承诺，也不构成投资建议**。
+- Pre-IPO 类合约（OPENAI / ANTHROPIC / OURA / MOONSHOT）没有公开股票可对照，基差与费率更容易失真。
+- 东方财富涨停池只在交易日有当日数据，节假日会返回上一交易日。
+
+## License
+
+[MIT](LICENSE) © 2026 AeolusJack
