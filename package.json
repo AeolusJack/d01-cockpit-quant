@@ -33,7 +33,7 @@
     "check": "node scripts/bundle-client.mjs --check && node --check client.js && node --check packages/market-radar/index.js && node --check packages/d01-quant/index.js"
   },
   "exports": {
-    ".": "./packages/market-radar/index.js",
+    ".": "./host.js",
     "./market-radar": "./packages/market-radar/index.js",
     "./quant": "./packages/d01-quant/index.js",
     "./client": "./client.js",
@@ -41,6 +41,7 @@
     "./icon": "./icon.svg"
   },
   "files": [
+    "host.js",
     "client.js",
     "cordis.patch.yml",
     "icon.svg",
