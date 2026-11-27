@@ -1,6 +1,6 @@
 {
   "name": "d01-suite",
-  "version": "1.2.1",
+  "version": "1.2.2",
   "private": true,
   "type": "module",
   "icon": "./icon.svg",
@@ -69,6 +69,6 @@
     }
   },
   "d01Suite": {
-    "notes": "量化面板也显示版本号，并可一键更新。"
+    "notes": "修从仓库地址安装后点「更新」被拒的问题。"
   }
 }

@@ -3,6 +3,17 @@
 版本号遵循语义化版本（`主版本.次版本.修订号`）。每次发布都在 GitHub 上打 `vX.Y.Z` 标签并附发布说明，
 面板右上角的版本徽标会把最新发布版本与本机安装版本对比，落后时出现「更新」按钮。
 
+## v1.2.2 — 2026-11-27
+
+### 修复
+
+- **从仓库地址安装后点「更新」会失败**：DSH 插件管理器只允许替换「注册表安装」或「钉到完整
+  commit 的 Git 安装」，而直接粘贴 `https://github.com/AeolusJack/d01-suite` 得到的是跟随分支的
+  `github:AeolusJack/d01-suite`，于是更新被拒（`d01-suite is installed neither from a registry under
+  its own name nor from a Git commit`）。面板现在遇到这种情况会自己走「移除 → 按 commit 重装 →
+  失败则装回原 spec」的同样流程：第一次点更新顺带把安装钉到具体 commit，之后都走快速路径。
+- 更新失败时把诊断原文写进 `last.error`，面板显示「更新失败」而不是静默停在「更新中」。
+
 ## v1.2.1 — 2026-11-27
 
 ### 新增

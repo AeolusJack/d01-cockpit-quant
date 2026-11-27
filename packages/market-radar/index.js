@@ -1025,21 +1025,52 @@ function registerRoutes(ctx) {
     if (!state.behind) return { ok: true, started: false, reason: 'up-to-date' }
     const install = await installState(ctx)
     if (!install.updatable) return { ok: false, error: install.reason ?? 'not-updatable', install }
-    const spec = `git+${REPO.replace(/^https:\/\//, 'https://')}.git#${state.commit}`
+    const spec = `git+${REPO}.git#${state.commit}`
+    const previous = install.source ?? null
     lastUpdate = { at: Date.now(), state: 'running', from: state.current, to: state.latest, commit: state.commit }
     // Reinstalling the bundle disposes this plugin, so the response must not
     // wait for the update: the caller polls `update` until the version moves.
     void Promise.resolve()
-      .then(() => manager.updateBundle(BUNDLE, state.latest, { spec }))
-      .then(result => {
-        const application = result?.result?.application ?? 'unknown'
-        lastUpdate = {
-          ...lastUpdate,
-          state: application === 'failed' || application === 'cancelled' ? 'failed' : 'done',
-          application,
-          error: application === 'failed' ? String(result?.result?.error?.diagnostic ?? 'update failed') : null,
-          at: Date.now(),
+      .then(async () => {
+        const settled = (application, error) => {
+          lastUpdate = {
+            ...lastUpdate,
+            state: application === 'failed' || application === 'cancelled' ? 'failed' : 'done',
+            application,
+            error: application === 'failed' || application === 'cancelled' ? error ?? 'update failed' : null,
+            at: Date.now(),
+          }
         }
+        let result
+        try {
+          result = await manager.updateBundle(BUNDLE, state.latest, { spec })
+        } catch (error) {
+          settled('failed', String(error?.message ?? error).slice(0, 300))
+          return
+        }
+        const application = result?.result?.application ?? 'unknown'
+        const diagnostic = String(result?.result?.error?.diagnostic ?? '')
+        // DSH only replaces a registry copy or a Git copy pinned to a full commit. An install from a
+        // branch (`github:owner/repo`, which is what pasting the repository URL produces) is refused
+        // here, so run the same remove → install → restore sequence by hand: the first in-panel update
+        // also pins the install, and every later update takes the fast path above.
+        const unpinned = result?.step === 'check' && /neither from a registry under its own name nor from a Git commit/i.test(diagnostic)
+        if (!unpinned) {
+          settled(application, diagnostic)
+          return
+        }
+        const removed = await manager.removeBundle(BUNDLE).catch(error => ({ application: 'failed', error }))
+        if (removed?.application === 'failed' || removed?.application === 'cancelled') {
+          settled('failed', String(removed?.error?.diagnostic ?? removed?.error?.message ?? 'remove failed'))
+          return
+        }
+        const installed = await manager.installBundle(spec, { enabled: true }).catch(error => ({ application: 'failed', error }))
+        if (installed?.application === 'failed' || installed?.application === 'cancelled') {
+          if (previous !== null) await manager.installBundle(previous, { enabled: true }).catch(() => null)
+          settled('failed', String(installed?.error?.diagnostic ?? installed?.error?.message ?? 'install failed'))
+          return
+        }
+        settled(installed?.application ?? 'applied', null)
       })
       .catch(error => {
         lastUpdate = { ...lastUpdate, state: 'failed', error: String(error?.message ?? error).slice(0, 300), at: Date.now() }
