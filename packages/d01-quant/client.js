@@ -518,9 +518,11 @@ window.__ModuleLoader__.load({
       }, children)
     }
 
-    function Stat({ label, value, color, bold }) {
+    function Stat({ label, value, color, bold, hint }) {
+      const head = h('span', { style: { fontSize: 9.5, color: MUTED, cursor: hint ? 'help' : 'default' }, title: hint ?? undefined },
+        hint ? `${label} ?` : label)
       return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 1, minWidth: 56 } },
-        h('span', { style: { fontSize: 9.5, color: MUTED } }, label),
+        head,
         h('span', { style: { fontSize: 13, fontWeight: bold ?? 600, color: color ?? INK, fontVariantNumeric: 'tabular-nums' } }, value),
       )
     }
@@ -660,7 +662,8 @@ window.__ModuleLoader__.load({
             ),
             h('div', { style: { display: 'flex', gap: 14, marginTop: 6, flexWrap: 'wrap' } },
               h(Stat, { label: t('account.elapsed'), value: `${progress?.elapsedHours ?? 0}h / ${session.goals?.hours ?? 0}h` }),
-              h(Stat, { label: t('account.trades'), value: `${progress?.trades ?? 0} / ${session.goals?.maxTrades ?? 0}` }),
+              h(Stat, { label: t('account.trades'), hint: t('account.tradesHint'), value: `${progress?.trades ?? 0} / ${session.goals?.maxTrades ?? 0}` }),
+              h(Stat, { label: t('account.opens'), value: `${progress?.opens ?? 0}` }),
               h(Stat, { label: t('account.positions'), value: `${stats.openPositions?.length ?? 0}` }),
             ),
           ),
@@ -2160,7 +2163,9 @@ window.__ModuleLoader__.load({
       'account.title': '账户与盈亏',
       'account.hint': '本轮实时变动汇总',
       'account.elapsed': '已运行',
-      'account.trades': '笔数',
+      'account.trades': '已平仓',
+      'account.tradesHint': '只统计平掉的来回，用来卡「最多笔数」上限；开仓中不算',
+      'account.opens': '已开仓',
       'account.positions': '持仓',
       'account.realised': '已实现',
       'account.unrealised': '浮动盈亏',
@@ -2504,7 +2509,9 @@ window.__ModuleLoader__.load({
       'account.title': 'Account',
       'account.hint': 'This-run summary',
       'account.elapsed': 'Elapsed',
-      'account.trades': 'Trades',
+      'account.trades': 'Closed',
+      'account.tradesHint': 'Closed round trips only — this is what the trade cap counts; open positions do not count yet',
+      'account.opens': 'Opened',
       'account.positions': 'Positions',
       'account.realised': 'Realised',
       'account.unrealised': 'Open P&L',

@@ -14,7 +14,7 @@ import { catalog, combine, planFor } from './strategies.js'
 import * as paper from './paper.js'
 import { logDecision, logEvent, recentEvents, venueInfo } from './execution.js'
 import { userStrategies } from './user.js'
-import { buildReview, getSession, markEquity, noteTrade, progressOf, saveReview, stop as stopSession } from './session.js'
+import { buildReview, getSession, markEquity, noteOpen, noteTrade, progressOf, saveReview, stop as stopSession } from './session.js'
 import { recordEquity as archiveEquity, recordSession } from './archive.js'
 import { loadConfig, publicConfig, universeOf } from './config.js'
 import { assess as assessRisk, reaction as riskReaction } from './risk.js'
@@ -335,8 +335,46 @@ async function closeEverything(state, marks, config, reason, ts) {
   return closed
 }
 
+/**
+ * Tick serialisation.
+ *
+ * Every panel polls `/d01/api/snapshot?tick=1`, and the plugin also has its own
+ * 60s loop — so two ticks used to run at the same time. Both read the same
+ * paper book and the same session file, then both wrote them back: the loser's
+ * writes vanished (the closed-trade counter kept snapping back to 0) and the
+ * winner's exits were logged twice. Ticks now queue: a caller that arrives
+ * while one is running waits for it instead of starting a second one.
+ */
+let tickChain = Promise.resolve()
+let lastTickDoneAt = 0
+let lastTickStartedAt = 0
+const MIN_TICK_GAP_MS = 1500
+
+function queued(work) {
+  const run = () => work()
+  const next = tickChain.then(run, run)
+  tickChain = next.then(() => undefined, () => undefined)
+  return next
+}
+
 /** Full snapshot for the panel; also ticks the book and applies risk reactions. */
-export async function snapshot({ tick = false } = {}) {
+export function snapshot({ tick = false } = {}) {
+  if (!tick) return buildSnapshot({ tick: false })
+  return queued(async () => {
+    // Several panels polling at once collapse into one evaluation per gap.
+    if (lastSnapshot && Date.now() - lastTickDoneAt < MIN_TICK_GAP_MS && Date.now() - lastTickStartedAt < MIN_TICK_GAP_MS) {
+      return lastSnapshot
+    }
+    lastTickStartedAt = Date.now()
+    try {
+      return await buildSnapshot({ tick: true })
+    } finally {
+      lastTickDoneAt = Date.now()
+    }
+  })
+}
+
+async function buildSnapshot({ tick = false } = {}) {
   const startedAt = globalThis.performance?.now?.() ?? Date.now()
   const config = loadConfig()
   const active = universeOf(config)
@@ -446,6 +484,7 @@ export async function snapshot({ tick = false } = {}) {
         latencyMs: Math.round(Number(instruments.find(item => item.key === key)?.latency?.totalMs ?? 0)),
       })
       await mirrorOrder({ position, side: position.side === 'long' ? 'BUY' : 'SELL', qty: position.qty, reduceOnly: false, reason: 'entry' })
+      noteOpen()
     }
     for (const event of events) {
       if (!event || !event.key) continue

@@ -29,6 +29,7 @@ const BLANK = {
   peakEquity: null,
   troughEquity: null,
   trades: 0,
+  opens: 0,
   review: null,
   history: [],
 }
@@ -78,6 +79,7 @@ export function start({ profitPct, lossPct, hours, maxTrades, equity }) {
     peakEquity: equity ?? null,
     troughEquity: equity ?? null,
     trades: 0,
+    opens: 0,
     review: null,
   }
   write(next)
@@ -133,6 +135,17 @@ export function noteTrade() {
   return write({ ...state, trades: (state.trades ?? 0) + 1 })
 }
 
+/**
+ * Count an entry. The trade cap only counts closed round trips, so the panel
+ * shows entries separately — otherwise a run that just opened positions looks
+ * frozen at "0 / 40".
+ */
+export function noteOpen() {
+  const state = read()
+  if (state.status !== 'running') return state
+  return write({ ...state, opens: (state.opens ?? 0) + 1 })
+}
+
 /** Progress towards the goals, for the panel header. */
 export function progressOf(session, equity) {
   if (!session || session.status !== 'running') return null
@@ -148,6 +161,7 @@ export function progressOf(session, equity) {
     elapsedHours: Number(elapsedHours.toFixed(2)),
     plannedHours: session.goals.hours,
     trades: session.trades ?? 0,
+    opens: session.opens ?? 0,
     maxTrades: session.goals.maxTrades,
   }
 }
