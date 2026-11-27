@@ -1,6 +1,6 @@
 {
   "name": "d01-suite",
-  "version": "1.3.1",
+  "version": "1.3.2",
   "private": true,
   "type": "module",
   "icon": "./icon.svg",
@@ -69,6 +69,6 @@
     }
   },
   "d01Suite": {
-    "notes": "修掉并发 tick 导致「笔数」不动；笔数拆成已平仓 / 已开仓两栏。"
+    "notes": "版本检查不再谎报已是最新；打开面板时真正去 GitHub 问一次。"
   }
 }

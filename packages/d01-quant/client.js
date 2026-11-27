@@ -1874,7 +1874,7 @@ window.__ModuleLoader__.load({
 
       const read = React.useCallback(async () => {
         try {
-          const response = await fetch('/market-radar/api/update', { credentials: 'same-origin', headers: { accept: 'application/json' } })
+          const response = await fetch('/market-radar/api/update?force=1', { credentials: 'same-origin', headers: { accept: 'application/json' } })
           if (!response.ok) { setInfo(null); return }
           setInfo(await response.json())
         } catch {

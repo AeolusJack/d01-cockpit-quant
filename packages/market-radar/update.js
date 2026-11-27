@@ -19,7 +19,7 @@
 import { readFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { cached, request } from './net.js'
+import { request } from './net.js'
 
 /** Package name of the bundle this panel ships in. */
 export const BUNDLE = 'd01-suite'
@@ -56,7 +56,7 @@ export function compareVersions(left, right) {
 
 /** Newest commit on the default branch. */
 function headCommit() {
-  return cached('update.commit', 300000, async () => {
+  return fresh('update.commit', 300000, async () => {
     const text = await request(`https://api.github.com/repos/${SLUG}/commits/${BRANCH}`, {
       headers: GITHUB_HEADERS,
       timeout: 9000,
@@ -93,17 +93,50 @@ async function manifestAt(ref) {
 
 /** Published version of the newest commit. */
 function headManifest(sha) {
-  return cached(`update.manifest.${sha}`, 300000, () => manifestAt(sha))
+  return fresh(`update.manifest.${sha}`, 300000, () => manifestAt(sha))
+}
+
+/**
+ * Cache that never hides a failed refresh.
+ *
+ * `cached()` in net.js returns the stale value when the reload throws, which is
+ * right for a price feed and wrong here: a GitHub hiccup would leave the badge
+ * saying "already latest" forever. This keeps the last good answer *and* the
+ * error, so the panel can say the check failed instead of lying.
+ */
+const memo = new Map()
+function fresh(key, ttl, loader) {
+  const hit = memo.get(key)
+  if (hit && Date.now() - hit.at < ttl) return Promise.resolve(hit.value)
+  return loader()
+    .then(value => {
+      memo.set(key, { value, at: Date.now(), error: null })
+      return value
+    })
+    .catch(error => {
+      if (hit) {
+        hit.error = String(error?.message ?? error).slice(0, 160)
+        return hit.value
+      }
+      throw error
+    })
+}
+
+/** Forget the cached commit, so the next check really asks GitHub. */
+export function forgetUpdateCache() {
+  memo.clear()
 }
 
 /** Version state for the panel; a failed check reports `error` instead of throwing. */
-export async function versionState() {
+export async function versionState(options = {}) {
   const current = installedVersion()
   const checkedAt = Date.now()
+  if (options.force) memo.clear()
   try {
     const head = await headCommit()
     const manifest = await headManifest(head.sha)
     const latest = String(manifest.version)
+    const stale = [...memo.values()].find(entry => entry.error)
     return {
       bundle: BUNDLE,
       repo: REPO,
@@ -116,6 +149,9 @@ export async function versionState() {
       message: head.message,
       notes: typeof manifest.d01Suite?.notes === 'string' ? manifest.d01Suite.notes : null,
       checkedAt,
+      // Present only when the last refresh failed: the version above is then
+      // whatever GitHub told us last time, and the panel says so.
+      staleError: stale?.error ?? null,
     }
   } catch (error) {
     return {

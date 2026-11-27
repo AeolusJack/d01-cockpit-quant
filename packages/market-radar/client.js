@@ -248,7 +248,10 @@ window.__ModuleLoader__.load({
     /** Version state of the installed bundle, refreshed far less often than quotes. */
     async function loadUpdate() {
       try {
-        store.patch({ update: await readJson(`${API}/update`) })
+        // `force` clears the server-side commit cache: the badge is checked once
+        // on mount and once an hour, so asking GitHub for real is cheap and the
+        // alternative is a stale "already latest" that never notices a release.
+        store.patch({ update: await readJson(`${API}/update?force=1`) })
       } catch (error) {
         store.patch({ update: { current: null, latest: null, behind: false, error: String(error?.message ?? error) } })
       }

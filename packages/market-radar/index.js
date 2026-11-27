@@ -1010,8 +1010,8 @@ function registerRoutes(ctx) {
   // newer, offers one click that hands the update to the running plugin
   // manager — the same path the plugin manager UI takes, so a panel update and
   // a manual update cannot drift apart.
-  endpoint('update', async () => ({
-    ...(await versionState()),
+  endpoint('update', async (url) => ({
+    ...(await versionState({ force: url?.searchParams?.get('force') === '1' })),
     install: await installState(ctx),
     last: lastUpdate,
   }))
