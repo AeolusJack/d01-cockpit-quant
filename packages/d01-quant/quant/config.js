@@ -22,8 +22,11 @@ export const DEFAULT_UNIVERSE = [
 ]
 
 export const CONFIG_DEFAULTS = {
-  configVersion: 4,
+  configVersion: 5,
   universe: DEFAULT_UNIVERSE,
+  // Extreme mode ignores profit/loss/trade-count boundaries and only stops on
+  // time (or by hand). It exists to collect data, not to protect capital.
+  mode: { extreme: false, extremeNote: null },
   // 'keep' | 'close'; trail moves the stop up once a position is in profit
   exitPolicy: { onStop: 'keep', trail: { enabled: true, beAtR: 1, trailAtR: 1.6, trailR: 0.8 } },
   margin: { mode: 'isolated', leverage: 2 },      // 逐仓 by default, 2x
@@ -45,6 +48,14 @@ export const CONFIG_DEFAULTS = {
     model: 'deepseek-chat',
     maxTweak: 0.3,
     timeoutMs: 25000,
+  },
+  // Out-of-band push so a stop-loss never happens silently.
+  notify: {
+    enabled: false,
+    on: ['stop-loss', 'take-profit', 'session-stop'],
+    quietMs: 90000,
+    timeoutMs: 8000,
+    channels: [],
   },
   trading: {
     venue: 'okx',                                   // 'okx' | 'binance'
@@ -125,6 +136,16 @@ export function loadConfig() {
       /* keep the in-memory migration even if the write fails */
     }
   }
+  // v5 adds extreme mode and notification channels; the merge above already
+  // supplies the defaults, this only lifts the recorded version.
+  if ((raw.configVersion ?? 1) < 5) {
+    merged.configVersion = 5
+    try {
+      writeRaw(merged)
+    } catch {
+      /* keep the in-memory migration even if the write fails */
+    }
+  }
   return merged
 }
 
@@ -179,8 +200,35 @@ function guardSecrets(patch) {
   return patch
 }
 
+/**
+ * Notification channels are an array of objects, so `SECRET_PATHS` cannot reach
+ * their keys. Merge them by id instead: a blank or masked key means "keep the
+ * one already on disk", exactly like the trading keys.
+ */
+function guardChannelKeys(patch) {
+  const incoming = patch?.notify?.channels
+  if (!Array.isArray(incoming)) return patch
+  const base = loadConfig()
+  const previous = new Map((base.notify?.channels ?? []).map(channel => [channel.id, channel]))
+  patch.notify.channels = incoming.map(channel => {
+    const old = previous.get(channel?.id) ?? null
+    const key = channel?.key
+    const blank = key === undefined || key === null || key === '' || isMasked(key)
+    // webhook 地址里常常自带 token（企业微信 key=、Bark 的路径段），
+    // 面板显示的是掩码，回存时必须保留磁盘上的真地址，否则一次保存就把通道废掉。
+    const url = channel?.url
+    const keepUrl = url === undefined || url === null || url === '' || isMasked(url)
+    return {
+      ...channel,
+      key: blank ? (old?.key ?? null) : key,
+      url: keepUrl ? (old?.url ?? null) : url,
+    }
+  })
+  return patch
+}
+
 export function saveConfig(patch) {
-  const next = deepMerge(loadConfig(), guardSecrets(patch))
+  const next = deepMerge(loadConfig(), guardChannelKeys(guardSecrets(patch)))
   return writeRaw(next)
 }
 

@@ -19,6 +19,7 @@ import { recordEquity as archiveEquity, recordSession } from './archive.js'
 import { loadConfig, publicConfig, universeOf } from './config.js'
 import { assess as assessRisk, reaction as riskReaction } from './risk.js'
 import { decide as llmDecide, llmDue, llmReady } from './llm.js'
+import { kindOf as notifyKind, notify } from './notify.js'
 import { marketOrder } from './venue.js'
 import { marketOrder as okxMarketOrder, applySettings as okxApplySettings, test as okxTest } from './venue-okx.js'
 import { cached, json } from '../net.js'
@@ -269,6 +270,32 @@ function venueLabel() {
   return info.live ? info.venue : 'paper'
 }
 
+/**
+ * Push one closed trade to the user's phone.
+ *
+ * Fire-and-forget on purpose: a broken webhook must never delay or block a tick,
+ * and the engine's own log stays the source of truth. Dedupe lives in notify.js.
+ */
+function pushTradeNotice(event) {
+  const kind = notifyKind(event?.reason)
+  if (!kind) return
+  const pnl = Number(event.pnl ?? 0)
+  const side = event.side === 'long' ? '多' : '空'
+  const head = {
+    'stop-loss': '止损触发',
+    'take-profit': '止盈达成',
+    trail: '移动止损出场',
+    'session-stop': '会话停止',
+  }[kind] ?? '成交'
+  const title = `D-01 ${head} · ${event.label ?? event.key}`
+  const body = [
+    `${side} ${Number(event.qty ?? 0).toFixed(4)} @ ${event.exit}`,
+    `盈亏 ${pnl >= 0 ? '+' : ''}${pnl.toFixed(2)} U`,
+    `原因 ${event.reason}`,
+  ].join('\n')
+  void notify({ title, body, kind, key: `${event.key}:${event.reason}` }).catch(() => null)
+}
+
 /** Mirror a paper action onto the live venue when live trading is armed. */
 async function mirrorOrder({ position, side, qty, reduceOnly, reason }) {
   const info = venueInfo()
@@ -506,6 +533,7 @@ async function buildSnapshot({ tick = false } = {}) {
         note: `费用 ${event.fee} · 资金费 ${event.funding}`,
       })
       await mirrorOrder({ position: { key: event.key, label: event.label, lastPrice: event.exit }, side: event.side === 'long' ? 'SELL' : 'BUY', qty: event.qty, reduceOnly: true, reason: event.reason })
+      void pushTradeNotice(event)
     }
     const seen = new Map()
     for (const entry of recentEvents(160).events) {
@@ -581,8 +609,22 @@ async function buildSnapshot({ tick = false } = {}) {
       })
     }
     if (act.kind === 'stop') {
-      const stopped = stopSession(act.reason ?? 'risk', summary.equity)
-      logEvent({ kind: 'session', action: 'stop', status: stopped.reason, note: `风险停止 · ${risk.summary} · 权益 ${Math.round(summary.equity)} U` })
+      // Extreme mode is for collecting data: a multi-signal risk read degrades to
+      // a freeze instead of switching the machine off. Only time (or the hand)
+      // ends that kind of run, which is what the mode promises.
+      if (getSession().extreme) {
+        frozenUntil = Math.max(frozenUntil, Date.now() + FREEZE_MS)
+        logEvent({
+          kind: 'risk',
+          action: 'freeze',
+          status: risk.group,
+          note: `极端模式：不因风险停机 · ${risk.summary} · 暂停开新仓 ${Math.round(FREEZE_MS / 60000)} 分钟`,
+          reason: act.reason,
+        })
+      } else {
+        const stopped = stopSession(act.reason ?? 'risk', summary.equity)
+        logEvent({ kind: 'session', action: 'stop', status: stopped.reason, note: `风险停止 · ${risk.summary} · 权益 ${Math.round(summary.equity)} U` })
+      }
     }
   }
 
@@ -601,6 +643,16 @@ async function buildSnapshot({ tick = false } = {}) {
       saveReview(review)
       session = getSession()
       logEvent({ kind: 'session', action: 'stop', status: outcome.reason, note: `权益 ${Math.round(summary.equity)} U` })
+      void notify({
+        title: `D-01 会话结束 · ${outcome.reason}`,
+        body: [
+          `本轮 ${Math.round(summary.equity ?? 0)} U`,
+          `${session.goals?.hours ?? '—'} 小时计划 · ${review?.trades ?? 0} 笔 · 胜率 ${review?.winRate ?? '—'}%`,
+          review?.reasonText ?? '',
+        ].join('\n'),
+        kind: 'session-stop',
+        key: `session:${session.startedAt}`,
+      }).catch(() => null)
     }
   } else if (session.status === 'stopped' && !session.review) {
     review = buildReview({ session, summary, events, instruments })

@@ -30,6 +30,8 @@ import { archiveStats, getSession as getArchivedSession, listSessions, prune, tr
 import { addNote, listNotes, notesSummary, removeNote, updateNote } from './quant/notes.js'
 import { exportBundle } from './quant/export.js'
 import { saveStrategyFile, strategyLibrary, removeStrategyFile, strategyTemplate, toggleStrategy, setStrategyWeight } from './quant/library.js'
+import { CHANNEL_TYPES, NOTIFY_KINDS, publicNotify, testNotify } from './quant/notify.js'
+import { apply as coachApply, coachReady, digest, history as coachHistory, suggest as coachSuggest } from './quant/coach.js'
 import { cacheKeys, proxyInfo } from './net.js'
 
 const BASE = '/d01/api'
@@ -375,12 +377,14 @@ export function apply(ctx) {
 
     endpoint('start', async (url) => {
       const { equity } = equityNow()
+      const extreme = ['1', 'true', 'yes'].includes(String(url.searchParams.get('extreme') ?? '').toLowerCase())
       const result = startSession({
         profitPct: url.searchParams.get('profit'),
         lossPct: url.searchParams.get('loss'),
         hours: url.searchParams.get('hours'),
         maxTrades: url.searchParams.get('trades'),
         equity,
+        extreme,
       })
       const config = loadConfig()
       if (config.margin) {
@@ -391,7 +395,7 @@ export function apply(ctx) {
         kind: 'session',
         action: 'start',
         status: 'running',
-        note: `止盈 ${result.session?.goals?.profitPct ?? '—'}% · 止损 ${result.session?.goals?.lossPct ?? '—'}% · 周期 ${result.session?.goals?.hours ?? '—'}h · 最多 ${result.session?.goals?.maxTrades ?? '—'} 笔`,
+        note: `${extreme ? '极端模式 · ' : ''}止盈 ${result.session?.goals?.profitPct ?? '—'}% · 止损 ${result.session?.goals?.lossPct ?? '—'}% · 周期 ${result.session?.goals?.hours ?? '—'}h · 最多 ${result.session?.goals?.maxTrades ?? '—'} 笔`,
       })
       return result
     })
@@ -465,12 +469,20 @@ export function apply(ctx) {
       return { ok: true, venue: venueInfo(), config: publicConfig() }
     })
 
+    // 极端模式也存成默认值：训练样本要连贯，所以它不只是单轮的勾选。
+    endpoint('mode/extreme', async (_url, req) => {
+      const body = await readJson(req)
+      const extreme = body?.extreme === true || body?.extreme === 'true'
+      saveConfig({ mode: { extreme, extremeNote: extreme ? 'panel default' : null } })
+      logEvent({ kind: 'mode', action: extreme ? 'extreme-on' : 'extreme-off', status: extreme ? 'extreme' : 'normal', note: 'default toggled via panel' })
+      return { ok: true, config: publicConfig() }
+    }, 'POST')
+
     endpoint('reset', async () => {
       resetPaperState()
       logEvent({ kind: 'paper', action: 'reset', status: 'ok', note: 'paper book reset' })
       return { ok: true, resetAt: Date.now() }
     })
-
     // ---- operator notes ----------------------------------------------------
     // 碎片化的复盘、判断、错误，和归档写在同一个目录（archive.dir），
     // 导出时和历史数据一起打包，方便以后拿去做策略训练。
@@ -557,6 +569,71 @@ export function apply(ctx) {
       const body = await readJson(req)
       const result = removeStrategyFile(body.filename)
       if (result.ok) logEvent({ kind: 'strategy', action: 'remove', status: 'ok', note: String(body.filename) })
+      return result
+    }, 'POST')
+
+    // ---- notifications -----------------------------------------------------
+    // 打损/止盈之后必须有人知道。渠道密钥只落 config.json，读接口只给掩码。
+    endpoint('notify', async () => ({
+      ok: true,
+      ...publicNotify(),
+      types: CHANNEL_TYPES,
+      kinds: NOTIFY_KINDS,
+    }))
+
+    endpoint('notify/save', async (_url, req) => {
+      const body = await readJson(req)
+      const patch = {}
+      if (typeof body.enabled === 'boolean') patch.enabled = body.enabled
+      if (Array.isArray(body.on)) patch.on = body.on.filter(kind => NOTIFY_KINDS.includes(kind))
+      if (Number.isFinite(Number(body.quietMs))) patch.quietMs = Number(body.quietMs)
+      if (Array.isArray(body.channels)) {
+        patch.channels = body.channels.map((channel, index) => ({
+          id: String(channel.id ?? `ch-${index + 1}`),
+          type: CHANNEL_TYPES.includes(channel.type) ? channel.type : 'webhook',
+          name: String(channel.name ?? '').slice(0, 40),
+          url: typeof channel.url === 'string' ? channel.url.slice(0, 400) : null,
+          key: typeof channel.key === 'string' ? channel.key.slice(0, 400) : null,
+          chat: typeof channel.chat === 'string' ? channel.chat.slice(0, 60) : null,
+          enabled: channel.enabled !== false,
+        }))
+      }
+      saveConfig({ notify: patch })
+      logEvent({ kind: 'config', action: 'notify', status: 'ok', note: `通知${patch.enabled === false ? '关闭' : '更新'} · ${(patch.channels ?? []).length} 个渠道` })
+      return { ok: true, ...publicNotify() }
+    }, 'POST')
+
+    endpoint('notify/test', async (_url, req) => {
+      const body = req.method === 'POST' ? await readJson(req) : {}
+      const result = await testNotify({ channelId: body.channelId ?? null })
+      logEvent({ kind: 'config', action: 'notify-test', status: result.ok ? 'ok' : 'error', note: (result.sent ?? []).map(item => `${item.type}:${item.ok ? 'ok' : item.error}`).join(' · ').slice(0, 160) })
+      return result
+    }, 'POST')
+
+    // ---- coach: one bounded call before a run starts ------------------------
+    endpoint('coach', async url => {
+      const limit = Math.min(30, Math.max(1, Number(url.searchParams.get('limit') ?? '8')))
+      return { ok: true, ready: coachReady(), history: coachHistory(limit), digest: digest() }
+    })
+
+    endpoint('coach/suggest', async (_url, req) => {
+      const body = req.method === 'POST' ? await readJson(req) : {}
+      const result = await coachSuggest({ limits: body.limits ?? {} })
+      logEvent({
+        kind: 'coach',
+        action: 'suggest',
+        status: result.ok ? 'ok' : 'error',
+        note: result.ok
+          ? `${result.verdict || '已生成建议'} · 摘要 ${result.digest?.chars ?? 0} 字 · ${result.digest?.runs ?? 0} 轮`
+          : String(result.error ?? '失败').slice(0, 120),
+      })
+      return result
+    }, 'POST')
+
+    endpoint('coach/apply', async (_url, req) => {
+      const body = await readJson(req)
+      const result = coachApply(String(body.id ?? ''))
+      logEvent({ kind: 'coach', action: 'apply', status: result.ok ? 'ok' : 'error', note: `${body.id ?? '—'} · ${(result.changed ?? []).join(' / ')}`.slice(0, 200) })
       return result
     }, 'POST')
 

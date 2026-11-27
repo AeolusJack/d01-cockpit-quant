@@ -170,6 +170,30 @@ if (!(lots >= spec.minSz)) return { ok: false, error: `size below OKX minimum fo
 - `50105` passphrase 不正确 —— 大小写与**结尾符号**都算在内。
 - `50101` API Key 与当前环境不匹配 —— 实盘 key 不能带 `x-simulated-trading: 1`。测试连通时遇到该码会自动用相反环境重试一次，成功则把正确环境写回配置并在面板上提示。
 
+### 5.4 教练（`coach.js`）：有边界的自我调参
+
+启动前的一次性调用，输入是**可算预算的摘要**，输出是**白名单里的参数**：
+
+```
+listSessions(8) ─┐
+archivedSession  ├─► digest()  ──► DeepSeek (json_object) ──► sanitize() ──► <archive>/coach/<ts>.json
+listNotes(12)  ──┘     │                                         │
+                       └ chars ≤ 11000、超预算先丢最老的轮次        └ 只认白名单字段，越界丢弃
+                                   再丢最老的笔记
+```
+
+- `digest()` 把成交按 `reason` / `regime` 聚合成「条数 · 净额 · 胜率」，笔记截断到 160 字；返回 `{text, chars, runs, notes, trades, trimmed, budget}`，面板把这份账目直接显示在弹层上，用户能判断模型看到的是什么。
+- `sanitize()` 是硬边界：允许 `riskNegativeAction`（derisk / freeze / stop）、`exitPolicy.onStop`（keep / close）、`trail`（`beAtR 0.3–3`、`trailAtR 0.5–6`、`trailR 0.2–3`）、`maxTrades 2–400`、`weights 0–2`、`disable ≤ 8`、`journal ≤ 4`。仓位、杠杆、交易所设置的字段根本不在白名单里，模型写了也不会生效。
+- `apply(id)` 是唯一会写配置的路径，必须由用户在弹层里点「应用并启动」；它同时把 `journal` 写成 `insight` 类笔记（标签 `AI复盘`），于是下一轮的 `digest()` 会带上模型自己上次的判断——这是「越用越像我」的闭环，而不是每次从零开始。
+- 失败分级：没有 Key → 立即返回中文提示；请求超时/JSON 不合法 → 返回错误但仍带 `digest`，前端保留「直接启动」。
+
+### 5.5 通知（`notify.js`）与极端模式
+
+- `kindOf(reason)` 把纸面盘的 `stop` / `stop-breakeven` / `stop-trail` / `target` / `session-stop:*` 归到四类事件，只有被订阅的类才发。
+- 发送是 fire-and-forget：`void notify(...).catch(() => null)`，**通知失败绝不影响交易**；同类事件用 `key` 在 `quietMs`（默认 90 s）内去重。
+- 网关语义：企业微信 / Server 酱 / PushPlus 失败也回 HTTP 200，所以 `repliedOk()` 解析响应体，`errcode/code/status != 0` 判失败并把 `errmsg` 带回来。
+- 极端模式落在三个地方：`session.extreme` 存进会话（可随归档回看）、`markEquity()` 只保留「时间到」这一条停止条件、`engine.js` 的风险 `stop` 降级为 `freeze`。开关本身只是 `config.mode.extreme`（默认值）+ 启动时的 `?extreme=1`（本次运行的覆盖），两者互不覆盖。
+
 ## 6. 关键不变量
 
 1. **只读端点**：除配置写入外全部 `auth: 'anonymous'` + `GET`，面板崩溃不影响交易状态（状态全在磁盘上）。

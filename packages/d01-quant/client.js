@@ -131,6 +131,16 @@ window.__ModuleLoader__.load({
       rulesConfirm: null,
       exportResult: null,
       exportBusy: null,
+      // extreme mode: boundaries other than time must not switch the machine off
+      extreme: false,
+      coachBefore: false,
+      coach: null,
+      coachBusy: null,
+      coachError: null,
+      coachOpen: false,
+      notify: null,
+      notifyBusy: null,
+      notifyDraft: null,
     })
 
     async function loadNotes() {
@@ -328,6 +338,10 @@ window.__ModuleLoader__.load({
         store.patch({ error: String(error?.message ?? error), loading: false })
       }
       const current = store.get()
+      if (!current.notify) void loadNotify()
+      if (current.snapshot?.config?.mode?.extreme !== undefined && !current.snapshot?.session?.status) {
+        store.patch({ extreme: Boolean(current.snapshot.config.mode.extreme) })
+      }
       if (!current.archive || current.view === 'archive') void loadArchive()
       if (current.view === 'notes' && !current.notes) void loadNotes()
       if (current.view === 'rules' && !current.rules) void loadRules()
@@ -436,9 +450,137 @@ window.__ModuleLoader__.load({
         hours: String(form.hours),
         trades: String(form.trades),
       })
+      if (store.get().extreme) query.set('extreme', '1')
       try {
         await readJson(`${API}/start?${query.toString()}`)
+        store.patch({ coachOpen: false })
         await loadAll({ tick: true })
+      } catch (error) {
+        store.patch({ error: String(error?.message ?? error) })
+      }
+    }
+
+    /**
+     * The coach runs *before* the machine starts. It is a separate step on
+     * purpose: the model reads a digest of past runs and your notes, and you
+     * decide whether its patch is applied — nothing is changed behind your back.
+     */
+    async function askCoach() {
+      store.patch({ coachBusy: 'ask', coachError: null, coachOpen: true, coach: null })
+      try {
+        const data = await postJson('coach/suggest', {})
+        store.patch({ coach: data, coachBusy: null, coachError: data?.ok ? null : String(data?.error ?? '失败') })
+      } catch (error) {
+        store.patch({ coachBusy: null, coachError: String(error?.message ?? error) })
+      }
+    }
+
+    async function applyCoachAndStart() {
+      const coach = store.get().coach
+      if (!coach?.id) return startRun()
+      store.patch({ coachBusy: 'apply' })
+      try {
+        await postJson('coach/apply', { id: coach.id })
+        store.patch({ coachBusy: null })
+        await startRun()
+      } catch (error) {
+        store.patch({ coachBusy: null, coachError: String(error?.message ?? error) })
+      }
+    }
+
+    function startWithOptionalCoach() {
+      if (store.get().coachBefore) void askCoach()
+      else void startRun()
+    }
+
+    async function loadNotify() {
+      try {
+        const data = await readJson(`${API}/notify`)
+        store.patch({
+          notify: data,
+          notifyDraft: data?.channels ? data.channels.map(channel => ({ ...channel, key: '', url: channel.url ?? '' })) : [],
+        })
+      } catch (error) {
+        store.patch({ error: String(error?.message ?? error) })
+      }
+    }
+
+    async function saveNotify(patch = {}) {
+      const current = store.get()
+      const draft = current.notifyDraft ?? []
+      const body = {
+        enabled: patch.enabled ?? current.notify?.enabled ?? false,
+        on: patch.on ?? current.notify?.on ?? [],
+        quietMs: current.notify?.quietMs ?? 90000,
+        channels: draft.map(channel => ({
+          id: channel.id,
+          type: channel.type,
+          name: channel.name,
+          url: channel.url,
+          key: channel.key || null,
+          chat: channel.chat ?? null,
+          enabled: channel.enabled !== false,
+        })),
+        ...patch,
+      }
+      store.patch({ notifyBusy: 'save' })
+      try {
+        const data = await postJson('notify/save', body)
+        store.patch({
+          notify: data,
+          notifyDraft: (data.channels ?? []).map(channel => ({ ...channel, key: '', url: channel.url ?? '' })),
+          notifyBusy: null,
+        })
+      } catch (error) {
+        store.patch({ notifyBusy: null, error: String(error?.message ?? error) })
+      }
+    }
+
+    async function runNotifyTest() {
+      store.patch({ notifyBusy: 'test' })
+      try {
+        const data = await postJson('notify/test', {})
+        const failed = (data.sent ?? []).filter(item => !item.ok)
+        store.patch({
+          notifyBusy: null,
+          error: data.ok ? null : `通知发送失败：${failed.map(item => `${item.type} ${item.error}`).join(' · ') || data.error || '未配置渠道'}`,
+        })
+      } catch (error) {
+        store.patch({ notifyBusy: null, error: String(error?.message ?? error) })
+      }
+    }
+
+    async function patchChannel(index, patch, save) {
+      const draft = (store.get().notifyDraft ?? []).map((channel, at) => (at === index ? { ...channel, ...patch } : channel))
+      store.patch({ notifyDraft: draft })
+      if (save) await saveNotify()
+    }
+
+    async function addChannel(type) {
+      const draft = store.get().notifyDraft ?? []
+      const channel = {
+        id: `${type}-${Math.random().toString(36).slice(2, 8)}`,
+        type,
+        name: type,
+        url: type === 'bark' || type === 'telegram' || type === 'webhook' ? '' : '',
+        key: '',
+        chat: null,
+        enabled: true,
+      }
+      store.patch({ notifyDraft: [...draft, channel] })
+      await saveNotify()
+    }
+
+    async function dropChannel(index) {
+      const draft = (store.get().notifyDraft ?? []).filter((_, at) => at !== index)
+      store.patch({ notifyDraft: draft })
+      await saveNotify()
+    }
+
+    async function saveExtremeDefault(extreme) {
+      try {
+        const data = await postJson('mode/extreme', { extreme })
+        store.patch({ config: data?.config ?? store.get().config, extreme })
       } catch (error) {
         store.patch({ error: String(error?.message ?? error) })
       }
@@ -653,6 +795,15 @@ window.__ModuleLoader__.load({
               ? h('span', { style: { color: MUTED } }, `${new Date(snapshot.frozenUntil).toLocaleTimeString()} ${t('run.frozenResume')}`)
               : null)
             : null,
+          session.extreme
+            ? h('div', {
+              style: {
+                display: 'flex', alignItems: 'center', gap: 6, padding: '4px 8px', borderRadius: 8,
+                background: 'rgba(226,164,74,0.10)', border: `1px solid ${LINE}`, fontSize: 9.5, color: WARN,
+              },
+              title: t('run.extremeTip'),
+            }, h('span', null, t('run.extremeOn')), h('span', { style: { color: MUTED } }, t('run.extremeHint')))
+            : null,
           h('div', { style: { display: 'grid', gridTemplateColumns: 'minmax(0,1fr) auto', gap: 12, alignItems: 'center' } },
           h('div', null,
             h('div', { style: { display: 'flex', alignItems: 'flex-end', gap: 10 } },
@@ -746,9 +897,27 @@ window.__ModuleLoader__.load({
               h(Chip, { active: !live, onClick: () => { void switchVenue('paper') } }, t('venue.paper')),
               h(Chip, { active: live, onClick: () => { void switchVenue('live') } }, t('venue.live')),
             ),
+            h('label', { style: { display: 'flex', alignItems: 'center', gap: 4, fontSize: 9.5, color: state.extreme ? WARN : MUTED, cursor: 'pointer' }, title: t('run.extremeTip') },
+              h('input', {
+                type: 'checkbox',
+                checked: Boolean(state.extreme),
+                onChange: event => store.patch({ extreme: event.target.checked }),
+                style: { margin: 0, accentColor: WARN },
+              }),
+              t('run.extreme'),
+            ),
+            h('label', { style: { display: 'flex', alignItems: 'center', gap: 4, fontSize: 9.5, color: state.coachBefore ? BRAND : MUTED, cursor: 'pointer' }, title: t('run.coachTip') },
+              h('input', {
+                type: 'checkbox',
+                checked: Boolean(state.coachBefore),
+                onChange: event => store.patch({ coachBefore: event.target.checked }),
+                style: { margin: 0, accentColor: BRAND },
+              }),
+              t('run.coach'),
+            ),
             h('button', {
               type: 'button',
-              onClick: () => { void startRun() },
+              onClick: () => { startWithOptionalCoach() },
               style: {
                 fontSize: 11.5, fontWeight: 650, padding: '7px 12px', borderRadius: 7,
                 border: `1px solid ${UP}`, background: UP, color: '#fff', cursor: 'pointer',
@@ -1148,6 +1317,8 @@ window.__ModuleLoader__.load({
       const margin = config.margin ?? { mode: 'isolated', leverage: 2 }
       const fees = config.fees ?? { takerBps: 4, slippageBps: 2, fundingAware: true }
       const llm = config.llm ?? { enabled: false, intervalMin: 10, baseUrl: '', model: '', hasKey: false }
+      const notify = state.notify ?? { enabled: false, on: [], channels: [] }
+      const notifyBusy = state.notifyBusy
       const risk = config.risk ?? { negative: {}, positive: {} }
       const exitOnStop = config.exitPolicy?.onStop ?? 'keep'
       const active = new Set(config.universe ?? [])
@@ -1357,6 +1528,76 @@ window.__ModuleLoader__.load({
               : null,
           ),
           h('span', { style: { fontSize: 9, color: MUTED, lineHeight: 1.5 } }, t('settings.llmHint')),
+        ),
+        // ---- notifications
+        h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6 } },
+          h('span', { style: { fontSize: 10, fontWeight: 600, color: INK, display: 'flex', alignItems: 'center', gap: 4 } },
+            t('settings.notifyTitle'), h(Hint, { text: t('settings.notifyTip') })),
+          h('div', { style: { display: 'flex', gap: 5, flexWrap: 'wrap', alignItems: 'center' } },
+            h(Chip, { active: Boolean(notify.enabled), onClick: () => { void saveNotify({ enabled: !notify.enabled }) } },
+              notify.enabled ? t('settings.on') : t('settings.off')),
+            ['stop-loss', 'take-profit', 'trail', 'session-stop'].map(kind => h(Chip, {
+              key: kind,
+              active: (notify.on ?? []).includes(kind),
+              onClick: () => {
+                const on = notify.on ?? []
+                void saveNotify({ on: on.includes(kind) ? on.filter(item => item !== kind) : [...on, kind] })
+              },
+            }, t(`notify.kind.${kind}`))),
+            h(Chip, { onClick: () => { void runNotifyTest() } }, notifyBusy === 'test' ? t('settings.testing') : t('settings.notifyTest')),
+          ),
+          (state.notifyDraft ?? []).map((channel, index) => h('div', {
+            key: channel.id ?? `ch-${index}`,
+            style: { display: 'flex', gap: 5, alignItems: 'center', flexWrap: 'wrap', borderTop: `1px solid ${LINE}`, paddingTop: 5 },
+          },
+          h('span', { style: { fontSize: 9, color: MUTED, width: 62 } }, t(`notify.type.${channel.type}`)),
+          h(TextInput, {
+            value: channel.name ?? '',
+            width: 84,
+            placeholder: t('notify.namePh'),
+            onCommit: value => { void patchChannel(index, { name: value }, true) },
+          }),
+          h(TextInput, {
+            value: '',
+            width: 196,
+            placeholder: channel.url || t(`notify.urlPh.${channel.type}`),
+            onCommit: value => { if (value) void patchChannel(index, { url: value }, true) },
+          }),
+          channel.type === 'telegram'
+            ? h(TextInput, {
+              value: channel.chat ?? '',
+              width: 88,
+              placeholder: 'chat_id',
+              onCommit: value => { void patchChannel(index, { chat: value }, true) },
+            })
+            : h(TextInput, {
+              value: channel.key ?? '',
+              width: 104,
+              password: true,
+              placeholder: channel.keyMask ?? 'key',
+              onCommit: value => { if (value) void patchChannel(index, { key: value }, true) },
+            }),
+          h(Chip, { onClick: () => { void dropChannel(index) } }, '×'))),
+          h('div', { style: { display: 'flex', gap: 4, flexWrap: 'wrap', alignItems: 'center' } },
+            h('span', { style: { fontSize: 9, color: MUTED } }, t('notify.add')),
+            ['wecom', 'serverchan', 'pushplus', 'bark', 'telegram', 'webhook'].map(type => h(Chip, {
+              key: type,
+              onClick: () => { void addChannel(type) },
+            }, t(`notify.type.${type}`)))),
+          h('span', { style: { fontSize: 9, color: MUTED, lineHeight: 1.5 } }, t('settings.notifyHint')),
+        ),
+        // ---- extreme mode
+        h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6 } },
+          h('span', { style: { fontSize: 10, fontWeight: 600, color: INK, display: 'flex', alignItems: 'center', gap: 4 } },
+            t('settings.extremeTitle'), h(Hint, { text: t('settings.extremeTip') })),
+          h('div', { style: { display: 'flex', gap: 5, flexWrap: 'wrap', alignItems: 'center' } },
+            h(Chip, {
+              active: Boolean(config.mode?.extreme),
+              onClick: () => { void saveExtremeDefault(!config.mode?.extreme) },
+            }, config.mode?.extreme ? t('settings.extremeOn') : t('settings.extremeOff')),
+            h('span', { style: { fontSize: 9, color: MUTED } }, t('settings.extremeDefault')),
+          ),
+          h('span', { style: { fontSize: 9, color: MUTED, lineHeight: 1.6 } }, t('settings.extremeHint')),
         ),
         // ---- risk rules
         h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6 } },
@@ -1833,7 +2074,7 @@ window.__ModuleLoader__.load({
                 h(Stat, { label: t('archive.colTrades'), value: String(detail.summary?.trades ?? 0) }),
                 h(Stat, { label: t('archive.colWin'), value: detail.summary?.winRate == null ? '—' : `${Number(detail.summary.winRate).toFixed(0)}%` }),
                 h(Stat, { label: t('account.pf'), value: detail.summary?.profitFactor ?? '—' }),
-                h(Stat, { label: t('account.mdd'), value: detail.summary?.maxDrawdownPct == null ? '—' : `${Number(detail.summary.maxDrawdownPct).toFixed(2)}%` })),
+                h(Stat, { label: t('account.maxDD'), value: detail.summary?.maxDrawdownPct == null ? '—' : `${Number(detail.summary.maxDrawdownPct).toFixed(2)}%` })),
               detail.review?.findings?.length
                 ? h('div', { style: { paddingTop: 8 } },
                   h('div', { style: { fontSize: 9, color: MUTED, paddingBottom: 3 } }, t('archive.findings')),
@@ -2004,7 +2245,102 @@ window.__ModuleLoader__.load({
             h(ExecutionTable, { state, t }),
             h(StrategyCard, { state, t })),
         h('div', { style: { fontSize: 9.5, color: MUTED, textAlign: 'center', paddingTop: 2 } }, t('panel.footer')),
+        h(CoachPanel, { state, t }),
       )
+    }
+
+    /**
+     * The coach's proposal, shown before anything is applied.
+     *
+     * It is deliberately a modal: you pressed start, the machine is asking you a
+     * question, and the answer decides what the next run will look like.
+     */
+    function CoachPanel({ state, t }) {
+      if (!state.coachOpen) return null
+      const coach = state.coach
+      const busy = state.coachBusy
+      const digest = coach?.digest ?? null
+      const rows = []
+      const patch = coach?.patch ?? {}
+      if (patch.riskNegativeAction) rows.push([t('coach.riskAction'), patch.riskNegativeAction])
+      if (patch.onStop) rows.push([t('coach.onStop'), patch.onStop === 'close' ? t('coach.close') : t('coach.keep')])
+      if (patch.trail) rows.push([t('coach.trail'), `${patch.trail.beAtR}R / ${patch.trail.trailAtR}R → ${patch.trail.trailR}R`])
+      if (patch.maxTrades) rows.push([t('coach.maxTrades'), String(patch.maxTrades)])
+      for (const [id, weight] of Object.entries(coach?.weights ?? {})) rows.push([`${t('coach.weight')} ${id}`, String(weight)])
+      for (const id of coach?.disable ?? []) rows.push([t('coach.disable'), id])
+      return h('div', {
+        style: {
+          position: 'fixed', inset: 0, zIndex: 60, background: 'rgba(10,12,16,0.42)',
+          display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20,
+        },
+      },
+      h('div', {
+        style: {
+          width: 'min(560px, 100%)', maxHeight: '76vh', overflowY: 'auto', borderRadius: 12,
+          border: `1px solid ${LINE}`, background: 'var(--dsw-alias-bg-base, #15181e)', padding: '14px 16px',
+          display: 'flex', flexDirection: 'column', gap: 10, boxShadow: '0 18px 48px rgba(0,0,0,0.45)',
+        },
+      },
+      h('div', { style: { display: 'flex', alignItems: 'baseline', gap: 8 } },
+        h('span', { style: { fontSize: 13, fontWeight: 650, color: INK } }, t('coach.title')),
+        digest
+          ? h('span', { style: { fontSize: 9.5, color: MUTED } },
+            t('coach.digest', { chars: digest.chars, runs: digest.runs, trades: digest.trades, notes: digest.notes }))
+          : null,
+        h('span', { style: { marginLeft: 'auto' } },
+          h(Chip, { onClick: () => store.patch({ coachOpen: false, coachBusy: null }) }, t('coach.closeBtn'))),
+      ),
+      busy === 'ask'
+        ? h('div', { style: { fontSize: 11, color: MUTED, padding: '10px 0' } }, t('coach.thinking'))
+        : null,
+      state.coachError
+        ? h('div', { style: { fontSize: 10.5, color: WARN, lineHeight: 1.6 } }, state.coachError)
+        : null,
+      coach?.ok
+        ? [
+          coach.verdict
+            ? h('div', { style: { fontSize: 11.5, color: INK, lineHeight: 1.65 } }, coach.verdict)
+            : null,
+          rows.length
+            ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 3, borderTop: `1px solid ${LINE}`, paddingTop: 8 } },
+              h('div', { style: { fontSize: 9.5, color: MUTED } }, t('coach.changes')),
+              rows.map((row, index) => h('div', {
+                key: `${row[0]}-${index}`,
+                style: { display: 'flex', justifyContent: 'space-between', gap: 10, fontSize: 10.5 },
+              },
+              h('span', { style: { color: MUTED } }, row[0]),
+              h('span', { style: { fontVariantNumeric: 'tabular-nums' } }, row[1]))))
+            : h('div', { style: { fontSize: 10, color: MUTED } }, t('coach.noChange')),
+          (coach.journal ?? []).length
+            ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 3, borderTop: `1px solid ${LINE}`, paddingTop: 8 } },
+              h('div', { style: { fontSize: 9.5, color: MUTED } }, t('coach.journal')),
+              coach.journal.map((line, index) => h('div', { key: `j-${index}`, style: { fontSize: 10.5, color: INK, lineHeight: 1.6 } }, `· ${line}`)))
+            : null,
+          (coach.risks ?? []).length
+            ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 3 } },
+              h('div', { style: { fontSize: 9.5, color: MUTED } }, t('coach.risks')),
+              coach.risks.map((line, index) => h('div', { key: `r-${index}`, style: { fontSize: 10.5, color: WARN, lineHeight: 1.6 } }, `· ${line}`)))
+            : null,
+        ]
+        : null,
+      h('div', { style: { display: 'flex', gap: 8, alignItems: 'center', marginTop: 2, flexWrap: 'wrap' } },
+        coach?.ok
+          ? h('button', {
+            type: 'button',
+            onClick: () => { void applyCoachAndStart() },
+            disabled: busy === 'apply',
+            style: {
+              fontSize: 11.5, fontWeight: 650, padding: '7px 14px', borderRadius: 7,
+              border: `1px solid ${UP}`, background: UP, color: '#fff', cursor: busy === 'apply' ? 'default' : 'pointer',
+              opacity: busy === 'apply' ? 0.7 : 1,
+            },
+          }, busy === 'apply' ? t('coach.applying') : t('coach.applyStart'))
+          : null,
+        h(Chip, { onClick: () => { void startRun() } }, coach?.ok ? t('coach.skipStart') : t('coach.startAnyway')),
+        busy === 'ask' ? null : h(Chip, { onClick: () => { void askCoach() } }, t('coach.again')),
+      ),
+      h('div', { style: { fontSize: 9, color: MUTED, lineHeight: 1.6 } }, t('coach.footnote')),
+      ))
     }
 
     function PanelIcon({ size = 18, active }) {
@@ -2041,6 +2377,63 @@ window.__ModuleLoader__.load({
       'suite.local': '本地目录安装，改动直接生效',
       'view.desk': '运行台',
       'view.archive': '历史库',
+      'view.extreme': '极端模式',
+      'run.extreme': '极端模式',
+      'run.extremeTip': '极端模式下只有时间到才会停：盈亏边界、笔数上限、风险监控都不会把机器关掉（风险只冻结开新仓）。实盘也可以用，但它会一直交易到时间结束。',
+      'run.extremeOn': '极端模式运行中',
+      'run.extremeHint': '只有时间到才停 · 盈亏/笔数/风险不关机',
+      'run.coach': '启动前 AI 复盘',
+      'run.coachTip': '先把历史成交、复盘结论和你的笔记整理成摘要发给大模型，它给出参数与权重的调整建议，你确认后才生效。',
+      'coach.title': '启动前 AI 复盘',
+      'coach.digest': '摘要 {chars} 字 · {runs} 轮 · {trades} 笔 · {notes} 条笔记',
+      'coach.thinking': '正在读取历史与笔记，请稍候（约 10-30 秒）…',
+      'coach.changes': '它建议改这些',
+      'coach.noChange': '这一轮它认为不用改参数，照现在的设置跑。',
+      'coach.journal': '它写进笔记的复盘',
+      'coach.risks': '它提醒的风险',
+      'coach.riskAction': '负向风险动作',
+      'coach.onStop': '停止时',
+      'coach.close': '自动平仓',
+      'coach.keep': '保留仓位',
+      'coach.trail': '移动止损',
+      'coach.maxTrades': '最多笔数',
+      'coach.weight': '权重',
+      'coach.disable': '关闭规则',
+      'coach.applying': '应用中…',
+      'coach.applyStart': '应用并启动',
+      'coach.skipStart': '不应用，直接启动',
+      'coach.startAnyway': '仍然启动',
+      'coach.again': '让它再看一遍',
+      'coach.closeBtn': '关闭',
+      'coach.footnote': '模型只能改这几类参数：风险动作、停止时是否平仓、移动止损、最多笔数、规则权重与开关；它不能改仓位大小、杠杆与交易所设置。所有改动都会写进归档，随时可以对照。',
+      'settings.notifyTitle': '成交通知',
+      'settings.notifyTip': '止损、止盈、移动止损与整轮结束各推一条，走你自己的微信/Telegram 通道。',
+      'settings.notifyTest': '发送测试',
+      'settings.notifyHint': '企业微信群机器人只需要 webhook 地址；Server酱/PushPlus/Bark 需要各自的 sendkey；Telegram 需要 bot token、chat_id 和能访问 api.telegram.org 的网络。同一标的同类通知 90 秒内只发一次。',
+      'settings.extremeTitle': '极端模式',
+      'settings.extremeTip': '只为把训练样本跑完整：关掉一切非时间边界。',
+      'settings.extremeOn': '默认开',
+      'settings.extremeOff': '默认关',
+      'settings.extremeDefault': '这是启动卡的默认值，单轮仍可临时改',
+      'settings.extremeHint': '常规模式在触发止盈/止损/笔数上限或风险监控时会停机，实盘里这是保护；极端模式下这些边界只记录不停机，风险监控降级为「冻结开新仓 45 分钟」，持仓仍按各自止损与目标走，直到运行周期结束。它适合收集连续的训练数据，也可能连续亏损，实盘请先小仓位试。',
+      'notify.kind.stop-loss': '止损',
+      'notify.kind.take-profit': '止盈',
+      'notify.kind.trail': '移动止损',
+      'notify.kind.session-stop': '整轮结束',
+      'notify.type.wecom': '企业微信',
+      'notify.type.serverchan': 'Server酱',
+      'notify.type.pushplus': 'PushPlus',
+      'notify.type.bark': 'Bark',
+      'notify.type.telegram': 'Telegram',
+      'notify.type.webhook': '自定义',
+      'notify.namePh': '名称',
+      'notify.add': '添加通道',
+      'notify.urlPh.wecom': 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=…',
+      'notify.urlPh.serverchan': 'https://sctapi.ftqq.com/…',
+      'notify.urlPh.pushplus': 'https://www.pushplus.plus/send',
+      'notify.urlPh.bark': 'https://api.day.app/…',
+      'notify.urlPh.telegram': 'https://api.telegram.org',
+      'notify.urlPh.webhook': 'https://your-endpoint',
       'view.notes': '交易笔记',
       'view.rules': '策略库',
       'notes.title': '交易笔记',
@@ -2201,6 +2594,11 @@ window.__ModuleLoader__.load({
       'exec.price': '价格',
       'exec.latency': '耗时',
       'exec.empty': '还没有执行记录，启动后第一笔动作会出现在这里。',
+      'settings.fee': '成本',
+      'settings.pool': '池',
+      'settings.llm': '模型',
+      'account.maxDD': '最大回撤',
+      'panel.name': 'D-01 量化',
       'settings.title': '设置',
       'settings.hint': '所有改动即时保存，重启后仍生效',
       'settings.expand': '展开',
@@ -2320,6 +2718,17 @@ window.__ModuleLoader__.load({
       'market.crypto': '加密',
       'market.us': '美股合约',
       'market.cn': 'A股',
+      'action.extreme-on': '开启极端模式',
+      'action.extreme-off': '关闭极端模式',
+      'action.add': '记笔记',
+      'action.remove': '删除',
+      'action.bundle': '安装插件',
+      'action.decide': '模型判断',
+      'action.freeze': '暂停开仓',
+      'action.trail': '止损上移',
+      'action.notify': '通知设置',
+      'action.notify-test': '通知测试',
+      'action.suggest': 'AI 复盘',
       'action.open': '开仓',
       'action.close': '平仓',
       'action.watch': '观察',
@@ -2387,6 +2796,63 @@ window.__ModuleLoader__.load({
       'suite.local': 'Local directory install: edits apply directly',
       'view.desk': 'Desk',
       'view.archive': 'Archive',
+      'view.extreme': 'Extreme',
+      'run.extreme': 'extreme mode',
+      'run.extremeTip': 'In extreme mode only the clock stops the machine: profit/loss boundaries, the trade cap and risk monitoring never switch it off (risk only freezes new entries). Usable live, but it keeps trading until the window ends.',
+      'run.extremeOn': 'extreme mode running',
+      'run.extremeHint': 'stops on time only · P&L, trade cap and risk do not stop it',
+      'run.coach': 'AI review before start',
+      'run.coachTip': 'Sends a digest of past fills, reviews and your notes to the model, then shows proposed parameter and weight changes for you to confirm.',
+      'coach.title': 'AI review before start',
+      'coach.digest': '{chars} chars · {runs} runs · {trades} fills · {notes} notes',
+      'coach.thinking': 'Reading history and notes… (10-30s)',
+      'coach.changes': 'Proposed changes',
+      'coach.noChange': 'Nothing to change this round — run it as configured.',
+      'coach.journal': 'Journal it wrote',
+      'coach.risks': 'Risks it flagged',
+      'coach.riskAction': 'loss-side action',
+      'coach.onStop': 'on stop',
+      'coach.close': 'close all',
+      'coach.keep': 'keep positions',
+      'coach.trail': 'trailing stop',
+      'coach.maxTrades': 'trade cap',
+      'coach.weight': 'weight',
+      'coach.disable': 'disable rule',
+      'coach.applying': 'applying…',
+      'coach.applyStart': 'Apply and start',
+      'coach.skipStart': 'Start without applying',
+      'coach.startAnyway': 'Start anyway',
+      'coach.again': 'Ask again',
+      'coach.closeBtn': 'Close',
+      'coach.footnote': 'The model may only touch risk actions, exit-on-stop, trailing stops, the trade cap and rule weights/switches. It cannot change sizing, leverage or venue settings, and every change lands in the archive.',
+      'settings.notifyTitle': 'Trade notifications',
+      'settings.notifyTip': 'One push per stop, target, trailing stop and session end, over your own WeChat/Telegram channel.',
+      'settings.notifyTest': 'send test',
+      'settings.notifyHint': 'WeCom group bots only need the webhook URL; Server酱/PushPlus/Bark need their sendkey; Telegram needs a bot token, chat_id and network access to api.telegram.org. The same symbol and kind fires at most once per 90s.',
+      'settings.extremeTitle': 'Extreme mode',
+      'settings.extremeTip': 'For finishing training samples: drop every non-time boundary.',
+      'settings.extremeOn': 'default on',
+      'settings.extremeOff': 'default off',
+      'settings.extremeDefault': 'default for the start card; a single run can still override',
+      'settings.extremeHint': 'Normally a session stops on profit/loss/trade-cap or risk monitoring — that is protection live. In extreme mode those boundaries are logged instead, risk monitoring degrades to a 45-minute freeze on new entries, and open positions still follow their own stops and targets until the window ends. Good for continuous training data, and it can bleed steadily; size down before trying live.',
+      'notify.kind.stop-loss': 'stop',
+      'notify.kind.take-profit': 'target',
+      'notify.kind.trail': 'trail',
+      'notify.kind.session-stop': 'session end',
+      'notify.type.wecom': 'WeCom',
+      'notify.type.serverchan': 'ServerChan',
+      'notify.type.pushplus': 'PushPlus',
+      'notify.type.bark': 'Bark',
+      'notify.type.telegram': 'Telegram',
+      'notify.type.webhook': 'custom',
+      'notify.namePh': 'name',
+      'notify.add': 'add channel',
+      'notify.urlPh.wecom': 'https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=…',
+      'notify.urlPh.serverchan': 'https://sctapi.ftqq.com/…',
+      'notify.urlPh.pushplus': 'https://www.pushplus.plus/send',
+      'notify.urlPh.bark': 'https://api.day.app/…',
+      'notify.urlPh.telegram': 'https://api.telegram.org',
+      'notify.urlPh.webhook': 'https://your-endpoint',
       'view.notes': 'Notes',
       'view.rules': 'Rules',
       'notes.title': 'Trading notes',
@@ -2547,6 +3013,11 @@ window.__ModuleLoader__.load({
       'exec.price': 'Price',
       'exec.latency': 'ms',
       'exec.empty': 'No execution yet — the first action appears here after start.',
+      'settings.fee': 'cost',
+      'settings.pool': 'pool',
+      'settings.llm': 'model',
+      'account.maxDD': 'max drawdown',
+      'panel.name': 'D-01 Quant',
       'settings.title': 'Settings',
       'settings.hint': 'every change saves immediately and survives restarts',
       'settings.expand': 'Open',
@@ -2665,6 +3136,17 @@ window.__ModuleLoader__.load({
       'market.crypto': 'Crypto',
       'market.us': 'US perp',
       'market.cn': 'A-share',
+      'action.extreme-on': 'extreme on',
+      'action.extreme-off': 'extreme off',
+      'action.add': 'note',
+      'action.remove': 'delete',
+      'action.bundle': 'install plugin',
+      'action.decide': 'model call',
+      'action.freeze': 'freeze',
+      'action.trail': 'stop moved',
+      'action.notify': 'notify setup',
+      'action.notify-test': 'notify test',
+      'action.suggest': 'AI review',
       'action.open': 'open',
       'action.close': 'close',
       'action.watch': 'watch',
@@ -2741,7 +3223,7 @@ window.__ModuleLoader__.load({
           id: PANEL_ID,
           order: 11,
           priority: -1,
-          label: () => t('panel'),
+          label: () => t('panel.name'),
           locale: NS,
         }, PanelIcon))
 

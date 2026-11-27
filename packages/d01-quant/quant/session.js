@@ -25,6 +25,8 @@ const BLANK = {
   stoppedAt: null,
   stopReason: null,
   goals: { ...DEFAULT_GOALS },
+  // Extreme mode: boundaries other than time do not end the run.
+  extreme: false,
   baselineEquity: null,
   peakEquity: null,
   troughEquity: null,
@@ -59,7 +61,7 @@ export function getSession() {
   return read()
 }
 
-export function start({ profitPct, lossPct, hours, maxTrades, equity }) {
+export function start({ profitPct, lossPct, hours, maxTrades, equity, extreme }) {
   const state = read()
   if (state.status === 'running') return { ok: false, error: 'already running', session: state }
   const goals = {
@@ -75,6 +77,7 @@ export function start({ profitPct, lossPct, hours, maxTrades, equity }) {
     stoppedAt: null,
     stopReason: null,
     goals,
+    extreme: Boolean(extreme),
     baselineEquity: equity ?? state.baselineEquity ?? null,
     peakEquity: equity ?? null,
     troughEquity: equity ?? null,
@@ -104,9 +107,13 @@ export function markEquity(equity) {
   const changePct = base ? ((equity - base) / base) * 100 : 0
   const elapsedHours = (Date.now() - (state.startedAt ?? Date.now())) / 3600000
   let reason = null
-  if (changePct >= state.goals.profitPct) reason = 'profit'
+  // Extreme mode is a data-collection mode: a hit target or a blown budget is
+  // information, not a reason to switch the machine off. Only time stops it.
+  // Positions still exit on their own stops/targets — the run just keeps going.
+  if (elapsedHours >= state.goals.hours) reason = 'time'
+  else if (state.extreme) reason = null
+  else if (changePct >= state.goals.profitPct) reason = 'profit'
   else if (changePct <= -state.goals.lossPct) reason = 'loss'
-  else if (elapsedHours >= state.goals.hours) reason = 'time'
   else if (state.trades >= state.goals.maxTrades) reason = 'trades'
   const next = write({ ...state, peakEquity: peak, troughEquity: trough })
   if (reason) return stop(reason, equity)
@@ -163,6 +170,7 @@ export function progressOf(session, equity) {
     trades: session.trades ?? 0,
     opens: session.opens ?? 0,
     maxTrades: session.goals.maxTrades,
+    extreme: Boolean(session.extreme),
   }
 }
 

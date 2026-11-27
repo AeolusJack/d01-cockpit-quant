@@ -134,6 +134,41 @@ The second tab is **Notes**: fragmented insights, plans, reviews, mistakes and w
 
 The fourth tab is **Library**: the seven built-ins plus any number of your own rules. Each rule can be toggled and weighted (0–2, where 0 means off); changes apply on the next tick without a restart. "New rule" accepts a `.mjs` file (or starts from a template) and **validates it on save, rolling back on failure**. One rule = one file in `<archive dir>/strategies/`, hot-reloaded by mtime, with per-file errors listed in the panel instead of breaking the engine. To have an AI write one, send it the prompt in [`docs/STRATEGY-AUTHORING.md`](docs/STRATEGY-AUTHORING.md) §6 together with your own trading logic.
 
+### Pre-run AI review (v1.4.0)
+
+Tick **AI review before start** next to the start button. The panel packs the last rounds, the trade tape and your notes into a **bounded** digest, asks the model what to change, and shows the proposal before anything runs: **Apply and start** or **Start without it**.
+
+- Budget: 8 rounds, 12 notes, ≤ 11000 characters. Over budget, the oldest rounds go first, then the oldest notes — the modal always states what was sent (`3222 chars · 5 rounds · 60 trades · 2 notes`).
+- The model may only touch: the negative-risk action (derisk / freeze / stop), close-on-stop, the three trailing-stop numbers, max trades, and **rule weights / on-off**. It can never touch sizing, leverage or exchange settings — that is a hard wall.
+- Every proposal is stored in `<archive dir>/coach/<timestamp>.json`; applying it writes config and the strategy library, and its observations land in your notes tagged `AI复盘`, so the next review can see what it said last time.
+- No key → a plain "no model key configured yet" message. Timeout or bad JSON → you can still start immediately.
+
+The key goes in **Settings → Model overlay → Key** (defaults: `https://api.deepseek.com/v1`, `deepseek-chat`) and is shared with the per-symbol overlay.
+
+### Trade notifications (v1.4.0)
+
+**Settings → Notifications**: pick which events to push (stop loss / take profit / trailing stop / round end), then add channels by type:
+
+| Type | Needs | Notes |
+| --- | --- | --- |
+| WeCom | webhook URL | group-robot URL, `msgtype: markdown` works too |
+| ServerChan | SendKey | put it in the key field; the host builds `sctapi.ftqq.com` |
+| PushPlus | token | same, builds `www.pushplus.plus` |
+| Bark | `https://api.day.app/<device-key>` | device key alone also works |
+| Telegram | bot token + chat_id | needs reachable `api.telegram.org` |
+| Custom | any webhook URL | POSTs `{title, body, kind}` |
+
+The same kind is sent at most once per 90 s (`notify.quietMs`) so a trailing stop does not spam you. **Send test** really sends one message; gateway errors such as `errcode 93000` are shown verbatim in the trace — WeCom and ServerChan answer HTTP 200 even on failure, so the body decides. Keys and webhook paths are masked in the UI, and saving with the mask left in place keeps the stored secret.
+
+### Extreme mode (v1.4.0)
+
+A mode for collecting data and stressing a strategy: **it keeps going until the clock runs out**. Take profit, stop loss and the trade cap do not end the round, and neither does the risk monitor (it degrades to "no new entries for 45 minutes").
+
+- Tick **Extreme mode** next to the start button, or set the default in Settings → Extreme mode;
+- Positions still open, close and get stopped out normally — only the round keeps running; it ends on the horizon and writes the review;
+- Usable on live too, and that means "I accept continuous exposure for this window", so it is off by default and turns amber when enabled;
+- Good for: collecting samples for the AI review, checking one rule set across regimes. Bad for: leaving on without a thesis.
+
 ---
 
 ## Design notes
