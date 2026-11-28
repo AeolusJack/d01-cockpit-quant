@@ -19,7 +19,7 @@
 | --- | --- | --- |
 | STRATEGY-TRANSFORM | 21.1 / 21.2 | `transform_mode`(normal/reverse) 已接入引擎；shadow/adaptive 留研究实验室 |
 | LIFECYCLE | 21.3 | 纯模块 `quant/lifecycle.js` 已交付并测试；未接入引擎 |
-| COST | 21.4 | 纯模块 `quant/cost.js` 已交付并测试（定点 PnL 报告）；未接入引擎 |
+| COST | 21.4 | 纯模块 `quant/cost.js` 已交付并测试（定点 PnL 报告）；`paper.js` 已在每笔平仓记录附加 `costs` 往返费用分解（entry/exit 手续费+滑点+资金费+净PnL），`summarise()` 聚合为 `costs` 报告 |
 | ASSET | 21 / 22 | 本地资产库 UI |
 | MODEL / PAPER-CORE | 17 / 21 | Provider 契约校验 `quant/providers.js` 已交付并测试；Brain/Decision/Model 运行时未接入引擎 |
 | AGENT-CONTROL | 14 | 租约状态机 `quant/control.js` 已交付并测试；SQLite 持久化 + 写 MCP 工具 + ControlPlane 未实现 |

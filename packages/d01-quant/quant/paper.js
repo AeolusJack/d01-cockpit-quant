@@ -117,6 +117,16 @@ function closePosition(state, key, position, price, reason, ts, costs, portion =
   const pnl = gross - exitCost + funding
   state.equity += pnl
   state.peakEquity = Math.max(state.peakEquity, state.equity)
+  // Full round-trip cost breakdown. Additive audit data only — it does not
+  // change the book maths above. Entry cost was charged at open (position.entryFee),
+  // exit fee + slippage and funding settle here, so the complete round-trip net
+  // PnL is gross - totalFees + funding (equivalently pnl - entryCost).
+  const entryNotional = Math.abs(position.entry * qty)
+  const entryFee = entryNotional * costs.feeBps / 10000
+  const entrySlippage = entryNotional * costs.slippageBps / 10000
+  const exitFee = notional * costs.feeBps / 10000
+  const exitSlippage = notional * costs.slippageBps / 10000
+  const totalFees = entryFee + exitFee + entrySlippage + exitSlippage
   const trade = {
     id: `${key}-${ts}`,
     key,
@@ -129,6 +139,16 @@ function closePosition(state, key, position, price, reason, ts, costs, portion =
     pnlPct: Number(((pnl / (position.entry * qty || 1)) * 100).toFixed(3)),
     fee: Number(exitCost.toFixed(2)),
     funding: Number(funding.toFixed(2)),
+    costs: {
+      entryFee: Number(entryFee.toFixed(2)),
+      exitFee: Number(exitFee.toFixed(2)),
+      entrySlippage: Number(entrySlippage.toFixed(2)),
+      exitSlippage: Number(exitSlippage.toFixed(2)),
+      funding: Number(funding.toFixed(2)),
+      totalFees: Number(totalFees.toFixed(2)),
+      totalCost: Number((totalFees - funding).toFixed(2)),
+      netPnL: Number((gross - totalFees + funding).toFixed(2)),
+    },
     reason,
     regime: position.regime,
     conviction: position.conviction,
@@ -336,6 +356,26 @@ export function summarise(state, marks = {}) {
     if (trade.pnl > 0) bucket.wins += 1
     byInstrument[trade.key] = bucket
   }
+  // Aggregate the additive round-trip cost breakdown recorded on each trade.
+  // Older trades (before the costs field existed) fall back to their raw fields.
+  let totalFees = 0
+  let totalSlippage = 0
+  let totalFunding = 0
+  let grossPnL = 0
+  let turnover = 0
+  for (const trade of trades) {
+    const sign = trade.side === 'long' ? 1 : -1
+    grossPnL += (trade.exit - trade.entry) * trade.qty * sign
+    turnover += Math.abs(trade.entry * trade.qty) + Math.abs(trade.exit * trade.qty)
+    if (trade.costs) {
+      totalFees += trade.costs.totalFees
+      totalSlippage += trade.costs.entrySlippage + trade.costs.exitSlippage
+      totalFunding += trade.costs.funding
+    } else {
+      totalFees += Number(trade.fee ?? 0)
+      totalFunding += Number(trade.funding ?? 0)
+    }
+  }
   return {
     equity: Number(equity.toFixed(2)),
     cash: Number(state.equity.toFixed(2)),
@@ -355,6 +395,16 @@ export function summarise(state, marks = {}) {
     sharpe: sharpe(state.curve),
     openPositions,
     byInstrument,
+    costs: trades.length ? {
+      grossPnL: Number(grossPnL.toFixed(2)),
+      totalFees: Number(totalFees.toFixed(2)),
+      totalSlippage: Number(totalSlippage.toFixed(2)),
+      totalFunding: Number(totalFunding.toFixed(2)),
+      totalCost: Number((totalFees - totalFunding).toFixed(2)),
+      netPnL: Number((grossPnL - totalFees + totalFunding).toFixed(2)),
+      turnover: Number(turnover.toFixed(2)),
+      costRatioPct: turnover > 0 ? Number(((totalFees / turnover) * 100).toFixed(2)) : null,
+    } : null,
     curve: state.curve.slice(-240),
     recentTrades: trades.slice(-12).reverse(),
   }

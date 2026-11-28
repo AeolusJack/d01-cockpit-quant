@@ -1,0 +1,89 @@
+/**
+ * Regression tests for the round-trip cost breakdown recorded on paper trades
+ * (spec 21.4). The `costs` field is additive audit data: it must never change
+ * the book maths (equity / pnl / fills), only expose the fee + slippage +
+ * funding components that were previously lumped together or dropped at close.
+ */
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+const ROOT = mkdtempSync(join(tmpdir(), 'd01-paper-'))
+process.env.D01_STATE_DIR = ROOT
+process.on('exit', () => { try { rmSync(ROOT, { recursive: true, force: true }) } catch {} })
+
+const paper = await import('../packages/d01-quant/quant/paper.js')
+
+function openLong() {
+  paper.resetState(100000)
+  const state = paper.loadState()
+  const { state: next } = paper.step(state, [{
+    key: 'BTCUSDT',
+    label: 'BTC/USDT',
+    price: 100,
+    high: 101,
+    low: 99,
+    atr: 2,
+    regime: 'bull',
+    conviction: 1,
+    direction: 'long',
+    stop: 95,
+    target1: 110,
+    target2: 120,
+    stopDistance: 5,
+    fundingApr: 0,
+  }], { ts: 1_000_000 })
+  return next
+}
+
+test('closed trade records an additive round-trip cost breakdown', () => {
+  const state = openLong()
+  assert.equal(Object.keys(state.positions).length, 1)
+  const trade = paper.closeInstrument(state, 'BTCUSDT', 108, 'manual', { ts: 2_000_000 })
+  assert.ok(trade, 'expected a closed trade')
+  assert.ok(trade.costs, 'expected a costs breakdown on the trade')
+
+  // long 200 @ 100 -> 108, fee 4bps + slippage 2bps each side, no funding.
+  const c = trade.costs
+  const near = (a, b) => Math.abs(a - b) < 0.01
+  assert.ok(near(c.entryFee, 8), `entryFee ${c.entryFee}`)
+  assert.ok(near(c.entrySlippage, 4), `entrySlippage ${c.entrySlippage}`)
+  assert.ok(near(c.exitFee, 8.64), `exitFee ${c.exitFee}`)
+  assert.ok(near(c.exitSlippage, 4.32), `exitSlippage ${c.exitSlippage}`)
+  assert.ok(near(c.funding, 0), `funding ${c.funding}`)
+  assert.ok(near(c.totalFees, 24.96), `totalFees ${c.totalFees}`)
+  assert.ok(near(c.totalCost, 24.96), `totalCost ${c.totalCost}`)
+
+  // Book consistency: the pre-existing pnl excluded entry cost (charged at open),
+  // so full round-trip net PnL = pnl - entryFee.
+  const entryFee = 12 // 200 * 100 * (4+2)bps
+  assert.ok(near(trade.pnl, 1587.04), `pnl ${trade.pnl}`)
+  assert.ok(near(c.netPnL, trade.pnl - entryFee), `netPnL ${c.netPnL} vs pnl-entryFee`)
+})
+
+test('summarise aggregates the full cost picture (spec 21.4)', () => {
+  const state = openLong()
+  paper.closeInstrument(state, 'BTCUSDT', 108, 'manual', { ts: 2_000_000 })
+  const summary = paper.summarise(state)
+  assert.ok(summary.costs, 'expected aggregated costs')
+  const near = (a, b) => Math.abs(a - b) < 0.01
+  assert.ok(near(summary.costs.grossPnL, 1600), `grossPnL ${summary.costs.grossPnL}`)
+  assert.ok(near(summary.costs.totalFees, 24.96), `totalFees ${summary.costs.totalFees}`)
+  assert.ok(near(summary.costs.totalSlippage, 8.32), `totalSlippage ${summary.costs.totalSlippage}`)
+  assert.ok(near(summary.costs.totalFunding, 0), `totalFunding ${summary.costs.totalFunding}`)
+  assert.ok(near(summary.costs.netPnL, 1575.04), `netPnL ${summary.costs.netPnL}`)
+  assert.ok(near(summary.costs.turnover, 41600), `turnover ${summary.costs.turnover}`)
+  assert.ok(summary.costs.costRatioPct > 0, 'costRatioPct should be positive')
+})
+
+test('costs field does not change book equity', () => {
+  const state = openLong()
+  const equityAfterOpen = state.equity
+  paper.closeInstrument(state, 'BTCUSDT', 108, 'manual', { ts: 2_000_000 })
+  // 100000 - 12 entry cost + 1587.04 pnl = 101575.04
+  const near = (a, b) => Math.abs(a - b) < 0.01
+  assert.ok(near(state.equity, 101575.04), `equity ${state.equity}`)
+  assert.ok(state.equity > equityAfterOpen, 'equity should increase on a winner')
+})
