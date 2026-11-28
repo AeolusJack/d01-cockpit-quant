@@ -173,12 +173,16 @@ const CAPABILITIES = {
   },
 }
 
-async function runBacktest(key, limit, step) {
+async function runBacktest(key, limit, step, transformMode) {
   const def = UNIVERSE.find(item => item.key === key) ?? UNIVERSE[0]
   const config = loadConfig()
   const bars = def.market === 'cn'
     ? await ashareBars(def.secid ?? def.key, limit, 101)
     : await perpBars(def.symbol, '1h', limit)
+  return buildBacktest(def, config, bars, step, transformMode)
+}
+
+function buildBacktest(def, config, bars, step, transformMode) {
   const result = runBacktestSeries(bars, {
     key: def.key,
     warmup: 150,
@@ -190,6 +194,7 @@ async function runBacktest(key, limit, step) {
     fees: config.fees,
     trail: config.exitPolicy?.trail ?? null,
     strategies: config.strategies ?? {},
+    transformMode,
   })
   return { ...result, symbol: def.key, market: def.market }
 }
@@ -603,6 +608,21 @@ export function apply(ctx) {
       const limit = Number(url.searchParams.get('limit') ?? '700')
       const step = Number(url.searchParams.get('step') ?? '1')
       return runBacktest(key, limit, step)
+    })
+
+    /** Shadow comparison: the same bars run normal vs reversed, on one fetch. */
+    endpoint('backtest/compare', async (url) => {
+      const key = url.searchParams.get('key') ?? 'BTCUSDT'
+      const limit = Number(url.searchParams.get('limit') ?? '700')
+      const step = Number(url.searchParams.get('step') ?? '1')
+      const def = UNIVERSE.find(item => item.key === key) ?? UNIVERSE[0]
+      const config = loadConfig()
+      const bars = def.market === 'cn'
+        ? await ashareBars(def.secid ?? def.key, limit, 101)
+        : await perpBars(def.symbol, '1h', limit)
+      const normal = buildBacktest(def, config, bars, step)
+      const reverse = buildBacktest(def, config, bars, step, 'reverse')
+      return { ok: true, symbol: normal.symbol, market: normal.market, normal, reverse }
     })
 
     endpoint('llm/test', async () => {

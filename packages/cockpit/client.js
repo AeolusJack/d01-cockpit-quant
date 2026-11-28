@@ -88,6 +88,18 @@ window.__ModuleLoader__.load({
       'cockpit.agent.audit': '审计日志',
       'cockpit.agent.none': '暂无接管请求',
       'cockpit.agent.leasescope': '作用域',
+      'cockpit.view.research': '研究',
+      'cockpit.research.run': '运行对比',
+      'cockpit.research.busy': '回放中…',
+      'cockpit.research.normal': '正向',
+      'cockpit.research.reverse': '反向',
+      'cockpit.research.hint': '同一段 K 线，正向 vs 反向开仓的影子对比（单仓、无资金费、按 K 线极值成交）。',
+      'cockpit.research.empty': '选一个标的跑一遍正向/反向对比。',
+      'cockpit.research.trades': '笔',
+      'cockpit.research.pnl': '总收益',
+      'cockpit.research.win': '胜率',
+      'cockpit.research.dd': '最大回撤',
+      'cockpit.research.pf': '盈亏比',
     }
 
     const EN = {
@@ -119,6 +131,18 @@ window.__ModuleLoader__.load({
       'cockpit.agent.audit': 'Audit log',
       'cockpit.agent.none': 'No takeover request',
       'cockpit.agent.leasescope': 'Scope',
+      'cockpit.view.research': 'Research',
+      'cockpit.research.run': 'Compare',
+      'cockpit.research.busy': 'Replaying…',
+      'cockpit.research.normal': 'Normal',
+      'cockpit.research.reverse': 'Reversed',
+      'cockpit.research.hint': 'Shadow comparison of a strategy vs its mirror on the same bars (single position, no funding, candle-extreme fills).',
+      'cockpit.research.empty': 'Pick an instrument to compare normal vs reversed.',
+      'cockpit.research.trades': 'trades',
+      'cockpit.research.pnl': 'Total',
+      'cockpit.research.win': 'Win rate',
+      'cockpit.research.dd': 'Max DD',
+      'cockpit.research.pf': 'PF',
     }
 
     function PanelIcon({ size = 18, active }) {
@@ -138,7 +162,7 @@ window.__ModuleLoader__.load({
     function Cockpit({ t, locale, marketT, quantT, marketPanel, quantPanel }) {
       const [view, setViewState] = useState(() => {
         const v = readPref().view
-        return v === 'market' || v === 'quant' || v === 'cockpit' || v === 'agent' ? v : 'cockpit'
+        return v === 'market' || v === 'quant' || v === 'cockpit' || v === 'agent' || v === 'research' ? v : 'cockpit'
       })
       const [split, setSplit] = useState(() => {
         const s = Number(readPref().split)
@@ -148,6 +172,9 @@ window.__ModuleLoader__.load({
       const [market, setMarket] = useState(null)
       const [agent, setAgent] = useState(null)
       const [agentBusy, setAgentBusy] = useState(false)
+      const [research, setResearch] = useState(null)
+      const [researchBusy, setResearchBusy] = useState(false)
+      const [researchKey, setResearchKey] = useState('BTCUSDT')
       const [dragging, setDragging] = useState(false)
       const [narrow, setNarrow] = useState(false)
       const bodyRef = useRef(null)
@@ -167,6 +194,16 @@ window.__ModuleLoader__.load({
           .finally(() => { setAgentBusy(false); loadAgent() })
       }
 
+      const runResearch = (key) => {
+        if (researchBusy) return
+        setResearchBusy(true)
+        setResearch(null)
+        void readJson(`${QUANT_API}/backtest/compare?key=${encodeURIComponent(key)}&limit=700`)
+          .then((r) => setResearch(r))
+          .catch(() => setResearch({ ok: false, error: '对比失败' }))
+          .finally(() => setResearchBusy(false))
+      }
+
       useEffect(() => {
         let alive = true
         const poll = () => {
@@ -180,6 +217,7 @@ window.__ModuleLoader__.load({
               running: snap?.session?.status === 'running',
               equity: snap?.stats?.equity ?? snap?.session?.baselineEquity ?? null,
               signals,
+              instruments: (snap?.instruments ?? []).map((it) => ({ key: it.key, label: it.label ?? it.key })),
             })
           }).catch(() => {})
           void readJson(`${MARKET_API}/health`).then((mh) => {
@@ -288,6 +326,7 @@ window.__ModuleLoader__.load({
           navChip('cockpit', t('cockpit.view.cockpit')),
           navChip('market', t('cockpit.view.market')),
           navChip('quant', t('cockpit.view.quant')),
+          navChip('research', t('cockpit.view.research')),
           navChip('agent', t('cockpit.view.agent'))),
       )
 
@@ -347,6 +386,55 @@ window.__ModuleLoader__.load({
                 h('span', { style: { fontWeight: 600 } }, entry.action ?? '—'),
                 h('span', { style: { color: MUTED, marginLeft: 'auto', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, entry.detail ? JSON.stringify(entry.detail) : '')))
               : h('div', { style: { fontSize: 11, color: MUTED } }, '—')))
+      } else if (view === 'research') {
+        const instruments = status?.instruments ?? []
+        const keys = instruments.length ? instruments : [
+          { key: 'BTCUSDT', label: 'BTC/USDT' },
+          { key: 'ETHUSDT', label: 'ETH/USDT' },
+          { key: 'SH000001', label: '上证指数' },
+        ]
+        const fmtPct = (v) => (v == null ? '—' : `${v > 0 ? '+' : ''}${v}%`)
+        const statLine = (label, value) => h('div', null, `${label} ${value}`)
+        const col = (title, r, accent) => h('div', {
+          style: {
+            flex: 1, minWidth: 200, padding: 12, borderRadius: 8,
+            background: 'var(--dsw-alias-bg-layer-2)', border: `1px solid ${LINE}`,
+            display: 'flex', flexDirection: 'column', gap: 6,
+          },
+        },
+          h('div', { style: { fontSize: 11, fontWeight: 650, color: accent } }, title),
+          r
+            ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4, fontSize: 11.5, color: INK, fontVariantNumeric: 'tabular-nums' } },
+              statLine(t('cockpit.research.trades'), r.trades),
+              statLine(t('cockpit.research.pnl'), fmtPct(r.totalPnlPct)),
+              statLine(t('cockpit.research.win'), r.winRate == null ? '—' : `${r.winRate}%`),
+              statLine(t('cockpit.research.dd'), fmtPct(r.maxDrawdownPct)),
+              statLine(t('cockpit.research.pf'), r.profitFactor ?? '—'))
+            : h('div', { style: { fontSize: 11, color: MUTED } }, '—'))
+        body = h('div', { style: { flex: 1, minHeight: 0, overflow: 'auto', padding: 16, display: 'flex', flexDirection: 'column', gap: 14 } },
+          h('div', { style: { display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' } },
+            h('span', { style: { fontSize: 12.5, fontWeight: 650, color: INK } }, t('cockpit.view.research')),
+            h('select', {
+              value: researchKey,
+              onChange: (e) => setResearchKey(e.target.value),
+              style: { fontSize: 11.5, padding: '4px 8px', borderRadius: 6, background: 'var(--dsw-alias-bg-layer-2)', color: INK, border: `1px solid ${LINE}` },
+            }, keys.map((it) => h('option', { key: it.key, value: it.key }, `${it.label} (${it.key})`))),
+            h('button', {
+              type: 'button',
+              disabled: researchBusy,
+              onClick: () => runResearch(researchKey),
+              style: {
+                cursor: researchBusy ? 'not-allowed' : 'pointer', fontSize: 11.5, fontWeight: 600,
+                padding: '5px 12px', borderRadius: 6, color: '#fff', background: BRAND,
+                border: `1px solid ${BRAND}`, opacity: researchBusy ? 0.5 : 1,
+              },
+            }, researchBusy ? t('cockpit.research.busy') : t('cockpit.research.run'))),
+          h('div', { style: { fontSize: 10.5, color: MUTED } }, t('cockpit.research.hint')),
+          (research && research.ok !== false)
+            ? h('div', { style: { display: 'flex', gap: 12, flexWrap: 'wrap' } },
+              col(t('cockpit.research.normal'), research.normal, INK),
+              col(t('cockpit.research.reverse'), research.reverse, WARN))
+            : h('div', { style: { fontSize: 11, color: MUTED } }, research?.error ?? t('cockpit.research.empty')))
       } else if (view === 'market') {
         body = h('div', { style: { flex: 1, minHeight: 0, height: '100%', overflow: 'hidden' } },
           h(marketPanel, { t: marketT, locale }))

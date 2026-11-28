@@ -21,6 +21,7 @@ import { featureSet } from './indicators.js'
 import { classifyRegimeStatic } from './regime.js'
 import { analyze as chanAnalyze } from './chan.js'
 import { combine } from './strategies.js'
+import { reverseDirection } from './signal-transform.js'
 
 const FEE_BPS = 4
 const SLIPPAGE_BPS = 2
@@ -159,11 +160,16 @@ export function backtest(candles, options = {}) {
     const regime = classifyRegimeStatic(features)
     const chan = useChan ? chanAnalyze(window) : undefined
     const combined = combine({ features, candles: window, regime, extras, chan }, { threshold, disabled: [...disabled], weights })
-    if (combined.direction === 'flat' || combined.conviction < threshold) continue
-    const sign = combined.direction === 'long' ? 1 : -1
+    // Shadow mode: reverse every entry direction so a strategy and its mirror
+    // can be compared on the same bars without re-running the whole engine.
+    const direction = options.transformMode === 'reverse'
+      ? reverseDirection(combined.direction)
+      : combined.direction
+    if (direction === 'flat' || combined.conviction < threshold) continue
+    const sign = direction === 'long' ? 1 : -1
     const stopDistance = Math.max(features.atr * 1.35, features.price * 0.0025)
     open = {
-      side: combined.direction,
+      side: direction,
       entry: features.price,
       stop: features.price - sign * stopDistance,
       target: features.price + sign * stopDistance * 2.1,
@@ -192,6 +198,7 @@ export function backtest(candles, options = {}) {
       threshold,
       stride,
       chan: useChan,
+      transformMode: options.transformMode === 'reverse' ? 'reverse' : 'normal',
       fees: { takerBps, slippageBps },
       trail: trailCfg,
       disabled: [...disabled],
