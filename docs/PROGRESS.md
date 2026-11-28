@@ -18,7 +18,7 @@
 | STRATEGY-TRANSFORM | 21.1 / 21.2 | done | `transform_mode`（normal/reverse）已接入引擎；shadow 留研究实验室 |
 | LIFECYCLE | 21.3 | partial | 纯模块 `quant/lifecycle.js` + 测试（状态机 + 退出仲裁）；未接入引擎 |
 | COST | 21.4 | partial | 纯模块 `quant/cost.js` + 测试（定点 PnL 报告）；未接入引擎 |
-| MCP-READ | 14.7 | done | 只读 MCP stdio server（9 工具 + JSON-RPC framing）；`mcp/server.js` + `mcp/tools.js` |
+| MCP-READ | 14.7 | done | 只读 MCP stdio server（11 工具：9 只读 + 2 纯计算；JSON-RPC framing）；`mcp/server.js` + `mcp/tools.js` |
 | AGENT-CONTROL | 14.5 | partial | 租约状态机 `quant/control.js` + 测试（request/approve/heartbeat/revoke/expire/reset + fence epoch）；SQLite 持久化与 ControlPlane 未实现 |
 | MODEL / PAPER-CORE | 14.3 / 14.6 | partial | Provider 契约校验 `quant/providers.js` + 测试（MarketSnapshot/BrainReport/DecisionProposal + 确定性 RiskGate 禁 live）；未接入引擎 |
 | RESEARCH-LAB | 22.4 / 25.1 | partial | 数据集 manifest `quant/dataset.js` + 测试（revision 派生、禁 look-ahead、reject 临时 K 线）；回测/回放 UI 未实现 |

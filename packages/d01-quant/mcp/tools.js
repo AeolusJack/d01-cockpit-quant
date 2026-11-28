@@ -14,6 +14,8 @@ import { archiveStats, listSessions } from '../quant/archive.js'
 import { lockStatus } from '../quant/runtime-lock.js'
 import { userStrategies } from '../quant/user.js'
 import { loadConfig, publicConfig } from '../quant/config.js'
+import { transformSignal } from '../quant/signal-transform.js'
+import { costBreakdown } from '../quant/cost.js'
 
 export const CAPABILITIES = {
   product: 'd01-quant',
@@ -137,6 +139,32 @@ export const TOOLS = [
       properties: { limit: { type: 'number', description: '返回条数，默认 40' } },
     },
   },
+  {
+    name: 'd01_get_signal_transform',
+    description: '把一条规范信号按 normal/reverse/shadow 模式变换（纯计算，不改任何状态）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        signal: { type: 'object', description: '规范信号 {signal_id, kind, instrument_id, ...}' },
+        mode: { type: 'string', description: 'normal | reverse | shadow，默认 normal' },
+      },
+      required: ['signal'],
+    },
+  },
+  {
+    name: 'd01_estimate_trading_cost',
+    description: '用定点数估算一笔成交的费用分解与净盈亏（纯计算，不落账）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        trade: {
+          type: 'object',
+          description: '{side, entryPrice, exitPrice, qty, feeBps?, slippageBps?, spreadBps?, funding?, borrow?, tax?, executionDeviation?}',
+        },
+      },
+      required: ['trade'],
+    },
+  },
 ]
 
 export async function callTool(name, args = {}) {
@@ -185,6 +213,21 @@ export async function callTool(name, args = {}) {
       return { ok: true, data: { text: buildContextText({ limit: Math.floor(numberArg(args, 'limit', 2400)) }) } }
     case 'd01_list_events':
       return { ok: true, data: recentEvents(Math.floor(numberArg(args, 'limit', 40))) }
+    case 'd01_get_signal_transform': {
+      const { signal, mode } = args ?? {}
+      if (!signal) return { ok: false, error: '缺少 signal 参数' }
+      const result = transformSignal(signal, { mode: mode || 'normal' })
+      return result.ok ? { ok: true, data: result } : { ok: false, error: result.error }
+    }
+    case 'd01_estimate_trading_cost': {
+      const trade = args?.trade
+      if (!trade) return { ok: false, error: '缺少 trade 参数' }
+      try {
+        return { ok: true, data: costBreakdown(trade) }
+      } catch (error) {
+        return { ok: false, error: String(error?.message ?? error) }
+      }
+    }
     default:
       return { ok: false, error: `未知工具: ${name}` }
   }

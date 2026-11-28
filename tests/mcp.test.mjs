@@ -19,8 +19,8 @@ resetConfig()
 const { TOOLS, CAPABILITIES, callTool } = await import('../packages/d01-quant/mcp/tools.js')
 const { handle } = await import('../packages/d01-quant/mcp/server.js')
 
-test('MCP 工具目录为 9 个只读工具，全部以 d01_ 前缀命名并带 inputSchema', () => {
-  assert.equal(TOOLS.length, 9)
+test('MCP 工具目录为 11 个只读工具，全部以 d01_ 前缀命名并带 inputSchema', () => {
+  assert.equal(TOOLS.length, 11)
   for (const tool of TOOLS) {
     assert.match(tool.name, /^d01_/, tool.name)
     assert.equal(typeof tool.description, 'string')
@@ -103,6 +103,25 @@ test('未知工具返回 ok:false', async () => {
   assert.match(result.error, /未知工具/)
 })
 
+test('d01_get_signal_transform 反转开仓信号（纯计算）', async () => {
+  const signal = { signal_id: 's-1', kind: 'enter_long', instrument_id: 'BTCUSDT' }
+  const { ok, data } = await callTool('d01_get_signal_transform', { signal, mode: 'reverse' })
+  assert.equal(ok, true)
+  assert.equal(data.ok, true)
+  assert.equal(data.signals.length, 1)
+  assert.equal(data.signals[0].effective_kind, 'enter_short')
+  assert.equal(data.signals[0].original_signal_id, 's-1')
+})
+
+test('d01_estimate_trading_cost 返回定点费用分解', async () => {
+  const trade = { side: 'long', entryPrice: '100', exitPrice: '110', qty: '1', feeBps: '4', slippageBps: '2' }
+  const { ok, data } = await callTool('d01_estimate_trading_cost', { trade })
+  assert.equal(ok, true)
+  assert.equal(typeof data.grossPnL, 'string')
+  assert.equal(typeof data.netPnL, 'string')
+  assert.equal(typeof data.totalCost, 'string')
+})
+
 test('JSON-RPC: initialize 返回协议版本与服务信息', async () => {
   const response = await handle({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} })
   assert.equal(response.id, 1)
@@ -111,9 +130,9 @@ test('JSON-RPC: initialize 返回协议版本与服务信息', async () => {
   assert.deepEqual(response.result.capabilities, { tools: {} })
 })
 
-test('JSON-RPC: tools/list 返回 9 个工具', async () => {
+test('JSON-RPC: tools/list 返回 11 个工具', async () => {
   const response = await handle({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} })
-  assert.equal(response.result.tools.length, 9)
+  assert.equal(response.result.tools.length, 11)
 })
 
 test('JSON-RPC: tools/call 成功返回 content 文本', async () => {
