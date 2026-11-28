@@ -9,6 +9,7 @@
   },
   "runtime": {
     "node": ">=18",
+    "node_mcp_control_plane": ">=22.5 (node:sqlite; read-only MCP tools still run on >=18)",
     "tested_node": "24.14.0",
     "os": ["windows", "linux", "macos"]
   },
@@ -53,7 +54,7 @@
     "Do not run the commercial edition and this bundle against the same state directory"
   ],
   "test_results": {
-    "node --test": "44 pass / 0 fail",
+    "node --test": "146 pass / 0 fail",
     "npm run check": "pass (client.js bundle in sync)"
   }
 }

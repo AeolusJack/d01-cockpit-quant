@@ -1,8 +1,14 @@
-# D-01 Quant — Read-only MCP server
+# D-01 Quant — MCP server
 
-一个 stdio MCP 服务器，把本地量化引擎的**只读**面暴露给外部 AI agent（Claude Code、DeepSeek Harness 等），遵循规格书 14.7 的 MCP 工具契约。
+一个 stdio MCP 服务器，把本地量化引擎的**读面 + Agent 控制面**暴露给外部 AI agent（Claude Code、DeepSeek Harness 等），遵循规格书 14.7 的 MCP 工具契约。
 
-**只读**意味着：任何工具都不会启动/停止会话、不会下单、不会改账户/交易状态。唯一允许的写操作是追加一条本地研究笔记（`d01_append_research_note`）。它和网页面板读的是同一份本地状态（`~/.dsh/d01-quant/state`）。
+**安全边界**：任何工具都不会启动/停止会话、不会下单、不会改账户/交易状态。允许的写操作只有三类，且都受限：
+
+- `d01_append_research_note` — 追加本地研究笔记，不碰仓位/配置/网络；
+- `d01_request_control` / `d01_renew_control` / `d01_release_control` — 接管权的请求/续期/释放，**接管必须人类批准**，且环境仅 paper|replay；
+- `d01_submit_brain_report` / `d01_submit_decision` — 提交报告/决策提案，本地校验 + 确定性风险门，**live 环境被拒绝，模型自报信心不换风险额度**。
+
+它和网页面板读的是同一份本地状态（`~/.dsh/d01-quant/state`）。控制面租约持久化在 `~/.dsh/d01-quant/state/runtime.db`（SQLite WAL）。
 
 ## 启动
 
@@ -12,12 +18,13 @@ node packages/d01-quant/mcp/server.js
 
 - 状态目录默认 `~/.dsh/d01-quant/state`；可用环境变量 `D01_STATE_DIR` 覆盖，指向与网页面板相同的目录。
 - 协议：MCP over stdio，JSON-RPC 2.0，每行一条消息。实现 `initialize` / `notifications/initialized` / `tools/list` / `tools/call`。
+- **Node ≥ 22.5**（控制面工具依赖 `node:sqlite`；读面工具在更低版本仍可用，控制面工具会报错）。
 
-## 工具（13 个）
+## 工具（19 个）
 
 | 工具 | 说明 |
 | --- | --- |
-| `d01_get_capabilities` | 能力与权益契约（社区版只读） |
+| `d01_get_capabilities` | 能力与权益契约（社区版） |
 | `d01_get_status` | 会话 / 单写者锁 / 交易场所 / 归档统计 / 配置 |
 | `d01_get_snapshot` | 最近一次盘面快照（缓存，不触发网络） |
 | `d01_get_history` | 历史会话归档列表 |
@@ -29,7 +36,13 @@ node packages/d01-quant/mcp/server.js
 | `d01_get_signal_transform` | 信号 normal/reverse/shadow 变换（纯计算） |
 | `d01_estimate_trading_cost` | 定点费用分解与净盈亏（纯计算） |
 | `d01_run_backtest` | 给定 K 线跑向前推进回测（纯计算） |
-| `d01_append_research_note` | 追加一条本地研究笔记（唯一写操作） |
+| `d01_append_research_note` | 追加一条本地研究笔记 |
+| `d01_get_control` | 查询当前控制权状态（native/待批准/活跃/暂停） |
+| `d01_request_control` | 请求接管（生成待批准租约，需人类批准） |
+| `d01_renew_control` | 续期活跃租约（心跳） |
+| `d01_release_control` | 释放接管权，回到人类控制（进入 paused） |
+| `d01_submit_brain_report` | 提交盘面大脑报告（本地持久化） |
+| `d01_submit_decision` | 提交决策提案（仅 paper|replay，经风险门） |
 
 ## 接入 DSH
 
@@ -38,5 +51,5 @@ DSH 用配置-only bundle 连接已存在的 MCP server：插入 `@deepseek-ai/d
 ## 测试
 
 ```bash
-npm test            # 全套，含 tests/mcp.test.mjs（工具 + JSON-RPC framing）
+npm test            # 全套，含 tests/mcp.test.mjs（工具 + JSON-RPC framing + 控制面）
 ```

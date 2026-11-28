@@ -19,8 +19,8 @@ resetConfig()
 const { TOOLS, CAPABILITIES, callTool } = await import('../packages/d01-quant/mcp/tools.js')
 const { handle } = await import('../packages/d01-quant/mcp/server.js')
 
-test('MCP 工具目录为 13 个工具，全部以 d01_ 前缀命名并带 inputSchema', () => {
-  assert.equal(TOOLS.length, 13)
+test('MCP 工具目录为 19 个工具，全部以 d01_ 前缀命名并带 inputSchema', () => {
+  assert.equal(TOOLS.length, 19)
   for (const tool of TOOLS) {
     assert.match(tool.name, /^d01_/, tool.name)
     assert.equal(typeof tool.description, 'string')
@@ -28,12 +28,13 @@ test('MCP 工具目录为 13 个工具，全部以 d01_ 前缀命名并带 input
   }
 })
 
-test('d01_get_capabilities 返回社区版只读权益', async () => {
+test('d01_get_capabilities 返回社区版权益', async () => {
   const { ok, data } = await callTool('d01_get_capabilities')
   assert.equal(ok, true)
   assert.equal(data.edition, 'community')
-  assert.equal(data.mode, 'read-only')
+  assert.equal(data.mode, 'read-write')
   assert.equal(data.features.engine, true)
+  assert.equal(data.features.agent_control, true)
   assert.equal(data.features.live_trading, false)
   assert.equal(CAPABILITIES.product, 'd01-quant')
 })
@@ -155,6 +156,65 @@ test('d01_append_research_note 空文本返回错误', async () => {
   assert.match(result.error, /text/)
 })
 
+test('d01_get_control 初始为 native 且无租约', async () => {
+  const { ok, data } = await callTool('d01_get_control')
+  assert.equal(ok, true)
+  assert.equal(data.mode, 'native')
+  assert.equal(data.lease, null)
+  assert.equal(data.isExternalActive, false)
+})
+
+test('d01_request_control 生成待批准租约', async () => {
+  const { ok, data } = await callTool('d01_request_control', { principal_id: 'agent-x', mode: 'observe' })
+  assert.equal(ok, true)
+  assert.equal(data.mode, 'native')
+  assert.equal(data.lease.status, 'pending_user_approval')
+  assert.equal(data.lease.principal_id, 'agent-x')
+  assert.equal(data.lease.mode, 'observe')
+})
+
+test('d01_request_control 缺少 principal_id 返回错误', async () => {
+  const result = await callTool('d01_request_control', {})
+  assert.equal(result.ok, false)
+  assert.match(result.error, /principal_id/)
+})
+
+test('d01_renew_control / release_control 在无活跃租约时返回错误', async () => {
+  const renew = await callTool('d01_renew_control')
+  assert.equal(renew.ok, false)
+  const release = await callTool('d01_release_control', { reason: 'test' })
+  assert.equal(release.ok, false)
+})
+
+test('d01_submit_brain_report 持久化合法报告', async () => {
+  const { ok, data } = await callTool('d01_submit_brain_report', {
+    report: { report_id: 'R-mcp', snapshot_id: 'S1', producer: 'brain', created_at: Date.now() - 1000, valid_until: Date.now() + 60000 },
+  })
+  assert.equal(ok, true)
+  assert.equal(data.report_id, 'R-mcp')
+})
+
+test('d01_submit_brain_report 缺少字段返回错误', async () => {
+  const result = await callTool('d01_submit_brain_report', { report: { report_id: 'R-bad' } })
+  assert.equal(result.ok, false)
+  assert.match(result.error, /缺少字段/)
+})
+
+test('d01_submit_decision 接受 paper、拒绝 live', async () => {
+  const now = Date.now()
+  const paper = await callTool('d01_submit_decision', {
+    decision: { proposal_id: 'D-paper', snapshot_id: 'S1', strategy_version: 'v1', environment: 'paper', intent: 'paper', created_at: now, valid_until: now + 60000 },
+  })
+  assert.equal(paper.ok, true)
+  assert.equal(paper.data.proposal_id, 'D-paper')
+
+  const live = await callTool('d01_submit_decision', {
+    decision: { proposal_id: 'D-live', snapshot_id: 'S1', strategy_version: 'v1', environment: 'live', intent: 'paper', created_at: now, valid_until: now + 60000 },
+  })
+  assert.equal(live.ok, false)
+  assert.match(live.error, /live/)
+})
+
 test('JSON-RPC: initialize 返回协议版本与服务信息', async () => {
   const response = await handle({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} })
   assert.equal(response.id, 1)
@@ -163,9 +223,9 @@ test('JSON-RPC: initialize 返回协议版本与服务信息', async () => {
   assert.deepEqual(response.result.capabilities, { tools: {} })
 })
 
-test('JSON-RPC: tools/list 返回 13 个工具', async () => {
+test('JSON-RPC: tools/list 返回 19 个工具', async () => {
   const response = await handle({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} })
-  assert.equal(response.result.tools.length, 13)
+  assert.equal(response.result.tools.length, 19)
 })
 
 test('JSON-RPC: tools/call 成功返回 content 文本', async () => {

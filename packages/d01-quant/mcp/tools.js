@@ -1,11 +1,14 @@
 // MCP tool surface for D-01 quant.
 // These wrap the same local functions the web panel uses, so an external agent
-// (or a DSH MCP client bundle) can inspect the local quant engine without ever
-// being able to start/stop a session, place an order, or mutate account/trading
-// state. The only write allowed is appending a local research note — it never
-// touches positions, config, or the network.
+// (or a DSH MCP client bundle) can inspect the local quant engine and take part
+// in the agent control plane — WITHOUT ever being able to start/stop a session,
+// place an order, or mutate account/trading state. The writes allowed are:
+//   * append a local research note (never touches positions/config/network);
+//   * request/renew/release control (control is human-approved, paper|replay only);
+//   * submit a brain report or a decision proposal (validated + risk-gated,
+//     live environment is rejected, model confidence never grants risk).
 //
-// Spec: D01 统一实施规格书 14.7.1 (只读 MCP 子集 + 研究工具) + 6.10 (外接数据 API).
+// Spec: D01 统一实施规格书 14.7.1 (MCP 工具) + 6.10 (外接数据 API) + 14.5 (控制权).
 
 import { getSession } from '../quant/session.js'
 import { loadState, summarise } from '../quant/paper.js'
@@ -20,12 +23,15 @@ import { transformSignal } from '../quant/signal-transform.js'
 import { costBreakdown } from '../quant/cost.js'
 import { addNote } from '../quant/notes.js'
 import { backtest } from '../quant/backtest.js'
+import { stateDir } from '../quant/paths.js'
+import { openAgentDb } from '../quant/agent-db.js'
+import { createControlPlane } from '../quant/agent-control.js'
 
 export const CAPABILITIES = {
   product: 'd01-quant',
   edition: 'community',
   schema: 'd01.capability.v1',
-  mode: 'read-only',
+  mode: 'read-write',
   features: {
     engine: true,
     paper: true,
@@ -36,6 +42,7 @@ export const CAPABILITIES = {
     local_export: true,
     llm_context: true,
     research_notes: true,
+    agent_control: true,
     live_review: false,
     live_trading: false,
     paid_credits: false,
@@ -46,8 +53,19 @@ export const CAPABILITIES = {
     position_lifecycle: false,
     cost_engine: false,
     research_lab: false,
-    agent_control: false,
   },
+}
+
+// The control plane is a process-lifetime singleton: it opens one WAL database
+// in the state dir and holds the single authoritative control lease for this
+// machine. All control/submit tools share it, so a request survives across MCP
+// calls and across the server restarting (persisted in runtime.db).
+let controlPlane = null
+function getControlPlane() {
+  if (!controlPlane) {
+    controlPlane = createControlPlane({ db: openAgentDb(stateDir()) })
+  }
+  return controlPlane
 }
 
 const numberArg = (args, key, fallback) => {
@@ -197,6 +215,64 @@ export const TOOLS = [
       required: ['text'],
     },
   },
+  {
+    name: 'd01_get_control',
+    description: '查询本地引擎当前的控制权状态（native / 待批准 / 外部活跃 / 已暂停）。只读。',
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'd01_request_control',
+    description: '外部智能体请求接管本地引擎（observe/shadow/brain_external/decision_external/full_external）。生成待批准租约，需人类批准后才生效；不改交易状态。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        principal_id: { type: 'string', description: '请求方身份标识，必填' },
+        mode: { type: 'string', description: 'observe | shadow | brain_external | decision_external | full_external，默认 observe' },
+      },
+      required: ['principal_id'],
+    },
+  },
+  {
+    name: 'd01_renew_control',
+    description: '为当前活跃的接管租约续期（心跳）。仅活跃租约可续。',
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'd01_release_control',
+    description: '释放当前接管权，回到人类控制并进入 paused（epoch 递增，隔离旧租约）。',
+    inputSchema: {
+      type: 'object',
+      properties: { reason: { type: 'string', description: '释放原因，默认 released' } },
+    },
+  },
+  {
+    name: 'd01_submit_brain_report',
+    description: '提交一条盘面大脑报告（含证据/风险/不确定项），本地持久化。不上传、不触发交易。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        report: {
+          type: 'object',
+          description: '{report_id, snapshot_id, producer, created_at, valid_until, summary?, observations?, risks?, ...}',
+        },
+      },
+      required: ['report'],
+    },
+  },
+  {
+    name: 'd01_submit_decision',
+    description: '提交一条决策提案（仅 paper|replay 环境，经本地确定性风险门校验）。模型自报信心不直接换风险额度；不触发真实交易。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        decision: {
+          type: 'object',
+          description: '{proposal_id, snapshot_id, strategy_version, environment, intent, created_at, valid_until, ...}',
+        },
+      },
+      required: ['decision'],
+    },
+  },
 ]
 
 export async function callTool(name, args = {}) {
@@ -273,6 +349,34 @@ export async function callTool(name, args = {}) {
     case 'd01_append_research_note': {
       const result = addNote(args ?? {})
       return result.ok ? { ok: true, data: result.note } : { ok: false, error: result.error }
+    }
+    case 'd01_get_control':
+      return { ok: true, data: getControlPlane().status() }
+    case 'd01_request_control': {
+      const { principal_id, mode } = args ?? {}
+      if (!principal_id) return { ok: false, error: '缺少 principal_id 参数' }
+      const result = getControlPlane().requestControl({ principalId: principal_id, mode: mode || 'observe' })
+      return result.ok ? { ok: true, data: result.control } : { ok: false, error: result.error }
+    }
+    case 'd01_renew_control': {
+      const result = getControlPlane().renew()
+      return result.ok ? { ok: true, data: result.control } : { ok: false, error: result.error }
+    }
+    case 'd01_release_control': {
+      const result = getControlPlane().release({ reason: args?.reason })
+      return result.ok ? { ok: true, data: result.control } : { ok: false, error: result.error }
+    }
+    case 'd01_submit_brain_report': {
+      const report = args?.report
+      if (!report) return { ok: false, error: '缺少 report 参数' }
+      const result = getControlPlane().submitBrainReport(report)
+      return result.ok ? { ok: true, data: result.report } : { ok: false, error: result.errors?.join('; ') ?? result.error }
+    }
+    case 'd01_submit_decision': {
+      const decision = args?.decision
+      if (!decision) return { ok: false, error: '缺少 decision 参数' }
+      const result = getControlPlane().submitDecision(decision)
+      return result.ok ? { ok: true, data: result.decision } : { ok: false, error: result.reason ?? result.errors?.join('; ') ?? result.error }
     }
     default:
       return { ok: false, error: `未知工具: ${name}` }
