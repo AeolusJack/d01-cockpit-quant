@@ -3782,6 +3782,9 @@ window.__ModuleLoader__.load({
 
     return {
       inject: ['slots', 'locale'],
+      // Exposed so the bundled cockpit (scripts/bundle-client.mjs) can compose
+      // both panels side-by-side. Not used by this package's own slot mounts.
+      panel: Panel,
       apply(ctx) {
         try {
           ctx.locale.register(NS, { zh: flattenKeys(ZH), en: flattenKeys(EN) })

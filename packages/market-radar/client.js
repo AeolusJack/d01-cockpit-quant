@@ -1612,6 +1612,9 @@ window.__ModuleLoader__.load({
 
     return {
       inject: ['slots', 'locale'],
+      // Exposed so the bundled cockpit (scripts/bundle-client.mjs) can compose
+      // both panels side-by-side. Not used by this package's own slot mounts.
+      panel: MarketRadarPanel,
       apply(ctx) {
         if (runtime.timer) clearInterval(runtime.timer)
         if (runtime.updateTimer) clearInterval(runtime.updateTimer)

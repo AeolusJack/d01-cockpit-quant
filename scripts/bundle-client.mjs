@@ -20,6 +20,9 @@ const root = join(dirname(fileURLToPath(import.meta.url)), '..')
 const SOURCES = [
   { id: 'market-radar', label: 'D-01 Markets — the A-share / crypto / perps board', var: 'markets' },
   { id: 'd01-quant', label: 'D-01 Quant — the state-adaptive execution machine', var: 'quant' },
+  // The cockpit composes the two panels above, so it must be emitted after them:
+  // its factory body references `markets.panel` and `quant.panel` from this scope.
+  { id: 'cockpit', label: 'D-01 Cockpit — the dual-screen shell (spec §29)', var: 'cockpit' },
 ]
 const OUT = join(root, 'client.js')
 
@@ -63,7 +66,7 @@ ${sections.join('\n')}
         // stale duplicate install of the old single-panel package: it registers the
         // same locale namespace first, so this half throws on locale.register — and
         // without isolation the user loses both sidebars ("installed but no panel").
-        for (const [name, part] of [['markets', markets], ['quant', quant]]) {
+        for (const [name, part] of [['markets', markets], ['quant', quant], ['cockpit', cockpit]]) {
           try {
             part.apply(ctx)
           } catch (error) {
