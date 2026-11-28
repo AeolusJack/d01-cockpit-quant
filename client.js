@@ -5570,6 +5570,11 @@ window.__ModuleLoader__.load({
       'about.communityHint': '用飞书扫码进群，反馈问题、交流策略。',
       'about.updateTitle': '更新',
       'about.updateHint': '在插件页点「更新」，或重装最新版。数据、笔记、策略都在本地，不会丢。',
+      'about.recheck': '重新检查',
+      'about.checking': '检查中…',
+      'about.latest': '已是最新版本',
+      'about.outdated': '有新版本',
+      'about.checkFailed': '检查失败，稍后再试',
     }
 
     const EN = {
@@ -5632,6 +5637,11 @@ window.__ModuleLoader__.load({
       'about.communityHint': 'Scan with Feishu to join — questions, feedback and strategy talk.',
       'about.updateTitle': 'Update',
       'about.updateHint': 'Use the plugin page’s update action or reinstall the latest build. Data, notes and strategies stay local.',
+      'about.recheck': 'Check again',
+      'about.checking': 'Checking…',
+      'about.latest': 'Up to date',
+      'about.outdated': 'Update available',
+      'about.checkFailed': 'Check failed, try later',
     }
 
     function PanelIcon({ size = 18, active }) {
@@ -5659,11 +5669,27 @@ window.__ModuleLoader__.load({
     // is that a plugin that ships a browser half owns its own card; this one is
     // deliberately compact and hand-drawn with React + inline styles so it does
     // not depend on any host primitive package staying stable.
+    //
+    // Top row mirrors the other DSH plugin headers (version dot + Star + sponsor
+    // + community + download, left aligned). Sponsor and community reveal their
+    // details in place, so the resting card stays one line tall.
     function AboutCard({ t }) {
       const [about, setAbout] = useState(null)
       const [copied, setCopied] = useState('')
+      const [panel, setPanel] = useState(null)
+      const [check, setCheck] = useState({ state: 'checking', latest: null })
+      const runCheck = () => {
+        setCheck({ state: 'checking', latest: null })
+        void readJson(`${QUANT_API}/update/check`)
+          .then((r) => setCheck({
+            state: r?.upToDate === false ? 'outdated' : (r?.upToDate === true ? 'latest' : 'unknown'),
+            latest: r?.latest ?? null,
+          }))
+          .catch(() => setCheck({ state: 'error', latest: null }))
+      }
       useEffect(() => {
         void readJson(`${QUANT_API}/about`).then((data) => setAbout(data)).catch(() => setAbout(null))
+        runCheck()
       }, [])
       const copy = async (address) => {
         try { await navigator.clipboard.writeText(address) } catch { /* clipboard denied */ }
@@ -5671,52 +5697,71 @@ window.__ModuleLoader__.load({
         setTimeout(() => setCopied(''), 1500)
       }
       const links = about?.links
-      const box = { border: `1px solid ${LINE}`, borderRadius: 10, padding: '14px 16px', marginTop: 10 }
-      const row = (label, value, mono) => h('div', { style: { display: 'flex', justifyContent: 'space-between', gap: 12, fontSize: 12, padding: '3px 0' } },
-        h('span', { style: { color: MUTED } }, label),
-        h('span', { style: { color: INK, textAlign: 'right', wordBreak: 'break-all', fontFamily: mono ? 'var(--dsw-alias-font-mono, monospace)' : undefined } }, value))
-      const button = (text, onClick, href) => h(href ? 'a' : 'button', {
+      const version = about?.version ?? '—'
+      const bar = (key, label, onClick, href) => h(href ? 'a' : 'button', {
         type: href ? undefined : 'button',
-        href, target: href ? '_blank' : undefined, rel: href ? 'noreferrer' : undefined,
+        href,
+        target: href ? '_blank' : undefined,
+        rel: href ? 'noreferrer' : undefined,
         onClick: onClick ?? undefined,
         style: {
-          appearance: 'none', border: `1px solid ${LINE}`, background: 'transparent', color: INK,
-          borderRadius: 8, padding: '6px 12px', fontSize: 12, cursor: 'pointer',
-          textDecoration: 'none', display: 'inline-block',
+          appearance: 'none', background: 'transparent', border: 0, padding: 0,
+          fontSize: 12, cursor: 'pointer', textDecoration: 'none', whiteSpace: 'nowrap',
+          color: panel === key ? INK : MUTED, fontWeight: panel === key ? 600 : 400,
         },
-      }, text)
-      return h('div', { style: box },
-        h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
-          h('strong', { style: { fontSize: 14, color: INK } }, t('about.title')),
-          h('span', { style: { fontSize: 11, color: MUTED, border: `1px solid ${LINE}`, borderRadius: 20, padding: '1px 8px' } },
-            `${t('about.version')} ${about?.version ?? '—'}`)),
-        h('div', { style: { fontSize: 12, color: MUTED, margin: '6px 0 10px' } }, t('about.tagline')),
-        h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 8 } },
-          links ? button(`★ ${t('about.star')}`, null, links.star) : null,
-          links ? button(`⬇ ${t('about.download')}`, null, links.releases) : null,
-          links ? button(t('about.docs'), null, links.docs) : null),
-        h('div', { style: { marginTop: 14 } },
+      }, label)
+      const floatBox = {
+        marginTop: 8, border: `1px solid ${LINE}`, borderRadius: 10, padding: '12px 14px',
+        background: 'var(--dsw-alias-bg-layer-1, #ffffff)',
+        boxShadow: '0 8px 22px rgba(0,0,0,.10)', maxWidth: 420,
+      }
+      const row = (label, value, mono) => h('div', { style: { display: 'flex', justifyContent: 'space-between', gap: 16, fontSize: 12, padding: '3px 0' } },
+        h('span', { style: { color: MUTED } }, label),
+        h('span', { style: { color: INK, textAlign: 'right', wordBreak: 'break-all', fontFamily: mono ? 'var(--dsw-alias-font-mono, monospace)' : undefined } }, value))
+      const copyButton = (address) => h('button', {
+        type: 'button', onClick: () => void copy(address),
+        style: { marginTop: 8, appearance: 'none', border: `1px solid ${LINE}`, background: 'transparent', color: INK, borderRadius: 7, padding: '4px 10px', fontSize: 12, cursor: 'pointer' },
+      }, copied === address ? t('about.copied') : t('about.copy'))
+      const status = check.state === 'checking' ? t('about.checking')
+        : check.state === 'latest' ? t('about.latest')
+          : check.state === 'outdated' ? `${t('about.outdated')} v${check.latest ?? '?'}`
+            : t('about.checkFailed')
+      const statusColor = check.state === 'outdated' ? '#d97706' : (check.state === 'error' ? '#d93f3f' : MUTED)
+      return h('div', { style: { padding: '4px 0' } },
+        h('div', { style: { display: 'flex', alignItems: 'center', gap: 18, flexWrap: 'wrap' } },
+          h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 12, color: MUTED, fontWeight: 600 } },
+            h('span', { style: { width: 7, height: 7, borderRadius: 99, display: 'inline-block', background: '#30a46c' } }),
+            `v${version}`),
+          links ? bar('star', `★ ${t('about.star')}`, null, links.star) : null,
+          bar('sponsor', `♥ ${t('about.sponsor')}`, () => setPanel(panel === 'sponsor' ? null : 'sponsor')),
+          bar('community', `☞ ${t('about.community')}`, () => setPanel(panel === 'community' ? null : 'community')),
+          links ? bar('download', `↓ ${t('about.download')}`, null, links.releases) : null),
+        panel === 'sponsor' && links ? h('div', { style: floatBox },
           h('div', { style: { fontSize: 12, fontWeight: 600, color: INK, marginBottom: 4 } }, t('about.sponsorTitle')),
-          links ? h('div', {},
-            row(t('about.sponsorChain'), `${links.sponsor.asset} · ${links.sponsor.chain}`),
-            row(t('about.sponsorAddress'), links.sponsor.address, true),
-            row(t('about.sponsorMin'), `${links.sponsor.minUsdt} USDT`),
-            h('div', { style: { display: 'flex', alignItems: 'center', gap: 12, marginTop: 6, flexWrap: 'wrap' } },
-              button(copied === links.sponsor.address ? t('about.copied') : t('about.copy'), () => void copy(links.sponsor.address)),
-              h('img', {
-                src: links.assets?.sponsor, alt: 'sponsor QR', width: 86, height: 104,
-                style: { borderRadius: 6, border: `1px solid ${LINE}`, objectFit: 'contain', background: '#fff' },
-              }))) : null),
-        h('div', { style: { marginTop: 14 } },
+          row(t('about.sponsorChain'), `${links.sponsor.asset} · ${links.sponsor.chain}`),
+          row(t('about.sponsorAddress'), links.sponsor.address, true),
+          row(t('about.sponsorMin'), `${links.sponsor.minUsdt} USDT`),
+          copyButton(links.sponsor.address),
+          links.assets?.sponsor ? h('img', {
+            src: links.assets.sponsor, alt: 'sponsor QR', width: 86, height: 104,
+            style: { marginTop: 10, borderRadius: 6, border: `1px solid ${LINE}`, objectFit: 'contain', background: '#fff' },
+          }) : null) : null,
+        panel === 'community' && links ? h('div', { style: floatBox },
           h('div', { style: { fontSize: 12, fontWeight: 600, color: INK, marginBottom: 2 } }, t('about.communityTitle')),
-          h('div', { style: { fontSize: 12, color: MUTED, marginBottom: 6 } }, t('about.communityHint')),
-          links?.assets?.feishu ? h('img', {
+          h('div', { style: { fontSize: 12, color: MUTED, marginBottom: 8 } }, t('about.communityHint')),
+          links.assets?.feishu ? h('img', {
             src: links.assets.feishu, alt: 'community QR', width: 118, height: 108,
             style: { borderRadius: 6, border: `1px solid ${LINE}`, objectFit: 'contain', background: '#fff' },
-          }) : null),
-        h('div', { style: { marginTop: 14, paddingTop: 10, borderTop: `1px solid ${LINE}` } },
-          h('div', { style: { fontSize: 12, fontWeight: 600, color: INK, marginBottom: 2 } }, t('about.updateTitle')),
-          h('div', { style: { fontSize: 12, color: MUTED } }, t('about.updateHint'))))
+          }) : null) : null,
+        h('div', { style: { fontSize: 12, color: MUTED, marginTop: 8 } }, t('about.tagline')),
+        h('div', { style: { marginTop: 12, paddingTop: 10, borderTop: `1px solid ${LINE}`, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' } },
+          h('div', { style: { fontSize: 12, color: MUTED } },
+            h('span', { style: { color: INK, fontWeight: 600, marginRight: 8 } }, `${t('about.version')} ${version}`),
+            h('span', { style: { color: statusColor } }, status)),
+          h('button', {
+            type: 'button', onClick: runCheck, disabled: check.state === 'checking',
+            style: { appearance: 'none', border: `1px solid ${LINE}`, background: 'transparent', color: INK, borderRadius: 7, padding: '4px 10px', fontSize: 12, cursor: check.state === 'checking' ? 'default' : 'pointer', opacity: check.state === 'checking' ? 0.6 : 1 },
+          }, `↻ ${t('about.recheck')}`)))
     }
 
     function Cockpit({ t, locale, marketT, quantT, marketPanel, quantPanel }) {

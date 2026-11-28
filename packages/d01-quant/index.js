@@ -301,6 +301,52 @@ export function apply(ctx) {
     links: LINKS,
   }))
 
+  const cmpVersion = (a, b) => {
+    const pa = String(a ?? '').split('.').map(n => Number.parseInt(n, 10) || 0)
+    const pb = String(b ?? '').split('.').map(n => Number.parseInt(n, 10) || 0)
+    for (let i = 0; i < 3; i += 1) if ((pa[i] ?? 0) !== (pb[i] ?? 0)) return (pa[i] ?? 0) - (pb[i] ?? 0)
+    return 0
+  }
+
+  // "Check again" from the About card. Prefer the host plugin manager (it knows
+  // the installed spec and its latest version); fall back to the raw manifest on
+  // GitHub for installs the manager cannot resolve. Never throws: a null latest
+  // means "could not check", which the card renders as a retry hint.
+  endpoint('update/check', async () => {
+    const installed = PKG.version ?? '0.0.0'
+    let latest = null
+    let source = 'plugin-manager'
+    try {
+      const manager = typeof ctx.get === 'function' ? ctx.get('pluginManager') : ctx.pluginManager
+      if (manager && typeof manager.listBundles === 'function') {
+        const list = await manager.listBundles()
+        const mine = (list ?? []).find(item => item?.name === 'd01-suite')
+        latest = mine?.latestVersion ?? null
+      }
+    } catch { /* plugin manager unavailable */ }
+    if (latest === null) {
+      source = 'github'
+      try {
+        const ctrl = new AbortController()
+        const timer = setTimeout(() => ctrl.abort(), 5000)
+        const res = await fetch('https://raw.githubusercontent.com/AeolusJack/d01-suite/master/package.json', { signal: ctrl.signal })
+        clearTimeout(timer)
+        if (res.ok) {
+          const remote = await res.json()
+          latest = remote?.version ?? null
+        }
+      } catch { /* offline */ }
+    }
+    return {
+      ok: true,
+      installed,
+      latest,
+      upToDate: latest === null ? null : cmpVersion(latest, installed) <= 0,
+      source,
+      checkedAt: Date.now(),
+    }
+  })
+
     // Binary assets (community QR + sponsor QR) live in assets/ next to this
     // package; served here so the About card can show them without file access.
     const asset = (name, file) => {
