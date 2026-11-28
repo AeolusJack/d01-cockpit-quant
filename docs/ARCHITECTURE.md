@@ -221,6 +221,18 @@ tick(running) ── brainDue? ──► brainContext()  ──┐
 - 网关语义：企业微信 / Server 酱 / PushPlus 失败也回 HTTP 200，所以 `repliedOk()` 解析响应体，`errcode/code/status != 0` 判失败并把 `errmsg` 带回来。
 - 极端模式落在三个地方：`session.extreme` 存进会话（可随归档回看）、`markEquity()` 只保留「时间到」这一条停止条件、`engine.js` 的风险 `stop` 降级为 `freeze`。开关本身只是 `config.mode.extreme`（默认值）+ 启动时的 `?extreme=1`（本次运行的覆盖），两者互不覆盖。
 
+### 5.7 本金（`capital.js`）与默认参数（`defaults.js`）
+
+- `capitalPlan()` 是唯一决定「本轮有多少钱」的地方，返回 `{source, equity, fraction, venue, note}`：`manual` 直接用手填数字；`venue` 读 OKX 权益（缓存 60 s）并按 `useFraction` 折算；读不到或不足 1 U 时 `source: 'manual-fallback'` 并带上原因 —— 任何情况下都不会返回一个凭空的 10 万 U。
+- 账本本金跟着走：`paper.resetState(startEquity)` 会把 `startEquity` 写进账本，`summarise()` 的 `pnl/pnlPct/startEquity` 全部从账本读，因此改本金之后所有百分比仍然自洽。`/d01/api/start` 只在 `source === 'venue'` 且偏差 >2% 时重开账本，并记一条 `kind: 'capital'` 事件，避免静默改账。
+- `historyDefaults()` 只做建议：取归档轮次中位数，排除极端/试跑样本，样本 <3 轮时 `suggested` 全为 `null`；写入走 `POST /defaults/apply` → `config.startGoals`，启动表单从 `config.startGoals` 初始化。
+- 盘面大脑的 `capital` 与 `past` 两块都从这里取数，所以模型看到的本金、每笔风险、可承受回撤、最近几轮「计划 vs 实际」与面板完全同源，不存在第二套口径。
+
+### 5.8 陈旧缓存（`market-radar/index.js`）
+
+- 每个 GET 端点成功后写 `~/.dsh/d01-market-radar/cache/<suffix><query>.json`（`{at, value}`，字符集净化到 `[a-z0-9._-]`）。缓存名**必须**含查询串：`equity/klines?key=BTC` 与 `?key=NOPE` 是两个资源，共用一条会在失败时把 A 的数据当成 B 的返回。
+- 失败路径只查这一条缓存，命中则回 200 并附 `stale: {at, ageMs, error}`，超过 6 小时视为没有；未命中才 502。客户端 `StaleNote` 统一渲染提示条，黄条不阻断内容。
+
 ## 6. 关键不变量
 
 1. **只读端点**：除配置写入外全部 `auth: 'anonymous'` + `GET`，面板崩溃不影响交易状态（状态全在磁盘上）。

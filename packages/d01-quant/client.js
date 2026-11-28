@@ -141,6 +141,12 @@ window.__ModuleLoader__.load({
       notify: null,
       notifyBusy: null,
       notifyDraft: null,
+      // 本金：手动输入还是跟交易所钱包，以及按历史习惯推导的默认参数
+      capital: null,
+      capitalBusy: null,
+      defaults: null,
+      defaultsBusy: null,
+      defaultsNote: null,
     })
 
     async function loadNotes() {
@@ -298,6 +304,41 @@ window.__ModuleLoader__.load({
       }
     }
 
+    async function loadCapital({ force = false } = {}) {
+      try {
+        const data = await readJson(`${API}/capital${force ? '?force=1' : ''}`)
+        store.patch({ capital: data, capitalBusy: null })
+      } catch (error) {
+        store.patch({ capital: { plan: null, venue: null, error: String(error?.message ?? error) }, capitalBusy: null })
+      }
+    }
+
+    async function loadDefaults() {
+      try {
+        const data = await readJson(`${API}/defaults`)
+        store.patch({ defaults: data, defaultsBusy: null })
+      } catch (error) {
+        store.patch({ defaults: null, defaultsBusy: null, defaultsNote: 'defaults.failed' })
+      }
+    }
+
+    async function applyDefaults() {
+      const suggestion = store.get().defaults?.suggested
+      if (!suggestion) return
+      store.patch({ defaultsBusy: 'apply', defaultsNote: null })
+      try {
+        const data = await postJson('defaults/apply', { goals: suggestion })
+        store.patch({
+          defaultsBusy: null,
+          defaultsNote: data?.ok === false ? 'defaults.failed' : 'defaults.applied',
+          config: data?.config ?? store.get().config,
+        })
+        await loadDefaults()
+      } catch (error) {
+        store.patch({ defaultsBusy: null, defaultsNote: 'defaults.failed' })
+      }
+    }
+
     const runtime = { timer: null, pending: {} }
 
     async function loadArchive(limit = 60) {
@@ -343,6 +384,8 @@ window.__ModuleLoader__.load({
         store.patch({ extreme: Boolean(current.snapshot.config.mode.extreme) })
       }
       if (!current.archive || current.view === 'archive') void loadArchive()
+      if (!current.capital) void loadCapital()
+      if (!current.defaults) void loadDefaults()
       if (current.view === 'notes' && !current.notes) void loadNotes()
       if (current.view === 'rules' && !current.rules) void loadRules()
     }
@@ -816,6 +859,7 @@ window.__ModuleLoader__.load({
         body.push(line('crowd', t('brain.crowd'), last.crowd))
         body.push(line('edge', t('brain.edge'), last.edge))
         body.push(line('ifWrong', t('brain.ifWrong'), last.ifWrong))
+      body.push(line('selfAudit', t('brain.selfAudit'), last.selfAudit))
         if (Array.isArray(last.watch) && last.watch.length) {
           body.push(h('div', { key: 'watch', style: { fontSize: 9.5, color: MUTED } }, `${t('brain.watch')} ${last.watch.join(' · ')}`))
         }
@@ -1405,6 +1449,8 @@ window.__ModuleLoader__.load({
       const risk = config.risk ?? { negative: {}, positive: {} }
       const exitOnStop = config.exitPolicy?.onStop ?? 'keep'
       const active = new Set(config.universe ?? [])
+      const capital = config.capital ?? { source: 'manual', venue: 'okx', manualUsd: 100000, useFraction: 1 }
+      const current = config
       const venueName = config.trading?.venue === 'binance' ? 'binance' : 'okx'
       const okx = config.trading?.okx ?? {}
       // 密钥只在用户真的输入新值时提交：输入框永远留空，已配置只显示掩码，
@@ -1467,6 +1513,55 @@ window.__ModuleLoader__.load({
       },
       header,
       h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: 12 } },
+        // ---- capital: 本金从哪来，决定 1% 到底是多少钱
+        h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6 } },
+          h('span', { style: { fontSize: 10, fontWeight: 600, color: INK, display: 'flex', alignItems: 'center', gap: 4 } },
+            t('settings.capitalTitle'), h(Hint, { text: t('settings.capitalTip') })),
+          h('div', { style: { display: 'flex', gap: 5, flexWrap: 'wrap' } },
+            h(Chip, { active: (capital?.source ?? 'manual') !== 'venue', onClick: () => { void saveSettings({ capitalSource: 'manual' }) } }, t('settings.capitalManual')),
+            h(Chip, { active: capital?.source === 'venue', onClick: () => { void saveSettings({ capitalSource: 'venue' }) } }, t('settings.capitalVenue')),
+          ),
+          h('div', { style: { display: 'flex', gap: 6, alignItems: 'flex-end', flexWrap: 'wrap' } },
+            h(Field, { label: t('settings.capitalManualUsd') },
+              h(NumberInput, { value: capital?.manualUsd ?? 100000, step: 100, min: 10, width: 88, onCommit: value => { void saveSettings({ manualUsd: value }) } })),
+            h(Field, { label: t('settings.capitalFraction') },
+              h(NumberInput, { value: Math.round((capital?.useFraction ?? 1) * 100), step: 5, min: 5, width: 54, onCommit: value => { void saveSettings({ useFraction: Math.max(0.05, Math.min(1, value / 100)) }) } })),
+            h(Chip, { onClick: () => { store.patch({ capitalBusy: 'refresh' }); void loadCapital({ force: true }).then(() => store.patch({ capitalBusy: null })) } },
+              state.capitalBusy === 'refresh' ? t('settings.saving') : t('settings.capitalRefresh')),
+          ),
+          h('span', { style: { fontSize: 9.5, color: INK, lineHeight: 1.55 } },
+            state.capital?.plan
+              ? `${t('settings.capitalNow')} ${fmtMoney(state.capital.plan.equity)} U · ${state.capital.plan.note}`
+              : t('settings.capitalUnknown')),
+          state.capital?.venue?.ok === false ? h('span', { style: { fontSize: 9, color: WARN, lineHeight: 1.5 } }, String(state.capital.venue.error ?? '')) : null,
+          h('span', { style: { fontSize: 9, color: MUTED, lineHeight: 1.5 } }, t('settings.capitalHint')),
+        ),
+        // ---- defaults from history
+        h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6 } },
+          h('span', { style: { fontSize: 10, fontWeight: 600, color: INK, display: 'flex', alignItems: 'center', gap: 4 } },
+            t('settings.defaultsTitle'), h(Hint, { text: t('settings.defaultsTip') })),
+          state.defaults?.enough
+            ? h('div', { style: { fontSize: 9.5, color: INK, lineHeight: 1.6 } },
+                `${t('settings.defaultsSuggest')} 止盈 ${state.defaults.suggested.profitPct}% · 止损 ${state.defaults.suggested.lossPct}% · ${state.defaults.suggested.hours}h · ${state.defaults.suggested.maxTrades} 笔`,
+                h('div', { style: { color: MUTED } },
+                  `${t('settings.defaultsSample')} ${state.defaults.runs}/${state.defaults.totalRuns} · ${t('settings.defaultsActual')} ${state.defaults.observed.actualHours ?? '—'}h · ${state.defaults.observed.actualTrades ?? '—'} 笔`),
+              )
+            : h('div', { style: { fontSize: 9.5, color: MUTED, lineHeight: 1.6 } },
+                `${t('settings.defaultsNotEnough')}（${state.defaults?.runs ?? 0}/${state.defaults?.totalRuns ?? 0}）`),
+          h('div', { style: { display: 'flex', gap: 5, flexWrap: 'wrap' } },
+            h(Chip, {
+              active: false,
+              title: state.defaults?.enough ? undefined : t('settings.defaultsNotEnough'),
+              onClick: () => { if (state.defaults?.enough) void applyDefaults() },
+            }, state.defaultsBusy === 'apply' ? t('settings.saving') : t('settings.defaultsApply')),
+            h(Chip, { onClick: () => { void loadDefaults() } }, t('settings.defaultsReload')),
+            current?.startGoals
+              ? h('span', { style: { fontSize: 9, color: MUTED, alignSelf: 'center' } },
+                  `${t('settings.defaultsCurrent')} ${current.startGoals.profitPct}% / ${current.startGoals.lossPct}% / ${current.startGoals.hours}h / ${current.startGoals.maxTrades}`)
+              : null,
+          ),
+          state.defaultsNote ? h('span', { style: { fontSize: 9, color: state.defaultsNote === 'defaults.applied' ? DOWN : WARN } }, t(state.defaultsNote)) : null,
+        ),
         // ---- execution policy
         h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6 } },
           h('span', { style: { fontSize: 10, fontWeight: 600, color: INK, display: 'flex', alignItems: 'center', gap: 4 } },
@@ -2725,6 +2820,27 @@ window.__ModuleLoader__.load({
       'settings.expand': '展开',
       'settings.collapse': '收起',
       'settings.saving': '保存中…',
+      'settings.capitalTitle': '本金与仓位',
+      'settings.capitalTip': '本金决定「1% 风险」到底是几块钱。跟交易所钱包，就不用手动改这个数。',
+      'settings.capitalManual': '手动本金',
+      'settings.capitalVenue': '跟交易所钱包',
+      'settings.capitalManualUsd': '手动本金 U',
+      'settings.capitalFraction': '用多少 %',
+      'settings.capitalRefresh': '刷新余额',
+      'settings.capitalNow': '本轮本金',
+      'settings.capitalUnknown': '还没读到本金',
+      'settings.capitalHint': '跟交易所钱包时，启动前会读一次 OKX 权益，按比例作为本轮本金；读不到就退回手动本金，不会用 10 万 U 假账本去下 7 U 的单。',
+      'settings.defaultsTitle': '按历史习惯',
+      'settings.defaultsTip': '从你以前的轮次里取中位数，只做建议，点一下才生效。',
+      'settings.defaultsSuggest': '建议值',
+      'settings.defaultsSample': '样本',
+      'settings.defaultsActual': '实际平均',
+      'settings.defaultsNotEnough': '干净的历史轮次还不够（要 ≥3 轮），先按默认值跑',
+      'settings.defaultsApply': '采用建议值',
+      'settings.defaultsReload': '重算',
+      'settings.defaultsCurrent': '当前默认',
+      'defaults.applied': '默认参数已更新',
+      'defaults.failed': '没能更新默认参数',
       'settings.execTitle': '执行与仓位',
       'settings.exitLabel': '停止时',
       'settings.exitKeep': '保留仓位',
@@ -3184,6 +3300,27 @@ window.__ModuleLoader__.load({
       'settings.expand': 'Open',
       'settings.collapse': 'Close',
       'settings.saving': 'saving…',
+      'settings.capitalTitle': 'Bankroll and sizing',
+      'settings.capitalTip': 'The bankroll is what one percent risk is a percent of. Follow the venue wallet and you never edit it by hand.',
+      'settings.capitalManual': 'Manual',
+      'settings.capitalVenue': 'Follow venue wallet',
+      'settings.capitalManualUsd': 'manual U',
+      'settings.capitalFraction': 'use %',
+      'settings.capitalRefresh': 'Refresh balance',
+      'settings.capitalNow': 'This run',
+      'settings.capitalUnknown': 'bankroll not read yet',
+      'settings.capitalHint': 'With the venue wallet we read OKX equity before each start and size off that share. If it cannot be read we fall back to the manual number instead of trading a fake 100k book.',
+      'settings.defaultsTitle': 'From your history',
+      'settings.defaultsTip': 'Median of your past runs. A suggestion only — nothing changes until you click.',
+      'settings.defaultsSuggest': 'Suggested',
+      'settings.defaultsSample': 'Sample',
+      'settings.defaultsActual': 'Actual',
+      'settings.defaultsNotEnough': 'Not enough clean runs yet (need 3+)',
+      'settings.defaultsApply': 'Use suggestion',
+      'settings.defaultsReload': 'Recalculate',
+      'settings.defaultsCurrent': 'current defaults',
+      'defaults.applied': 'Start defaults updated',
+      'defaults.failed': 'Could not update the defaults',
       'settings.execTitle': 'Execution and margin',
       'settings.exitLabel': 'on stop',
       'settings.exitKeep': 'keep positions',

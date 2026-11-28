@@ -21,8 +21,14 @@ export const DEFAULT_UNIVERSE = [
 ]
 
 export const CONFIG_DEFAULTS = {
-  configVersion: 6,
+  configVersion: 7,
   universe: DEFAULT_UNIVERSE,
+  // Where this run's bankroll comes from: a typed number, or the wallet of the
+  // exchange the orders actually go to. `useFraction` is how much of that
+  // wallet we are willing to treat as risk capital.
+  capital: { source: 'manual', venue: 'okx', manualUsd: 100000, useFraction: 1 },
+  // 启动表单的默认值：可以按历史习惯一键覆盖（/d01/api/defaults/apply）。
+  startGoals: { profitPct: 3, lossPct: 2, hours: 24, maxTrades: 40 },
   // Extreme mode ignores profit/loss/trade-count boundaries and only stops on
   // time (or by hand). It exists to collect data, not to protect capital.
   mode: { extreme: false, extremeNote: null },
@@ -150,6 +156,15 @@ export function loadConfig() {
   // The merge above already supplies the defaults; this only lifts the version.
   if ((raw.configVersion ?? 1) < 6) {
     merged.configVersion = 6
+    try {
+      writeRaw(merged)
+    } catch {
+      /* keep the in-memory migration even if the write fails */
+    }
+  }
+  // v7 adds `capital`: sizing off the exchange wallet instead of a fixed 100k.
+  if ((raw.configVersion ?? 1) < 7) {
+    merged.configVersion = 7
     try {
       writeRaw(merged)
     } catch {

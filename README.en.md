@@ -161,6 +161,25 @@ The in-run brain. It is **passive**: it only thinks while a round is live, every
 - Style switches (balanced / contrarian / trend), and each knob can be revoked separately (e.g. allow the entry-bar nudge but forbid pausing entries).
 - No key → the card says "the brain is not running: Settings → Tape brain, switch it on and paste a key". **Think now** triggers one extra call outside the cadence (still counted by the hourly cap).
 
+### Bankroll and sizing (v1.6.0)
+
+"1% risk per trade" is only meaningful if the bankroll is real. It used to be a hard-coded 100k U, so a 7 U account still sized positions as if it had 1000 U to lose — sensible on paper, unfillable in practice.
+
+**Settings → Bankroll and sizing**:
+
+- **Manual** (default): type the bankroll for this run; works offline.
+- **Follow venue wallet**: before each start we read OKX equity and take *use %* of it as this run's bankroll. If it cannot be read we fall back to the manual number and say why on the panel — never trade a fake book.
+- The effective number is shown inline: `This run 2.9 U · venue 5.81 U × 50%`.
+- If the paper book's bankroll differs from the plan by more than 2%, it is re-based at start (logged as `bankroll 100000 → 2.9 U`) so 1% risk, the per-order notional cap and max drawdown all use the real figure.
+
+### Defaults from your history (v1.6.0)
+
+Profit target / stop / cycle / trade cap are no longer fixed at 3% / 2% / 24h / 40.
+
+- **Settings → From your history** takes the **median** of archived runs and shows it as a suggestion, together with the sample size and the *actual* average hours and closed trades (a better measure of your patience than the plan).
+- It only suggests: nothing changes until you click **Use suggestion**, which writes `startGoals`; the start form follows it from then on, and you can recalculate anytime.
+- With fewer than three clean runs it says so instead of inventing a number that looks like a default. Extreme-mode and experimental runs (target >12%, cap >200, cycle >48h) are excluded from the sample.
+
 ### Trade notifications (v1.4.0)
 
 **Settings → Notifications**: pick which events to push (stop loss / take profit / trailing stop / round end), then add channels by type:
@@ -207,6 +226,8 @@ Node's `fetch` ignores system proxy settings, so the plugins probe `MARKET_RADAR
 
 - `api.binance.com` answers 451 in some regions; market data uses the official mirror `data-api.binance.vision`.
 - `fapi.binance.com` (perps) and CoinGecko usually need a proxy on restricted networks.
+- **Works without a proxy (v1.6.0)**: previously any call marked `useProxy: true` skipped the direct attempt entirely and asked for a local proxy, so machines without one got `no proxy available` and the whole page 502'd. The order is now "proxy only if one is known", then **always a direct attempt**, then a final proxy try; failures report both legs. Perps data also has a Binance → OKX → Gate.io fallback chain.
+- **Upstream hiccups no longer blank the page**: every successful `GET` is written to `~/.dsh/d01-market-radar/cache/<endpoint+query>.json` (kept 6 hours). A later failure for the same request returns **200 with the last payload** plus `stale: {at, ageMs, error}`, and the panel shows "Upstream unreachable — this is the last good payload: N min old".
 - East Money (`push2.eastmoney.com`) requires `Referer: https://quote.eastmoney.com/`; Sina (`hq.sinajs.cn`) requires `Referer: https://finance.sina.com.cn/` and serves GB18030 — both handled Host-side.
 
 See [`docs/DATA-SOURCES.md`](docs/DATA-SOURCES.md) for the full source list and measured availability.

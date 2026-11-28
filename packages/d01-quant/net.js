@@ -133,35 +133,60 @@ export async function requestRaw(url, {
   method = 'GET',
   body,
   useProxy = false,
+  proxyOnly = false,
 } = {}) {
   const target = new URL(url)
   const host = target.hostname
   const failedAt = state.hostDirectFailedAt.get(host) ?? 0
-  const skipDirect = useProxy || Date.now() - failedAt < 300000
+  const proxyKnown = state.proxy !== null
+  const recentFailure = Date.now() - failedAt < 90000
 
-  if (!skipDirect) {
-    try {
-      const res = await fetch(url, {
-        method,
-        headers: { 'User-Agent': UA, Accept: '*/*', ...headers },
-        body,
-        signal: AbortSignal.timeout(timeout),
-      })
-      return { status: res.status, text: await res.text(), via: 'direct' }
-    } catch (err) {
-      state.hostDirectFailedAt.set(host, Date.now())
-    }
+  const viaDirect = async () => {
+    const res = await fetch(url, {
+      method,
+      headers: { 'User-Agent': UA, Accept: '*/*', ...headers },
+      body,
+      signal: AbortSignal.timeout(timeout),
+    })
+    return { status: res.status, text: await res.text(), via: 'direct' }
   }
 
-  const proxy = await detectProxy()
-  if (!proxy) throw new Error(`network failed for ${url}: no proxy available`)
-  const res = await viaProxy(url, {
-    timeout,
-    method,
-    headers: { 'User-Agent': UA, Accept: '*/*', ...headers },
-    body,
-  })
-  return { ...res, via: 'proxy' }
+  const viaProxyCall = async () => {
+    const proxy = await detectProxy()
+    if (!proxy) throw new Error(`no proxy available for ${url}`)
+    const res = await viaProxy(url, {
+      timeout,
+      method,
+      headers: { 'User-Agent': UA, Accept: '*/*', ...headers },
+      body,
+    })
+    return { ...res, via: 'proxy' }
+  }
+
+  // 只有「已知有代理」才敢先走代理；否则一律先直连 —— 没装 VPN 的机器上
+  // 先走代理只会得到「no proxy available」，而直连其实可能是通的。
+  const order = []
+  if (proxyOnly) {
+    order.push('proxy')
+  } else {
+    if (useProxy && proxyKnown) order.push('proxy')
+    else if (!useProxy && proxyKnown && recentFailure) order.push('proxy')
+    order.push('direct')
+    if (!order.includes('proxy')) order.push('proxy')
+  }
+
+  const errors = []
+  for (const how of order) {
+    try {
+      const res = how === 'direct' ? await viaDirect() : await viaProxyCall()
+      if (how === 'direct') state.hostDirectFailedAt.delete(host)
+      return res
+    } catch (err) {
+      if (how === 'direct') state.hostDirectFailedAt.set(host, Date.now())
+      errors.push(`${how}: ${err?.message ?? err}`)
+    }
+  }
+  throw new Error(`network failed for ${url} (${errors.join(' | ')})`)
 }
 
 export async function request(url, options = {}) {

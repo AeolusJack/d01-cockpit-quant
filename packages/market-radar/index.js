@@ -19,10 +19,40 @@
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36'
 
 /** On-chain US equities: Binance TradFi futures (stocks, pre-IPO, commodities). */
+import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
 import { equityForecast, equityKlines, equitySnapshot } from './equity.js'
 import { macroSnapshot } from './macro.js'
 import { cacheKeys as netCacheKeys, proxyInfo, request as netRequest } from './net.js'
 import { BUNDLE, REPO, installedVersion, versionState } from './update.js'
+
+/** Last good payloads, so an upstream outage never turns a panel blank. */
+const CACHE_DIR = process.env.D01_CACHE_DIR || join(homedir(), '.dsh', 'd01-market-radar', 'cache')
+const CACHE_MAX_AGE_MS = 6 * 60 * 60 * 1000
+
+const cachePath = (name) => join(CACHE_DIR, `${String(name).replace(/[^a-z0-9._-]+/gi, '_')}.json`)
+
+async function readLastGood(name) {
+  try {
+    const raw = await readFile(cachePath(name), 'utf8')
+    const parsed = JSON.parse(raw)
+    if (!parsed || typeof parsed !== 'object' || parsed.at === undefined) return null
+    if (Date.now() - parsed.at > CACHE_MAX_AGE_MS) return null
+    return parsed
+  } catch {
+    return null
+  }
+}
+
+async function writeLastGood(name, value) {
+  try {
+    await mkdir(CACHE_DIR, { recursive: true })
+    await writeFile(cachePath(name), JSON.stringify({ at: Date.now(), value }), 'utf8')
+  } catch {
+    // best effort: a cache write must never break the response
+  }
+}
 
 /** Eastmoney asks for a quote-site referer on some endpoints. */
 const EM_HEADERS = { Referer: 'https://quote.eastmoney.com/', Accept: '*/*' }
@@ -963,10 +993,23 @@ function registerRoutes(ctx) {
         json(res, 405, { error: 'method not allowed' })
         return
       }
+      const url = new URL(req.url ?? '/', 'http://localhost')
+      // 查询串进缓存名：klines?key=BTC 与 klines?key=NOPE 是两份数据，不能互相顶替。
+      const cacheKey = method === 'GET' ? `${suffix}${url.search}` : null
       try {
-        json(res, 200, await load(new URL(req.url ?? '/', 'http://localhost')))
+        const payload = await load(url)
+        if (cacheKey) void writeLastGood(cacheKey, payload)
+        json(res, 200, payload)
       } catch (error) {
         ctx.logger?.warn?.(`[market-radar] ${suffix} failed: ${error?.message ?? error}`)
+        const last = cacheKey ? await readLastGood(cacheKey) : null
+        if (last) {
+          json(res, 200, {
+            ...last.value,
+            stale: { at: last.at, ageMs: Date.now() - last.at, error: String(error?.message ?? error) },
+          })
+          return
+        }
         json(res, 502, { error: String(error?.message ?? error) })
       }
     },

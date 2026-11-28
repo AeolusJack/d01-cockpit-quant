@@ -21,6 +21,7 @@ import { equitySnapshot } from '../../market-radar/equity.js'
 import { macroSnapshot } from '../../market-radar/macro.js'
 import { cryptoSnapshot } from '../../market-radar/index.js'
 import { listNotes } from './notes.js'
+import { listSessions } from './archive.js'
 
 const at = value => (value === null || value === undefined || Number.isNaN(Number(value)) ? null : Number(Number(value).toFixed(2)))
 const text = (value, limit) => (typeof value === 'string' ? value.trim().slice(0, limit) : null)
@@ -195,6 +196,8 @@ export async function brainContext({ instruments = [], summary = null, session =
   if (!equity) missing.push('perps')
   if (!crypto) missing.push('cryptoMoney')
   if (!macro) missing.push('macroWeather')
+  const capital = capitalOf(config)
+  const past = pastOf()
 
   return {
     at: new Date().toISOString().slice(0, 16).replace('T', ' '),
@@ -206,11 +209,58 @@ export async function brainContext({ instruments = [], summary = null, session =
     crowd: crowdOf(equity),
     tape: tapeOf(instruments, holdingKeys),
     book: bookOf(summary, session, progress, risk),
+    // 钱从哪来：本金不动，仓位上限就不该跟着感觉走。
+    capital,
+    // 上一轮怎么收场，以及上一次判断有没有被打脸 —— 这是模型自评的唯一诚实来源。
+    past,
     lastCall: last
-      ? { at: new Date(last.at ?? 0).toISOString().slice(5, 16).replace('T', ' '), stance: last.stance ?? null, tape: last.tape ?? null, ifWrong: last.ifWrong ?? null }
+      ? { at: new Date(last.at ?? 0).toISOString().slice(5, 16).replace('T', ' '), stance: last.stance ?? null, tape: last.tape ?? null, ifWrong: last.ifWrong ?? null, note: last.note ?? null }
       : null,
     myNotes: notesOf(3),
   }
+}
+
+/** 本金与可承受回撤：来自配置，不是模型猜的。 */
+function capitalOf(config) {
+  const capital = config?.capital ?? {}
+  const risk = config?.risk?.negative ?? {}
+  return {
+    source: capital.source === 'venue' ? 'venue' : 'manual',
+    venue: capital.venue ?? 'okx',
+    manualUsd: at(capital.manualUsd),
+    useFraction: at(capital.useFraction),
+    riskPerTradePct: at((config?.paper?.riskPerTrade ?? 0.01) * 100) ?? 1,
+    stopDrawdownPct: at(risk.drawdownPct),
+    leverage: at(config?.margin?.leverage),
+  }
+}
+
+/** 最近几轮的结果与「计划 vs 实际」的偏差，附一句可读的模式。 */
+function pastOf(limit = 4) {
+  let rows = []
+  try {
+    rows = listSessions(limit) ?? []
+  } catch {
+    return null
+  }
+  if (!rows.length) return null
+  const runs = rows.map(row => ({
+    ago: at((Date.now() - Number(row.stoppedAt ?? row.startedAt ?? Date.now())) / 3600000),
+    stop: row.stopReason ?? null,
+    pnlPct: at(row.pnlPct),
+    trades: row.trades ?? null,
+    plannedH: row.goals?.hours ?? null,
+    // 计划 24 小时、实际 1.7 小时就停：周期设得比行情长，或风控太敏感。
+    usedH: row.startedAt && row.stoppedAt ? at((Number(row.stoppedAt) - Number(row.startedAt)) / 3600000) : null,
+  }))
+  const early = runs.filter(run => Number.isFinite(run.usedH) && Number.isFinite(run.plannedH) && run.usedH < run.plannedH * 0.5).length
+  const bleeding = runs.filter(run => Number(run.pnlPct) < 0).length
+  const pattern = early >= Math.ceil(runs.length / 2)
+    ? '多数轮次没跑完计划时间就停了：要么周期设太长，要么风控/信号把仓位提前拆了。'
+    : bleeding >= Math.ceil(runs.length / 2)
+      ? '最近几轮多数是亏损收场：先看是止损太近被扫，还是进场方向本身错。'
+      : null
+  return { runs, pattern, stopReasons: rows.reduce((acc, row) => { const key = String(row.stopReason ?? 'unknown'); acc[key] = (acc[key] ?? 0) + 1; return acc }, {}) }
 }
 
 /** Rough token guard: keep the brief under ~3.5k characters. */

@@ -814,8 +814,23 @@ window.__ModuleLoader__.load({
       )
     }
 
-    function CNBody({ cn, t, locale }) {
-      if (!cn) return h('div', { style: { ...card, fontSize: 12, color: MUTED } }, t('loading'))
+    // 上游整段连不上时，Host 会把上次成功的数据带上 `stale` 返回，这里把它说清楚。
+    function StaleNote({ data, t }) {
+      const stale = data?.stale
+      if (!stale) return null
+      const mins = Math.max(1, Math.round((stale.ageMs ?? 0) / 60000))
+      return h('div', {
+        style: {
+          fontSize: 10, color: WARN, border: `1px solid ${LINE}`, borderRadius: 7,
+          padding: '5px 9px', background: 'var(--dsw-alias-bg-layer-2)', display: 'flex', gap: 6, flexWrap: 'wrap',
+        },
+      }, [
+        h('span', { key: 'a' }, t('staleNote')),
+        h('span', { key: 'b', style: { color: MUTED } }, `${mins}${t('staleMinutes')} · ${String(stale.error ?? '').slice(0, 90)}`),
+      ])
+    }
+
+    function CNBody({ cn, t, locale }) {      if (!cn) return h('div', { style: { ...card, fontSize: 12, color: MUTED } }, t('loading'))
       const flowMax = Math.max(1, ...cn.boards.flowIn.map(board => Math.abs(board.mainInflow ?? 0)))
       const outMax = Math.max(1, ...cn.boards.flowOut.map(board => Math.abs(board.mainInflow ?? 0)))
       const boardless = !cn.boards.industries.length
@@ -831,6 +846,7 @@ window.__ModuleLoader__.load({
           : usingFallback
             ? h('div', { style: { fontSize: 9.5, color: MUTED } }, t('cnFallback'))
             : null,
+        h(StaleNote, { data: cn, t }),
         h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(122px, 1fr))', gap: 8 } },
           cn.indices.map(index => h(IndexCard, { key: index.key, index, trend: cn.trend })),
         ),
@@ -900,6 +916,7 @@ window.__ModuleLoader__.load({
         h('span', { style: { color: INK, display: 'inline-flex', gap: 4, alignItems: 'baseline' } }, h('b', null, value), extra ?? null),
       )
       return h(React.Fragment, null,
+        h(StaleNote, { data: crypto, t }),
         h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(112px, 1fr))', gap: 8 } },
           crypto.majors.map(ticker => h(CryptoCard, { key: ticker.symbol, ticker, locale })),
         ),
@@ -1304,6 +1321,7 @@ window.__ModuleLoader__.load({
       const degraded = Array.isArray(eq.degraded) ? eq.degraded : []
       const perpFallback = degraded.includes('stocks')
       return h(React.Fragment, null,
+        h(StaleNote, { data: eq, t }),
         perpFallback ? h('div', {
           style: {
             ...card,
@@ -1426,6 +1444,8 @@ window.__ModuleLoader__.load({
       empty: '暂无数据',
       cnDegraded: '板块与资金流暂时取不到（东方财富连接中断），下面只显示指数行情，稍后刷新重试。',
       cnFallback: '东方财富行情接口中断，板块与资金流已切到腾讯 / 新浪备用源，口径一致但个股明细略少。',
+      staleNote: '上游暂时连不上，这是上次成功拿到的数据：',
+      staleMinutes: ' 分钟前的快照',
       equityFallback: 'Binance 合约接口在本机不可达，已自动切到 OKX / Gate.io 的公开行情：主流币永续照常，代币化美股（TRADIFI）与持仓量历史暂时拿不到。',
       equityCompositeOff: '综合指数需要 14 只代币化美股合约，当前行情源拿不到这一组，已隐藏。',
       tab: { cn: 'A股', crypto: '币圈', equity: '合约' },
@@ -1518,6 +1538,8 @@ window.__ModuleLoader__.load({
       empty: 'No data',
       cnDegraded: 'Sector and fund-flow data are unavailable right now (East Money connection dropped); only index quotes are shown. Refresh to retry.',
       cnFallback: 'East Money quotes dropped; sectors and fund flow fell back to Tencent / Sina. Same definitions, slightly fewer per-stock details.',
+      staleNote: 'Upstream unreachable — this is the last good payload:',
+      staleMinutes: ' min old',
       equityFallback: 'Binance perps are unreachable from this machine, so quotes fell back to OKX / Gate.io: major-coin perps still work, tokenised stocks (TRADIFI) and open-interest history do not.',
       equityCompositeOff: 'The composite index needs 14 tokenised US-stock contracts; the current provider has none, so the chart is hidden.',
       tab: { cn: 'A-shares', crypto: 'Crypto', equity: 'Perps' },

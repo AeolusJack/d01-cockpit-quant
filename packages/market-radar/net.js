@@ -21,7 +21,7 @@ const state = {
   proxy: null,            // 已验证可用的代理
   probe: null,            // 进行中的探测
   proxyCheckedAt: 0,
-  hostDirectFailedAt: new Map(), // host -> ts，直连失败的域名，5 分钟内直接走代理
+  hostDirectFailedAt: new Map(), // host -> ts：直连刚失败的域名，90 秒内若已知有代理就先走代理
 }
 
 function tunnel(proxyUrl, host, port, timeout) {
@@ -130,11 +130,13 @@ export async function request(url, {
   method = 'GET',
   body,
   useProxy = false,
+  proxyOnly = false,
 } = {}) {
   const target = new URL(url)
   const host = target.hostname
   const failedAt = state.hostDirectFailedAt.get(host) ?? 0
-  const skipDirect = useProxy || Date.now() - failedAt < 300000
+  const proxyKnown = state.proxy !== null
+  const recentFailure = Date.now() - failedAt < 90000
 
   const attempt = async runner => {
     const res = await runner()
@@ -144,31 +146,54 @@ export async function request(url, {
     return res.text
   }
 
-  if (!skipDirect) {
-    try {
-      const res = await fetch(url, {
-        method,
-        headers: { 'User-Agent': UA, Accept: '*/*', ...headers },
-        body,
-        signal: AbortSignal.timeout(timeout),
-      })
-      if (res.status < 200 || res.status >= 300) {
-        throw new Error(`upstream ${res.status} for ${url}`)
-      }
-      return await res.text()
-    } catch (err) {
-      state.hostDirectFailedAt.set(host, Date.now())
+  const viaDirect = async () => {
+    const res = await fetch(url, {
+      method,
+      headers: { 'User-Agent': UA, Accept: '*/*', ...headers },
+      body,
+      signal: AbortSignal.timeout(timeout),
+    })
+    if (res.status < 200 || res.status >= 300) {
+      throw new Error(`upstream ${res.status} for ${url}`)
     }
+    return await res.text()
   }
 
-  const proxy = await detectProxy()
-  if (!proxy) throw new Error(`network failed for ${url}: no proxy available`)
-  return await attempt(() => viaProxy(url, {
-    timeout,
-    method,
-    headers: { 'User-Agent': UA, Accept: '*/*', ...headers },
-    body,
-  }))
+  const viaProxyCall = async () => {
+    const proxy = await detectProxy()
+    if (!proxy) throw new Error(`no proxy available for ${url}`)
+    return await attempt(() => viaProxy(url, {
+      timeout,
+      method,
+      headers: { 'User-Agent': UA, Accept: '*/*', ...headers },
+      body,
+    }))
+  }
+
+  // 顺序很关键：只有在「已知有代理」时才敢先走代理；否则一律先试直连
+  // —— 没装 VPN 的机器上，先走代理只会得到一句「no proxy available」。
+  const order = []
+  if (proxyOnly) {
+    order.push('proxy')
+  } else {
+    if (useProxy && proxyKnown) order.push('proxy')
+    else if (!useProxy && proxyKnown && recentFailure) order.push('proxy')
+    order.push('direct')
+    if (!order.includes('proxy')) order.push('proxy')
+  }
+
+  const errors = []
+  for (const how of order) {
+    try {
+      const text = how === 'direct' ? await viaDirect() : await viaProxyCall()
+      if (how === 'direct') state.hostDirectFailedAt.delete(host)
+      return text
+    } catch (err) {
+      if (how === 'direct') state.hostDirectFailedAt.set(host, Date.now())
+      errors.push(`${how}: ${err?.message ?? err}`)
+    }
+  }
+  throw new Error(`network failed for ${url} (${errors.join(' | ')})`)
 }
 
 export async function json(url, options = {}) {

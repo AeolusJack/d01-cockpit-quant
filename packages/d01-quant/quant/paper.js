@@ -46,18 +46,19 @@ function ensureDir() {
   }
 }
 
-function blankState() {
+function blankState(startEquity = PAPER_DEFAULTS.startEquity) {
   const now = Date.now()
   return {
     version: 1,
     createdAt: now,
     updatedAt: now,
-    equity: PAPER_DEFAULTS.startEquity,
-    cash: PAPER_DEFAULTS.startEquity,
-    peakEquity: PAPER_DEFAULTS.startEquity,
+    startEquity,
+    equity: startEquity,
+    cash: startEquity,
+    peakEquity: startEquity,
     positions: {},
     trades: [],
-    curve: [{ ts: now, equity: PAPER_DEFAULTS.startEquity }],
+    curve: [{ ts: now, equity: startEquity }],
   }
 }
 
@@ -87,8 +88,8 @@ export function saveState(state) {
   return payload
 }
 
-export function resetState() {
-  const state = blankState()
+export function resetState(startEquity = PAPER_DEFAULTS.startEquity) {
+  const state = blankState(Number(startEquity) > 0 ? Number(startEquity) : PAPER_DEFAULTS.startEquity)
   saveState(state)
   return state
 }
@@ -307,6 +308,7 @@ function sharpe(curve) {
 }
 
 export function summarise(state, marks = {}) {
+  const startEquity = Number(state.startEquity ?? PAPER_DEFAULTS.startEquity) || PAPER_DEFAULTS.startEquity
   const trades = state.trades
   const wins = trades.filter(trade => trade.pnl > 0)
   const losses = trades.filter(trade => trade.pnl <= 0)
@@ -337,9 +339,9 @@ export function summarise(state, marks = {}) {
   return {
     equity: Number(equity.toFixed(2)),
     cash: Number(state.equity.toFixed(2)),
-    startEquity: PAPER_DEFAULTS.startEquity,
-    pnl: Number((equity - PAPER_DEFAULTS.startEquity).toFixed(2)),
-    pnlPct: Number((((equity / PAPER_DEFAULTS.startEquity) - 1) * 100).toFixed(2)),
+    startEquity,
+    pnl: Number((equity - startEquity).toFixed(2)),
+    pnlPct: Number((((equity / startEquity) - 1) * 100).toFixed(2)),
     openPnl: Number(openPnl.toFixed(2)),
     trades: trades.length,
     wins: wins.length,

@@ -13,6 +13,8 @@ import { snapshot as quantSnapshot, setError as setQuantError, catalogOf, lastGo
 import { backtest as runBacktestSeries } from './quant/backtest.js'
 import { ashareBars, perpBars } from './quant/bars.js'
 import { PAPER_DEFAULTS, loadState, resetState as resetPaperState, summarise, closeAll, closeInstrument, saveState } from './quant/paper.js'
+import { capitalPlan, venueCapital } from './quant/capital.js'
+import { historyDefaults } from './quant/defaults.js'
 import { logEvent, recentEvents, venueInfo } from './quant/execution.js'
 import { getSession, start as startSession, stop as stopSession } from './quant/session.js'
 import { userStrategyInfo } from './quant/user.js'
@@ -278,6 +280,15 @@ export function apply(ctx) {
           keepDays: Number.isFinite(num(params.get('archiveKeepDays'))) ? num(params.get('archiveKeepDays')) : (current.keepDays ?? 0),
         }
       }
+      if (params.has('capitalSource') || params.has('capitalVenue') || params.has('manualUsd') || params.has('useFraction')) {
+        const current = loadConfig().capital ?? {}
+        patch.capital = {
+          source: params.get('capitalSource') === 'venue' ? 'venue' : (params.has('capitalSource') ? 'manual' : (current.source ?? 'manual')),
+          venue: params.get('capitalVenue') === 'binance' ? 'binance' : (params.has('capitalVenue') ? 'okx' : (current.venue ?? 'okx')),
+          manualUsd: Number.isFinite(num(params.get('manualUsd'))) ? num(params.get('manualUsd')) : (current.manualUsd ?? 100000),
+          useFraction: Number.isFinite(num(params.get('useFraction'))) ? num(params.get('useFraction')) : (current.useFraction ?? 1),
+        }
+      }
       if (params.get('reset') === '1') {
         resetConfig()
         logEvent({ kind: 'config', action: 'reset', status: 'ok', note: 'settings reset to defaults' })
@@ -379,10 +390,49 @@ export function apply(ctx) {
 
     endpoint('session', async () => {
       const { equity, summary } = equityNow()
-      return { session: getSession(), equity, stats: summary, venue: venueInfo(), config: publicConfig() }
+      return { session: getSession(), equity, stats: summary, venue: venueInfo(), config: publicConfig(), capital: await capitalPlan() }
     })
 
+    endpoint('capital', async (url) => ({
+      plan: await capitalPlan({ force: url.searchParams.get('force') === '1' }),
+      venue: await venueCapital({ force: url.searchParams.get('force') === '1' }),
+    }))
+
+    endpoint('defaults', async () => ({ ...historyDefaults(), current: loadConfig().startGoals ?? null }))
+
+    endpoint('defaults/apply', async (_url, req) => {
+      const body = await readJson(req)
+      const input = body?.goals ?? body ?? {}
+      const next = {
+        profitPct: Number(input.profitPct) > 0 ? Number(input.profitPct) : null,
+        lossPct: Number(input.lossPct) > 0 ? Number(input.lossPct) : null,
+        hours: Number(input.hours) > 0 ? Number(input.hours) : null,
+        maxTrades: Number(input.maxTrades) > 0 ? Number(input.maxTrades) : null,
+      }
+      if (Object.values(next).every(value => value === null)) {
+        return { ok: false, error: '没有可用的默认值（历史样本不足，或参数为空）' }
+      }
+      const config = loadConfig()
+      const merged = {
+        profitPct: next.profitPct ?? config.startGoals?.profitPct ?? 3,
+        lossPct: next.lossPct ?? config.startGoals?.lossPct ?? 2,
+        hours: next.hours ?? config.startGoals?.hours ?? 24,
+        maxTrades: next.maxTrades ?? config.startGoals?.maxTrades ?? 40,
+      }
+      saveConfig({ startGoals: merged })
+      logEvent({ kind: 'config', action: 'apply', status: 'ok', reason: 'startGoals', note: `默认参数改为 止盈 ${merged.profitPct}% · 止损 ${merged.lossPct}% · ${merged.hours}h · ${merged.maxTrades} 笔` })
+      return { ok: true, startGoals: merged, config: publicConfig() }
+    }, 'POST')
+
     endpoint('start', async (url) => {
+      const plan = await capitalPlan({ force: true })
+      const paper = loadState()
+      const paperStart = Number(paper.startEquity ?? PAPER_DEFAULTS.startEquity)
+      // 「按总资金做仓位」只有在账本本金就是这个数时才成立，否则 1% 会被算在旧本金上。
+      if (plan.source === 'venue' && (!(paperStart > 0) || Math.abs(paperStart - plan.equity) / plan.equity > 0.02)) {
+        resetPaperState(plan.equity)
+        logEvent({ kind: 'capital', action: 'resize', status: 'ok', note: `本金 ${paperStart} → ${plan.equity} U（${plan.note}）` })
+      }
       const { equity } = equityNow()
       const extreme = ['1', 'true', 'yes'].includes(String(url.searchParams.get('extreme') ?? '').toLowerCase())
       const result = startSession({
