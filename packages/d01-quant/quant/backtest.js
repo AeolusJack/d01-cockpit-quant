@@ -3,11 +3,18 @@
  *
  * For every bar we rebuild the same context the live engine would have seen at
  * that moment (features, regime, Chan structure, combination), then let one
- * position at a time live until its stop or target is touched. No look-ahead:
- * each decision only uses bars up to and including the current one.
+ * position at a time live until its stop, trailing stop or target is touched.
+ * No look-ahead: each decision only uses bars up to and including the current
+ * one.
  *
  * The point is not to prove the rules make money; it is to show, per regime,
  * where they earn and where they bleed, so weight changes are evidence-driven.
+ *
+ * It must stay honest about what it does *not* model: one position at a time
+ * (live runs up to six), no funding payments, no A-share T+1 or price limits,
+ * and no brain overlay. Everything it *can* share with live — the strategy
+ * library's enabled set and weights, the fee settings, the trailing-stop
+ * rules — is passed in from the running config and echoed back in `applied`.
  */
 
 import { featureSet } from './indicators.js'
@@ -52,7 +59,8 @@ function statsFrom(trades) {
 /**
  * @param {number[][]} candles  OHLCV array
  * @param {{ key?: string, warmup?: number, threshold?: number, chan?: boolean,
- *           extras?: object, risk?: number, step?: number }} options
+ *           extras?: object, step?: number, fees?: object, trail?: object,
+ *           strategies?: { disabled?: string[], weights?: Record<string, number> } }} options
  */
 export function backtest(candles, options = {}) {
   const warmup = options.warmup ?? 120
@@ -60,8 +68,20 @@ export function backtest(candles, options = {}) {
   const stride = Math.max(1, options.step ?? 1)
   const useChan = options.chan === true
   const extras = options.extras ?? undefined
+  const disabled = new Set((options.strategies?.disabled ?? []).map(String))
+  const weights = options.strategies?.weights ?? {}
+  const takerBps = Number(options.fees?.takerBps ?? FEE_BPS)
+  const slippageBps = Number(options.fees?.slippageBps ?? SLIPPAGE_BPS)
+  const trailCfg = options.trail === false || options.trail?.enabled === false
+    ? null
+    : {
+      beAtR: Number(options.trail?.beAtR ?? 1) || 1,
+      trailAtR: Number(options.trail?.trailAtR ?? 1.6) || 1.6,
+      trailR: Number(options.trail?.trailR ?? 0.8) || 0.8,
+    }
   const trades = []
   const byRegime = {}
+  const trailEvents = []
   let open = null
   let equity = 100
 
@@ -69,7 +89,7 @@ export function backtest(candles, options = {}) {
     if (!open) return
     const sign = open.side === 'long' ? 1 : -1
     const gross = ((price - open.entry) / open.entry) * 100 * sign
-    const costPct = (FEE_BPS * 2 + SLIPPAGE_BPS) / 100
+    const costPct = (takerBps * 2 + slippageBps) / 100
     const pnl = gross - costPct
     equity += pnl
     const trade = {
@@ -83,6 +103,8 @@ export function backtest(candles, options = {}) {
       reason,
       regime: open.regime,
       conviction: open.conviction,
+      peakR: Number((open.peakR ?? 0).toFixed(2)),
+      trail: open.trail ?? 'none',
     }
     trades.push(trade)
     const bucket = byRegime[trade.regime] ?? { trades: 0, wins: 0, pnl: 0 }
@@ -98,8 +120,35 @@ export function backtest(candles, options = {}) {
     const bar = candles[index]
     if (open) {
       const sign = open.side === 'long' ? 1 : -1
-      if (sign > 0 && bar[3] <= open.stop) close(open.stop, 'stop', index)
-      else if (sign < 0 && bar[2] >= open.stop) close(open.stop, 'stop', index)
+      // Trailing stop first: the same 1R break-even, 1.6R-then-0.8R rule the
+      // paper book uses, so the replay can be compared with the live run.
+      if (trailCfg) {
+        const distance = open.stopDistance
+        if (distance > 0) {
+          const extreme = sign > 0 ? bar[2] : bar[3]
+          const gainR = ((extreme - open.entry) * sign) / distance
+          if (gainR > (open.peakR ?? 0)) open.peakR = gainR
+          const peakR = open.peakR ?? 0
+          if (peakR >= trailCfg.trailAtR) {
+            const next = extreme - sign * trailCfg.trailR * distance
+            const better = sign > 0 ? next > open.stop : next < open.stop
+            if (better) {
+              open.stop = Number(next.toFixed(6))
+              if (open.trail !== 'trail') trailEvents.push({ index, mode: 'trail', r: Number(peakR.toFixed(2)) })
+              open.trail = 'trail'
+            }
+          } else if (peakR >= trailCfg.beAtR) {
+            const better = sign > 0 ? open.entry > open.stop : open.entry < open.stop
+            if (better) {
+              open.stop = open.entry
+              if (!open.trail) trailEvents.push({ index, mode: 'breakeven', r: Number(peakR.toFixed(2)) })
+              open.trail = open.trail ?? 'breakeven'
+            }
+          }
+        }
+      }
+      if (sign > 0 && bar[3] <= open.stop) close(open.stop, open.trail === 'trail' ? 'stop-trail' : open.trail === 'breakeven' ? 'stop-breakeven' : 'stop', index)
+      else if (sign < 0 && bar[2] >= open.stop) close(open.stop, open.trail === 'trail' ? 'stop-trail' : open.trail === 'breakeven' ? 'stop-breakeven' : 'stop', index)
       else if (sign > 0 && bar[2] >= open.target) close(open.target, 'target', index)
       else if (sign < 0 && bar[3] <= open.target) close(open.target, 'target', index)
       if (open) continue
@@ -109,7 +158,7 @@ export function backtest(candles, options = {}) {
     if (!features.price || !features.atr) continue
     const regime = classifyRegimeStatic(features)
     const chan = useChan ? chanAnalyze(window) : undefined
-    const combined = combine({ features, candles: window, regime, extras, chan }, { threshold })
+    const combined = combine({ features, candles: window, regime, extras, chan }, { threshold, disabled: [...disabled], weights })
     if (combined.direction === 'flat' || combined.conviction < threshold) continue
     const sign = combined.direction === 'long' ? 1 : -1
     const stopDistance = Math.max(features.atr * 1.35, features.price * 0.0025)
@@ -118,6 +167,9 @@ export function backtest(candles, options = {}) {
       entry: features.price,
       stop: features.price - sign * stopDistance,
       target: features.price + sign * stopDistance * 2.1,
+      stopDistance,
+      peakR: 0,
+      trail: 'none',
       index,
       regime: regime.id,
       conviction: combined.conviction,
@@ -125,19 +177,31 @@ export function backtest(candles, options = {}) {
   }
   if (open) close(candles[candles.length - 1][4], 'eod', candles.length - 1)
 
+  const reasons = {}
+  for (const trade of trades) reasons[trade.reason] = (reasons[trade.reason] ?? 0) + 1
+
   return {
     key: options.key ?? null,
     from: candles[warmup]?.[0] ?? null,
     to: candles[candles.length - 1]?.[0] ?? null,
     bars: candles.length - warmup,
     threshold,
+    // What this replay actually shared with the running machine, so the panel
+    // can say so instead of implying "same rules" without qualification.
+    applied: {
+      threshold,
+      stride,
+      chan: useChan,
+      fees: { takerBps, slippageBps },
+      trail: trailCfg,
+      disabled: [...disabled],
+      weights,
+      singlePosition: true,
+      fundingAware: false,
+      brainOverlay: false,
+    },
+    trailEvents: trailEvents.length,
+    reasons,
     ...statsFrom(trades),
-    byRegime: Object.entries(byRegime).map(([regime, bucket]) => ({
-      regime,
-      trades: bucket.trades,
-      winRate: Number(((bucket.wins / bucket.trades) * 100).toFixed(1)),
-      pnl: bucket.pnl,
-    })).sort((a, b) => b.trades - a.trades),
-    trades: trades.slice(-40),
   }
 }

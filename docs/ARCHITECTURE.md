@@ -233,6 +233,20 @@ tick(running) ── brainDue? ──► brainContext()  ──┐
 - 每个 GET 端点成功后写 `~/.dsh/d01-market-radar/cache/<suffix><query>.json`（`{at, value}`，字符集净化到 `[a-z0-9._-]`）。缓存名**必须**含查询串：`equity/klines?key=BTC` 与 `?key=NOPE` 是两个资源，共用一条会在失败时把 A 的数据当成 B 的返回。
 - 失败路径只查这一条缓存，命中则回 200 并附 `stale: {at, ageMs, error}`，超过 6 小时视为没有；未命中才 502。客户端 `StaleNote` 统一渲染提示条，黄条不阻断内容。
 
+### 5.9 回放口径（`backtest.js`）与导入器（`importer.js`）
+
+**回放必须和实盘共用同一份规则来源**，否则数字没有意义。
+
+- `runBacktest()`（`packages/d01-quant/index.js`）读 `loadConfig()`，把 `fees`、`exitPolicy.trail`、`strategies{disabled,weights}` 传给 `backtest.js`；`threshold` 仍按市场取 0.24 / 0.18，再乘大脑门槛因子。
+- `backtest.js` 用与 `paper.js` 相同的移动止损公式（`beAtR` 保本、`trailAtR` 之后 `trailR` 跟随），用 K 线高低点更新 `peakR`，退出原因保留 `stop-breakeven` / `stop-trail` 以便区分「被扫」和「趋势走完」。
+- 返回值里的 `applied` 是**这份报告的元数据**：门槛、步长、费用、移动止损参数、被关掉的规则、被调过的权重，面板直接渲染它，用户不必猜。
+- 边界写在 `applied` 与文案里：单仓（`singlePosition: true`）、无资金费（`fundingAware: false`）、无大脑 overlay（`brainOverlay: false`）；A 股 T+1/涨跌停不建模。
+
+**导入器与导出器共用一份 JSONL 结构**，`manifest.json` 带 `format: 'd01-suite-export'` 与 `version`，导入前先 `inspectBundle()` 校验，不认的目录直接拒绝而不是半合并。
+
+- merge 语义逐类定义：sessions 按 `startedAt` 写文件；trades/equity/events 按行去重后追加；notes 按 `id`；brain 按 `at`；strategies 逐字节复制、同名不同内容改名 `-imported-<ts>.mjs`。
+- `dryRun` 走同一条代码路径，只是不落盘 —— 面板的「检查目录」就是它，因此预览与真实导入不会有两套逻辑。
+
 ## 6. 关键不变量
 
 1. **只读端点**：除配置写入外全部 `auth: 'anonymous'` + `GET`，面板崩溃不影响交易状态（状态全在磁盘上）。

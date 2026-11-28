@@ -1752,6 +1752,7 @@ window.__ModuleLoader__.load({
       settingsOpen: false,
       venueCheck: null,
       llmCheck: null,
+      brainAudits: null,
       busy: null,
       form: { profit: 3, loss: 2, hours: 24, trades: 40 },
       view: 'desk',
@@ -1778,6 +1779,11 @@ window.__ModuleLoader__.load({
       rulesConfirm: null,
       exportResult: null,
       exportBusy: null,
+      // importing a folder this plugin exported (same shape as the export)
+      importDir: '',
+      importInfo: null,
+      importBusy: false,
+      importNote: null,
       // extreme mode: boundaries other than time must not switch the machine off
       extreme: false,
       coachBefore: false,
@@ -1951,6 +1957,44 @@ window.__ModuleLoader__.load({
       }
     }
 
+    /** Look at an export folder before touching the archive. */
+    async function inspectImport(dir) {
+      const target = String(dir ?? '').trim()
+      store.patch({ importDir: target, importBusy: true, importNote: null })
+      try {
+        const data = await readJson(`${API}/import/inspect?dir=${encodeURIComponent(target)}`)
+        store.patch({ importInfo: data, importBusy: false })
+      } catch (error) {
+        store.patch({ importInfo: null, importBusy: false, importNote: String(error?.message ?? error) })
+      }
+    }
+
+    async function runImport(mode = 'merge') {
+      const dir = String(store.get().importDir ?? '').trim()
+      if (!dir) {
+        store.patch({ importNote: 'noDir' })
+        return
+      }
+      store.patch({ importBusy: true, importNote: null })
+      try {
+        const data = await postJson('import', { dir, mode })
+        if (!data.ok) {
+          store.patch({ importBusy: false, importNote: String(data.error ?? 'failed') })
+          return
+        }
+        const imported = Object.entries(data.imported ?? {}).filter(([, count]) => Number(count) > 0)
+        const skipped = Object.values(data.skipped ?? {}).reduce((sum, count) => sum + Number(count || 0), 0)
+        const renamed = (data.renamed ?? []).length
+        store.patch({
+          importBusy: false,
+          importInfo: data,
+          importNote: JSON.stringify({ imported, skipped, renamed, mode }),
+        })
+      } catch (error) {
+        store.patch({ importBusy: false, importNote: String(error?.message ?? error) })
+      }
+    }
+
     async function loadCapital({ force = false } = {}) {
       try {
         const data = await readJson(`${API}/capital${force ? '?force=1' : ''}`)
@@ -2008,6 +2052,24 @@ window.__ModuleLoader__.load({
       }
     }
 
+    async function loadBrainAudits(limit = 50) {
+      try {
+        const data = await readJson(`${API}/brain/audits?limit=${limit}`)
+        store.patch({ brainAudits: data })
+      } catch {
+        store.patch({ brainAudits: null })
+      }
+    }
+
+    async function clearBrainAudits() {
+      try {
+        await postJson('brain/audits/clear', {})
+      } catch {
+        /* the list simply stays as it was */
+      }
+      void loadBrainAudits()
+    }
+
     async function loadAll({ tick = false } = {}) {
       try {
         const snapshot = await readJson(`${API}/snapshot${tick ? '?tick=1' : ''}`)
@@ -2035,6 +2097,7 @@ window.__ModuleLoader__.load({
       if (!current.defaults) void loadDefaults()
       if (current.view === 'notes' && !current.notes) void loadNotes()
       if (current.view === 'rules' && !current.rules) void loadRules()
+      if (!current.brainAudits) void loadBrainAudits()
     }
 
     async function loadConfig() {
@@ -2976,6 +3039,23 @@ window.__ModuleLoader__.load({
                 h(Stat, { label: t('backtest.pnl'), value: fmtPct(bt.totalPnlPct), color: pctColor(bt.totalPnlPct) }),
                 h(Stat, { label: t('account.drawdown'), value: `${(bt.maxDrawdownPct ?? 0).toFixed(2)}%` }),
               ),
+              bt.applied
+                ? h('div', { style: { display: 'flex', gap: 4, flexWrap: 'wrap', alignItems: 'center' } },
+                  h('span', { style: { fontSize: 9, color: MUTED } }, t('backtest.applied')),
+                  [
+                    `${t('backtest.threshold')} ${Number(bt.applied.threshold ?? 0).toFixed(2)}`,
+                    `${t('backtest.stride')} ${bt.applied.stride ?? 1}`,
+                    `${t('backtest.fees')} ${bt.applied.fees?.takerBps ?? 0}+${bt.applied.fees?.slippageBps ?? 0}bp`,
+                    `${t('backtest.trail')} ${bt.applied.trail?.enabled === false ? t('backtest.off') : `${bt.applied.trail.beAtR}R → ${bt.applied.trail.trailR}R`}`,
+                    `${t('backtest.disabled')} ${(bt.applied.disabled ?? []).length}`,
+                    `${t('backtest.weights')} ${Object.keys(bt.applied.weights ?? {}).length}`,
+                  ].map((text, index) => h('span', {
+                    key: `ap${index}`,
+                    style: { fontSize: 9, padding: '1px 6px', borderRadius: 999, border: `1px solid ${LINE}`, color: MUTED },
+                  }, text)),
+                )
+                : null,
+              h('div', { style: { fontSize: 9, color: MUTED, lineHeight: 1.55 } }, t('backtest.disclaimer')),
               h('div', { style: { display: 'flex', gap: 5, flexWrap: 'wrap' } },
                 Object.entries(bt.byRegime ?? {}).map(([regime, row]) => h('span', {
                   key: regime,
@@ -3399,6 +3479,22 @@ window.__ModuleLoader__.load({
               : null,
           ),
           h('span', { style: { fontSize: 9, color: MUTED, lineHeight: 1.5 } }, t('settings.llmHint')),
+          h('div', { style: { display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', paddingTop: 2 } },
+            h('span', { style: { fontSize: 9.5, color: MUTED } }, t('settings.auditOn')),
+            h(Chip, { active: llm.keepAudit !== false, onClick: () => { void saveSettings({ llmKeepAudit: llm.keepAudit === false }) } },
+              llm.keepAudit === false ? t('settings.off') : t('settings.on')),
+            h('span', { style: { fontSize: 9.5, color: MUTED } }, t('settings.auditKeep')),
+            h(NumberInput, {
+              value: llm.auditMax ?? 200,
+              step: 50,
+              min: 20,
+              width: 60,
+              onCommit: value => { void saveSettings({ llmAuditMax: value }) },
+            }),
+            h('span', { style: { fontSize: 9, color: MUTED } },
+              `${t('settings.auditStored')} ${state.brainAudits?.total ?? 0}`),
+            h(Chip, { onClick: () => { void clearBrainAudits() } }, t('settings.auditClear'))),
+          h('div', { style: { fontSize: 9, color: MUTED, lineHeight: 1.5 } }, t('settings.auditHint')),
         ),
         // ---- notifications
         h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6 } },
@@ -3884,7 +3980,7 @@ window.__ModuleLoader__.load({
           title: t('archive.title'),
           hint: t('archive.hint'),
           right: h('div', { style: { display: 'flex', gap: 6, alignItems: 'center' } },
-            h(ExportBar, { state, t, kinds: ['sessions', 'trades', 'equity', 'events', 'notes'], label: t('archive.export') }),
+            h(ExportBar, { state, t, kinds: ['sessions', 'trades', 'equity', 'events', 'notes', 'brain', 'strategies'], label: t('archive.export') }),
             h(Chip, { onClick: () => { void loadArchive() } }, t('archive.reload'))),
         },
         h('div', { style: { display: 'flex', gap: 18, flexWrap: 'wrap', padding: '2px 2px 6px' } },
@@ -3894,6 +3990,9 @@ window.__ModuleLoader__.load({
           h('div', { style: { minWidth: 0, flex: 1 } },
             h('div', { style: { fontSize: 9, color: MUTED } }, t('archive.dir')),
             h('div', { style: { fontSize: 9.5, color: INK, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }, title: stats.dir ?? '' }, stats.dir ?? '—'))),
+        h('div', { style: { fontSize: 9, color: MUTED, padding: '0 2px 6px', lineHeight: 1.5 } },
+          `${t('archive.exportKinds')} `,
+          ['sessions', 'trades', 'equity', 'events', 'notes', 'brain', 'strategies'].map(kind => t(`export.kind.${kind}`)).join(' · ')),
         sessions.length === 0
           ? h('div', { style: { fontSize: 10.5, color: MUTED, padding: '10px 2px' } }, t('archive.empty'))
           : h('div', null,
@@ -3971,7 +4070,61 @@ window.__ModuleLoader__.load({
                   h('span', { style: { textAlign: 'right', color: MUTED } }, trade.fee == null ? '—' : `-${Number(trade.fee).toFixed(2)}`)))))),
           )
           : null,
+        h(ImportPanel, { state, t }),
       )
+    }
+
+    /**
+     * Import a folder this plugin exported. Same shape both ways, so a copy from
+     * another machine lands here without a converter.
+     */
+    function ImportPanel({ state, t }) {
+      const info = state.importInfo
+      const busy = state.importBusy === true
+      const note = state.importNote
+      const [dir, setDir] = React.useState(state.importDir ?? '')
+      const available = info?.available ?? {}
+      const missing = info?.missing ?? []
+      let summary = null
+      if (note && String(note).startsWith('{')) {
+        try {
+          const parsed = JSON.parse(note)
+          const parts = (parsed.imported ?? []).map(([kind, count]) => `${t(`export.kind.${kind}`)} ${count}`)
+          summary = `${t('import.done')} · ${parts.join(' · ') || t('import.nothing')}`
+          if (parsed.skipped) summary += ` · ${t('import.skipped')} ${parsed.skipped}`
+          if (parsed.renamed) summary += ` · ${t('import.renamed')} ${parsed.renamed}`
+        } catch {
+          summary = note
+        }
+      } else if (note) {
+        summary = note === 'noDir' ? t('import.noDir') : note
+      }
+      return h(Section, { title: t('import.title'), hint: t('import.hint') },
+        h('div', { style: { display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' } },
+          h(TextInput, { value: dir, onChange: setDir, placeholder: t('import.placeholder'), width: 400 }),
+          h(Chip, { onClick: busy ? undefined : () => { void inspectImport(dir) } }, busy ? t('import.checking') : t('import.check')),
+          h(Chip, { onClick: busy || info?.ok !== true ? undefined : () => { void runImport('merge') } }, t('import.merge')),
+          h(Chip, { onClick: busy || info?.ok !== true ? undefined : () => { void runImport('replace') } }, t('import.replace'))),
+        info
+          ? info.ok === true
+            ? h('div', { style: { display: 'flex', gap: 5, flexWrap: 'wrap', paddingTop: 6 } },
+              (info.kinds ?? []).map(kind => h('span', {
+                key: kind,
+                style: {
+                  fontSize: 9,
+                  padding: '1px 6px',
+                  borderRadius: 999,
+                  border: `1px solid ${LINE}`,
+                  color: available[kind] ? INK : MUTED,
+                },
+                title: available[kind] ? '' : t('import.none'),
+              }, `${t(`export.kind.${kind}`)} ${available[kind] ?? 0}`)),
+              missing.length
+                ? h('span', { style: { fontSize: 9, color: MUTED } }, `${t('import.missing')} ${missing.length}`)
+                : null)
+            : h('div', { style: { fontSize: 10, color: DOWN, paddingTop: 6 } }, String(info.error ?? ''))
+          : null,
+        summary ? h('div', { style: { fontSize: 10, color: MUTED, paddingTop: 6, userSelect: 'text' } }, summary) : null)
     }
 
     /**
@@ -4370,6 +4523,7 @@ window.__ModuleLoader__.load({
       'archive.title': '历史库',
       'archive.hint': '每一轮的目标、权益曲线、成交与复盘都留在这里，可导出做策略演进。',
       'archive.reload': '重新读取',
+      'archive.exportKinds': '导出包含（整包同一份 JSONL/CSV/Markdown）：',
       'archive.export': '导出全部',
       'archive.sessions': '会话数',
       'archive.size': '占用',
@@ -4588,6 +4742,41 @@ window.__ModuleLoader__.load({
       'brain.cautious': '降低仓位意愿',
       'brain.done': '已更新判断',
       'brain.failed': '判断失败，看上面的错误',
+      'settings.auditOn': '记录大脑判断',
+      'settings.auditKeep': '保留最近',
+      'settings.auditStored': '已存',
+      'settings.auditClear': '清空',
+      'settings.auditHint': '每次判断（含输入简报）都会写到归档目录的 brain/ 里，可以导出、可以事后核对「当时它凭什么这么说」。',
+      'import.title': '导入',
+      'import.hint': '导入本插件导出的目录，格式与导出完全一致；合并只补充缺的，替换会覆盖同名文件。',
+      'import.placeholder': '粘贴导出目录的完整路径，例如 D:\\dsh-data\\d01-archive\\exports\\20261129-005618',
+      'import.check': '检查目录',
+      'import.checking': '检查中…',
+      'import.merge': '合并导入',
+      'import.replace': '替换导入',
+      'import.done': '已导入',
+      'import.nothing': '没有新数据',
+      'import.skipped': '跳过',
+      'import.renamed': '改名',
+      'import.missing': '缺',
+      'import.none': '这一类没有数据',
+      'import.noDir': '先填一个目录',
+      'export.kind.sessions': '轮次',
+      'export.kind.trades': '成交',
+      'export.kind.equity': '权益',
+      'export.kind.events': '事件',
+      'export.kind.notes': '笔记',
+      'export.kind.brain': '大脑判断',
+      'export.kind.strategies': '策略',
+      'backtest.applied': '按当前设置跑',
+      'backtest.threshold': '门槛',
+      'backtest.stride': '步长',
+      'backtest.fees': '费用',
+      'backtest.trail': '移动止损',
+      'backtest.off': '关',
+      'backtest.disabled': '已关规则',
+      'backtest.weights': '调过权重',
+      'backtest.disclaimer': '回放是单仓、无资金费、按 K 线极值成交的理想化版本；A 股 T+1 与涨跌停不建模，也没有盘面大脑的临时旋钮。它回答的是「这套规则在这段历史上大致什么形状」，不是实盘承诺。',
       'settings.llmHint': '开启后每隔设定分钟让模型看一遍盘面，只能微调净分或否决个别标的，不能改止损与仓位规则；模型失败或超时会自动退回纯量化。',
       'settings.riskTitle': '风险规则',
       'settings.poolTitle': '量化池',
@@ -4853,6 +5042,7 @@ window.__ModuleLoader__.load({
       'archive.title': 'Archive',
       'archive.hint': 'Every run keeps its goals, equity curve, fills and review so strategies can evolve from real data.',
       'archive.reload': 'Reload',
+      'archive.exportKinds': 'The export carries (one bundle, JSONL/CSV/Markdown):',
       'archive.export': 'Export all',
       'archive.sessions': 'Sessions',
       'archive.size': 'Size',
@@ -5070,6 +5260,41 @@ window.__ModuleLoader__.load({
       'brain.cautious': 'cautious',
       'brain.done': 'verdict updated',
       'brain.failed': 'call failed — see the error above',
+      'settings.auditOn': 'Keep verdicts',
+      'settings.auditKeep': 'Keep last',
+      'settings.auditStored': 'stored',
+      'settings.auditClear': 'clear',
+      'settings.auditHint': 'Every verdict (with the brief it saw) lands in brain/ inside the archive, so you can export it and check later what it was looking at.',
+      'import.title': 'Import',
+      'import.hint': 'Import a folder this plugin exported — the format is identical both ways. Merge only adds what is missing; replace overwrites same-named files.',
+      'import.placeholder': 'Paste the full export folder, e.g. D:\\dsh-data\\d01-archive\\exports\\20261129-005618',
+      'import.check': 'Check folder',
+      'import.checking': 'checking…',
+      'import.merge': 'Merge in',
+      'import.replace': 'Replace',
+      'import.done': 'imported',
+      'import.nothing': 'nothing new',
+      'import.skipped': 'skipped',
+      'import.renamed': 'renamed',
+      'import.missing': 'missing',
+      'import.none': 'no data of this kind',
+      'import.noDir': 'Enter a folder first',
+      'export.kind.sessions': 'runs',
+      'export.kind.trades': 'trades',
+      'export.kind.equity': 'equity',
+      'export.kind.events': 'events',
+      'export.kind.notes': 'notes',
+      'export.kind.brain': 'verdicts',
+      'export.kind.strategies': 'strategies',
+      'backtest.applied': 'ran with',
+      'backtest.threshold': 'gate',
+      'backtest.stride': 'stride',
+      'backtest.fees': 'fees',
+      'backtest.trail': 'trail',
+      'backtest.off': 'off',
+      'backtest.disabled': 'rules off',
+      'backtest.weights': 'weights tuned',
+      'backtest.disclaimer': 'The replay is single-position, funding-free and fills at candle extremes; A-share T+1 and price limits are not modelled, and there are no tape-brain knobs. It describes the shape of these rules on this history — not a promise about live trading.',
       'settings.llmHint': 'When enabled the model reviews the tape at the chosen interval and may only nudge net scores or veto symbols; it cannot change stops or sizing, and falls back to pure quant on failure.',
       'settings.riskTitle': 'Risk rules',
       'settings.poolTitle': 'Quant pool',

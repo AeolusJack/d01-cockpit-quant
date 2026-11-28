@@ -24,7 +24,7 @@ export const KINDS = ['insight', 'plan', 'review', 'mistake', 'watch']
 const MAX_TEXT = 4000
 const MAX_TAGS = 8
 
-function notesDir() {
+export function notesDir() {
   const dir = join(archiveDir(), 'notes')
   if (!existsSync(dir)) {
     try {

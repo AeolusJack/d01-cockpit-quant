@@ -21,7 +21,7 @@ export const DEFAULT_UNIVERSE = [
 ]
 
 export const CONFIG_DEFAULTS = {
-  configVersion: 8,
+  configVersion: 9,
   universe: DEFAULT_UNIVERSE,
   // Where this run's bankroll comes from: a typed number, or the wallet of the
   // exchange the orders actually go to. `useFraction` is how much of that
@@ -66,6 +66,10 @@ export const CONFIG_DEFAULTS = {
     // 900 tokens they returned an empty content and looked like a JSON failure.
     maxTokens: 3000,
     timeoutMs: 90000,
+    // Keep a trace of every verdict so a later review can ask "was the brain
+    // right, and did we follow it". Off means the run leaves no files behind.
+    keepAudit: true,
+    auditMax: 200,
   },
   // Out-of-band push so a stop-loss never happens silently.
   notify: {
@@ -185,6 +189,22 @@ export function loadConfig() {
       timeoutMs: Number(llm.timeoutMs) >= 60000 ? llm.timeoutMs : 90000,
     }
     merged.configVersion = 8
+    try {
+      writeRaw(merged)
+    } catch {
+      /* keep the in-memory migration even if the write fails */
+    }
+  }
+  // v9 makes the brain's audit trail configurable: `keepAudit` off means a run
+  // leaves no verdict files, `auditMax` caps how many stay on disk.
+  if ((raw.configVersion ?? 1) < 9) {
+    const llm = merged.llm ?? {}
+    merged.llm = {
+      ...llm,
+      keepAudit: llm.keepAudit !== false,
+      auditMax: Number(llm.auditMax) > 0 ? llm.auditMax : 200,
+    }
+    merged.configVersion = 9
     try {
       writeRaw(merged)
     } catch {

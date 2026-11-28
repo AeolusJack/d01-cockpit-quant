@@ -181,6 +181,43 @@ Profit target / stop / cycle / trade cap are no longer fixed at 3% / 2% / 24h / 
 - It only suggests: nothing changes until you click **Use suggestion**, which writes `startGoals`; the start form follows it from then on, and you can recalculate anytime.
 - With fewer than three clean runs it says so instead of inventing a number that looks like a default. Extreme-mode and experimental runs (target >12%, cap >200, cycle >48h) are excluded from the sample.
 
+### Replay provenance (v1.7.0)
+
+The backtest used to report a return with no indication of what it actually ran. The card now says it out loud:
+
+`ran with · gate 0.24 · stride 1 · fees 4+2bp · trail 1R → 0.8R · rules off 1 · weights tuned 1`
+
+- **Rules, weights, fees and trailing stops all come from the current settings.** A rule you disabled in the library is disabled in the replay, and a weight you tuned is the weight used (previously the replay quietly used defaults, which is why it never matched live behaviour).
+- Stride defaults to 1 (every candle) instead of every other one, so a signal can no longer be skipped between samples.
+- The trailing stop follows the same rules as live: breakeven at 1R, then 0.8R behind price after 1.6R; exits are labelled `stop / stop-breakeven / stop-trail / target / eod`.
+- Known limits, printed on the card: single position, no funding, fills at candle extremes; A-share T+1 and price limits are not modelled; no tape-brain knobs. It describes the shape of these rules on this history — not a promise about live trading.
+
+### Export and import (v1.7.0)
+
+**Archive → Export all** now writes one bundle:
+
+| File | Contents |
+| --- | --- |
+| `sessions.jsonl` / `sessions.md` | goal, outcome, stop reason and review notes per run |
+| `trades.jsonl` / `trades.csv` | every fill, with fee, holding time and exit reason |
+| `equity.jsonl` / `equity.csv` | equity-curve samples |
+| `events.jsonl` | execution trace (watches, switches, risk actions) |
+| `notes.jsonl` / `notes.md` | trading notes |
+| `brain.jsonl` / `brain.md` | every tape-brain verdict (stance, conviction, knobs, tape read, counter-argument) |
+| `strategies/*.mjs` + `strategies.jsonl` / `strategies.md` | strategy sources and metadata |
+| `manifest.json` | `format: d01-suite-export`, version, origin, per-kind counts |
+
+**Import uses the same shape**: at the bottom of the archive view, paste the export folder → **Check folder** (see what is importable and what is missing) → **Merge in** (adds only what is missing) or **Replace** (overwrites same-named files).
+
+- Trades / equity / events are de-duplicated line by line before appending; notes merge by `id`, verdicts by timestamp; strategy sources are copied byte for byte, and a same-named file with different content is renamed to `-imported-<timestamp>.mjs` instead of silently overwriting your edit.
+- Moving machines, backups, or merging a friend's history all go through this path.
+
+### Keeping verdicts (v1.7.0)
+
+**Settings → Tape brain → Keep verdicts**: on by default, keeps the most recent 200 (adjustable) with the current count next to it and a one-click **clear**. Each verdict is written to `<archive>/brain/` together with the brief it saw, so you can answer later what it was looking at. Turn it off and nothing is written — the judgement itself still happens.
+
+
+
 ### Trade notifications (v1.4.0)
 
 **Settings → Notifications**: pick which events to push (stop loss / take profit / trailing stop / round end), then add channels by type:

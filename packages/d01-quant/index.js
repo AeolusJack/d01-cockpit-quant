@@ -32,6 +32,8 @@ import { llmReady } from './quant/llm.js'
 import { archiveStats, getSession as getArchivedSession, listSessions, prune, tradesOf } from './quant/archive.js'
 import { addNote, listNotes, notesSummary, removeNote, updateNote } from './quant/notes.js'
 import { exportBundle } from './quant/export.js'
+import { importBundle, inspectBundle } from './quant/importer.js'
+import { brainAudits, clearBrainAudits } from './quant/llm.js'
 import { saveStrategyFile, strategyLibrary, removeStrategyFile, strategyTemplate, toggleStrategy, setStrategyWeight } from './quant/library.js'
 import { CHANNEL_TYPES, NOTIFY_KINDS, publicNotify, testNotify } from './quant/notify.js'
 import { apply as coachApply, coachReady, digest, history as coachHistory, suggest as coachSuggest } from './quant/coach.js'
@@ -135,16 +137,23 @@ async function closePaper(keys, reason) {
 
 async function runBacktest(key, limit, step) {
   const def = UNIVERSE.find(item => item.key === key) ?? UNIVERSE[0]
+  const config = loadConfig()
   const bars = def.market === 'cn'
     ? await ashareBars(def.secid ?? def.key, limit, 101)
     : await perpBars(def.symbol, '1h', limit)
-  return runBacktestSeries(bars, {
+  const result = runBacktestSeries(bars, {
     key: def.key,
     warmup: 150,
+    // stride 1 by default: skipping bars could step over the exact bar a rule
+    // flipped on, which made replays look better than the live machine.
     step: Math.min(6, Math.max(1, step)),
     threshold: def.market === 'cn' ? 0.18 : 0.24,
     chan: def.market === 'cn',
+    fees: config.fees,
+    trail: config.exitPolicy?.trail ?? null,
+    strategies: config.strategies ?? {},
   })
+  return { ...result, symbol: def.key, market: def.market }
 }
 
 export function apply(ctx) {
@@ -231,7 +240,8 @@ export function apply(ctx) {
         }
       }
       if (params.has('llmEnabled') || params.has('llmInterval') || params.has('llmBaseUrl') || params.has('llmModel') || params.has('llmKey') || params.has('llmMaxTweak')
-        || params.has('llmStyle') || params.has('llmAllowGate') || params.has('llmAllowFreeze') || params.has('llmAllowTrail') || params.has('llmMaxCalls')) {
+        || params.has('llmStyle') || params.has('llmAllowGate') || params.has('llmAllowFreeze') || params.has('llmAllowTrail') || params.has('llmMaxCalls')
+        || params.has('llmKeepAudit') || params.has('llmAuditMax')) {
         const current = loadConfig().llm
         patch.llm = {
           enabled: params.has('llmEnabled') ? params.get('llmEnabled') === '1' : current.enabled,
@@ -245,6 +255,9 @@ export function apply(ctx) {
           allowFreeze: params.has('llmAllowFreeze') ? params.get('llmAllowFreeze') === '1' : current.allowFreeze,
           allowTrail: params.has('llmAllowTrail') ? params.get('llmAllowTrail') === '1' : current.allowTrail,
           maxCallsPerHour: Number.isFinite(num(params.get('llmMaxCalls'))) ? num(params.get('llmMaxCalls')) : current.maxCallsPerHour,
+          keepAudit: params.has('llmKeepAudit') ? params.get('llmKeepAudit') === '1' : current.keepAudit !== false,
+          auditMax: Number.isFinite(num(params.get('llmAuditMax'))) ? num(params.get('llmAuditMax')) : current.auditMax ?? 200,
+          maxTokens: current.maxTokens,
           timeoutMs: current.timeoutMs,
         }
       }
@@ -504,7 +517,7 @@ export function apply(ctx) {
     endpoint('backtest', async (url) => {
       const key = url.searchParams.get('key') ?? 'BTCUSDT'
       const limit = Number(url.searchParams.get('limit') ?? '700')
-      const step = Number(url.searchParams.get('step') ?? '2')
+      const step = Number(url.searchParams.get('step') ?? '1')
       return runBacktest(key, limit, step)
     })
 
@@ -621,6 +634,41 @@ export function apply(ctx) {
           note: `${(result.counts?.sessions ?? 0)} 轮 · ${(result.counts?.trades ?? 0)} 笔 · ${(result.counts?.notes ?? 0)} 条笔记 → ${result.dir}`,
         })
       }
+      return result
+    }, 'POST')
+
+    /** Read back a folder this plugin exported (dryRun only inspects it). */
+    endpoint('import/inspect', async (url) => inspectBundle(url.searchParams.get('dir') ?? ''))
+
+    endpoint('import', async (_url, req) => {
+      const body = await readJson(req)
+      const result = importBundle(body.dir ?? '', {
+        kinds: Array.isArray(body.kinds) ? body.kinds : [],
+        mode: body.mode === 'replace' ? 'replace' : 'merge',
+        dryRun: body.dryRun === true,
+      })
+      if (result.ok && !result.dryRun) {
+        const parts = Object.entries(result.imported ?? {}).map(([kind, count]) => `${kind} ${count}`).join(' · ')
+        logEvent({
+          kind: 'import',
+          action: 'bundle',
+          status: 'ok',
+          note: `${parts || '没有可导入的数据'} ← ${result.dir}`,
+        })
+      }
+      return result
+    }, 'POST')
+
+    // ---- tape brain: the verdict trail ------------------------------------
+    endpoint('brain/audits', async (url) => {
+      const limit = Number(url.searchParams.get('limit') ?? '200')
+      const rows = brainAudits({ limit: Number.isFinite(limit) ? limit : 200 })
+      return { ok: true, total: rows.length, rows }
+    })
+
+    endpoint('brain/audits/clear', async () => {
+      const result = clearBrainAudits()
+      logEvent({ kind: 'brain', action: 'clear', status: 'ok', note: `清掉 ${result.removed} 条判断记录` })
       return result
     }, 'POST')
 

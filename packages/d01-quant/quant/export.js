@@ -5,26 +5,34 @@
  * kind (jsonl per day, one json per session), which is great for appending and
  * awkward for study. This module flattens a chosen window into a single folder:
  *
- *   sessions.jsonl / sessions.md   every run: goals, review, curve, trades
- *   trades.jsonl / trades.csv      every fill, flat, ordered by time
- *   equity.jsonl / equity.csv      every tick mark
- *   events.jsonl                   decisions, risk actions, venue switches
- *   notes.jsonl / notes.md         the operator's笔记
- *   manifest.json                  what was exported, from where, how many rows
+ *   sessions.jsonl / sessions.md      every run: goals, review, curve, trades
+ *   trades.jsonl / trades.csv         every fill, flat, ordered by time
+ *   equity.jsonl / equity.csv         every tick mark
+ *   events.jsonl                      decisions, risk actions, venue switches
+ *   notes.jsonl / notes.md            the operator's notes
+ *   brain.jsonl / brain.md            every tape-brain verdict (optional)
+ *   strategies/*.mjs + .jsonl/.md     the strategy library, byte for byte
+ *   manifest.json                     what was exported, from where, how many rows
  *
  * Why CSV as well as JSONL: a spreadsheet is still the fastest way for a human to
  * eyeball "which trades paid", while JSONL is what a model or a script eats. Both
  * are cheap to write, so both ship.
+ *
+ * The layout is also the import format — `importer.js` reads exactly these names,
+ * including `manifest.json`'s `format` marker, so an export can always be loaded
+ * back on another machine.
  */
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import { archiveDir } from './archive.js'
 import { listNotes, notesMarkdown } from './notes.js'
+import { brainAudits, brainAuditDir } from './llm.js'
+import { userStrategyDir } from './user.js'
 
-export const EXPORT_KINDS = ['sessions', 'trades', 'equity', 'events', 'notes']
+export const EXPORT_KINDS = ['sessions', 'trades', 'equity', 'events', 'notes', 'brain', 'strategies']
 
-function stamp(ts = Date.now()) {
+export function stampOf(ts = Date.now()) {
   const date = new Date(ts)
   const pad = value => String(value).padStart(2, '0')
   return `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}-${pad(date.getHours())}${pad(date.getMinutes())}${pad(date.getSeconds())}`
@@ -125,6 +133,49 @@ function sessionsMarkdown(rows) {
   return `${lines.join('\n')}\n`
 }
 
+function cell(value) {
+  return String(value ?? '—').replace(/\|/g, '\\|').replace(/\n/g, ' ')
+}
+
+function brainMarkdown(rows, dir) {
+  const lines = ['# D-01 盘面大脑判断记录', '', `导出时间：${new Date().toISOString()}`, `共 ${rows.length} 条 · 目录 ${dir}`, '']
+  if (rows.length) {
+    lines.push('| 时间 | 立场 | 把握 | 门槛 | 止损 | 风险姿态 | 盘面性质 | 反证 |')
+    lines.push('| --- | --- | --- | --- | --- | --- | --- | --- |')
+    for (const row of rows) {
+      const at = row.at ? new Date(row.at).toISOString().slice(0, 16).replace('T', ' ') : '—'
+      const gate = row.gateTweak == null ? '—' : `${row.gateTweak > 0 ? '+' : ''}${Math.round(row.gateTweak * 100)}%`
+      const conviction = row.conviction == null ? '—' : `${Math.round(row.conviction * 100)}%`
+      lines.push(`| ${at} | ${cell(row.stance)} | ${conviction} | ${gate} | ${cell(row.trailBias)} | ${cell(row.riskPosture)} | ${cell(row.tape)} | ${cell(row.ifWrong)} |`)
+    }
+  }
+  return `${lines.join('\n')}\n`
+}
+
+function strategyMeta(code) {
+  const pick = pattern => {
+    const hit = code.match(pattern)
+    return hit ? hit[1] : null
+  }
+  return {
+    id: pick(/id:\s*['"`]([a-zA-Z0-9._-]+)['"`]/),
+    name: pick(/zh:\s*['"`]([^'"`]+)['"`]/),
+    family: pick(/family:\s*['"`]([^'"`]+)['"`]/),
+    weight: pick(/weight:\s*([0-9.]+)/),
+  }
+}
+
+function strategiesMarkdown(rows, dir) {
+  const lines = ['# D-01 自定义策略（策略库）', '', `导出时间：${new Date().toISOString()}`, `共 ${rows.length} 条 · 来源目录 ${dir}`, '']
+  lines.push('`strategies/` 子目录里是 `<归档目录>/strategies/*.mjs` 的原文件，逐字节一致；导入时会原样写回。', '')
+  if (rows.length) {
+    lines.push('| 文件 | id | 名称 | 家族 | 权重 | 字节 |')
+    lines.push('| --- | --- | --- | --- | --- | --- |')
+    for (const row of rows) lines.push(`| ${row.file} | ${row.id ?? '—'} | ${row.name ?? '—'} | ${row.family ?? '—'} | ${row.weight ?? '—'} | ${row.bytes} |`)
+  }
+  return `${lines.join('\n')}\n`
+}
+
 /**
  * Export the archive (and the notes) into one folder.
  *
@@ -135,7 +186,7 @@ function sessionsMarkdown(rows) {
 export function exportBundle({ kinds = EXPORT_KINDS, dir = '' } = {}) {
   const wanted = new Set((Array.isArray(kinds) && kinds.length ? kinds : EXPORT_KINDS).filter(kind => EXPORT_KINDS.includes(kind)))
   const base = archiveDir()
-  const target = dir && String(dir).trim() ? String(dir).trim() : join(base, 'exports', stamp())
+  const target = dir && String(dir).trim() ? String(dir).trim() : join(base, 'exports', stampOf())
   try {
     if (!existsSync(target)) mkdirSync(target, { recursive: true })
   } catch (error) {
@@ -179,7 +230,31 @@ export function exportBundle({ kinds = EXPORT_KINDS, dir = '' } = {}) {
       files.push(writeJsonl(join(target, 'notes.jsonl'), notes))
       files.push(writeText(join(target, 'notes.md'), notesMarkdown(notes)))
     }
+    if (wanted.has('brain')) {
+      const rows = brainAudits({ limit: 1000 })
+      counts.brain = rows.length
+      files.push(writeJsonl(join(target, 'brain.jsonl'), rows))
+      files.push(writeText(join(target, 'brain.md'), brainMarkdown(rows, brainAuditDir())))
+    }
+    if (wanted.has('strategies')) {
+      const dir2 = userStrategyDir()
+      mkdirSync(join(target, 'strategies'), { recursive: true })
+      const rows = []
+      for (const name of readDir(dir2)) {
+        if (!name.endsWith('.mjs') || name.startsWith('_')) continue
+        const code = readFileSync(join(dir2, name), 'utf8')
+        writeFileSync(join(target, 'strategies', name), code)
+        const meta = strategyMeta(code)
+        rows.push({ file: name, id: meta.id, name: meta.name, family: meta.family, weight: meta.weight, bytes: Buffer.byteLength(code) })
+        files.push({ name: `strategies/${name}`, rows: code.split('\n').length, bytes: Buffer.byteLength(code) })
+      }
+      counts.strategies = rows.length
+      files.push(writeJsonl(join(target, 'strategies.jsonl'), rows))
+      files.push(writeText(join(target, 'strategies.md'), strategiesMarkdown(rows, dir2)))
+    }
     const manifest = {
+      format: 'd01-suite-export',
+      version: 1,
       exportedAt: new Date().toISOString(),
       archive: base,
       target,

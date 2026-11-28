@@ -22,7 +22,7 @@
  * Every call is written to `<archive>/brain/<ts>.json` so a later review can ask
  * "was the model right, and did we follow it".
  */
-import { mkdirSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { request as netRequest } from '../net.js'
 import { archiveDir } from './archive.js'
@@ -168,13 +168,79 @@ function sanitize(parsed, config) {
   }
 }
 
+export function brainAuditDir() {
+  return join(archiveDir(), 'brain')
+}
+
+/** Read the stored verdicts, newest first — the panel and the exporter share this. */
+export function brainAudits({ limit = 200 } = {}) {
+  const dir = brainAuditDir()
+  let names = []
+  try {
+    names = readdirSync(dir).filter(name => name.endsWith('.json'))
+  } catch {
+    return []
+  }
+  const rows = []
+  for (const name of names) {
+    try {
+      const row = JSON.parse(readFileSync(join(dir, name), 'utf8'))
+      rows.push({
+        at: row.at ?? Number(name.replace(/\.json$/, '')) ?? null,
+        stance: row.stance ?? row.bias ?? null,
+        conviction: row.conviction ?? null,
+        gateTweak: row.gateTweak ?? null,
+        trailBias: row.trailBias ?? null,
+        riskPosture: row.riskPosture ?? null,
+        tape: row.tape ?? null,
+        crowd: row.crowd ?? null,
+        edge: row.edge ?? null,
+        ifWrong: row.ifWrong ?? null,
+        selfAudit: row.selfAudit ?? null,
+        watch: row.watch ?? null,
+        note: row.note ?? null,
+        model: row.model ?? null,
+        finishReason: row.finishReason ?? null,
+        error: row.error ?? null,
+        chars: row.brief?.chars ?? null,
+        runs: row.brief?.book?.run ? 1 : null,
+      })
+    } catch {
+      /* a half-written verdict is not worth failing the list */
+    }
+  }
+  return rows.sort((a, b) => (b.at ?? 0) - (a.at ?? 0)).slice(0, Math.max(1, Number(limit) || 200))
+}
+
+export function clearBrainAudits() {
+  const dir = brainAuditDir()
+  let removed = 0
+  try {
+    for (const name of readdirSync(dir)) {
+      if (!name.endsWith('.json')) continue
+      try {
+        unlinkSync(join(dir, name))
+        removed += 1
+      } catch {
+        /* keep going: one locked file is not a reason to stop */
+      }
+    }
+  } catch {
+    return { ok: true, removed }
+  }
+  return { ok: true, removed }
+}
+
 function audit(result) {
   try {
-    const dir = join(archiveDir(), 'brain')
+    const config = loadConfig()
+    if (config?.llm?.keepAudit === false) return
+    const keep = Math.max(20, Math.min(5000, Number(config?.llm?.auditMax ?? 200) || 200))
+    const dir = brainAuditDir()
     mkdirSync(dir, { recursive: true })
     writeFileSync(join(dir, `${Date.now()}.json`), JSON.stringify(result, null, 2), 'utf8')
     const files = readdirSync(dir).filter(name => name.endsWith('.json')).sort()
-    for (const name of files.slice(0, Math.max(0, files.length - 200))) {
+    for (const name of files.slice(0, Math.max(0, files.length - keep))) {
       try {
         unlinkSync(join(dir, name))
       } catch {
