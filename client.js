@@ -5551,6 +5551,25 @@ window.__ModuleLoader__.load({
       'cockpit.research.win': '胜率',
       'cockpit.research.dd': '最大回撤',
       'cockpit.research.pf': '盈亏比',
+      'about.title': 'D-01 Cockpit · 量化',
+      'about.tagline': '一台装好：读懂今天、按纪律执行、让 AI 接管。',
+      'about.version': '版本',
+      'about.star': '给个 Star',
+      'about.community': '加入交流群',
+      'about.sponsor': '赞助',
+      'about.download': '下载',
+      'about.docs': '文档',
+      'about.repo': 'GitHub',
+      'about.sponsorTitle': '赞助（USDT 链上）',
+      'about.sponsorChain': '网络',
+      'about.sponsorAddress': '地址',
+      'about.sponsorMin': '最小',
+      'about.copy': '复制',
+      'about.copied': '已复制',
+      'about.communityTitle': '飞书交流群',
+      'about.communityHint': '用飞书扫码进群，反馈问题、交流策略。',
+      'about.updateTitle': '更新',
+      'about.updateHint': '在插件页点「更新」，或重装最新版。数据、笔记、策略都在本地，不会丢。',
     }
 
     const EN = {
@@ -5594,6 +5613,25 @@ window.__ModuleLoader__.load({
       'cockpit.research.win': 'Win rate',
       'cockpit.research.dd': 'Max DD',
       'cockpit.research.pf': 'PF',
+      'about.title': 'D-01 Cockpit',
+      'about.tagline': 'One install: read the tape, trade the plan, let an AI take over.',
+      'about.version': 'Version',
+      'about.star': 'Star on GitHub',
+      'about.community': 'Join the group',
+      'about.sponsor': 'Sponsor',
+      'about.download': 'Download',
+      'about.docs': 'Docs',
+      'about.repo': 'GitHub',
+      'about.sponsorTitle': 'Sponsor (USDT on-chain)',
+      'about.sponsorChain': 'Network',
+      'about.sponsorAddress': 'Address',
+      'about.sponsorMin': 'Min',
+      'about.copy': 'Copy',
+      'about.copied': 'Copied',
+      'about.communityTitle': 'Feishu group',
+      'about.communityHint': 'Scan with Feishu to join — questions, feedback and strategy talk.',
+      'about.updateTitle': 'Update',
+      'about.updateHint': 'Use the plugin page’s update action or reinstall the latest build. Data, notes and strategies stay local.',
     }
 
     function PanelIcon({ size = 18, active }) {
@@ -5607,7 +5645,78 @@ window.__ModuleLoader__.load({
         h('line', { x1: 2.5, y1: 11.5, x2: 8.2, y2: 11.5, stroke: color, strokeWidth: 1.2, opacity: 0.6 }),
         h('circle', { cx: 5.3, cy: 6.5, r: 1.1, fill: color, opacity: 0.7 }),
         h('path', { d: 'M11 7l1.6 1.8L11 10.6', stroke: color, strokeWidth: 1.2, strokeLinecap: 'round', strokeLinejoin: 'round' }),
+        // Profit badge: a small green coin with a ¥ mark so the entry reads as
+        // "this is where the money is made" without adding another nav row.
+        h('circle', { cx: 14.4, cy: 14.3, r: 3.5, fill: '#30a46c', stroke: '#ffffff', strokeWidth: 1 }),
+        h('text', {
+          x: 14.4, y: 16.15, textAnchor: 'middle', fontSize: 4.6,
+          fontWeight: 700, fill: '#ffffff', fontFamily: 'system-ui, sans-serif',
+        }, '¥'),
       )
+    }
+
+    // Plugin card for the plugins tab / plugin detail page. The host's contract
+    // is that a plugin that ships a browser half owns its own card; this one is
+    // deliberately compact and hand-drawn with React + inline styles so it does
+    // not depend on any host primitive package staying stable.
+    function AboutCard({ t }) {
+      const [about, setAbout] = useState(null)
+      const [copied, setCopied] = useState('')
+      useEffect(() => {
+        void readJson(`${QUANT_API}/about`).then((data) => setAbout(data)).catch(() => setAbout(null))
+      }, [])
+      const copy = async (address) => {
+        try { await navigator.clipboard.writeText(address) } catch { /* clipboard denied */ }
+        setCopied(address)
+        setTimeout(() => setCopied(''), 1500)
+      }
+      const links = about?.links
+      const box = { border: `1px solid ${LINE}`, borderRadius: 10, padding: '14px 16px', marginTop: 10 }
+      const row = (label, value, mono) => h('div', { style: { display: 'flex', justifyContent: 'space-between', gap: 12, fontSize: 12, padding: '3px 0' } },
+        h('span', { style: { color: MUTED } }, label),
+        h('span', { style: { color: INK, textAlign: 'right', wordBreak: 'break-all', fontFamily: mono ? 'var(--dsw-alias-font-mono, monospace)' : undefined } }, value))
+      const button = (text, onClick, href) => h(href ? 'a' : 'button', {
+        type: href ? undefined : 'button',
+        href, target: href ? '_blank' : undefined, rel: href ? 'noreferrer' : undefined,
+        onClick: onClick ?? undefined,
+        style: {
+          appearance: 'none', border: `1px solid ${LINE}`, background: 'transparent', color: INK,
+          borderRadius: 8, padding: '6px 12px', fontSize: 12, cursor: 'pointer',
+          textDecoration: 'none', display: 'inline-block',
+        },
+      }, text)
+      return h('div', { style: box },
+        h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+          h('strong', { style: { fontSize: 14, color: INK } }, t('about.title')),
+          h('span', { style: { fontSize: 11, color: MUTED, border: `1px solid ${LINE}`, borderRadius: 20, padding: '1px 8px' } },
+            `${t('about.version')} ${about?.version ?? '—'}`)),
+        h('div', { style: { fontSize: 12, color: MUTED, margin: '6px 0 10px' } }, t('about.tagline')),
+        h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 8 } },
+          links ? button(`★ ${t('about.star')}`, null, links.star) : null,
+          links ? button(`⬇ ${t('about.download')}`, null, links.releases) : null,
+          links ? button(t('about.docs'), null, links.docs) : null),
+        h('div', { style: { marginTop: 14 } },
+          h('div', { style: { fontSize: 12, fontWeight: 600, color: INK, marginBottom: 4 } }, t('about.sponsorTitle')),
+          links ? h('div', {},
+            row(t('about.sponsorChain'), `${links.sponsor.asset} · ${links.sponsor.chain}`),
+            row(t('about.sponsorAddress'), links.sponsor.address, true),
+            row(t('about.sponsorMin'), `${links.sponsor.minUsdt} USDT`),
+            h('div', { style: { display: 'flex', alignItems: 'center', gap: 12, marginTop: 6, flexWrap: 'wrap' } },
+              button(copied === links.sponsor.address ? t('about.copied') : t('about.copy'), () => void copy(links.sponsor.address)),
+              h('img', {
+                src: links.assets?.sponsor, alt: 'sponsor QR', width: 86, height: 104,
+                style: { borderRadius: 6, border: `1px solid ${LINE}`, objectFit: 'contain', background: '#fff' },
+              }))) : null),
+        h('div', { style: { marginTop: 14 } },
+          h('div', { style: { fontSize: 12, fontWeight: 600, color: INK, marginBottom: 2 } }, t('about.communityTitle')),
+          h('div', { style: { fontSize: 12, color: MUTED, marginBottom: 6 } }, t('about.communityHint')),
+          links?.assets?.feishu ? h('img', {
+            src: links.assets.feishu, alt: 'community QR', width: 118, height: 108,
+            style: { borderRadius: 6, border: `1px solid ${LINE}`, objectFit: 'contain', background: '#fff' },
+          }) : null),
+        h('div', { style: { marginTop: 14, paddingTop: 10, borderTop: `1px solid ${LINE}` } },
+          h('div', { style: { fontSize: 12, fontWeight: 600, color: INK, marginBottom: 2 } }, t('about.updateTitle')),
+          h('div', { style: { fontSize: 12, color: MUTED } }, t('about.updateHint'))))
     }
 
     function Cockpit({ t, locale, marketT, quantT, marketPanel, quantPanel }) {
@@ -5973,6 +6082,30 @@ window.__ModuleLoader__.load({
           label: () => t('panel.name'),
           locale: NS,
         }, PanelIcon))
+
+        // Plugin card: the plugin manager projects one card for a plugin that
+        // ships a browser half, plus a section on the detail page. Pointing both
+        // at AboutCard puts Star / community / sponsor where the user installs
+        // or updates D-01. Wrapped because older hosts lack these slots.
+        try {
+          ctx.inject(['settingsScope'], (scoped) => {
+            scoped.slots.inject('settings.plugin.item', () => scoped.slots.register({
+              name: 'settings.plugin.item',
+              key: 'd01-suite',
+              locale: NS,
+              inject: () => ({ t }),
+            }, () => h(AboutCard, { t })))
+          })
+        } catch { /* host without the plugin-card seat */ }
+        try {
+          ctx.slots.inject('plugins.detail.section', () => ctx.slots.register({
+            name: 'plugins.detail.section',
+            id: 'd01-suite-about',
+            order: 90,
+            locale: NS,
+            inject: () => ({ t }),
+          }, () => h(AboutCard, { t })))
+        } catch { /* older host */ }
 
         ctx.slots.inject('main', () => ctx.slots.register({
           name: 'main',

@@ -42,10 +42,37 @@ import { stateDir } from './quant/paths.js'
 import { acquireLock, isLockHeld, lockStatus, releaseLock } from './quant/runtime-lock.js'
 import { createControlPlane } from './quant/agent-control.js'
 import { openAgentDb, closeAgentDb } from './quant/agent-db.js'
+import { createRequire } from 'node:module'
+import { readFileSync } from 'node:fs'
+import { join } from 'node:path'
 
 const BASE = '/d01/api'
 
 export const inject = ['webServer']
+
+const require = createRequire(import.meta.url)
+const PKG = (() => {
+  try { return require('../../package.json') } catch { return {} }
+})()
+const ASSETS_DIR = join(import.meta.dirname, 'assets')
+
+// Where the free community edition lives. Kept in one place so the About card,
+// the README and the MCP capabilities all agree on the same links.
+const LINKS = {
+  repo: 'https://github.com/AeolusJack/d01-suite',
+  star: 'https://github.com/AeolusJack/d01-suite',
+  issues: 'https://github.com/AeolusJack/d01-suite/issues',
+  releases: 'https://github.com/AeolusJack/d01-suite/releases',
+  docs: 'https://github.com/AeolusJack/d01-suite#readme',
+  sponsor: {
+    chain: 'BNB Smart Chain (BEP20)',
+    asset: 'USDT',
+    address: '0xfE309e458bbd7227b41197Ea4Aa2E8BF8aEfb50F',
+    minUsdt: '0.1',
+  },
+  community: { name: '飞书交流群' },
+  assets: { feishu: `${BASE}/asset/feishu`, sponsor: `${BASE}/asset/sponsor` },
+}
 
 /** Read a JSON body for the few POST routes (notes, export, strategy files). */
 function readJson(req) {
@@ -264,7 +291,39 @@ export function apply(ctx) {
 
     endpoint('capabilities', async () => CAPABILITIES)
 
-    // Agent control — shares the same durable lease the MCP server writes, so a
+  endpoint('about', async () => ({
+    ok: true,
+    product: 'd01-suite',
+    name: 'D-01 Cockpit · 量化',
+    edition: 'community',
+    version: PKG.version ?? '0.0.0',
+    schema: 'd01.about.v1',
+    links: LINKS,
+  }))
+
+    // Binary assets (community QR + sponsor QR) live in assets/ next to this
+    // package; served here so the About card can show them without file access.
+    const asset = (name, file) => {
+      disposers.push(ctx.webServer.register({
+        kind: 'exact',
+        path: `${BASE}/asset/${name}`,
+        auth: 'anonymous',
+        handler: async (req, res) => {
+          try {
+            const bytes = readFileSync(join(ASSETS_DIR, file))
+            res.statusCode = 200
+            res.setHeader('content-type', 'image/png')
+            res.setHeader('cache-control', 'public, max-age=86400')
+            res.end(bytes)
+          } catch {
+            res.statusCode = 404
+            res.end()
+          }
+        },
+      }))
+    }
+    asset('feishu', 'feishu-group.png')
+    asset('sponsor', 'biyapay-usdt.png')
     // human can approve / reject / reset an external takeover from the web UI.
     // Each request opens a short-lived control plane that re-hydrates from the
     // SQLite lease, keeping the UI in sync with a separate MCP process.
