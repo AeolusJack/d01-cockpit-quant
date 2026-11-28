@@ -1,0 +1,59 @@
+{
+  "schema": "d01.compatibility-matrix.v1",
+  "product": "d01-suite",
+  "version": "1.7.0",
+  "upstream_commit": "53a989b",
+  "host": {
+    "name": "DeepSeek Harness (DSH)",
+    "plugin_api": "cordis (webServer inject, cordis.patch.yml bundle rows)"
+  },
+  "runtime": {
+    "node": ">=18",
+    "tested_node": "24.14.0",
+    "os": ["windows", "linux", "macos"]
+  },
+  "plugins": [
+    {
+      "id": "d01-suite",
+      "type": "bundle-host",
+      "entry": "host.js",
+      "client": "client.js"
+    },
+    {
+      "id": "market-radar",
+      "type": "bundle-row",
+      "entry": "packages/market-radar/index.js",
+      "routes": "/market-radar/api/*"
+    },
+    {
+      "id": "d01-quant",
+      "type": "bundle-row",
+      "entry": "packages/d01-quant/index.js",
+      "routes": "/d01/api/*"
+    }
+  ],
+  "install": {
+    "methods": ["git+https://github.com/AeolusJack/d01-suite.git#<commit>", "local directory link"],
+    "self_update": "market-radar panel (updateBundle: Git commit pinned, branch fallback remove/install/restore)"
+  },
+  "config_storage": {
+    "quant_state": "~/.dsh/d01-quant/state/ (override: D01_STATE_DIR)",
+    "market_cache": "~/.dsh/d01-market-radar/cache/ (override: D01_CACHE_DIR)"
+  },
+  "model_bridge": {
+    "provider": "OpenAI-compatible chat (default DeepSeek API)",
+    "config": "config.llm.baseUrl/model/apiKey",
+    "note": "optional LLM overlay; the engine runs fully offline without it"
+  },
+  "permissions": {
+    "network": "outbound HTTP(S) to public market-data endpoints only",
+    "account": "none (paper trading by default; venue credentials are user-supplied and masked)"
+  },
+  "conflicts": [
+    "Do not run the commercial edition and this bundle against the same state directory"
+  ],
+  "test_results": {
+    "node --test": "44 pass / 0 fail",
+    "npm run check": "pass (client.js bundle in sync)"
+  }
+}
