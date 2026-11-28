@@ -45,6 +45,16 @@ export const CONFIG_DEFAULTS = {
     disabled: [],
     weights: {},
   },
+  // Strategy execution transform (spec 21.1 / 25.1). `normal` trades the signal
+  // as-authored; `reverse` flips entry direction only (exits/holds/risk guards
+  // stay intact); `shadow` is a research-lab comparison and is not applied to
+  // the live book here. Remaining 25.1 fields (holding_policy, research_lab,
+  // cost/risk-budget refs) are tracked in SPEC-GAPS.md, not yet wired.
+  strategy_runtime: {
+    transform_mode: 'normal',
+    shadow_enabled: false,
+    adaptive_enabled: false,
+  },
   llm: {
     enabled: false,
     intervalMin: 15,

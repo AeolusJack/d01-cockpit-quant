@@ -5,6 +5,7 @@ import {
   ENTRY_KINDS,
   isEntryKind,
   reverseKind,
+  reverseDirection,
   transformSignal,
   transformSignals,
 } from '../packages/d01-quant/quant/signal-transform.js'
@@ -35,6 +36,13 @@ test('isEntryKind identifies only entry kinds', () => {
   assert.equal(isEntryKind('enter_short'), true)
   assert.equal(isEntryKind('exit_owned'), false)
   assert.equal(isEntryKind('hold'), false)
+})
+
+test('reverseDirection flips the engine vocabulary but leaves flat alone', () => {
+  assert.equal(reverseDirection('long'), 'short')
+  assert.equal(reverseDirection('short'), 'long')
+  assert.equal(reverseDirection('flat'), 'flat')
+  assert.equal(reverseDirection('nonsense'), 'nonsense')
 })
 
 test('normal mode passes through unchanged', () => {

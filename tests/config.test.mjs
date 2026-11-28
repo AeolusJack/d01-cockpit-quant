@@ -49,3 +49,11 @@ test('a fresh, genuinely-new secret is written through untouched', () => {
   config.saveConfig({ llm: { apiKey: 'sk-brand-new-secret' } })
   assert.equal(config.loadConfig().llm.apiKey, 'sk-brand-new-secret')
 })
+
+test('strategy_runtime defaults to normal transform (spec 25.1)', () => {
+  config.resetConfig()
+  const cfg = config.loadConfig()
+  assert.equal(cfg.strategy_runtime.transform_mode, 'normal')
+  assert.equal(cfg.strategy_runtime.shadow_enabled, false)
+  assert.equal(cfg.strategy_runtime.adaptive_enabled, false)
+})

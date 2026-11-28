@@ -41,6 +41,16 @@ export function reverseKind(kind) {
 }
 
 /**
+ * Flip the engine's own direction vocabulary (`long` / `short` / `flat`).
+ * `flat` is not an entry and is returned unchanged; anything unknown is too.
+ */
+export function reverseDirection(direction) {
+  if (direction === 'long') return 'short'
+  if (direction === 'short') return 'long'
+  return direction
+}
+
+/**
  * Transform one canonical signal.
  *
  * @param {object} signal - canonical signal (spec 21.1). Must carry a `kind`.

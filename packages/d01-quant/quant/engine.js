@@ -11,6 +11,7 @@ import { featureSet } from './indicators.js'
 import { describeRegime } from './regime.js'
 import { analyze as chanAnalyze } from './chan.js'
 import { catalog, combine, planFor } from './strategies.js'
+import { reverseDirection } from './signal-transform.js'
 import * as paper from './paper.js'
 import { logDecision, logEvent, recentEvents, venueInfo } from './execution.js'
 import { userStrategies } from './user.js'
@@ -467,28 +468,38 @@ async function buildSnapshot({ tick = false } = {}) {
   // risk actions, fire the brain or write a review after the run is stopped.
   const live = getSession().status === 'running'
 
+  // Strategy transform (spec 21.1): `reverse` flips entry direction only; the
+  // exits, holds and risk guards authored into the strategy still apply.
+  const transformMode = config.strategy_runtime?.transform_mode === 'reverse' ? 'reverse' : 'normal'
+
   if (tick && live && instruments.length) {
     const frozen = Date.now() < frozenUntil || Date.now() < brainFrozenUntil
     const updates = instruments
       .filter(item => item.kind !== 'index' && item.market !== 'cn')
-      .map(item => ({
-        key: item.key,
-        label: item.label,
-        price: item.price,
-        high: item.lastBar?.high ?? item.price,
-        low: item.lastBar?.low ?? item.price,
-        atr: item.features.atr,
-        regime: item.regime.id,
-        conviction: item.signal.conviction,
-        // While frozen the engine keeps managing open positions but takes no new
-        // entries: dropping `direction` is enough, paper.step only opens on it.
-        direction: frozen || item.signal.direction === 'flat' ? null : item.signal.direction,
-        stopDistance: item.plan ? Math.abs(item.plan.entry - item.plan.stop) : null,
-        stop: item.plan?.stop ?? null,
-        target1: item.plan?.target1 ?? null,
-        target2: item.plan?.target2 ?? null,
-        fundingApr: item.extras?.fundingApr ?? null,
-      }))
+      .map(item => {
+        const raw = item.signal.direction
+        // `flat` is not an entry, so it stays out of the book either way; a
+        // reversed run only flips actual entries (long ↔ short).
+        const direction = raw === 'flat' ? null : (transformMode === 'reverse' ? reverseDirection(raw) : raw)
+        return {
+          key: item.key,
+          label: item.label,
+          price: item.price,
+          high: item.lastBar?.high ?? item.price,
+          low: item.lastBar?.low ?? item.price,
+          atr: item.features.atr,
+          regime: item.regime.id,
+          conviction: item.signal.conviction,
+          // While frozen the engine keeps managing open positions but takes no new
+          // entries: dropping `direction` is enough, paper.step only opens on it.
+          direction: frozen ? null : direction,
+          stopDistance: item.plan ? Math.abs(item.plan.entry - item.plan.stop) : null,
+          stop: item.plan?.stop ?? null,
+          target1: item.plan?.target1 ?? null,
+          target2: item.plan?.target2 ?? null,
+          fundingApr: item.extras?.fundingApr ?? null,
+        }
+      })
     const result = paper.step(state, updates, { fees: config.fees, trail: scaleTrail(config.exitPolicy?.trail ?? null, overlay?.trailBias) })
     events = result.events
     current = result.state
