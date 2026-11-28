@@ -5559,6 +5559,20 @@ window.__ModuleLoader__.load({
       'cockpit.hint': '拖拽中缝调整分屏；点击上方标签切换单屏。',
       'cockpit.community': '社区',
       'cockpit.signals': '信号',
+      'cockpit.view.agent': '智能体',
+      'cockpit.agent.native': '本地控制',
+      'cockpit.agent.pending': '待批准',
+      'cockpit.agent.active': '外部接管中',
+      'cockpit.agent.paused': '已暂停',
+      'cockpit.agent.approve': '批准接管',
+      'cockpit.agent.reject': '拒绝',
+      'cockpit.agent.reset': '重置',
+      'cockpit.agent.mode': '模式',
+      'cockpit.agent.principal': '接管方',
+      'cockpit.agent.epoch': '栅栏',
+      'cockpit.agent.audit': '审计日志',
+      'cockpit.agent.none': '暂无接管请求',
+      'cockpit.agent.leasescope': '作用域',
     }
 
     const EN = {
@@ -5576,6 +5590,20 @@ window.__ModuleLoader__.load({
       'cockpit.hint': 'Drag the divider to resize; click a tab above for a full view.',
       'cockpit.community': 'Community',
       'cockpit.signals': 'Signals',
+      'cockpit.view.agent': 'Agent',
+      'cockpit.agent.native': 'Native',
+      'cockpit.agent.pending': 'Pending approval',
+      'cockpit.agent.active': 'External active',
+      'cockpit.agent.paused': 'Paused',
+      'cockpit.agent.approve': 'Approve',
+      'cockpit.agent.reject': 'Reject',
+      'cockpit.agent.reset': 'Reset',
+      'cockpit.agent.mode': 'Mode',
+      'cockpit.agent.principal': 'Principal',
+      'cockpit.agent.epoch': 'Fence',
+      'cockpit.agent.audit': 'Audit log',
+      'cockpit.agent.none': 'No takeover request',
+      'cockpit.agent.leasescope': 'Scope',
     }
 
     function PanelIcon({ size = 18, active }) {
@@ -5595,7 +5623,7 @@ window.__ModuleLoader__.load({
     function Cockpit({ t, locale, marketT, quantT, marketPanel, quantPanel }) {
       const [view, setViewState] = useState(() => {
         const v = readPref().view
-        return v === 'market' || v === 'quant' || v === 'cockpit' ? v : 'cockpit'
+        return v === 'market' || v === 'quant' || v === 'cockpit' || v === 'agent' ? v : 'cockpit'
       })
       const [split, setSplit] = useState(() => {
         const s = Number(readPref().split)
@@ -5603,12 +5631,26 @@ window.__ModuleLoader__.load({
       })
       const [status, setStatus] = useState(null)
       const [market, setMarket] = useState(null)
+      const [agent, setAgent] = useState(null)
+      const [agentBusy, setAgentBusy] = useState(false)
       const [dragging, setDragging] = useState(false)
       const [narrow, setNarrow] = useState(false)
       const bodyRef = useRef(null)
       const shellRef = useRef(null)
 
       const setView = (v) => { setViewState(v); writePref({ view: v }) }
+
+      const loadAgent = () => {
+        void readJson(`${QUANT_API}/agent`).then((a) => setAgent(a)).catch(() => setAgent(null))
+      }
+
+      const agentAction = (suffix) => {
+        if (agentBusy) return
+        setAgentBusy(true)
+        void fetch(`${QUANT_API}/agent/${suffix}`, { method: 'POST', headers: { accept: 'application/json' } })
+          .then((r) => r.json())
+          .finally(() => { setAgentBusy(false); loadAgent() })
+      }
 
       useEffect(() => {
         let alive = true
@@ -5630,6 +5672,9 @@ window.__ModuleLoader__.load({
             const sources = Array.isArray(mh?.sources) ? mh.sources : []
             const stale = sources.filter((s) => s?.state === 'stale').length
             setMarket({ session: mh?.session, stale, total: sources.length })
+          }).catch(() => {})
+          void readJson(`${QUANT_API}/agent`).then((a) => {
+            if (alive) setAgent(a)
           }).catch(() => {})
         }
         poll()
@@ -5727,11 +5772,67 @@ window.__ModuleLoader__.load({
             : null,
           navChip('cockpit', t('cockpit.view.cockpit')),
           navChip('market', t('cockpit.view.market')),
-          navChip('quant', t('cockpit.view.quant'))),
+          navChip('quant', t('cockpit.view.quant')),
+          navChip('agent', t('cockpit.view.agent'))),
       )
 
       let body
-      if (view === 'market') {
+      if (view === 'agent') {
+        const mode = agent?.mode ?? 'native'
+        const lease = agent?.lease ?? null
+        const isActive = agent?.isExternalActive === true
+        const isPending = lease?.status === 'pending_user_approval'
+        const modeLabel = isActive ? t('cockpit.agent.active') : isPending ? t('cockpit.agent.pending') : (mode === 'paused' ? t('cockpit.agent.paused') : t('cockpit.agent.native'))
+        const modeColor = isActive ? UP : isPending ? WARN : (mode === 'paused' ? WARN : DOWN)
+        const audit = Array.isArray(agent?.audit) ? agent.audit : []
+        const btn = (label, suffix, primary, disabled) => h('button', {
+          type: 'button',
+          disabled: disabled || agentBusy,
+          onClick: () => agentAction(suffix),
+          style: {
+            cursor: (disabled || agentBusy) ? 'not-allowed' : 'pointer',
+            fontSize: 11.5, fontWeight: 600, padding: '5px 12px', borderRadius: 6,
+            color: primary ? '#fff' : INK,
+            background: primary ? BRAND : 'var(--dsw-alias-bg-layer-2)',
+            border: `1px solid ${primary ? BRAND : LINE}`,
+            opacity: (disabled || agentBusy) ? 0.5 : 1,
+          },
+        }, label)
+        body = h('div', { style: { flex: 1, minHeight: 0, overflow: 'auto', padding: 16, display: 'flex', flexDirection: 'column', gap: 14 } },
+          h('div', { style: { display: 'flex', alignItems: 'center', gap: 12, flexWrap: 'wrap' } },
+            h('span', { style: { fontSize: 12.5, fontWeight: 650, color: INK } }, t('cockpit.view.agent')),
+            h('span', {
+              style: {
+                fontSize: 10, fontWeight: 650, padding: '3px 10px', borderRadius: 999,
+                color: modeColor, background: 'var(--dsw-alias-bg-layer-2)', border: `1px solid ${modeColor}`,
+              },
+            }, modeLabel),
+            h('span', { style: { fontSize: 11, color: MUTED } }, `${t('cockpit.agent.epoch')} ${agent?.fenceEpoch ?? 0}`)),
+          lease
+            ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4, fontSize: 11.5, color: INK } },
+              h('div', null, `${t('cockpit.agent.principal')}: ${lease.principal_id ?? '—'}`),
+              h('div', null, `${t('cockpit.agent.leasescope')}: ${lease.scope_key ?? '—'} · ${t('cockpit.agent.mode')}: ${lease.mode ?? '—'}`))
+            : h('div', { style: { fontSize: 11.5, color: MUTED } }, t('cockpit.agent.none')),
+          h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap' } },
+            btn(t('cockpit.agent.approve'), 'approve', true, !isPending),
+            btn(t('cockpit.agent.reject'), 'reject', false, !isPending && !isActive && !(mode === 'paused')),
+            btn(t('cockpit.agent.reset'), 'reset', false, false)),
+          h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4 } },
+            h('div', { style: { fontSize: 11, fontWeight: 650, color: MUTED, marginBottom: 4 } }, t('cockpit.agent.audit')),
+            audit.length
+              ? audit.slice(0, 12).map((entry) => h('div', {
+                key: entry.id,
+                style: {
+                  fontSize: 11, color: INK, padding: '4px 8px', borderRadius: 6,
+                  background: 'var(--dsw-alias-bg-layer-2)', border: `1px solid ${LINE}`,
+                  display: 'flex', gap: 8, alignItems: 'center', fontVariantNumeric: 'tabular-nums',
+                },
+              },
+                h('span', { style: { color: MUTED, flexShrink: 0 } }, String(entry.id)),
+                h('span', { style: { fontWeight: 600 } }, entry.action ?? '—'),
+                h('span', { style: { color: MUTED, marginLeft: 'auto', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, entry.detail ? JSON.stringify(entry.detail) : '')))
+              : h('div', { style: { fontSize: 11, color: MUTED } }, '—')))
+      } else if (view === 'market') {
         body = h('div', { style: { flex: 1, minHeight: 0, height: '100%', overflow: 'hidden' } },
           h(marketPanel, { t: marketT, locale }))
       } else if (view === 'quant') {

@@ -19,7 +19,7 @@
 | LIFECYCLE | 21.3 | partial | 纯模块 `quant/lifecycle.js` + 测试（状态机 + 退出仲裁）；未接入引擎 |
 | COST | 21.4 | partial | 纯模块 `quant/cost.js` + 测试（定点 PnL 报告）；`paper.js` 每笔平仓记录附加 `costs` 往返费用分解，`summarise()` 聚合成本报告 |
 | MCP-READ / MCP-EXT | 14.7 | done | MCP stdio server（23 工具：读面 + 纯计算 + 研究笔记 + 控制面 + 提交 + 任务/作业）；`mcp/server.js` + `mcp/tools.js` |
-| AGENT-CONTROL | 14.5 / 14.11 | done | 租约状态机 `quant/control.js` + SQLite 持久层 `quant/agent-db.js`（10 表 WAL）+ ControlPlane 编排 `quant/agent-control.js`（request/approve/renew/release/expire/reset + snapshot/report/decision + 审计） |
+| AGENT-CONTROL | 14.5 / 14.11 | done | 租约状态机 `quant/control.js` + SQLite 持久层 `quant/agent-db.js`（10 表 WAL）+ ControlPlane 编排 `quant/agent-control.js`（request/approve/renew/release/expire/reset + snapshot/report/decision/task/job + 审计）+ 网页面板人工批准（Host `/d01/api/agent*` + 驾驶舱「智能体」页） |
 | MODEL / PAPER-CORE | 14.3 / 14.6 | partial | Provider 契约校验 `quant/providers.js` + 测试（MarketSnapshot/BrainReport/DecisionProposal + 确定性 RiskGate 禁 live）；未接入引擎 |
 | RESEARCH-LAB | 22.4 / 25.1 | partial | 数据集 manifest `quant/dataset.js` + 测试（revision 派生、禁 look-ahead、reject 临时 K 线）；回测/回放 UI 未实现 |
 | COCKPIT-UI | 29 | done | 双屏驾驶舱 shell（可拖分屏 60/40 + 驾驶舱/行情/量化视图切换 + 头部运行胶囊 + 数据新鲜度 + 实时信号条 + 布局持久化 + 窄屏自适应 + 社区入口）；`packages/cockpit/client.js`；commit `d714eeb` |

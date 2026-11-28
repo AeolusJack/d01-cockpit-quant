@@ -40,6 +40,8 @@ import { apply as coachApply, coachReady, digest, history as coachHistory, sugge
 import { cacheKeys, proxyInfo } from './net.js'
 import { stateDir } from './quant/paths.js'
 import { acquireLock, isLockHeld, lockStatus, releaseLock } from './quant/runtime-lock.js'
+import { createControlPlane } from './quant/agent-control.js'
+import { openAgentDb, closeAgentDb } from './quant/agent-db.js'
 
 const BASE = '/d01/api'
 
@@ -256,6 +258,23 @@ export function apply(ctx) {
     })
 
     endpoint('capabilities', async () => CAPABILITIES)
+
+    // Agent control — shares the same durable lease the MCP server writes, so a
+    // human can approve / reject / reset an external takeover from the web UI.
+    // Each request opens a short-lived control plane that re-hydrates from the
+    // SQLite lease, keeping the UI in sync with a separate MCP process.
+    const withControl = fn => {
+      const db = openAgentDb(stateDir())
+      try {
+        return fn(createControlPlane({ db }))
+      } finally {
+        closeAgentDb(db)
+      }
+    }
+    endpoint('agent', async () => withControl(plane => ({ ok: true, ...plane.status(), audit: plane.auditLog({ limit: 20 }) })))
+    endpoint('agent/approve', async () => withControl(plane => plane.approve()), 'POST')
+    endpoint('agent/reject', async () => withControl(plane => plane.reject()), 'POST')
+    endpoint('agent/reset', async () => withControl(plane => plane.reset()), 'POST')
 
     endpoint('snapshot', async (url) => quantSnapshot({ tick: url.searchParams.get('tick') === '1' }))
 
