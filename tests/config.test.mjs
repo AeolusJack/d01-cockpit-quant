@@ -1,0 +1,51 @@
+/**
+ * Regression tests for secret masking and configuration guards.
+ *
+ * Locks in the fix for the "configured keys look unconfigured" bug: a masked
+ * value round-tripped through the panel must never overwrite the real secret,
+ * and the public config must never echo a secret in full.
+ */
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+const ROOT = mkdtempSync(join(tmpdir(), 'd01-config-'))
+process.env.D01_STATE_DIR = ROOT
+process.on('exit', () => { try { rmSync(ROOT, { recursive: true, force: true }) } catch {} })
+
+const config = await import('../packages/d01-quant/quant/config.js')
+
+test('publicConfig never echoes a secret in full', () => {
+  config.saveConfig({ llm: { apiKey: 'sk-1234567890abcdef' } })
+  const pub = config.publicConfig()
+  assert.equal(pub.llm.apiKey, null)
+  assert.equal(pub.llm.hasKey, true)
+  assert.equal(pub.llm.keyMask, 'sk-1••••cdef')
+})
+
+test('isMasked recognises both bullet masks and asterisk masks', () => {
+  assert.equal(config.isMasked('***REMOVED***'), true)
+  assert.equal(config.isMasked('****'), true)
+  assert.equal(config.isMasked('sk-real'), false)
+  assert.equal(config.isMasked(null), false)
+})
+
+test('saving a masked key preserves the real secret on disk', () => {
+  config.saveConfig({ llm: { apiKey: 'sk-1234567890abcdef' } })
+  config.saveConfig({ llm: { apiKey: 'sk-1••••cdef' } }) // panel round-trips the mask
+  assert.equal(config.loadConfig().llm.apiKey, 'sk-1234567890abcdef')
+})
+
+test('saving an empty key preserves the real secret too', () => {
+  config.saveConfig({ llm: { apiKey: 'sk-1234567890abcdef' } })
+  config.saveConfig({ llm: { apiKey: '' } })
+  assert.equal(config.loadConfig().llm.apiKey, 'sk-1234567890abcdef')
+})
+
+test('a fresh, genuinely-new secret is written through untouched', () => {
+  config.clearSecrets('llmKey')
+  config.saveConfig({ llm: { apiKey: 'sk-brand-new-secret' } })
+  assert.equal(config.loadConfig().llm.apiKey, 'sk-brand-new-secret')
+})
