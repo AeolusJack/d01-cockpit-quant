@@ -1,76 +1,114 @@
 /**
- * Optional LLM overlay: one call every N minutes turns the quant picture into a
- * small, bounded adjustment. It can never size a position or place an order —
- * it only nudges the combiner score and may veto instruments.
+ * The brain.
  *
- * Provider: any OpenAI-compatible `/chat/completions` endpoint (DeepSeek by
- * default). No key → the layer stays off and the engine runs pure quant.
+ * One job: while a run is live, every N minutes read the whole weather — flows,
+ * positioning, crowding, macro tape, the operator's own notes, what the book is
+ * carrying — and answer a single question the rule engine cannot answer:
+ *
+ *   "Right now, who is wrong, and what would the other side of my fill love?"
+ *
+ * It is deliberately NOT a signal generator and NOT an indicator reader. The
+ * rule engine already owns indicators, and so does everyone else on the venue;
+ * a model that just re-reads RSI adds nothing but latency. So the prompt sends
+ * price/indicator context only as "what the crowd is watching", and asks for
+ * human-market reasoning instead: where the incremental money is, which side is
+ * crowded, what the cheapest harvest would be, and what would prove it wrong.
+ *
+ * Its output is bounded on purpose. It can lean the score, raise or lower the
+ * entry bar a little, tighten the trailing stop, or pause new entries. It can
+ * never choose size, leverage, or place an order, and it is allowed — even
+ * encouraged — to say "no edge here" and change nothing.
+ *
+ * Every call is written to `<archive>/brain/<ts>.json` so a later review can ask
+ * "was the model right, and did we follow it".
  */
+import { mkdirSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { request as netRequest } from '../net.js'
+import { archiveDir } from './archive.js'
+import { brainContext, trimBrief } from './context.js'
 import { loadConfig } from './config.js'
 
-const SYSTEM = [
-  '你是一名资深加密与美股合约交易员，负责给一套规则型量化系统做二次判断。',
-  '你会收到当前行情快照：每个标的的阶段判定、量化净分、方向、RSI、ATR%、资金费率。',
-  '你的任务只有三件事，且必须克制：',
-  '1) 给出整体偏好 bias：risk-on / neutral / risk-off；',
-  '2) 对个别标的给出 adjust（−1..1 之间的小幅修正，正数偏多、负数偏空），没把握就不要给；',
-  '3) 对明显不该碰的标的给出 veto 列表（例如流动性差、处于极端事件中、与整体方向冲突）。',
-  '不要解释过程，不要给出仓位大小或价格目标。',
-  '只输出 JSON：{"bias":"neutral","adjust":{"BTCUSDT":0.1},"veto":[],"note":"一句中文，40 字内"}',
-].join('\n')
-
-function brief(instruments, summary, risk) {
-  return {
-    at: new Date().toISOString(),
-    account: {
-      equity: summary?.equity ?? null,
-      pnlPct: summary?.pnlPct ?? null,
-      openPositions: (summary?.openPositions ?? []).map(position => ({
-        key: position.key,
-        side: position.side,
-        unrealised: position.unrealised,
-        qty: position.qty,
-        entry: position.entry,
-      })),
-    },
-    risk: risk ? { group: risk.group, action: risk.action, triggers: risk.triggers.map(item => item.id) } : null,
-    market: instruments.map(item => ({
-      key: item.key,
-      name: item.label,
-      price: item.price,
-      pct24: item.pct24,
-      regime: item.regime?.id ?? null,
-      regimeConfidence: item.regime?.confidence ?? null,
-      quantNet: item.signal?.net ?? null,
-      quantSide: item.signal?.direction ?? null,
-      rsi: item.features?.rsi ?? null,
-      adx: item.features?.adx ?? null,
-      atrPct: item.features?.atrPct ?? null,
-      fundingApr: item.extras?.fundingApr ?? null,
-      premiumBps: item.extras?.premiumBps ?? null,
-    })),
-  }
+const STYLES = {
+  balanced: '平衡：既不追涨也不逆势，只在筹码和资金给出明确不对称时才加意见。',
+  contrarian: '逆向：优先怀疑拥挤的一侧。多数人排队的方向，往往就是最省力的收割方向。',
+  trend: '顺势：认资金和趋势的惯性，只在拥挤到极端（资金费率、涨跌分布走极端）时才反向提醒。',
 }
 
-export function llmReady(config = loadConfig()) {
+const SYSTEM = [
+  '你在一家自营交易台做了二十年，现在只做一件事：给一套自动化合约系统的“大脑”做判断。',
+  '你不靠指标找方向。你看的是：钱从哪来、谁在接盘、谁被逼到墙角、什么事件会改变接下来几小时的天气。',
+  '',
+  '硬规则：',
+  '1) 只能用输入里给出的数据，加上你自己掌握的历史常识。不许编造新闻、数据、人名、时间或价格。',
+  '2) 不预测具体价格，不给仓位、杠杆、下单建议。你只能拨动四个小旋钮：开仓门槛、移动止损松紧、是否暂停开新仓、对个别标的的分数微调。',
+  '3) 指标只是“别人在看什么”的证据，不是你自己的理由。只有指标支持、没有资金与筹码配合时，必须给 neutral 并说明。',
+  '4) “现在没有优势”是允许而且被鼓励的答案。看不清就给 neutral、conviction 低于 0.4、所有旋钮保持原样。',
+  '5) 输入里 missing 列出的数据块你没有，遇到就降低 conviction，不要假装知道。',
+  '',
+  '内部按这个顺序想（不要输出思考过程）：',
+  '① 今天的边际资金是谁？增量（稳定币、ETF 代理、新开户）还是存量对倒、杠杆推动？',
+  '② 谁现在在做错？追高的散户、被套的杠杆多头、被逼的空头、还是抢跑的机构？',
+  '③ 如果我是对手盘，最省力的收割方式是什么？需要什么样的走势才能触发它？',
+  '④ 我手上的仓位和这一轮的进度，最怕哪种走法？',
+  '⑤ 反证：出现什么，就说明我上面这套看法是错的？',
+  '',
+  '输出严格 JSON，不要多余文字：',
+  '{',
+  '  "stance": "risk-on | neutral | risk-off",',
+  '  "conviction": 0 到 1 的小数（你对这套判断的把握，不是行情幅度）,',
+  '  "tape": "≤40字：今天这段盘的性质（例如：缩量反抽，主力在派发）",',
+  '  "crowd": "≤40字：现在谁在做错、错在哪",',
+  '  "edge": "≤40字：此刻我的优势来自哪里；没有优势就直说",',
+  '  "ifWrong": "≤40字：出现什么就说明我错了",',
+  '  "riskPosture": "normal | cautious | freeze（freeze＝暂停开新仓，不动已有仓位）",',
+  '  "gateTweak": -0.2 到 0.2 的小数（正数＝提高开仓门槛，更挑；负数＝降低门槛，更积极；不确定给 0）,',
+  '  "trailBias": "loosen | keep | tighten（拥挤或脆弱时收紧移动止损；趋势顺滑时放松）",',
+  '  "adjust": {"交易对": -0.15}（最多 4 个，绝对值不超过系统给定的 maxTweak；没把握就别写）,',
+  '  "veto": ["交易对"]（最多 4 个，只有明显不该碰时才用）,',
+  '  "watch": ["≤30字：接下来两三小时盯什么，最多 3 条"],',
+  '  "note": "≤50字：给操作者的一句话，说人话"',
+  '}',
+].join('\n')
+
+function styleLine(style) {
+  return STYLES[style] ?? STYLES.balanced
+}
+
+export function brainReady(config = loadConfig()) {
   return Boolean(config.llm?.enabled && config.llm?.apiKey && config.llm?.baseUrl)
 }
 
-export function llmDue(state, intervalMin) {
-  const minutes = Math.max(1, Number(intervalMin) || 10)
-  if (!state.lastAt) return true
+/** Keep the old names so older routes keep working. */
+export const llmReady = brainReady
+
+/**
+ * Cadence: an interval, plus a hard hourly cap so a short interval can never
+ * turn into a runaway bill. A failed hour still counts against the cap — the
+ * point is to bound cost, not to be fair to the model.
+ */
+export function brainDue(state, config = loadConfig()) {
+  const minutes = Math.max(1, Number(config.llm?.intervalMin) || 15)
+  const cap = Math.max(1, Number(config.llm?.maxCallsPerHour) || 6)
+  const hourAgo = Date.now() - 3600000
+  const recent = (state?.calls ?? []).filter(stamp => stamp > hourAgo).length
+  if (recent >= cap) return false
+  if (!state?.lastAt) return true
   return Date.now() - state.lastAt >= minutes * 60000
 }
 
-function clampAdjust(map, maxTweak) {
-  const out = {}
-  for (const [key, value] of Object.entries(map ?? {})) {
-    const parsed = Number(value)
-    if (!Number.isFinite(parsed)) continue
-    out[key] = Number(Math.max(-maxTweak, Math.min(maxTweak, parsed)).toFixed(3))
-  }
-  return out
+export const llmDue = (state, intervalMin) => brainDue(state, { llm: { intervalMin, maxCallsPerHour: 999 } })
+
+function clampNumber(value, low, high, fallback = null) {
+  const parsed = Number(value)
+  if (!Number.isFinite(parsed)) return fallback
+  return Number(Math.max(low, Math.min(high, parsed)).toFixed(3))
+}
+
+function shortText(value, limit) {
+  if (typeof value !== 'string') return null
+  const trimmed = value.replace(/\s+/g, ' ').trim()
+  return trimmed ? trimmed.slice(0, limit) : null
 }
 
 function parseJson(text) {
@@ -81,51 +119,116 @@ function parseJson(text) {
   return JSON.parse(raw.slice(start, end + 1))
 }
 
+/** Everything the model says is untrusted: clamp it before the engine sees it. */
+function sanitize(parsed, config) {
+  const llm = config.llm ?? {}
+  const maxTweak = Number(llm.maxTweak ?? 0.3)
+  const gateRange = Number(llm.gateRange ?? 0.2)
+  const stance = ['risk-on', 'neutral', 'risk-off'].includes(parsed?.stance) ? parsed.stance : 'neutral'
+  const adjust = {}
+  for (const [key, value] of Object.entries(parsed?.adjust ?? {})) {
+    if (Object.keys(adjust).length >= 4) break
+    const clamped = clampNumber(value, -maxTweak, maxTweak)
+    if (clamped) adjust[String(key).toUpperCase()] = clamped
+  }
+  const veto = Array.isArray(parsed?.veto)
+    ? parsed.veto.filter(item => typeof item === 'string').map(item => item.toUpperCase()).slice(0, 4)
+    : []
+  const watch = Array.isArray(parsed?.watch)
+    ? parsed.watch.map(item => shortText(item, 40)).filter(Boolean).slice(0, 3)
+    : []
+  const posture = ['normal', 'cautious', 'freeze'].includes(parsed?.riskPosture) ? parsed.riskPosture : 'normal'
+  const gateTweak = llm.allowGate === false ? 0 : clampNumber(parsed?.gateTweak, -gateRange, gateRange, 0) ?? 0
+  const trailBias = ['loosen', 'keep', 'tighten'].includes(parsed?.trailBias) ? parsed.trailBias : 'keep'
+  return {
+    stance,
+    conviction: clampNumber(parsed?.conviction, 0, 1, 0.3) ?? 0.3,
+    tape: shortText(parsed?.tape, 60),
+    crowd: shortText(parsed?.crowd, 60),
+    edge: shortText(parsed?.edge, 60),
+    ifWrong: shortText(parsed?.ifWrong, 60),
+    riskPosture: llm.allowFreeze === false && posture === 'freeze' ? 'cautious' : posture,
+    gateTweak,
+    trailBias: llm.allowTrail === false ? 'keep' : trailBias,
+    adjust,
+    veto,
+    watch,
+    note: shortText(parsed?.note, 80),
+  }
+}
+
+function audit(result) {
+  try {
+    const dir = join(archiveDir(), 'brain')
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, `${Date.now()}.json`), JSON.stringify(result, null, 2), 'utf8')
+    const files = readdirSync(dir).filter(name => name.endsWith('.json')).sort()
+    for (const name of files.slice(0, Math.max(0, files.length - 200))) {
+      try {
+        unlinkSync(join(dir, name))
+      } catch {
+        /* a locked file is not worth failing the call */
+      }
+    }
+  } catch {
+    /* auditing is best effort, never a reason to skip a decision */
+  }
+}
+
 /**
- * Ask the model for one bounded adjustment.
- * Never throws: on failure the caller keeps running the pure quant signal.
+ * Ask the brain once. Never throws: a failed call leaves the engine running on
+ * pure quant rules and the operator sees the error in the run log.
  */
-export async function decide({ instruments, summary, risk, config = loadConfig() } = {}) {
+export async function consult({ instruments = [], summary = null, session = null, progress = null, risk = null, last = null, config = loadConfig(), reason = 'interval' } = {}) {
   const startedAt = Date.now()
-  if (!llmReady(config)) return { ok: false, error: '未启用或缺少密钥', latencyMs: 0 }
-  const maxTweak = Number(config.llm.maxTweak ?? 0.3)
+  if (!brainReady(config)) return { ok: false, error: '盘面大脑没启动：设置 → 盘面大脑，先打开开关并填入 Key', latencyMs: 0 }
+  let brief = null
+  try {
+    brief = trimBrief(await brainContext({ instruments, summary, session, progress, risk, config, last }))
+  } catch (error) {
+    return { ok: false, error: `上下文采集失败：${String(error?.message ?? error)}`, latencyMs: Date.now() - startedAt }
+  }
   const body = JSON.stringify({
     model: config.llm.model || 'deepseek-chat',
-    temperature: 0.2,
-    max_tokens: 500,
+    temperature: 0.35,
+    max_tokens: 900,
     response_format: { type: 'json_object' },
     messages: [
-      { role: 'system', content: SYSTEM },
-      { role: 'user', content: JSON.stringify(brief(instruments, summary, risk)) },
+      { role: 'system', content: `${SYSTEM}\n\n当前风格设定：${styleLine(config.llm.style)}` },
+      { role: 'user', content: `触发原因：${reason}\n\n盘面简报：\n${JSON.stringify(brief)}` },
     ],
   })
   try {
     const text = await netRequest(`${String(config.llm.baseUrl).replace(/\/$/, '')}/chat/completions`, {
       method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${config.llm.apiKey}`,
-      },
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${config.llm.apiKey}` },
       body,
-      timeout: Number(config.llm.timeoutMs ?? 25000),
+      timeout: Number(config.llm.timeoutMs ?? 30000),
       useProxy: true,
     })
     const payload = JSON.parse(String(text))
-    const content = payload?.choices?.[0]?.message?.content ?? ''
-    const parsed = parseJson(content)
-    const bias = ['risk-on', 'neutral', 'risk-off'].includes(parsed.bias) ? parsed.bias : 'neutral'
-    return {
+    const parsed = parseJson(payload?.choices?.[0]?.message?.content ?? '')
+    const shaped = sanitize(parsed, config)
+    const answer = {
       ok: true,
       at: Date.now(),
       latencyMs: Date.now() - startedAt,
       model: payload?.model ?? config.llm.model,
-      bias,
-      adjust: clampAdjust(parsed.adjust, maxTweak),
-      veto: Array.isArray(parsed.veto) ? parsed.veto.filter(item => typeof item === 'string').slice(0, 8) : [],
-      note: typeof parsed.note === 'string' ? parsed.note.slice(0, 120) : null,
       usage: payload?.usage ?? null,
+      reason,
+      briefChars: JSON.stringify(brief).length,
+      ...shaped,
+      // The old one-shot test route speaks in bias terms; keep it working.
+      bias: shaped.stance,
     }
+    audit({ ...answer, brief })
+    return answer
   } catch (error) {
-    return { ok: false, error: String(error?.message ?? error), latencyMs: Date.now() - startedAt }
+    const failure = { ok: false, at: Date.now(), latencyMs: Date.now() - startedAt, error: String(error?.message ?? error), reason }
+    audit({ ...failure, brief })
+    return failure
   }
 }
+
+/** Legacy name used by the older `/d01/api/llm/test` route. */
+export const decide = consult

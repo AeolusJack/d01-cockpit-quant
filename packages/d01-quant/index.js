@@ -25,7 +25,8 @@ import {
   positions as okxPositions,
   test as okxTest,
 } from './quant/venue-okx.js'
-import { decide as llmDecide, llmReady } from './quant/llm.js'
+import { askBrainNow as brainAsk } from './quant/engine.js'
+import { llmReady } from './quant/llm.js'
 import { archiveStats, getSession as getArchivedSession, listSessions, prune, tradesOf } from './quant/archive.js'
 import { addNote, listNotes, notesSummary, removeNote, updateNote } from './quant/notes.js'
 import { exportBundle } from './quant/export.js'
@@ -227,7 +228,8 @@ export function apply(ctx) {
           },
         }
       }
-      if (params.has('llmEnabled') || params.has('llmInterval') || params.has('llmBaseUrl') || params.has('llmModel') || params.has('llmKey') || params.has('llmMaxTweak')) {
+      if (params.has('llmEnabled') || params.has('llmInterval') || params.has('llmBaseUrl') || params.has('llmModel') || params.has('llmKey') || params.has('llmMaxTweak')
+        || params.has('llmStyle') || params.has('llmAllowGate') || params.has('llmAllowFreeze') || params.has('llmAllowTrail') || params.has('llmMaxCalls')) {
         const current = loadConfig().llm
         patch.llm = {
           enabled: params.has('llmEnabled') ? params.get('llmEnabled') === '1' : current.enabled,
@@ -236,6 +238,11 @@ export function apply(ctx) {
           model: params.get('llmModel') || current.model,
           apiKey: params.get('llmKey') || current.apiKey,
           maxTweak: Number.isFinite(num(params.get('llmMaxTweak'))) ? num(params.get('llmMaxTweak')) : current.maxTweak,
+          style: ['balanced', 'contrarian', 'trend'].includes(params.get('llmStyle')) ? params.get('llmStyle') : current.style,
+          allowGate: params.has('llmAllowGate') ? params.get('llmAllowGate') === '1' : current.allowGate,
+          allowFreeze: params.has('llmAllowFreeze') ? params.get('llmAllowFreeze') === '1' : current.allowFreeze,
+          allowTrail: params.has('llmAllowTrail') ? params.get('llmAllowTrail') === '1' : current.allowTrail,
+          maxCallsPerHour: Number.isFinite(num(params.get('llmMaxCalls'))) ? num(params.get('llmMaxCalls')) : current.maxCallsPerHour,
           timeoutMs: current.timeoutMs,
         }
       }
@@ -454,10 +461,41 @@ export function apply(ctx) {
     endpoint('llm/test', async () => {
       const snap = lastGood()
       if (!snap) return { ok: false, error: '还没有行情快照，先刷新一次' }
-      const answer = await llmDecide({ instruments: snap.instruments, summary: snap.stats, risk: snap.risk, config: loadConfig() })
-      logEvent({ kind: 'llm', action: 'test', status: answer.ok ? 'ok' : 'error', note: answer.ok ? `${answer.bias} · ${answer.note ?? ''}` : String(answer.error).slice(0, 160), latencyMs: answer.latencyMs })
+      const answer = await brainAsk('test')
+      logEvent({ kind: 'llm', action: 'test', status: answer.ok ? 'ok' : 'error', note: answer.ok ? `${answer.stance ?? answer.bias} · ${answer.tape ?? answer.note ?? ''}` : String(answer.error).slice(0, 160), latencyMs: answer.latencyMs })
       return answer
     })
+
+    /** The brain's last verdict plus how the cadence currently stands. */
+    endpoint('brain', async () => {
+      const snap = lastGood()
+      const config = loadConfig()
+      const llm = snap?.llm ?? null
+      return {
+        enabled: Boolean(config.llm?.enabled),
+        ready: llmReady(config),
+        intervalMin: config.llm?.intervalMin ?? 15,
+        style: config.llm?.style ?? 'balanced',
+        allowGate: config.llm?.allowGate !== false,
+        allowFreeze: config.llm?.allowFreeze !== false,
+        allowTrail: config.llm?.allowTrail !== false,
+        maxCallsPerHour: config.llm?.maxCallsPerHour ?? 6,
+        callsLastHour: llm?.callsLastHour ?? 0,
+        asked: llm?.asked ?? 0,
+        nextAt: llm?.nextAt ?? null,
+        running: (snap?.session?.status ?? 'idle') === 'running',
+        last: llm?.last ?? null,
+        error: llm?.error ?? null,
+        frozenBy: snap?.frozenBy ?? null,
+        frozenUntil: snap?.frozenUntil ?? null,
+      }
+    })
+
+    /** Ask once, outside the interval (the "think now" button). */
+    endpoint('brain/ask', async () => {
+      const answer = await brainAsk('manual')
+      return answer
+    }, 'POST')
 
     endpoint('mode', async (url) => {
       const mode = url.searchParams.get('set')

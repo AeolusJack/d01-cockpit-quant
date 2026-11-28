@@ -18,7 +18,7 @@ import { buildReview, getSession, markEquity, noteOpen, noteTrade, progressOf, s
 import { recordEquity as archiveEquity, recordSession } from './archive.js'
 import { loadConfig, publicConfig, universeOf } from './config.js'
 import { assess as assessRisk, reaction as riskReaction } from './risk.js'
-import { decide as llmDecide, llmDue, llmReady } from './llm.js'
+import { brainDue, brainReady, consult as brainConsult } from './llm.js'
 import { kindOf as notifyKind, notify } from './notify.js'
 import { marketOrder } from './venue.js'
 import { marketOrder as okxMarketOrder, applySettings as okxApplySettings, test as okxTest } from './venue-okx.js'
@@ -84,8 +84,30 @@ const SLOW_INTERVAL = '1d'
 const FAST_LIMIT = 300
 const SLOW_LIMIT = 150
 
-/** LLM overlay state: last answer, last attempt, last error. */
-const llmState = { lastAt: 0, last: null, error: null, calls: 0 }
+/**
+ * Brain state: the last verdict (applied on the next tick), when it was asked,
+ * how many times in the last hour (the cost cap), and the last error.
+ */
+const llmState = { lastAt: 0, last: null, error: null, calls: [], asked: 0 }
+/** A brain freeze is shorter than a risk freeze: it is a 20-minute "wait and see". */
+const BRAIN_FREEZE_MS = 20 * 60 * 1000
+let brainFrozenUntil = 0
+
+/**
+ * The brain may lean on the trailing stop, never replace it: tighter when the
+ * tape is crowded and fragile (protect the gain), looser when the trend is
+ * smooth (do not get shaken out by noise). Multipliers stay inside ±30%.
+ */
+function scaleTrail(trail, bias) {
+  if (!trail || !trail.enabled) return trail
+  if (bias === 'tighten') {
+    return { ...trail, beAtR: Number((trail.beAtR * 0.85).toFixed(2)), trailAtR: Number((trail.trailAtR * 0.85).toFixed(2)), trailR: Number((trail.trailR * 0.75).toFixed(2)) }
+  }
+  if (bias === 'loosen') {
+    return { ...trail, beAtR: Number((trail.beAtR * 1.15).toFixed(2)), trailAtR: Number((trail.trailAtR * 1.15).toFixed(2)), trailR: Number((trail.trailR * 1.3).toFixed(2)) }
+  }
+  return trail
+}
 
 /** Risk actions cool down so a persistent drawdown cannot drain the book tick by tick. */
 const RISK_COOLDOWN_MS = 20 * 60 * 1000
@@ -172,7 +194,7 @@ export async function evaluate(def, deriv, extra = [], overlay = null, tuning = 
   const tRegime = clock()
   const chan = def.market === 'cn' ? chanAnalyze(fast) : undefined
   const tChan = clock()
-  const threshold = def.market === 'cn' ? 0.18 : 0.24
+  const threshold = (def.market === 'cn' ? 0.18 : 0.24) * (1 + (Number(overlay?.gateTweak) || 0))
   const combined = combine({ features, candles: fast, regime, extras, chan }, {
     threshold,
     extra,
@@ -409,11 +431,10 @@ async function buildSnapshot({ tick = false } = {}) {
   const deriv = await derivatives().catch(() => ({ funding: new Map(), ratio: new Map(), premium: new Map() }))
   const user = await userStrategies().catch(() => ({ list: [], error: 'user strategies failed to load' }))
 
-  // ---- LLM overlay (cadence-limited, never blocking) ----------------------
-  // The overlay from the previous call is applied to this evaluation; a fresh
-  // answer lands at the end of the tick and takes effect on the next one.
+  // ---- the brain's last verdict, applied to this evaluation ---------------
+  // A fresh answer lands at the end of a tick and takes effect on the next one,
+  // so a slow model call can never block the trading loop.
   const overlay = llmState.last
-  const llmDueNow = llmReady(config) && llmDue(llmState, config.llm.intervalMin)
 
   const settled = await Promise.allSettled(defs.map(def => evaluate(def, deriv, user.list, overlay, config.strategies)))
   const instruments = []
@@ -422,26 +443,6 @@ async function buildSnapshot({ tick = false } = {}) {
     if (result.status === 'fulfilled') instruments.push(result.value)
     else failures.push({ key: defs[index].key, error: String(result.reason?.message ?? result.reason) })
   })
-
-  // One LLM call per interval, using the freshly evaluated picture.
-  if (llmDueNow) {
-    const marksNow = Object.fromEntries(instruments.map(item => [item.key, item.price]))
-    const answer = await llmDecide({
-      instruments,
-      summary: paper.summarise(paper.loadState(), marksNow),
-      risk: null,
-      config,
-    })
-    llmState.lastAt = Date.now()
-    if (answer.ok) {
-      llmState.last = answer
-      llmState.error = null
-      logEvent({ kind: 'llm', action: 'decide', status: 'ok', note: `${answer.bias}${answer.note ? ` · ${answer.note}` : ''}`, latencyMs: answer.latencyMs })
-    } else {
-      llmState.error = answer.error
-      logEvent({ kind: 'llm', action: 'decide', status: 'error', note: String(answer.error).slice(0, 160) })
-    }
-  }
 
   const state = paper.loadState()
   let current = state
@@ -452,7 +453,7 @@ async function buildSnapshot({ tick = false } = {}) {
   let risk = null
 
   if (tick && running && instruments.length) {
-    const frozen = Date.now() < frozenUntil
+    const frozen = Date.now() < frozenUntil || Date.now() < brainFrozenUntil
     const updates = instruments
       .filter(item => item.kind !== 'index' && item.market !== 'cn')
       .map(item => ({
@@ -473,7 +474,7 @@ async function buildSnapshot({ tick = false } = {}) {
         target2: item.plan?.target2 ?? null,
         fundingApr: item.extras?.fundingApr ?? null,
       }))
-    const result = paper.step(state, updates, { fees: config.fees, trail: config.exitPolicy?.trail ?? null })
+    const result = paper.step(state, updates, { fees: config.fees, trail: scaleTrail(config.exitPolicy?.trail ?? null, overlay?.trailBias) })
     events = result.events
     current = result.state
     paper.saveState(current)
@@ -662,6 +663,32 @@ async function buildSnapshot({ tick = false } = {}) {
 
   const progress = progressOf(session, summary.equity)
 
+  // ---- the brain: only while a run is live, at most once per interval ------
+  // This is the passive trigger: nothing is asked before a run starts or after
+  // it stops. The verdict is stored here and applied by the *next* tick, so a
+  // slow model call can never hold up the trading loop.
+  if (running && brainReady(config) && brainDue(llmState, config)) {
+    const answer = await brainConsult({ instruments, summary, session, progress, risk, last: llmState.last, config, reason: 'interval' })
+    llmState.lastAt = Date.now()
+    llmState.asked += 1
+    llmState.calls = llmState.calls.filter(stamp => Date.now() - stamp < 3600000).concat(llmState.lastAt)
+    if (answer.ok) {
+      llmState.last = answer
+      llmState.error = null
+      const bits = [`${answer.stance} ${Math.round(answer.conviction * 100)}%`]
+      if (answer.gateTweak) bits.push(`门槛 ${answer.gateTweak > 0 ? '+' : ''}${Math.round(answer.gateTweak * 100)}%`)
+      if (answer.trailBias !== 'keep') bits.push(answer.trailBias === 'tighten' ? '止损收紧' : '止损放宽')
+      if (answer.riskPosture === 'freeze' && Date.now() >= brainFrozenUntil) {
+        brainFrozenUntil = Date.now() + BRAIN_FREEZE_MS
+        bits.push(`暂停开新仓 ${Math.round(BRAIN_FREEZE_MS / 60000)} 分钟`)
+      }
+      logEvent({ kind: 'llm', action: 'decide', status: 'ok', note: `${bits.join(' · ')}${answer.tape ? ` · ${answer.tape}` : ''}`, latencyMs: answer.latencyMs })
+    } else {
+      llmState.error = answer.error
+      logEvent({ kind: 'llm', action: 'decide', status: 'error', note: String(answer.error).slice(0, 160) })
+    }
+  }
+
   // Archive every tick: equity marks plus a rolling session snapshot, so the
   // history survives a crash and later strategy work has real raw material.
   // Equity marks only accumulate while a run is live; a stopped run would
@@ -738,18 +765,26 @@ async function buildSnapshot({ tick = false } = {}) {
       errors: user.errors ?? [],
       dir: user.dir ?? null,
     },
-    frozen: Date.now() < frozenUntil,
-    frozenUntil: Date.now() < frozenUntil ? frozenUntil : null,
+    frozen: Date.now() < frozenUntil || Date.now() < brainFrozenUntil,
+    frozenUntil: Math.max(Date.now() < frozenUntil ? frozenUntil : 0, Date.now() < brainFrozenUntil ? brainFrozenUntil : 0) || null,
+    frozenBy: Date.now() < frozenUntil ? 'risk' : Date.now() < brainFrozenUntil ? 'brain' : null,
     venue: venueInfo(),
     config: publicConfig(),
     risk,
     llm: {
       enabled: Boolean(config.llm?.enabled),
-      ready: llmReady(config),
-      intervalMin: config.llm?.intervalMin ?? 10,
+      ready: brainReady(config),
+      intervalMin: config.llm?.intervalMin ?? 15,
+      style: config.llm?.style ?? 'balanced',
+      allowGate: config.llm?.allowGate !== false,
+      allowFreeze: config.llm?.allowFreeze !== false,
+      allowTrail: config.llm?.allowTrail !== false,
+      maxCallsPerHour: config.llm?.maxCallsPerHour ?? 6,
+      callsLastHour: llmState.calls.filter(stamp => Date.now() - stamp < 3600000).length,
+      asked: llmState.asked,
+      nextAt: llmState.lastAt ? llmState.lastAt + Math.max(1, Number(config.llm?.intervalMin) || 15) * 60000 : null,
       last: llmState.last,
       error: llmState.error,
-      calls: llmState.calls,
     },
     session,
     progress,
@@ -761,6 +796,40 @@ async function buildSnapshot({ tick = false } = {}) {
 
 export function lastGood() {
   return lastSnapshot
+}
+
+/**
+ * Ask the brain right now, outside the interval. Used by the "ask once" button;
+ * the answer is stored like an interval answer, so the next tick applies it.
+ */
+export async function askBrainNow(reason = 'manual') {
+  const config = loadConfig()
+  if (!brainReady(config)) return { ok: false, error: '盘面大脑没启动：设置 → 盘面大脑，先打开开关并填入 Key' }
+  const snapshot = lastSnapshot
+  if (!snapshot) return { ok: false, error: '还没有盘面快照，先刷新一次' }
+  const answer = await brainConsult({
+    instruments: snapshot.instruments ?? [],
+    summary: snapshot.stats ?? null,
+    session: snapshot.session ?? null,
+    progress: snapshot.progress ?? null,
+    risk: snapshot.risk ?? null,
+    last: llmState.last,
+    config,
+    reason,
+  })
+  llmState.lastAt = Date.now()
+  llmState.asked += 1
+  llmState.calls = llmState.calls.filter(stamp => Date.now() - stamp < 3600000).concat(llmState.lastAt)
+  if (answer.ok) {
+    llmState.last = answer
+    llmState.error = null
+    if (answer.riskPosture === 'freeze' && Date.now() >= brainFrozenUntil) brainFrozenUntil = Date.now() + BRAIN_FREEZE_MS
+    logEvent({ kind: 'llm', action: 'decide', status: 'ok', note: `手动 · ${answer.stance} ${Math.round(answer.conviction * 100)}%${answer.tape ? ` · ${answer.tape}` : ''}`, latencyMs: answer.latencyMs })
+  } else {
+    llmState.error = answer.error
+    logEvent({ kind: 'llm', action: 'decide', status: 'error', note: `手动 · ${String(answer.error).slice(0, 140)}` })
+  }
+  return answer
 }
 
 export function setError(error) {

@@ -887,7 +887,7 @@ async function cryptoKlines(symbol, interval, limit) {
 }
 
 /** Build the whole crypto payload. */
-async function cryptoSnapshot() {
+export async function cryptoSnapshot() {
   const [board, global, fear, stables, chains, top] = await Promise.all([
     cached('crypto.board', 15000, cryptoBoard),
     cached('crypto.global', 120000, cryptoGlobal).catch(() => null),

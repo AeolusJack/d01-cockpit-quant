@@ -187,7 +187,34 @@ listNotes(12)  ──┘     │                                         │
 - `apply(id)` 是唯一会写配置的路径，必须由用户在弹层里点「应用并启动」；它同时把 `journal` 写成 `insight` 类笔记（标签 `AI复盘`），于是下一轮的 `digest()` 会带上模型自己上次的判断——这是「越用越像我」的闭环，而不是每次从零开始。
 - 失败分级：没有 Key → 立即返回中文提示；请求超时/JSON 不合法 → 返回错误但仍带 `digest`，前端保留「直接启动」。
 
-### 5.5 通知（`notify.js`）与极端模式
+### 5.5 盘面大脑（`context.js` + `llm.js`）
+
+```
+tick(running) ── brainDue? ──► brainContext()  ──┐
+                               equitySnapshot()  │ 钱 / 筹码 / 情绪 / 时局
+                               cryptoSnapshot()  │ 账本 / 本轮进度 / 风险
+                               macroSnapshot()   │ 最近三条笔记 + 上一次判断
+                                                 ▼
+                                        consult() ──► DeepSeek(json_object)
+                                                 ▼
+                                     sanitize()（白名单 + 限幅）
+                                                 ▼
+                    gateTweak → 门槛 ×(1±0.2) · trailBias → trail ×0.75–1.3
+                    riskPosture=freeze → brainFrozenUntil = now + 20min
+                                                 ▼
+                                   audit() → <archive>/brain/<ts>.json
+```
+
+- **只在运行中调用**：`buildSnapshot()` 里先算 `running`，只有 `running && brainReady(config) && brainDue(llmState, config)` 才发请求；`brainDue()` = 距上次 ≥ `intervalMin` 且最近一小时调用数 < `maxCallsPerHour`（时间戳数组，不用计数器，重启也不会漂）。
+- **输入分四块**（`context.js`）：`moneyOf()` 稳定币与总市值、`crowdOf()` 资金费率/OI/板块/综合指数 vs SPY、`weatherOf()` 指数与事件、`bookOf()` 账本与本轮进度；每块独立 `.catch(() => null)`，缺失写进 `brief.missing`，提示词里要求「missing 的块要降低把握」。指标（rsi/atr/funding）只出现在 `tapeOf()` 里，作为「别人在看什么」的证据。
+- **输出白名单**（`llm.js` 的 `sanitize()`）：`stance ∈ {risk-on, neutral, risk-off}`、`conviction 0..1`、`gateTweak ±config.llm.gateRange`、`trailBias ∈ {tighten, keep, loosen}`、`riskPosture ∈ {normal, cautious, freeze}`、`adjust ≤ 4 个且 ±maxTweak`、`veto ≤ 4`、`watch ≤ 3`；权限位 `allowGate/allowFreeze/allowTrail` 为 false 时对应旋钮强制归零（不是忽略，而是显式写回中性值，方便审计）。
+- **落地位置**：`evaluate()` 读 `overlay`（`llmState.last`）算 `threshold`；`paper.step()` 收 `scaleTrail(trail, trailBias)`；`brainFrozenUntil` 与风控的 `frozenUntil` 并列，快照里用 `frozenBy` 区分来源。
+- **可手动触发**：`POST /d01/api/brain/ask` → `askBrainNow('manual')`，用最近一次快照的 instruments/stats/session/progress/risk 组简报，与定时调用共用同一份 `llmState`（所以每小时上限对它同样生效）。
+- **审计**：每次成功调用写 `<archiveDir>/brain/<ts>.json`（含 `brief` 原文），只保留最近 200 份；`GET /d01/api/brain` 返回 `asked / callsLastHour / nextAt / last / error / frozenBy`，面板据此显示节奏与旋钮。
+
+
+
+### 5.6 通知（`notify.js`）与极端模式
 
 - `kindOf(reason)` 把纸面盘的 `stop` / `stop-breakeven` / `stop-trail` / `target` / `session-stop:*` 归到四类事件，只有被订阅的类才发。
 - 发送是 fire-and-forget：`void notify(...).catch(() => null)`，**通知失败绝不影响交易**；同类事件用 `key` 在 `quietMs`（默认 90 s）内去重。

@@ -143,7 +143,23 @@ Tick **AI review before start** next to the start button. The panel packs the la
 - Every proposal is stored in `<archive dir>/coach/<timestamp>.json`; applying it writes config and the strategy library, and its observations land in your notes tagged `AI复盘`, so the next review can see what it said last time.
 - No key → a plain "no model key configured yet" message. Timeout or bad JSON → you can still start immediately.
 
-The key goes in **Settings → Model overlay → Key** (defaults: `https://api.deepseek.com/v1`, `deepseek-chat`) and is shared with the per-symbol overlay.
+The key goes in **Settings → Tape brain → Key** (defaults: `https://api.deepseek.com/v1`, `deepseek-chat`) and is shared with the in-run brain below.
+
+### Tape brain (v1.5.0)
+
+The in-run brain. It is **passive**: it only thinks while a round is live, every N minutes, and then decides whether a knob should move. It does not forecast prices or size positions — it answers "how much edge do I still have here, and should I keep playing with these parameters".
+
+- **Cadence and budget**: Settings → Tape brain offers `5 / 15 / 30 / 60` minutes plus any custom value (min 3). "Max per hour" is a hard cap (default 6) so a long session cannot quietly burn tokens. The card header shows `cadence 10 min · used 2/6 this hour · last read 14:32 · next ~8 min`.
+- **What it reads** — v1.5.0 replaced the old indicator list with four desks' worth of evidence:
+  1. **Money**: stablecoin float and its one-week delta, total market cap and 24h change, BTC dominance, advance ratio and median move — fuel for the move;
+  2. **Positioning**: the most crowded funding side, the symbols whose open interest is climbing, the top eight sectors, the 14-name tokenised-equity composite vs SPY, and the ready-made alerts — who is standing on the wrong side;
+  3. **Weather**: Dow / Nasdaq / S&P / Hang Seng / Nikkei, gold and crude, plus high-impact events in the next 120 hours (ForexFactory calendar) — the outside world and its diary;
+  4. **Yourself**: how long this round has run and how long it may still run, closed trades, win rate and profit factor, open P&L, risk state — plus your three latest notes and **its own previous verdict** (so it does not contradict itself every 15 minutes).
+- **The output is auditable**: tape, who is wrong, my edge, disproof, and four knobs — entry bar (±20%), pause new entries (20 minutes), trailing-stop tightness (0.75–1.3×), per-symbol score nudge (±0.3). Sizing, leverage and exchange settings are out of reach.
+- **It is allowed to say "no edge"**: that comes back as neutral with low conviction instead of a forced direction. Technical indicators are mostly harvested by someone, so they enter only as evidence of what others watch, never as a conclusion.
+- Every call is stored in `<archive dir>/brain/<timestamp>.json` with the full brief, keeping the last 200 — you can always check what it actually saw.
+- Style switches (balanced / contrarian / trend), and each knob can be revoked separately (e.g. allow the entry-bar nudge but forbid pausing entries).
+- No key → the card says "the brain is not running: Settings → Tape brain, switch it on and paste a key". **Think now** triggers one extra call outside the cadence (still counted by the hourly cap).
 
 ### Trade notifications (v1.4.0)
 

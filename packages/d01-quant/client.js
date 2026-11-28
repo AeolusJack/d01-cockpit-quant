@@ -421,6 +421,18 @@ window.__ModuleLoader__.load({
       }
     }
 
+    /** "Think now": one extra call outside the interval, then refresh. */
+    async function askBrain() {
+      store.patch({ busy: 'brain' })
+      try {
+        const data = await postJson(`${API}/brain/ask`, {})
+        store.patch({ busy: null, brainNote: data?.ok ? 'brain.done' : 'brain.failed' })
+        await loadAll({ tick: false })
+      } catch (error) {
+        store.patch({ busy: null, error: String(error?.message ?? error) })
+      }
+    }
+
     async function closePositions(key) {
       store.patch({ busy: 'close' })
       try {
@@ -748,6 +760,77 @@ window.__ModuleLoader__.load({
     }
 
     // ---- panel ------------------------------------------------------------
+    /**
+     * The brain's last read of the tape. It sits right under the run controls
+     * because it answers the operator's first question while a run is live:
+     * "does the machine still agree with why I started this?"
+     */
+    function BrainCard({ state, t }) {
+      const brain = state.snapshot?.llm ?? null
+      const last = brain?.last ?? null
+      const busy = state.busy === 'brain'
+      const tone = (value) => (value === 'risk-on' ? UP : value === 'risk-off' ? DOWN : MUTED)
+      const label = (value) => (value === 'risk-on' ? t('brain.stanceOn') : value === 'risk-off' ? t('brain.stanceOff') : t('brain.stanceFlat'))
+      const minutes = brain?.nextAt ? Math.max(0, Math.round((brain.nextAt - Date.now()) / 60000)) : null
+      const meta = []
+      if (brain) meta.push(`${t('brain.every')} ${brain.intervalMin} ${t('brain.minutes')}`)
+      if (brain?.callsLastHour !== undefined) meta.push(`${t('brain.used')} ${brain.callsLastHour}/${brain.maxCallsPerHour}`)
+      if (last?.at) meta.push(`${t('brain.lastAt')} ${new Date(last.at).toLocaleTimeString()}`)
+      else if (minutes !== null) meta.push(`${t('brain.next')} ${minutes} ${t('brain.minutes')}`)
+
+      const chips = []
+      if (last?.gateTweak) chips.push(h(Chip, { key: 'gate', active: true, tone: WARN }, `${t('brain.gate')} ${last.gateTweak > 0 ? '+' : ''}${Math.round(last.gateTweak * 100)}%`))
+      if (last?.trailBias && last.trailBias !== 'keep') chips.push(h(Chip, { key: 'trail', active: true, tone: WARN }, last.trailBias === 'tighten' ? t('brain.trailTight') : t('brain.trailLoose')))
+      if (last?.riskPosture === 'freeze') chips.push(h(Chip, { key: 'freeze', active: true, tone: WARN }, t('brain.freeze')))
+      if (last?.riskPosture === 'cautious') chips.push(h(Chip, { key: 'cautious', active: true, tone: WARN }, t('brain.cautious')))
+
+      const head = h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' } }, [
+        h(Chip, { key: 'ask', onClick: () => { void askBrain() }, title: t('brain.askTip') }, busy ? t('brain.asking') : t('brain.ask')),
+        h('span', { key: 'meta', style: { fontSize: 9, color: MUTED } }, meta.join(' · ')),
+      ])
+
+      if (!brain?.enabled) {
+        return h(Section, { title: t('brain.title'), hint: t('brain.hint'), right: head },
+          h('span', { style: { fontSize: 9.5, color: MUTED, lineHeight: 1.6 } }, t('brain.off')))
+      }
+
+      const body = []
+      if (!brain.ready) {
+        body.push(h('span', { key: 'nokey', style: { fontSize: 9.5, color: DOWN, lineHeight: 1.6 } }, t('brain.noKey')))
+      }
+      if (brain.error) {
+        body.push(h('span', { key: 'err', style: { fontSize: 9.5, color: DOWN, lineHeight: 1.6 } }, String(brain.error).slice(0, 160)))
+      }
+      if (last) {
+        body.push(h('div', { key: 'row', style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } }, [
+          h('span', { key: 'stance', style: { fontSize: 11, fontWeight: 700, color: tone(last.stance) } }, `${label(last.stance)} · ${Math.round((last.conviction ?? 0) * 100)}%`),
+          ...chips,
+        ]))
+        const line = (key, title, value) => (value
+          ? h('div', { key, style: { fontSize: 9.5, color: INK, lineHeight: 1.7 } }, [
+            h('span', { key: 'k', style: { color: MUTED } }, `${title} `),
+            h('span', { key: 'v' }, value),
+          ])
+          : null)
+        body.push(line('tape', t('brain.tape'), last.tape))
+        body.push(line('crowd', t('brain.crowd'), last.crowd))
+        body.push(line('edge', t('brain.edge'), last.edge))
+        body.push(line('ifWrong', t('brain.ifWrong'), last.ifWrong))
+        if (Array.isArray(last.watch) && last.watch.length) {
+          body.push(h('div', { key: 'watch', style: { fontSize: 9.5, color: MUTED } }, `${t('brain.watch')} ${last.watch.join(' · ')}`))
+        }
+        if (Array.isArray(last.veto) && last.veto.length) {
+          body.push(h('div', { key: 'veto', style: { fontSize: 9.5, color: DOWN } }, `${t('brain.veto')} ${last.veto.join(' · ')}`))
+        }
+      } else if (brain.ready) {
+        body.push(h('span', { key: 'idle', style: { fontSize: 9.5, color: MUTED, lineHeight: 1.6 } }, t('brain.idle')))
+      }
+      if (state.brainNote) {
+        body.push(h('span', { key: 'note', style: { fontSize: 9, color: MUTED } }, t(state.brainNote)))
+      }
+      return h(Section, { title: t('brain.title'), hint: t('brain.hint'), right: head }, body)
+    }
+
     function RunCard({ state, t }) {
       const session = state.session ?? {}
       const snapshot = state.snapshot ?? {}
@@ -1502,19 +1585,56 @@ window.__ModuleLoader__.load({
             ),
           h('span', { style: { fontSize: 9, color: MUTED, lineHeight: 1.5 } }, t('settings.keysHint')),
         ),
-        // ---- LLM
+        // ---- the brain
         h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6 } },
           h('span', { style: { fontSize: 10, fontWeight: 600, color: INK, display: 'flex', alignItems: 'center', gap: 4 } },
             t('settings.llmTitle'), h(Hint, { text: t('settings.llmIntervalTip') })),
-          h('div', { style: { display: 'flex', gap: 5, flexWrap: 'wrap', alignItems: 'center' } },
-            h(Chip, { active: Boolean(llm.enabled), onClick: () => { void saveSettings({ llmEnabled: !llm.enabled }) } }, t('settings.llmOn')),
-            llm.enabled ? h('div', { style: { display: 'flex', gap: 4 } },
-              [5, 10, 15, 30].map(minutes => h(Chip, {
-                key: minutes,
-                active: Number(llm.intervalMin) === minutes,
-                onClick: () => { void saveSettings({ llmInterval: minutes }) },
-              }, `${minutes}m`))) : null,
-          ),
+          h('div', { style: { display: 'flex', gap: 5, flexWrap: 'wrap', alignItems: 'center' } }, [
+            h(Chip, { key: 'on', active: Boolean(llm.enabled), onClick: () => { void saveSettings({ llmEnabled: !llm.enabled }) } }, t('settings.llmOn')),
+            h('span', { key: 'lbl', style: { fontSize: 9.5, color: MUTED } }, t('settings.llmCadence')),
+            ...[5, 15, 30, 60].map(minutes => h(Chip, {
+              key: `m${minutes}`,
+              active: Number(llm.intervalMin) === minutes,
+              onClick: () => { void saveSettings({ llmInterval: minutes }) },
+            }, `${minutes}m`)),
+            h('span', { key: 'custom', style: { display: 'inline-flex', alignItems: 'center', gap: 3, fontSize: 9.5, color: MUTED } }, [
+              h('span', { key: 't' }, t('settings.llmCustom')),
+              h(NumberInput, {
+                key: 'input',
+                value: llm.intervalMin,
+                step: 5,
+                min: 3,
+                width: 46,
+                onCommit: value => { if (value) void saveSettings({ llmInterval: value }) },
+              }),
+            ]),
+            h('span', { key: 'cap', style: { display: 'inline-flex', alignItems: 'center', gap: 3, fontSize: 9.5, color: MUTED } }, [
+              h('span', { key: 't' }, t('settings.llmCap')),
+              h(NumberInput, {
+                key: 'input',
+                value: llm.maxCallsPerHour ?? 6,
+                step: 1,
+                min: 1,
+                width: 40,
+                onCommit: value => { if (value) void saveSettings({ llmMaxCalls: value }) },
+              }),
+            ]),
+          ]),
+          h('div', { style: { display: 'flex', gap: 5, flexWrap: 'wrap', alignItems: 'center' } }, [
+            h('span', { key: 'lbl', style: { fontSize: 9.5, color: MUTED } }, t('settings.llmStyle')),
+            ...[['balanced', 'settings.llmStyleBalanced'], ['contrarian', 'settings.llmStyleContrarian'], ['trend', 'settings.llmStyleTrend']]
+              .map(([value, key]) => h(Chip, {
+                key: value,
+                active: (llm.style ?? 'balanced') === value,
+                onClick: () => { void saveSettings({ llmStyle: value }) },
+              }, t(key))),
+          ]),
+          h('div', { style: { display: 'flex', gap: 5, flexWrap: 'wrap', alignItems: 'center' } }, [
+            h('span', { key: 'lbl', style: { fontSize: 9.5, color: MUTED } }, t('settings.llmPower')),
+            h(Chip, { key: 'gate', active: llm.allowGate !== false, onClick: () => { void saveSettings({ llmAllowGate: llm.allowGate === false }) } }, t('settings.llmGate')),
+            h(Chip, { key: 'freeze', active: llm.allowFreeze !== false, onClick: () => { void saveSettings({ llmAllowFreeze: llm.allowFreeze === false }) } }, t('settings.llmFreeze')),
+            h(Chip, { key: 'trail', active: llm.allowTrail !== false, onClick: () => { void saveSettings({ llmAllowTrail: llm.allowTrail === false }) } }, t('settings.llmTrail')),
+          ]),
           h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap' } },
             h(Field, { label: 'Base URL' }, h(TextInput, { value: llm.baseUrl, width: 160, onCommit: value => { void saveSettings({ llmBaseUrl: value }) } })),
             h(Field, { label: t('settings.llmModel') }, h(TextInput, { value: llm.model, width: 110, onCommit: value => { void saveSettings({ llmModel: value }) } })),
@@ -1524,7 +1644,7 @@ window.__ModuleLoader__.load({
             h(Chip, { onClick: () => { void testLlm() } }, busy === 'llmTest' ? t('settings.testing') : t('settings.llmTest')),
             state.llmCheck
               ? h('span', { style: { fontSize: 9, color: state.llmCheck.ok ? UP : DOWN } },
-                state.llmCheck.ok ? `${state.llmCheck.bias} · ${state.llmCheck.note ?? ''}` : String(state.llmCheck.error ?? '').slice(0, 60))
+                state.llmCheck.ok ? `${state.llmCheck.stance ?? state.llmCheck.bias} · ${state.llmCheck.tape ?? state.llmCheck.note ?? ''}` : String(state.llmCheck.error ?? '').slice(0, 60))
               : null,
           ),
           h('span', { style: { fontSize: 9, color: MUTED, lineHeight: 1.5 } }, t('settings.llmHint')),
@@ -2236,6 +2356,7 @@ window.__ModuleLoader__.load({
               : h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
             h(RiskStrip, { risk: state.snapshot?.risk, t }),
             h(RunCard, { state, t }),
+            h(BrainCard, { state, t }),
             h('div', { style: { display: 'grid', gridTemplateColumns: 'minmax(0,1fr) minmax(0,1fr)', gap: 10, alignItems: 'start' } },
               h(AccountCard, { state, t }),
               state.review ? h(ReviewCard, { review: state.review, t }) : h(SignalTable, { state, t }),
@@ -2652,6 +2773,46 @@ window.__ModuleLoader__.load({
       'settings.llmOn': '启用',
       'settings.llmModel': '模型',
       'settings.llmTest': '测试一次',
+      'settings.llmCadence': '运行中每',
+      'settings.llmCustom': '自定义',
+      'settings.llmCap': '每小时最多',
+      'settings.llmStyle': '风格',
+      'settings.llmStyleBalanced': '平衡',
+      'settings.llmStyleContrarian': '逆向',
+      'settings.llmStyleTrend': '顺势',
+      'settings.llmPower': '可动用的旋钮',
+      'settings.llmGate': '调开仓门槛',
+      'settings.llmFreeze': '暂停开仓',
+      'settings.llmTrail': '调节移动止损',
+      'brain.title': '盘面大脑',
+      'brain.hint': '运行中被动触发：每 N 分钟读一次钱、筹码、情绪与事件，再决定要不要拧旋钮。',
+      'brain.off': '未启用。开启后只在量化运行中自动判断，不做启动前的一次性建议。',
+      'brain.noKey': '还没有配置模型密钥：设置 → 盘面大脑 → Key。',
+      'brain.idle': '已就绪，等这一轮跑起来、或者点「现在问一次」。',
+      'brain.ask': '现在问一次',
+      'brain.asking': '思考中…',
+      'brain.askTip': '额外花一次调用，不占用自动节奏',
+      'brain.every': '节奏',
+      'brain.minutes': '分钟',
+      'brain.used': '本小时已用',
+      'brain.lastAt': '上次判断',
+      'brain.next': '下次约',
+      'brain.stanceOn': '偏多',
+      'brain.stanceOff': '偏空',
+      'brain.stanceFlat': '中性',
+      'brain.tape': '盘面性质',
+      'brain.crowd': '谁在做错',
+      'brain.edge': '我的优势',
+      'brain.ifWrong': '反证',
+      'brain.watch': '盯这些',
+      'brain.veto': '回避',
+      'brain.gate': '门槛',
+      'brain.trailTight': '止损收紧',
+      'brain.trailLoose': '止损放宽',
+      'brain.freeze': '暂停开新仓',
+      'brain.cautious': '降低仓位意愿',
+      'brain.done': '已更新判断',
+      'brain.failed': '判断失败，看上面的错误',
       'settings.llmHint': '开启后每隔设定分钟让模型看一遍盘面，只能微调净分或否决个别标的，不能改止损与仓位规则；模型失败或超时会自动退回纯量化。',
       'settings.riskTitle': '风险规则',
       'settings.poolTitle': '量化池',
@@ -3070,6 +3231,46 @@ window.__ModuleLoader__.load({
       'settings.llmOn': 'enable',
       'settings.llmModel': 'model',
       'settings.llmTest': 'run once',
+      'settings.llmCadence': 'during a run, every',
+      'settings.llmCustom': 'custom',
+      'settings.llmCap': 'max per hour',
+      'settings.llmStyle': 'style',
+      'settings.llmStyleBalanced': 'balanced',
+      'settings.llmStyleContrarian': 'contrarian',
+      'settings.llmStyleTrend': 'trend',
+      'settings.llmPower': 'allowed knobs',
+      'settings.llmGate': 'entry bar',
+      'settings.llmFreeze': 'pause entries',
+      'settings.llmTrail': 'trailing stop',
+      'brain.title': 'Tape brain',
+      'brain.hint': 'Passive, in-run: every N minutes it reads money, positioning, mood and events, then decides whether a knob should move.',
+      'brain.off': 'Off. When enabled it only thinks while a run is live — no pre-run one-off advice.',
+      'brain.noKey': 'No model key yet: Settings → Tape brain → Key.',
+      'brain.idle': 'Ready — waiting for a live run, or press "think now".',
+      'brain.ask': 'think now',
+      'brain.asking': 'thinking…',
+      'brain.askTip': 'one extra call outside the automatic cadence',
+      'brain.every': 'cadence',
+      'brain.minutes': 'min',
+      'brain.used': 'used this hour',
+      'brain.lastAt': 'last read',
+      'brain.next': 'next ~',
+      'brain.stanceOn': 'risk-on',
+      'brain.stanceOff': 'risk-off',
+      'brain.stanceFlat': 'neutral',
+      'brain.tape': 'tape',
+      'brain.crowd': 'who is wrong',
+      'brain.edge': 'my edge',
+      'brain.ifWrong': 'disproof',
+      'brain.watch': 'watch',
+      'brain.veto': 'avoid',
+      'brain.gate': 'bar',
+      'brain.trailTight': 'trail tighter',
+      'brain.trailLoose': 'trail looser',
+      'brain.freeze': 'entries paused',
+      'brain.cautious': 'cautious',
+      'brain.done': 'verdict updated',
+      'brain.failed': 'call failed — see the error above',
       'settings.llmHint': 'When enabled the model reviews the tape at the chosen interval and may only nudge net scores or veto symbols; it cannot change stops or sizing, and falls back to pure quant on failure.',
       'settings.riskTitle': 'Risk rules',
       'settings.poolTitle': 'Quant pool',

@@ -21,7 +21,7 @@ export const DEFAULT_UNIVERSE = [
 ]
 
 export const CONFIG_DEFAULTS = {
-  configVersion: 5,
+  configVersion: 6,
   universe: DEFAULT_UNIVERSE,
   // Extreme mode ignores profit/loss/trade-count boundaries and only stops on
   // time (or by hand). It exists to collect data, not to protect capital.
@@ -41,12 +41,22 @@ export const CONFIG_DEFAULTS = {
   },
   llm: {
     enabled: false,
-    intervalMin: 10,
+    intervalMin: 15,
     baseUrl: 'https://api.deepseek.com/v1',
     apiKey: null,
     model: 'deepseek-chat',
+    // How opinionated the brain is allowed to be, in the operator's words.
+    style: 'balanced',                              // 'balanced' | 'contrarian' | 'trend'
+    // It may raise or lower the entry bar by at most this fraction.
+    allowGate: true,
+    gateRange: 0.2,
+    // It may pause new entries (never close on its own) when the tape turns.
+    allowFreeze: true,
+    // It may lean on the trailing stop: tighter in a crowded tape.
+    allowTrail: true,
+    maxCallsPerHour: 6,
     maxTweak: 0.3,
-    timeoutMs: 25000,
+    timeoutMs: 30000,
   },
   // Out-of-band push so a stop-loss never happens silently.
   notify: {
@@ -135,10 +145,11 @@ export function loadConfig() {
       /* keep the in-memory migration even if the write fails */
     }
   }
-  // v5 adds extreme mode and notification channels; the merge above already
-  // supplies the defaults, this only lifts the recorded version.
-  if ((raw.configVersion ?? 1) < 5) {
-    merged.configVersion = 5
+  // v5 adds extreme mode and notification channels; v6 turns the old one-shot
+  // LLM nudge into the in-run brain (style + gate/trail/freeze allowances).
+  // The merge above already supplies the defaults; this only lifts the version.
+  if ((raw.configVersion ?? 1) < 6) {
+    merged.configVersion = 6
     try {
       writeRaw(merged)
     } catch {
