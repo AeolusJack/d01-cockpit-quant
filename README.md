@@ -13,7 +13,7 @@
 
 - 纯 Node 标准库，**零第三方依赖、零构建步骤**，图表是手写 SVG。
 - 全部行情走 Host 侧匿名只读路由，浏览器不跨域、不暴露请求指纹。
-- 量化侧密钥只存本机 `quant/state/config.json`，面板只显示掩码，永不回传明文。
+- 量化侧密钥只存本机 `~/.dsh/d01-quant/state/config.json`，面板只显示掩码，永不回传明文。
 
 ---
 
@@ -299,9 +299,13 @@ d01-suite/
         └── docs/DETAIL.md
 ```
 
-运行时状态目录 `packages/d01-quant/quant/state/` 含 `config.json`（可能含交易所密钥）、`session.json`、`paper.json`、`execution.json` 与 `archive/`，**已在 `.gitignore` 中排除**，不会进入仓库。
+运行时状态放在**用户主目录**下，不在插件目录里：`~/.dsh/d01-quant/state/`（可用环境变量 `D01_STATE_DIR` 改）。里面有 `config.json`（含交易所密钥）、`session.json`、`paper.json`、`execution.json` 与默认的 `archive/`。
 
-归档目录（默认就在上面那个 `archive/`，可在设置里改成任意路径，例如 `D:\dsh-data\d01-archive`）现在有三样东西共用一套位置：
+> 这一点很重要：插件是装在 DSH profile 的 `node_modules` 里的，而 `remove_bundle` 和面板里的「更新」都会先删掉那个目录再装新版。状态曾经就躺在插件目录里，于是**每次升级都会把密钥、纸面账本、正在跑的这一轮和执行流水一起删掉**（v1.4.1 修）。现在状态跟着用户主目录走，升级与重装都不受影响；第一次运行会自动把旧位置的数据搬过来（迁移完成后写 `.migrated` 标记，只搬一次）。老仓库里的 `packages/d01-quant/quant/state/` 因此只作为迁移来源，不再写入。
+
+插件目录本身只保留代码与 `docs/`，`packages/d01-quant/quant/state/` 仍留在 `.gitignore` 里防误提交。
+
+归档目录（默认是状态目录下的 `archive/`，可在设置里改成任意路径，例如 `D:\dsh-data\d01-archive`）现在有三样东西共用一套位置：
 
 ```
 <归档目录>/

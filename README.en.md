@@ -13,7 +13,7 @@ One reads the tape, the other enforces discipline. They share one market feed (B
 
 - Node standard library only — **zero dependencies, zero build step**; every chart is hand-written SVG.
 - All market data flows through anonymous read-only Host routes: no CORS in the browser, no request fingerprint leaked.
-- Quant secrets stay on the local machine in `quant/state/config.json`; the panel only ever renders a mask.
+- Quant secrets stay on the local machine in `~/.dsh/d01-quant/state/config.json`; the panel only ever renders a mask.
 
 ---
 
@@ -220,7 +220,9 @@ d01-suite/
         └── cordis.patch.yml, locale/, docs/DETAIL.md
 ```
 
-Runtime state lives in `packages/d01-quant/quant/state/` (`config.json`, `session.json`, `paper.json`, `execution.json`, `archive/`) and is **git-ignored** — it can contain exchange keys.
+Runtime state lives **outside the plugin**, under the user home: `~/.dsh/d01-quant/state/` (`config.json`, `session.json`, `paper.json`, `execution.json`, and the default `archive/`), overridable with `D01_STATE_DIR`.
+
+> Why this matters: a bundle is installed into the DSH profile's `node_modules`, and both `remove_bundle` and the panel's **Update** button delete that directory before installing the new version. The state used to live there, so **every upgrade wiped the keys, the paper book, the round in flight and the execution trace** (fixed in v1.4.1). It now follows the home directory, so upgrades and reinstalls leave it alone; the first run copies the old in-package folder over once and drops a `.migrated` marker.
 
 ---
 

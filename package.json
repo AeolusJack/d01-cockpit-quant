@@ -1,6 +1,6 @@
 {
   "name": "d01-suite",
-  "version": "1.4.0",
+  "version": "1.4.1",
   "private": true,
   "type": "module",
   "icon": "./icon.svg",
@@ -69,6 +69,6 @@
     }
   },
   "d01Suite": {
-    "notes": "启动前 AI 复盘（有上限的历史+笔记摘要）、成交通知（企业微信/Server酱/PushPlus/Bark/Telegram/自定义）、极端模式（只按时间停机）。"
+    "notes": "修掉升级会清空量化状态的问题（状态改放用户主目录）；启动前 AI 复盘、成交通知、极端模式。"
   }
 }

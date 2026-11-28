@@ -2,15 +2,14 @@
  * One settings file for everything the panel lets you change:
  * universe, exit policy, margin, fees, risk rules, LLM layer and API keys.
  *
- * `quant/state/config.json` is the single source of truth; the older
+ * `state/config.json` under the user's home is the single source of truth; the older
  * `trading.json` is migrated on first read so nothing is lost.
  */
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { join } from 'node:path'
+import { stateDir } from './paths.js'
 
-const here = dirname(fileURLToPath(import.meta.url))
-const STATE_DIR = join(here, 'state')
+const STATE_DIR = stateDir()
 const FILE = join(STATE_DIR, 'config.json')
 const LEGACY = join(STATE_DIR, 'trading.json')
 

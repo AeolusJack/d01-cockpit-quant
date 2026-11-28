@@ -13,10 +13,9 @@
 
 import fs from 'node:fs'
 import path from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { stateDir } from './paths.js'
 
-const HERE = path.dirname(fileURLToPath(import.meta.url))
-const STATE_DIR = path.join(HERE, 'state')
+const STATE_DIR = stateDir()
 const STATE_FILE = path.join(STATE_DIR, 'paper.json')
 
 export const PAPER_DEFAULTS = {

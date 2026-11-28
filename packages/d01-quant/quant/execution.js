@@ -7,13 +7,12 @@
  * - Anything short of that downgrades to `shadow`: the intent is logged, nothing is sent.
  */
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { join } from 'node:path'
 import { loadConfig, secretsOf, venueOf } from './config.js'
 import { recordEvent, recordTrade } from './archive.js'
+import { stateDir } from './paths.js'
 
-const here = dirname(fileURLToPath(import.meta.url))
-const STATE_DIR = join(here, 'state')
+const STATE_DIR = stateDir()
 const LOG_FILE = join(STATE_DIR, 'execution.json')
 const LOG_LIMIT = 400
 

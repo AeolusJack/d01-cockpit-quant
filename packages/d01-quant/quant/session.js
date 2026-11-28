@@ -10,11 +10,10 @@
  * The engine only trades while status === 'running'.
  */
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { join } from 'node:path'
+import { stateDir } from './paths.js'
 
-const here = dirname(fileURLToPath(import.meta.url))
-const STATE_DIR = join(here, 'state')
+const STATE_DIR = stateDir()
 const FILE = join(STATE_DIR, 'session.json')
 
 export const DEFAULT_GOALS = { profitPct: 3, lossPct: 2, hours: 24, maxTrades: 40 }

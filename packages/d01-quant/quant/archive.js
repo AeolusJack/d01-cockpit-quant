@@ -15,13 +15,12 @@
  * best-effort: an archive failure must never break trading.
  */
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
-import { dirname, isAbsolute, join, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { isAbsolute, join, resolve } from 'node:path'
 
 import { loadConfig } from './config.js'
+import { stateDir } from './paths.js'
 
-const here = dirname(fileURLToPath(import.meta.url))
-const DEFAULT_DIR = join(here, 'state', 'archive')
+const DEFAULT_DIR = join(stateDir(), 'archive')
 
 function settings() {
   let config = {}
