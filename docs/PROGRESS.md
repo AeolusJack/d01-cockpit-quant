@@ -42,6 +42,14 @@
 | `8e1bc92` | feat(quant): wire strategy transform into the engine (normal/reverse) |
 | `eb447c3` | docs: mark strategy transform wired |
 | `f936a90` | feat(quant): add runtime single-writer lock with crash recovery |
+| `4e1f23e` | feat(quant): add read-only MCP stdio server (9 tools) |
+| `bf342ed` | feat(quant): add agent control lease state machine (spec 14.5) |
+| `2287ff8` | feat(quant): add research-lab dataset manifest + provider contracts |
+| `10757b2` | feat(mcp): add signal-transform and cost-estimate compute tools |
+| `f07c1be` | docs(mcp): add read-only MCP server usage guide |
+| `6cf1caf` | feat(quant): record round-trip cost breakdown on paper trades |
+| `ec97ff4` | feat(market-radar): add per-source circuit breaker (spec 15.4/15.5) |
+| `65ea993` | feat(mcp): add research backtest and note-append tools |
 
 ## 测试
 
