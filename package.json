@@ -4,7 +4,7 @@
   "private": true,
   "type": "module",
   "icon": "./icon.svg",
-  "description": "D-01 路 琛屾儏涓庨噺鍖栭┚椹惰埍锛氬弻灞忓悎涓€鐨勫競鍦虹湅鏉匡紙A鑲?甯佸湀/鍚堢害锛? 绾緥鍖栭噺鍖栨墽琛?+ AI 鐩橀潰澶ц剳 + AI 鎺ョ锛?6 宸ュ叿 MCP 鎺у埗闈級+ 鐮旂┒瀹為獙瀹わ紝闆朵緷璧栥€佹湰鍦颁紭鍏堛€侱ual-screen market + quant cockpit with an AI brain and an agent-takeover control plane.",
+  "description": "D-01 · 行情与量化驾驶舱：双屏合一的市场看板（A股/币圈/合约）+ 纪律化量化执行 + AI 盘面大脑 + AI 接管（26 工具 MCP 控制面）+ 研究实验室，零依赖、本地优先。Dual-screen market + quant cockpit with an AI brain and an agent-takeover control plane.",
   "license": "MIT",
   "author": {
     "name": "AeolusJack",
@@ -77,6 +77,6 @@
     }
   },
   "d01Suite": {
-    "notes": "鍙屽睆椹鹃┒鑸憋紙琛屾儏+閲忓寲鍙嫋鍒嗗睆锛壜?AI 鐩橀潰澶ц剳鍙嫥鏃嬮挳 路 AI 鎺ョ锛?6 宸ュ叿 MCP + 浜虹被鎵瑰噯鐨勬帶鍒剁绾︼級路 鐮旂┒瀹為獙瀹わ紙姝ｅ弽鍚戝奖瀛愬姣?鍙傛暟鎵弿锛壜?绾緥鎵ц锛堣嚜鍔ㄥ仠鏈?澶嶇洏锛壜?绉诲姩姝㈡崯 路 鎻掓嫈寮忕瓥鐣ュ簱 路 鐪熷疄鎴愭湰鏍哥畻 路 鏁版嵁鍙俊搴︼紙澶氭簮鍏滃簳+鐔旀柇锛壜?闆朵緷璧栨湰鍦颁紭鍏堛€?
+    "notes": "双屏驾驶舱（行情+量化可拖分屏）· AI 盘面大脑只拧旋钮 · AI 接管（26 工具 MCP + 人类批准的控制租约）· 研究实验室（正反向影子对比/参数扫描）· 纪律执行（自动停机+复盘）· 移动止损 · 插拔式策略库 · 真实成本核算 · 数据可信度（多源兜底+熔断）· 零依赖本地优先。"
   }
 }
