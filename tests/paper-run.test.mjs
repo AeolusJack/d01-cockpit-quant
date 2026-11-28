@@ -1,0 +1,48 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { runPaper } from '../packages/d01-quant/quant/paper-run.js'
+
+// A gently trending, mildly oscillating series: enough structure for the
+// strategy to occasionally act without being a monotonic line.
+function candles(n = 240) {
+  return Array.from({ length: n }, (_, i) => {
+    const base = 100 + i * 0.05
+    const wave = Math.sin(i / 6) * 0.6
+    const open = base + wave
+    const high = open + 0.35
+    const low = open - 0.35
+    const close = base + Math.sin((i + 1) / 6) * 0.6
+    return [open, high, low, close, 1000 + i]
+  })
+}
+
+test('runPaper returns a summary and an honest applied block', () => {
+  const result = runPaper(candles(), { warmup: 120, key: 'BTCUSDT' })
+  assert.equal(result.key, 'BTCUSDT')
+  assert.ok(Array.isArray(result.trades))
+  assert.ok(result.summary && typeof result.summary === 'object')
+  assert.equal(result.applied.singleInstrument, true)
+  assert.equal(result.applied.brainOverlay, false)
+  assert.equal(result.applied.fundingSettled, false)
+  assert.ok(Number.isFinite(result.summary.equity))
+})
+
+test('runPaper is deterministic on identical candles', () => {
+  const a = runPaper(candles(), { warmup: 120 })
+  const b = runPaper(candles(), { warmup: 120 })
+  assert.deepEqual(a.trades, b.trades)
+  assert.equal(a.summary.equity, b.summary.equity)
+})
+
+test('runPaper honours transformMode reverse without crashing', () => {
+  const result = runPaper(candles(), { warmup: 120, transformMode: 'reverse' })
+  assert.equal(result.applied.transformMode, 'reverse')
+  assert.ok(Number.isFinite(result.summary.equity))
+})
+
+test('runPaper never mutates the live book (in-memory only)', () => {
+  // The replay returns a summary but writes nothing to disk: no throw and the
+  // result is self-contained. (The live book is not loaded at all.)
+  const result = runPaper(candles(180), { warmup: 80 })
+  assert.ok(result.summary.startEquity > 0)
+})

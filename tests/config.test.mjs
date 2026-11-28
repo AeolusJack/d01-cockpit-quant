@@ -56,4 +56,8 @@ test('strategy_runtime defaults to normal transform (spec 25.1)', () => {
   assert.equal(cfg.strategy_runtime.transform_mode, 'normal')
   assert.equal(cfg.strategy_runtime.shadow_enabled, false)
   assert.equal(cfg.strategy_runtime.adaptive_enabled, false)
+  // Holding policy (spec 21.3): present but inert by default — no forced exits.
+  assert.equal(cfg.strategy_runtime.holding_policy.mode, 'strategy')
+  assert.equal(cfg.strategy_runtime.holding_policy.max_hold_ms, null)
+  assert.equal(cfg.strategy_runtime.holding_policy.warn_before_ms, null)
 })

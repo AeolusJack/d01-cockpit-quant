@@ -54,6 +54,12 @@ export const CONFIG_DEFAULTS = {
     transform_mode: 'normal',
     shadow_enabled: false,
     adaptive_enabled: false,
+    holding_policy: {
+      mode: 'strategy',
+      max_hold_ms: null,
+      cooldown_ms: null,
+      warn_before_ms: null,
+    },
   },
   llm: {
     enabled: false,

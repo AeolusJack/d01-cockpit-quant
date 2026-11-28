@@ -15,11 +15,11 @@ import { request } from '../net.js'
 import { loadConfig } from './config.js'
 
 export const CHANNEL_TYPES = ['wecom', 'serverchan', 'pushplus', 'bark', 'telegram', 'webhook']
-export const NOTIFY_KINDS = ['stop-loss', 'take-profit', 'trail', 'session-stop']
+export const NOTIFY_KINDS = ['stop-loss', 'take-profit', 'trail', 'session-stop', 'deadline-warning']
 
 export const NOTIFY_DEFAULTS = {
   enabled: false,
-  on: ['stop-loss', 'take-profit', 'session-stop'],
+  on: ['stop-loss', 'take-profit', 'session-stop', 'deadline-warning'],
   quietMs: 90000,
   timeoutMs: 8000,
   channels: [],

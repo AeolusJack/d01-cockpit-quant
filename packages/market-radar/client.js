@@ -1649,24 +1649,8 @@ window.__ModuleLoader__.load({
         void loadUpdate()
         runtime.updateTimer = setInterval(() => { void loadUpdate() }, 3600000)
 
-        // priority -1: a leftover single-package install of the same panel may still
-        // hold this slot until the host restarts; lowest priority wins, so this one renders.
-        ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
-          name: 'sidebar.panellist',
-          id: PANEL_ID,
-          order: 12,
-          priority: -1,
-          label: () => t('panel'),
-          locale: NS,
-        }, PanelIcon))
-
-        ctx.slots.inject('sidebar.panellist.trailing', () => ctx.slots.register({
-          name: 'sidebar.panellist.trailing',
-          id: PANEL_ID,
-          priority: -1,
-          locale: NS,
-        }, PanelTrailing))
-
+        // The cockpit is the single sidebar entry; this package only contributes
+        // its main-view panel, which the cockpit mounts directly as a sub-panel.
         ctx.slots.inject('main', () => ctx.slots.register({
           name: 'main',
           key: PANEL_ID,

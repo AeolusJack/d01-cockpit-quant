@@ -12,6 +12,8 @@ import { describeRegime } from './regime.js'
 import { analyze as chanAnalyze } from './chan.js'
 import { catalog, combine, planFor } from './strategies.js'
 import { reverseDirection } from './signal-transform.js'
+import { evaluateHolding } from './holding-policy.js'
+import { summarizeDecision } from './decision.js'
 import * as paper from './paper.js'
 import { logDecision, logEvent, recentEvents, venueInfo } from './execution.js'
 import { userStrategies } from './user.js'
@@ -96,6 +98,8 @@ let brainFrozenUntil = 0
 // A reasoning model can take one to two minutes; that must never sit inside the
 // tick, or a stop-loss would go unchecked for the whole call.
 let brainBusy = false
+// De-dupes the holding-policy deadline warning: one push per position+deadline.
+const warnedHolds = new Map()
 
 /**
  * The brain may lean on the trailing stop, never replace it: tighter when the
@@ -585,6 +589,55 @@ async function buildSnapshot({ tick = false } = {}) {
     }
   }
 
+  // ---- holding policy (spec 21.3): hard deadline + pre-deadline warning ------
+  // A position that outlives its configured max hold is force-closed on the
+  // next live tick. Shortly before the deadline the operator gets one
+  // out-of-band warning (IM / webhook) so they can intervene; if nothing
+  // intervenes, the forced close stands.
+  if (tick && live) {
+    const holdingPolicy = config.strategy_runtime?.holding_policy
+    const hp = evaluateHolding(Object.values(current.positions ?? {}), holdingPolicy, Date.now())
+    for (const item of hp.warn) {
+      if (warnedHolds.get(item.key) === item.deadline) continue
+      warnedHolds.set(item.key, item.deadline)
+      const capMinutes = Math.round((Number(holdingPolicy?.max_hold_ms) ?? 0) / 60000)
+      void notify({
+        title: `D-01 持仓即将到期 · ${item.label}`,
+        body: [
+          `${item.key} 距强平时限还剩 ${Math.max(1, Math.round(item.remainingMs / 60000))} 分钟（持有上限 ${capMinutes} 分钟）。`,
+          '如需继续持有，请在到期前人工干预；否则将按市价强制平仓。',
+        ].join('\n'),
+        kind: 'deadline-warning',
+        key: `deadline:${item.key}`,
+      }).catch(() => null)
+    }
+    for (const item of hp.close) {
+      const price = marks[item.key] ?? current.positions[item.key]?.lastPrice ?? current.positions[item.key]?.entry
+      const trade = paper.closeInstrument(current, item.key, price, 'deadline', { fees: config.fees })
+      if (!trade) continue
+      paper.saveState(current)
+      warnedHolds.delete(item.key)
+      logEvent({
+        kind: 'trade',
+        action: 'close',
+        key: trade.key,
+        label: trade.label,
+        side: trade.side,
+        qty: Number((trade.qty ?? 0).toFixed(6)),
+        price: trade.exit,
+        pnl: trade.pnl,
+        fee: trade.fee,
+        funding: trade.funding,
+        status: 'filled',
+        venue: venueLabel(),
+        reason: 'deadline',
+        note: `持仓到期强平 · 持有 ${Math.round(item.heldMs / 60000)} 分钟`,
+      })
+      await mirrorOrder({ position: { key: trade.key, label: trade.label, lastPrice: trade.exit }, side: trade.side === 'long' ? 'SELL' : 'BUY', qty: trade.qty, reduceOnly: true, reason: 'deadline' })
+      void pushTradeNotice(trade)
+    }
+  }
+
   let summary = paper.summarise(current, marks)
 
   // ---- risk monitor: negative pain and positive give-back -----------------
@@ -699,9 +752,12 @@ async function buildSnapshot({ tick = false } = {}) {
   // A stopped run can keep its positions (exitPolicy.onStop = 'keep'), so the
   // position count may include books this run never opened. Report that split
   // instead of letting "Opened 0 / Positions 2" look like a broken counter.
-  progress.inherited = session.startedAt
-    ? (summary.openPositions ?? []).filter(position => Number(position.openedAt ?? 0) < session.startedAt).length
-    : 0
+  // progressOf returns null for idle/stopped sessions — only annotate a live run.
+  if (progress) {
+    progress.inherited = session.startedAt
+      ? (summary.openPositions ?? []).filter(position => Number(position.openedAt ?? 0) < session.startedAt).length
+      : 0
+  }
 
   // ---- the brain: only while a run is live, at most once per interval ------
   // This is the passive trigger: nothing is asked before a run starts or after
@@ -821,6 +877,13 @@ async function buildSnapshot({ tick = false } = {}) {
     venue: venueInfo(),
     config: publicConfig(),
     risk,
+    decision: summarizeDecision({
+      instruments,
+      summary,
+      risk,
+      brain: { enabled: Boolean(config.llm?.enabled), last: llmState.last },
+      config,
+    }),
     llm: {
       enabled: Boolean(config.llm?.enabled),
       ready: brainReady(config),

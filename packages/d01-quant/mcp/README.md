@@ -20,7 +20,7 @@ node packages/d01-quant/mcp/server.js
 - 协议：MCP over stdio，JSON-RPC 2.0，每行一条消息。实现 `initialize` / `notifications/initialized` / `tools/list` / `tools/call`。
 - **Node ≥ 22.5**（控制面工具依赖 `node:sqlite`；读面工具在更低版本仍可用，控制面工具会报错）。
 
-## 工具（26 个）
+## 工具（27 个）
 
 | 工具 | 说明 |
 | --- | --- |
@@ -38,6 +38,7 @@ node packages/d01-quant/mcp/server.js
 | `d01_estimate_trading_cost` | 定点费用分解与净盈亏（纯计算） |
 | `d01_run_backtest` | 给定 K 线跑向前推进回测（纯计算，支持 transformMode） |
 | `d01_run_parameter_sweep` | 扫描 threshold 候选值，返回逐值统计表（纯计算，≤32） |
+| `d01_run_paper` | 用真实纸面账簿回放 K 线（多持仓/真实手续费/移动止损，纯内存） |
 | `d01_append_research_note` | 追加一条本地研究笔记 |
 | `d01_get_control` | 查询当前控制权状态（native/待批准/活跃/暂停） |
 | `d01_request_control` | 请求接管（生成待批准租约，需人类批准） |

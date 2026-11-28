@@ -3796,26 +3796,8 @@ window.__ModuleLoader__.load({
         const t = ctx.locale.bind(NS)
         const initialLocale = typeof navigator !== 'undefined' && navigator.language?.startsWith('en') ? 'en' : 'zh'
 
-        // priority -1: if a leftover single-package install of the same panel is
-        // still in the process (it stays registered until the host restarts), the
-        // lowest priority wins the slot, so this one renders instead of being rejected.
-        ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
-          name: 'sidebar.panellist',
-          id: PANEL_ID,
-          order: 11,
-          priority: -1,
-          label: () => t('panel.name'),
-          locale: NS,
-        }, PanelIcon))
-
-        ctx.slots.inject('sidebar.panellist.trailing', () => ctx.slots.register({
-          name: 'sidebar.panellist.trailing',
-          id: PANEL_ID,
-          order: 11,
-          priority: -1,
-          locale: NS,
-        }, PanelTrailing))
-
+        // The cockpit is the single sidebar entry; this package only contributes
+        // its main-view panel, which the cockpit mounts directly as a sub-panel.
         ctx.slots.inject('main', () => ctx.slots.register({
           name: 'main',
           key: PANEL_ID,

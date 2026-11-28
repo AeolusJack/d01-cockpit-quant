@@ -19,8 +19,8 @@ resetConfig()
 const { TOOLS, CAPABILITIES, callTool } = await import('../packages/d01-quant/mcp/tools.js')
 const { handle } = await import('../packages/d01-quant/mcp/server.js')
 
-test('MCP 工具目录为 26 个工具，全部以 d01_ 前缀命名并带 inputSchema', () => {
-  assert.equal(TOOLS.length, 26)
+test('MCP 工具目录为 27 个工具，全部以 d01_ 前缀命名并带 inputSchema', () => {
+  assert.equal(TOOLS.length, 27)
   for (const tool of TOOLS) {
     assert.match(tool.name, /^d01_/, tool.name)
     assert.equal(typeof tool.description, 'string')
@@ -173,6 +173,24 @@ test('d01_run_parameter_sweep 候选数超 32 拒绝', async () => {
   assert.match(result.error, /32/)
 })
 
+test('d01_run_paper 用真实纸面账簿回放 K 线', async () => {
+  const candles = Array.from({ length: 180 }, (_, i) => [
+    100 + i * 0.05, 100.5 + i * 0.05, 99.5 + i * 0.05, 100.2 + i * 0.05, 1000 + i,
+  ])
+  const { ok, data } = await callTool('d01_run_paper', { candles, options: { warmup: 120, key: 'BTCUSDT' } })
+  assert.equal(ok, true)
+  assert.equal(data.key, 'BTCUSDT')
+  assert.ok(Array.isArray(data.trades))
+  assert.ok(data.summary && typeof data.summary.equity === 'number')
+  assert.equal(data.applied.singleInstrument, true)
+})
+
+test('d01_run_paper 缺少 candles 返回错误', async () => {
+  const result = await callTool('d01_run_paper', {})
+  assert.equal(result.ok, false)
+  assert.match(result.error, /candles/)
+})
+
 test('d01_append_research_note 追加本地笔记并回读', async () => {
   const { ok, data } = await callTool('d01_append_research_note', {
     text: '测试笔记：回测显示 regime 分组有意义', kind: 'insight', tags: ['mcp', 'smoke'],
@@ -309,9 +327,9 @@ test('JSON-RPC: initialize 返回协议版本与服务信息', async () => {
   assert.deepEqual(response.result.capabilities, { tools: {} })
 })
 
-test('JSON-RPC: tools/list 返回 26 个工具', async () => {
+test('JSON-RPC: tools/list 返回 27 个工具', async () => {
   const response = await handle({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} })
-  assert.equal(response.result.tools.length, 26)
+  assert.equal(response.result.tools.length, 27)
 })
 
 test('JSON-RPC: tools/call 成功返回 content 文本', async () => {

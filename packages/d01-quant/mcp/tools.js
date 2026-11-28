@@ -23,6 +23,7 @@ import { transformSignal } from '../quant/signal-transform.js'
 import { costBreakdown } from '../quant/cost.js'
 import { addNote } from '../quant/notes.js'
 import { backtest } from '../quant/backtest.js'
+import { runPaper } from '../quant/paper-run.js'
 import { stateDir } from '../quant/paths.js'
 import { openAgentDb } from '../quant/agent-db.js'
 import { createControlPlane } from '../quant/agent-control.js'
@@ -50,9 +51,10 @@ export const CAPABILITIES = {
     executable_market_strategy: false,
     referral_rewards: false,
     shadow_strategy: false,
-    position_lifecycle: false,
+    position_lifecycle: true,
     cost_engine: false,
-    research_lab: false,
+    research_lab: true,
+    paper_execution: true,
   },
 }
 
@@ -216,6 +218,18 @@ export const TOOLS = [
         options: { type: 'object', description: '{warmup?, step?, chan?, fees?, trail?, strategies?}（threshold 由 values 提供）' },
       },
       required: ['candles', 'values'],
+    },
+  },
+  {
+    name: 'd01_run_paper',
+    description: '用真实纸面账簿在给定 K 线序列上做纸面执行回放（多持仓/真实手续费/移动止损，纯内存，不落账不联网）。单标的。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        candles: { type: 'array', description: 'OHLCV 序列，形如 [[open, high, low, close, volume], ...]' },
+        options: { type: 'object', description: '{key?, label?, warmup?, threshold?, step?, chan?, transformMode?, startEquity?, fees?, trail?, strategies?}' },
+      },
+      required: ['candles'],
     },
   },
   {
@@ -419,6 +433,16 @@ export async function callTool(name, args = {}) {
       if (!Array.isArray(candles) || candles.length === 0) return { ok: false, error: '缺少 candles（OHLCV 序列）' }
       try {
         const result = backtest(candles, args?.options ?? {})
+        return { ok: true, data: result }
+      } catch (error) {
+        return { ok: false, error: String(error?.message ?? error) }
+      }
+    }
+    case 'd01_run_paper': {
+      const candles = args?.candles
+      if (!Array.isArray(candles) || candles.length === 0) return { ok: false, error: '缺少 candles（OHLCV 序列）' }
+      try {
+        const result = runPaper(candles, args?.options ?? {})
         return { ok: true, data: result }
       } catch (error) {
         return { ok: false, error: String(error?.message ?? error) }
