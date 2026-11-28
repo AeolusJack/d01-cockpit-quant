@@ -16,13 +16,13 @@
 | HOST-DIST | 28.4 / 28.5 | done | 组合包可安装可自更新；`compatibility-matrix.json` 已补 |
 | UPDATE-NATIVE | 28.3 | done | market-radar 面板内自更新（Git commit 固定 + 分支兜底） |
 | STRATEGY-TRANSFORM | 21.1 / 21.2 | done | `transform_mode`（normal/reverse）已接入引擎；`backtest` 支持 `transformMode` 反向回放；影子对比入口在驾驶舱「研究」页 |
-| LIFECYCLE | 21.3 | partial | 纯模块 `quant/lifecycle.js` + 测试（状态机 + 退出仲裁）；未接入引擎 |
+| LIFECYCLE | 21.3 | done | 纯模块 `quant/lifecycle.js` + 接入引擎的 `quant/holding-policy.js`（硬时限强平 + 到期前 `deadline-warning` IM 通知，可人工提前干预）；commit `d1b844e` |
 | COST | 21.4 | partial | 纯模块 `quant/cost.js` + 测试（定点 PnL 报告）；`paper.js` 每笔平仓记录附加 `costs` 往返费用分解，`summarise()` 聚合成本报告 |
-| MCP-READ / MCP-EXT | 14.7 | done | MCP stdio server（26 工具：读面（含风险护栏）+ 纯计算（回测/反向回放/参数扫描/信号变换/成本估算）+ 研究笔记 + 控制面 + 提交/读取决策 + 任务/作业）；`mcp/server.js` + `mcp/tools.js` |
+| MCP-READ / MCP-EXT | 14.7 | done | MCP stdio server（27 工具：读面（含风险护栏）+ 纯计算（回测/反向回放/参数扫描/真实账簿纸面回放/信号变换/成本估算）+ 研究笔记 + 控制面 + 提交/读取决策 + 任务/作业）；`mcp/server.js` + `mcp/tools.js` |
 | AGENT-CONTROL | 14.5 / 14.11 | done | 租约状态机 `quant/control.js` + SQLite 持久层 `quant/agent-db.js`（10 表 WAL）+ ControlPlane 编排 `quant/agent-control.js`（request/approve/renew/release/expire/reset + snapshot/report/decision/task/job + 审计）+ 网页面板人工批准（Host `/d01/api/agent*` + 驾驶舱「智能体」页） |
-| MODEL / PAPER-CORE | 14.3 / 14.6 | partial | Provider 契约校验 `quant/providers.js` + 测试（MarketSnapshot/BrainReport/DecisionProposal + 确定性 RiskGate 禁 live）；未接入引擎 |
-| RESEARCH-LAB | 22.4 / 25.1 | partial | 数据集 manifest `quant/dataset.js` + 测试（revision 派生、禁 look-ahead、reject 临时 K 线）；`/d01/api/backtest/compare` 正向/反向影子对比 + 驾驶舱「研究」页（单次取数双跑）；事件回放/参数扫描未实现 |
-| COCKPIT-UI | 29 | done | 双屏驾驶舱 shell（可拖分屏 60/40 + 驾驶舱/行情/量化/研究/智能体视图切换 + 头部运行胶囊 + 数据新鲜度 + 实时信号条 + 布局持久化 + 窄屏自适应 + 社区入口）；`packages/cockpit/client.js`；commit `d714eeb` |
+| MODEL / PAPER-CORE | 14.3 / 14.6 | partial | Provider 契约校验 `quant/providers.js` + 测试（MarketSnapshot/BrainReport/DecisionProposal + 确定性 RiskGate 禁 live）；确定性决策摘要 `quant/decision.js` 已接入引擎快照（paper 环境 + 风险组 + 盘面大脑立场 + 顶部信号）；外部 Brain/Decision Provider 的 LLM 结构化接管未接入引擎 |
+| RESEARCH-LAB | 22.4 / 25.1 | partial | 数据集 manifest `quant/dataset.js` + 测试（revision 派生、禁 look-ahead、reject 临时 K 线）；`/d01/api/backtest/compare` 正向/反向影子对比 + 驾驶舱「研究」页；`d01_run_paper` 真实账簿回放 `quant/paper-run.js`（多持仓/真实手续费/移动止损，纯内存）；事件回放（spec 22.4 第二入口）未实现 |
+| COCKPIT-UI | 29 | done | 双屏驾驶舱 shell（可拖分屏 60/40 + 驾驶舱/行情/量化/研究/智能体视图切换 + 头部运行胶囊 + 数据新鲜度 + 实时信号条 + 布局持久化 + 窄屏自适应 + 社区入口）+ 侧栏去重（仅保留 D-01 Cockpit 单入口）；`packages/cockpit/client.js`；commit `d714eeb`/`d1b844e` |
 | COMMUNITY-GROWTH | 28 | partial | 社区入口已实现（`COMMUNITY_LINK` 可配置，默认隐藏）；手动更新入口沿用 market-radar 面板内自更新（`update.js`） |
 | ASSET | 21 / 22 | partial | P1 工作包，见 SPEC-GAPS.md（笔记/策略/历史已有基础视图，深视图与资产库 UI 未实现） |
 
@@ -63,7 +63,10 @@
 | `5a51d1b` | feat(mcp): add d01_get_decision + fix proposal_id persistence |
 | `bfd9b93` | feat(research): add shadow comparison (normal vs reverse backtest) + cockpit research view |
 | `55ea52f` | feat(mcp): add parameter sweep tool (25 tools total) |
+| `c53cbe9` | feat(mcp): add risk-budget tool (26 tools total) |
+| `fd45e4b` | docs+release: v2.0.0 — rewrite README/README.en/CHANGELOG with selling points |
+| `d1b844e` | feat(quant): wire holding policy + decision summary + run_paper replay（27 tools；侧栏去重 + 快照 500 修复） |
 
 ## 测试
 
-`npm test`（`node --test "tests/*.test.mjs"`）覆盖：session 停止状态机、config 密钥掩码、导入导出（公式注入/符号链接/条目上限/策略静态校验）、策略变换、持仓生命周期、成本引擎、runtime 单写者锁、MCP 工具（读面 + 回测执行/反向回放/参数扫描 + 风险护栏 + 研究笔记 + 控制面 + 提交/读取决策 + 任务认领 + 作业取消）+ JSON-RPC framing、Agent 接管租约状态机、SQLite 持久层、ControlPlane 编排、数据集 manifest、Provider 契约与 RiskGate、paper 往返费用分解、行情源熔断器。当前 161 项全绿。
+`npm test`（`node --test "tests/*.test.mjs"`）覆盖：session 停止状态机、config 密钥掩码、导入导出（公式注入/符号链接/条目上限/策略静态校验）、策略变换、持仓生命周期、成本引擎、runtime 单写者锁、MCP 工具（读面 + 回测执行/反向回放/参数扫描 + 真实账簿纸面回放 + 风险护栏 + 研究笔记 + 控制面 + 提交/读取决策 + 任务认领 + 作业取消）+ JSON-RPC framing、Agent 接管租约状态机、SQLite 持久层、ControlPlane 编排、数据集 manifest、Provider 契约与 RiskGate、paper 往返费用分解、行情源熔断器、持仓策略（到期强平 + 到期前预警）、决策摘要、真实账簿回放。当前 177 项全绿。
