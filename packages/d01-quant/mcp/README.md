@@ -20,7 +20,7 @@ node packages/d01-quant/mcp/server.js
 - 协议：MCP over stdio，JSON-RPC 2.0，每行一条消息。实现 `initialize` / `notifications/initialized` / `tools/list` / `tools/call`。
 - **Node ≥ 22.5**（控制面工具依赖 `node:sqlite`；读面工具在更低版本仍可用，控制面工具会报错）。
 
-## 工具（25 个）
+## 工具（26 个）
 
 | 工具 | 说明 |
 | --- | --- |
@@ -31,6 +31,7 @@ node packages/d01-quant/mcp/server.js
 | `d01_get_brain_report` | 盘面大脑最近判断记录 |
 | `d01_list_strategies` | 内置策略目录 + 用户本地策略 |
 | `d01_get_portfolio_summary` | 纸面账户汇总 |
+| `d01_get_risk_budget` | 本地风险护栏（负/正收益动作、回撤速度阈值、策略禁用与变换） |
 | `d01_build_context` | 为 LLM 组装盘面上下文文本 |
 | `d01_list_events` | 本地事件日志 |
 | `d01_get_signal_transform` | 信号 normal/reverse/shadow 变换（纯计算） |

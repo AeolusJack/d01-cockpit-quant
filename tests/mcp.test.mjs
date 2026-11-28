@@ -19,8 +19,8 @@ resetConfig()
 const { TOOLS, CAPABILITIES, callTool } = await import('../packages/d01-quant/mcp/tools.js')
 const { handle } = await import('../packages/d01-quant/mcp/server.js')
 
-test('MCP 工具目录为 25 个工具，全部以 d01_ 前缀命名并带 inputSchema', () => {
-  assert.equal(TOOLS.length, 25)
+test('MCP 工具目录为 26 个工具，全部以 d01_ 前缀命名并带 inputSchema', () => {
+  assert.equal(TOOLS.length, 26)
   for (const tool of TOOLS) {
     assert.match(tool.name, /^d01_/, tool.name)
     assert.equal(typeof tool.description, 'string')
@@ -83,6 +83,15 @@ test('d01_get_portfolio_summary 返回权益与起始本金', async () => {
   assert.equal(typeof data.equity, 'number')
   assert.ok(data.startEquity > 0)
   assert.ok(Array.isArray(data.openPositions))
+})
+
+test('d01_get_risk_budget 返回本地风险护栏', async () => {
+  const { ok, data } = await callTool('d01_get_risk_budget')
+  assert.equal(ok, true)
+  assert.equal(typeof data.risk, 'object')
+  assert.ok(data.risk.negative, '应含负收益护栏')
+  assert.ok(data.risk.positive, '应含正收益护栏')
+  assert.ok(Array.isArray(data.strategies.disabled))
 })
 
 test('d01_build_context 返回含标题的文本', async () => {
@@ -300,9 +309,9 @@ test('JSON-RPC: initialize 返回协议版本与服务信息', async () => {
   assert.deepEqual(response.result.capabilities, { tools: {} })
 })
 
-test('JSON-RPC: tools/list 返回 25 个工具', async () => {
+test('JSON-RPC: tools/list 返回 26 个工具', async () => {
   const response = await handle({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} })
-  assert.equal(response.result.tools.length, 25)
+  assert.equal(response.result.tools.length, 26)
 })
 
 test('JSON-RPC: tools/call 成功返回 content 文本', async () => {

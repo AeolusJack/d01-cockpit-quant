@@ -147,6 +147,11 @@ export const TOOLS = [
     inputSchema: { type: 'object', properties: {} },
   },
   {
+    name: 'd01_get_risk_budget',
+    description: '本地风险护栏：负/正收益动作、回撤与速度阈值、策略禁用与变换模式（独立本地风险预算）。',
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
     name: 'd01_build_context',
     description: '为 LLM 组装一段本地盘面上下文文本（会话/纸面/盘面统计/最近事件）。',
     inputSchema: {
@@ -378,6 +383,18 @@ export async function callTool(name, args = {}) {
     }
     case 'd01_get_portfolio_summary':
       return { ok: true, data: summarise(loadState()) }
+    case 'd01_get_risk_budget': {
+      const config = loadConfig()
+      return {
+        ok: true,
+        data: {
+          risk: config.risk,
+          strategies: { disabled: config.strategies?.disabled ?? [], weights: config.strategies?.weights ?? {} },
+          strategy_runtime: config.strategy_runtime,
+          margin: config.margin,
+        },
+      }
+    }
     case 'd01_build_context':
       return { ok: true, data: { text: buildContextText({ limit: Math.floor(numberArg(args, 'limit', 2400)) }) } }
     case 'd01_list_events':
