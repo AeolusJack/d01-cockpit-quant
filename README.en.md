@@ -160,6 +160,7 @@ The in-run brain. It is **passive**: it only thinks while a round is live, every
 - Every call is stored in `<archive dir>/brain/<timestamp>.json` with the full brief, keeping the last 200 — you can always check what it actually saw.
 - Style switches (balanced / contrarian / trend), and each knob can be revoked separately (e.g. allow the entry-bar nudge but forbid pausing entries).
 - No key → the card says "the brain is not running: Settings → Tape brain, switch it on and paste a key". **Think now** triggers one extra call outside the cadence (still counted by the hourly cap).
+- **Reasoning models (`deepseek-v4-pro` and friends) need a token budget**: they spend most tokens thinking, and a small budget returns a reasoning trace with no answer. The default is `max_tokens` 3000 with a 90s timeout; a truncated answer is retried once at double the budget (cap 8000). One real call takes 1–2 minutes and runs in the background, so stop-loss checks keep ticking and the verdict is applied on the next tick.
 
 ### Bankroll and sizing (v1.6.0)
 

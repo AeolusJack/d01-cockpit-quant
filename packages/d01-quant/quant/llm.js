@@ -115,10 +115,17 @@ function shortText(value, limit) {
 }
 
 function parseJson(text) {
-  const raw = String(text ?? '').trim()
+  const raw = String(text ?? '')
+    .trim()
+    // Models often wrap the object in a fenced block; keep the insides.
+    .replace(/^```(?:json)?\s*/i, '')
+    .replace(/\s*```$/, '')
   const start = raw.indexOf('{')
   const end = raw.lastIndexOf('}')
-  if (start < 0 || end <= start) throw new Error('模型没有返回 JSON')
+  if (start < 0 || end <= start) {
+    const head = raw.replace(/\s+/g, ' ').slice(0, 180)
+    throw new Error(`模型没有返回 JSON：${head || '（空回答）'}`)
+  }
   return JSON.parse(raw.slice(start, end + 1))
 }
 
@@ -192,33 +199,63 @@ export async function consult({ instruments = [], summary = null, session = null
   } catch (error) {
     return { ok: false, error: `上下文采集失败：${String(error?.message ?? error)}`, latencyMs: Date.now() - startedAt }
   }
-  const body = JSON.stringify({
-    model: config.llm.model || 'deepseek-chat',
-    temperature: 0.35,
-    max_tokens: 900,
-    response_format: { type: 'json_object' },
-    messages: [
-      { role: 'system', content: `${SYSTEM}\n\n当前风格设定：${styleLine(config.llm.style)}` },
-      { role: 'user', content: `触发原因：${reason}\n\n盘面简报：\n${JSON.stringify(brief)}` },
-    ],
-  })
-  try {
-    const text = await netRequest(`${String(config.llm.baseUrl).replace(/\/$/, '')}/chat/completions`, {
+  const url = `${String(config.llm.baseUrl ?? '').replace(/\/$/, '')}/chat/completions`
+  // Reasoning models spend most of the budget thinking, so both knobs are floors
+  // rather than the old 900 tokens / 25 seconds, which returned an empty content.
+  const timeout = Math.max(60000, Number(config.llm.timeoutMs ?? 90000))
+  let maxTokens = Math.max(1600, Number(config.llm.maxTokens ?? 3000))
+
+  async function askOnce() {
+    const body = JSON.stringify({
+      model: config.llm.model || 'deepseek-chat',
+      temperature: 0.35,
+      max_tokens: maxTokens,
+      response_format: { type: 'json_object' },
+      messages: [
+        { role: 'system', content: `${SYSTEM}\n\n当前风格设定：${styleLine(config.llm.style)}` },
+        { role: 'user', content: `触发原因：${reason}\n\n盘面简报：\n${JSON.stringify(brief)}` },
+      ],
+    })
+    const text = await netRequest(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${config.llm.apiKey}` },
       body,
-      timeout: Number(config.llm.timeoutMs ?? 30000),
+      timeout,
       useProxy: true,
     })
     const payload = JSON.parse(String(text))
-    const parsed = parseJson(payload?.choices?.[0]?.message?.content ?? '')
+    const choice = payload?.choices?.[0] ?? null
+    return {
+      payload,
+      finish: choice?.finish_reason ?? null,
+      content: String(choice?.message?.content ?? ''),
+      reasoning: String(choice?.message?.reasoning_content ?? ''),
+    }
+  }
+
+  try {
+    let attempt = await askOnce()
+    if ((attempt.finish === 'length' || !attempt.content.trim()) && maxTokens < 8000) {
+      maxTokens = Math.min(8000, maxTokens * 2)
+      attempt = await askOnce()
+    }
+    if (!attempt.content.trim()) {
+      throw new Error(
+        attempt.reasoning
+          ? `模型只写了思考过程（${attempt.reasoning.length} 字）就结束了，没有给结论；把 max_tokens 调大或换非推理模型`
+          : `模型返回空回答（finish_reason=${attempt.finish ?? 'unknown'}，max_tokens=${maxTokens}）`,
+      )
+    }
+    const parsed = parseJson(attempt.content)
     const shaped = sanitize(parsed, config)
     const answer = {
       ok: true,
       at: Date.now(),
       latencyMs: Date.now() - startedAt,
-      model: payload?.model ?? config.llm.model,
-      usage: payload?.usage ?? null,
+      model: attempt.payload?.model ?? config.llm.model,
+      usage: attempt.payload?.usage ?? null,
+      finishReason: attempt.finish,
+      maxTokens,
       reason,
       briefChars: JSON.stringify(brief).length,
       ...shaped,
@@ -228,7 +265,7 @@ export async function consult({ instruments = [], summary = null, session = null
     audit({ ...answer, brief })
     return answer
   } catch (error) {
-    const failure = { ok: false, at: Date.now(), latencyMs: Date.now() - startedAt, error: String(error?.message ?? error), reason }
+    const failure = { ok: false, at: Date.now(), latencyMs: Date.now() - startedAt, error: String(error?.message ?? error), reason, maxTokens }
     audit({ ...failure, brief })
     return failure
   }

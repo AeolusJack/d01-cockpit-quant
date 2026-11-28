@@ -92,6 +92,9 @@ const llmState = { lastAt: 0, last: null, error: null, calls: [], asked: 0 }
 /** A brain freeze is shorter than a risk freeze: it is a 20-minute "wait and see". */
 const BRAIN_FREEZE_MS = 20 * 60 * 1000
 let brainFrozenUntil = 0
+// A reasoning model can take one to two minutes; that must never sit inside the
+// tick, or a stop-loss would go unchecked for the whole call.
+let brainBusy = false
 
 /**
  * The brain may lean on the trailing stop, never replace it: tighter when the
@@ -665,28 +668,38 @@ async function buildSnapshot({ tick = false } = {}) {
 
   // ---- the brain: only while a run is live, at most once per interval ------
   // This is the passive trigger: nothing is asked before a run starts or after
-  // it stops. The verdict is stored here and applied by the *next* tick, so a
-  // slow model call can never hold up the trading loop.
-  if (running && brainReady(config) && brainDue(llmState, config)) {
-    const answer = await brainConsult({ instruments, summary, session, progress, risk, last: llmState.last, config, reason: 'interval' })
+  // it stops, and the call is fired in the background so a slow model never
+  // delays stop-loss checks. The verdict is applied by the next tick.
+  if (running && brainReady(config) && brainDue(llmState, config) && !brainBusy) {
+    brainBusy = true
     llmState.lastAt = Date.now()
     llmState.asked += 1
     llmState.calls = llmState.calls.filter(stamp => Date.now() - stamp < 3600000).concat(llmState.lastAt)
-    if (answer.ok) {
-      llmState.last = answer
-      llmState.error = null
-      const bits = [`${answer.stance} ${Math.round(answer.conviction * 100)}%`]
-      if (answer.gateTweak) bits.push(`门槛 ${answer.gateTweak > 0 ? '+' : ''}${Math.round(answer.gateTweak * 100)}%`)
-      if (answer.trailBias !== 'keep') bits.push(answer.trailBias === 'tighten' ? '止损收紧' : '止损放宽')
-      if (answer.riskPosture === 'freeze' && Date.now() >= brainFrozenUntil) {
-        brainFrozenUntil = Date.now() + BRAIN_FREEZE_MS
-        bits.push(`暂停开新仓 ${Math.round(BRAIN_FREEZE_MS / 60000)} 分钟`)
-      }
-      logEvent({ kind: 'llm', action: 'decide', status: 'ok', note: `${bits.join(' · ')}${answer.tape ? ` · ${answer.tape}` : ''}`, latencyMs: answer.latencyMs })
-    } else {
-      llmState.error = answer.error
-      logEvent({ kind: 'llm', action: 'decide', status: 'error', note: String(answer.error).slice(0, 160) })
-    }
+    const context = { instruments, summary, session, progress, risk, last: llmState.last, config, reason: 'interval' }
+    void brainConsult(context)
+      .then(answer => {
+        if (answer.ok) {
+          llmState.last = answer
+          llmState.error = null
+          const bits = [`${answer.stance} ${Math.round(answer.conviction * 100)}%`]
+          if (answer.gateTweak) bits.push(`门槛 ${answer.gateTweak > 0 ? '+' : ''}${Math.round(answer.gateTweak * 100)}%`)
+          if (answer.trailBias !== 'keep') bits.push(answer.trailBias === 'tighten' ? '止损收紧' : '止损放宽')
+          if (answer.riskPosture === 'freeze' && Date.now() >= brainFrozenUntil) {
+            brainFrozenUntil = Date.now() + BRAIN_FREEZE_MS
+            bits.push(`暂停开新仓 ${Math.round(BRAIN_FREEZE_MS / 60000)} 分钟`)
+          }
+          logEvent({ kind: 'llm', action: 'decide', status: 'ok', note: `${bits.join(' · ')}${answer.tape ? ` · ${answer.tape}` : ''}`, latencyMs: answer.latencyMs })
+        } else {
+          llmState.error = answer.error
+          logEvent({ kind: 'llm', action: 'decide', status: 'error', note: String(answer.error).slice(0, 160) })
+        }
+      })
+      .catch(error => {
+        llmState.error = String(error?.message ?? error)
+      })
+      .finally(() => {
+        brainBusy = false
+      })
   }
 
   // Archive every tick: equity marks plus a rolling session snapshot, so the
@@ -782,6 +795,7 @@ async function buildSnapshot({ tick = false } = {}) {
       maxCallsPerHour: config.llm?.maxCallsPerHour ?? 6,
       callsLastHour: llmState.calls.filter(stamp => Date.now() - stamp < 3600000).length,
       asked: llmState.asked,
+      busy: brainBusy,
       nextAt: llmState.lastAt ? llmState.lastAt + Math.max(1, Number(config.llm?.intervalMin) || 15) * 60000 : null,
       last: llmState.last,
       error: llmState.error,
@@ -807,16 +821,23 @@ export async function askBrainNow(reason = 'manual') {
   if (!brainReady(config)) return { ok: false, error: '盘面大脑没启动：设置 → 盘面大脑，先打开开关并填入 Key' }
   const snapshot = lastSnapshot
   if (!snapshot) return { ok: false, error: '还没有盘面快照，先刷新一次' }
-  const answer = await brainConsult({
-    instruments: snapshot.instruments ?? [],
-    summary: snapshot.stats ?? null,
-    session: snapshot.session ?? null,
-    progress: snapshot.progress ?? null,
-    risk: snapshot.risk ?? null,
-    last: llmState.last,
-    config,
-    reason,
-  })
+  if (brainBusy) return { ok: false, error: '上一次判断还在跑（推理模型通常要 1–2 分钟），等它回来再问' }
+  brainBusy = true
+  let answer = null
+  try {
+    answer = await brainConsult({
+      instruments: snapshot.instruments ?? [],
+      summary: snapshot.stats ?? null,
+      session: snapshot.session ?? null,
+      progress: snapshot.progress ?? null,
+      risk: snapshot.risk ?? null,
+      last: llmState.last,
+      config,
+      reason,
+    })
+  } finally {
+    brainBusy = false
+  }
   llmState.lastAt = Date.now()
   llmState.asked += 1
   llmState.calls = llmState.calls.filter(stamp => Date.now() - stamp < 3600000).concat(llmState.lastAt)

@@ -21,7 +21,7 @@ export const DEFAULT_UNIVERSE = [
 ]
 
 export const CONFIG_DEFAULTS = {
-  configVersion: 7,
+  configVersion: 8,
   universe: DEFAULT_UNIVERSE,
   // Where this run's bankroll comes from: a typed number, or the wallet of the
   // exchange the orders actually go to. `useFraction` is how much of that
@@ -62,7 +62,10 @@ export const CONFIG_DEFAULTS = {
     allowTrail: true,
     maxCallsPerHour: 6,
     maxTweak: 0.3,
-    timeoutMs: 30000,
+    // Reasoning models spend most of the budget thinking before they answer; on
+    // 900 tokens they returned an empty content and looked like a JSON failure.
+    maxTokens: 3000,
+    timeoutMs: 90000,
   },
   // Out-of-band push so a stop-loss never happens silently.
   notify: {
@@ -165,6 +168,23 @@ export function loadConfig() {
   // v7 adds `capital`: sizing off the exchange wallet instead of a fixed 100k.
   if ((raw.configVersion ?? 1) < 7) {
     merged.configVersion = 7
+    try {
+      writeRaw(merged)
+    } catch {
+      /* keep the in-memory migration even if the write fails */
+    }
+  }
+  // v8 raises the brain's token/timeout budget: reasoning models burned the old
+  // 900 tokens on thinking and returned an empty content, which looked like a
+  // JSON parse failure.
+  if ((raw.configVersion ?? 1) < 8) {
+    const llm = merged.llm ?? {}
+    merged.llm = {
+      ...llm,
+      maxTokens: Number(llm.maxTokens) > 0 ? llm.maxTokens : 3000,
+      timeoutMs: Number(llm.timeoutMs) >= 60000 ? llm.timeoutMs : 90000,
+    }
+    merged.configVersion = 8
     try {
       writeRaw(merged)
     } catch {

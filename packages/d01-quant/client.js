@@ -811,7 +811,7 @@ window.__ModuleLoader__.load({
     function BrainCard({ state, t }) {
       const brain = state.snapshot?.llm ?? null
       const last = brain?.last ?? null
-      const busy = state.busy === 'brain'
+      const busy = state.busy === 'brain' || brain?.busy === true
       const tone = (value) => (value === 'risk-on' ? UP : value === 'risk-off' ? DOWN : MUTED)
       const label = (value) => (value === 'risk-on' ? t('brain.stanceOn') : value === 'risk-off' ? t('brain.stanceOff') : t('brain.stanceFlat'))
       const minutes = brain?.nextAt ? Math.max(0, Math.round((brain.nextAt - Date.now()) / 60000)) : null
