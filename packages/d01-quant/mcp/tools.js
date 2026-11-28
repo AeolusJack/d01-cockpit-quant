@@ -274,6 +274,15 @@ export const TOOLS = [
     },
   },
   {
+    name: 'd01_get_decision',
+    description: '按 proposal_id 查询一条已提交的决策提案。只读。',
+    inputSchema: {
+      type: 'object',
+      properties: { decision_id: { type: 'string', description: '决策提案 ID（proposal_id），必填' } },
+      required: ['decision_id'],
+    },
+  },
+  {
     name: 'd01_get_task',
     description: '查询任务队列中的一个任务（含状态与结果）。只读。',
     inputSchema: {
@@ -416,6 +425,12 @@ export async function callTool(name, args = {}) {
       if (!decision) return { ok: false, error: '缺少 decision 参数' }
       const result = getControlPlane().submitDecision(decision)
       return result.ok ? { ok: true, data: result.decision } : { ok: false, error: result.reason ?? result.errors?.join('; ') ?? result.error }
+    }
+    case 'd01_get_decision': {
+      const decisionId = args?.decision_id
+      if (!decisionId) return { ok: false, error: '缺少 decision_id 参数' }
+      const result = getControlPlane().getDecision(decisionId)
+      return result.ok ? { ok: true, data: result.decision } : { ok: false, error: result.error }
     }
     case 'd01_get_task': {
       const taskId = args?.task_id

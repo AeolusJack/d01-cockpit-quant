@@ -24,7 +24,7 @@ import {
 import {
   getControl, clearControl, upsertControl,
   insertSnapshot, listSnapshots,
-  insertReport, insertDecision,
+  insertReport, insertDecision, getDecision, listDecisions,
   insertTask, updateTask, getTask, listTasks, claimTask,
   insertJob, updateJob, getJob, listJobs, cancelJob,
   addAudit, listAudit,
@@ -163,8 +163,17 @@ export function createControlPlane({ db, now = () => Date.now(), scopeKey = SCOP
       const gate = riskGate(proposal, { now: now() })
       if (!gate.ok) return gate
       insertDecision(db, proposal)
-      audit('submit_decision', { decision_id: proposal.decision_id, intent: proposal.intent })
+      audit('submit_decision', { decision_id: proposal.proposal_id ?? proposal.decision_id, intent: proposal.intent })
       return { ok: true, decision: proposal }
+    },
+
+    getDecision(decisionId) {
+      const decision = getDecision(db, decisionId)
+      return decision ? { ok: true, decision } : { ok: false, error: `决策不存在: ${decisionId}` }
+    },
+
+    listDecisions({ limit = 50 } = {}) {
+      return { ok: true, decisions: listDecisions(db, { limit }) }
     },
 
     submitTask(task) {

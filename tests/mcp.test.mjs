@@ -19,8 +19,8 @@ resetConfig()
 const { TOOLS, CAPABILITIES, callTool } = await import('../packages/d01-quant/mcp/tools.js')
 const { handle } = await import('../packages/d01-quant/mcp/server.js')
 
-test('MCP 工具目录为 23 个工具，全部以 d01_ 前缀命名并带 inputSchema', () => {
-  assert.equal(TOOLS.length, 23)
+test('MCP 工具目录为 24 个工具，全部以 d01_ 前缀命名并带 inputSchema', () => {
+  assert.equal(TOOLS.length, 24)
   for (const tool of TOOLS) {
     assert.match(tool.name, /^d01_/, tool.name)
     assert.equal(typeof tool.description, 'string')
@@ -215,6 +215,21 @@ test('d01_submit_decision 接受 paper、拒绝 live', async () => {
   assert.match(live.error, /live/)
 })
 
+test('d01_get_decision 按 proposal_id 读取已提交决策', async () => {
+  const now = Date.now()
+  await callTool('d01_submit_decision', {
+    decision: { proposal_id: 'D-get', snapshot_id: 'S1', strategy_version: 'v1', environment: 'paper', intent: 'paper', created_at: now, valid_until: now + 60000 },
+  })
+  const found = await callTool('d01_get_decision', { decision_id: 'D-get' })
+  assert.equal(found.ok, true)
+  assert.equal(found.data.proposal_id, 'D-get')
+  assert.equal(found.data.environment, 'paper')
+
+  const missing = await callTool('d01_get_decision', { decision_id: 'D-nope' })
+  assert.equal(missing.ok, false)
+  assert.match(missing.error, /不存在/)
+})
+
 test('d01_get_task / d01_claim_task 认领并读取任务', async () => {
   // 直接经同一 stateDir 下的 db 写入一个 pending 任务，再经 MCP 工具读/认领。
   const { openAgentDb, insertTask, insertJob } = await import('../packages/d01-quant/quant/agent-db.js')
@@ -261,9 +276,9 @@ test('JSON-RPC: initialize 返回协议版本与服务信息', async () => {
   assert.deepEqual(response.result.capabilities, { tools: {} })
 })
 
-test('JSON-RPC: tools/list 返回 23 个工具', async () => {
+test('JSON-RPC: tools/list 返回 24 个工具', async () => {
   const response = await handle({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} })
-  assert.equal(response.result.tools.length, 23)
+  assert.equal(response.result.tools.length, 24)
 })
 
 test('JSON-RPC: tools/call 成功返回 content 文本', async () => {

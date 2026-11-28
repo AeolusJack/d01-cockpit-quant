@@ -258,10 +258,26 @@ export function insertDecision(db, decision) {
     INSERT INTO agent_decisions (decision_id, snapshot_id, brain_report_id, environment, intent, risk_state, payload_json, created_at)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
   `).run(
-    decision.decision_id ?? null, decision.snapshot_id ?? null, decision.brain_report_id ?? null,
+    decision.proposal_id ?? decision.decision_id ?? null, decision.snapshot_id ?? null, decision.brain_report_id ?? null,
     decision.environment ?? null, decision.intent ?? null, decision.risk_state ?? null,
     JSON.stringify(decision), now(),
   )
+}
+
+export function getDecision(db, decisionId) {
+  const row = db.prepare(`SELECT * FROM agent_decisions WHERE decision_id = ?`).get(decisionId)
+  if (!row) return null
+  const payload = row.payload_json ? JSON.parse(row.payload_json) : null
+  return { ...(payload ?? {}), decision_id: row.decision_id, created_at: row.created_at }
+}
+
+export function listDecisions(db, { limit = 50 } = {}) {
+  return db.prepare(`SELECT * FROM agent_decisions ORDER BY created_at DESC LIMIT ?`)
+    .all(limit)
+    .map(row => {
+      const payload = row.payload_json ? JSON.parse(row.payload_json) : null
+      return { ...(payload ?? {}), decision_id: row.decision_id, created_at: row.created_at }
+    })
 }
 
 // ---------------------------------------------------------------- jobs

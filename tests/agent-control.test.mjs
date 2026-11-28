@@ -123,6 +123,26 @@ test('submitDecision rejects expired via riskGate', () => {
   assert.equal(res.reason, '决策已过期')
 })
 
+test('getDecision / listDecisions 按 proposal_id 回读并持久化', () => {
+  const { cp } = plane()
+  const paper = {
+    proposal_id: 'D-read', snapshot_id: 'S1', strategy_version: 'v1', environment: 'paper',
+    intent: 'paper', created_at: 1_000_000, valid_until: 2_000_000,
+  }
+  assert.equal(cp.submitDecision(paper).ok, true)
+
+  const found = cp.getDecision('D-read')
+  assert.equal(found.ok, true)
+  assert.equal(found.decision.proposal_id, 'D-read')
+  assert.equal(found.decision.environment, 'paper')
+
+  const list = cp.listDecisions()
+  assert.equal(list.ok, true)
+  assert.ok(list.decisions.some(d => d.proposal_id === 'D-read'))
+
+  assert.equal(cp.getDecision('D-nope').ok, false)
+})
+
 test('audit log records every mutation newest-first', () => {
   const { cp } = plane()
   cp.requestControl({ principalId: 'p-1' })
