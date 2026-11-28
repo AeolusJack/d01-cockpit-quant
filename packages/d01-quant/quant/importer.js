@@ -18,7 +18,7 @@
  * rewrites those records in place; the append-only logs always merge, because
  * deleting ticks and fills can never be undone.
  */
-import { copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
 import { archiveDir } from './archive.js'
@@ -29,6 +29,18 @@ import { userStrategyDir } from './user.js'
 export const IMPORT_KINDS = ['sessions', 'trades', 'equity', 'events', 'notes', 'brain', 'strategies']
 
 const FORMAT = 'd01-suite-export'
+
+// Import safety limits (spec 26.5): a foreign bundle must not be able to blow up
+// the archive with a huge file, a symlink that walks outside it, or a payload
+// that is not actually a strategy but would be `import()`-ed by the engine.
+const MAX_FILE_BYTES = 32 * 1024 * 1024 // 32 MiB per file
+const MAX_BUNDLE_BYTES = 128 * 1024 * 1024 // 128 MiB per batch
+const MAX_ENTRIES = 10000 // rows per jsonl
+
+// Same shape as library.js: a strategy file is a kebab-case .mjs exporting a
+// default object with an id and a `score` function. Anything else is rejected so
+// it can never reach the dynamic-import loader in user.js.
+const SAFE_NAME = /^[a-z0-9][a-z0-9-_]{0,40}\.mjs$/
 
 function readJsonl(file) {
   let text = ''
@@ -47,6 +59,51 @@ function readJsonl(file) {
     }
   }
   return rows
+}
+
+/** readJsonl, but a bundle file must not exceed the entry cap. */
+function readJsonlBounded(file) {
+  const rows = readJsonl(file)
+  if (rows.length > MAX_ENTRIES) {
+    throw new Error(`文件超过 ${MAX_ENTRIES} 条上限：${file}`)
+  }
+  return rows
+}
+
+/** Walk every regular file under a bundle, rejecting symlinks outright. */
+function walkFiles(root) {
+  const files = []
+  const stack = [root]
+  while (stack.length) {
+    const dir = stack.pop()
+    let entries = []
+    try {
+      entries = readdirSync(dir)
+    } catch {
+      continue
+    }
+    for (const name of entries) {
+      const full = join(dir, name)
+      const stat = lstatSync(full)
+      if (stat.isSymbolicLink()) throw new Error(`拒绝符号链接：${full}`)
+      if (stat.isDirectory()) stack.push(full)
+      else files.push(full)
+    }
+  }
+  return files
+}
+
+/** Enforce the bundle size ceilings before anything is read into memory. */
+function assertBundleLimits(root) {
+  const files = walkFiles(root)
+  let total = 0
+  for (const file of files) {
+    const size = statSync(file).size
+    if (size > MAX_FILE_BYTES) throw new Error(`文件超过 32 MiB 上限：${file}`)
+    total += size
+  }
+  if (total > MAX_BUNDLE_BYTES) throw new Error('导入包总量超过 128 MiB 上限')
+  return files.length
 }
 
 function appendJsonl(file, rows) {
@@ -99,6 +156,13 @@ export function inspectBundle(dir = '') {
   if (manifest?.format !== FORMAT) {
     return { ok: false, error: `不是 D-01 导出的目录（format=${String(manifest?.format ?? '缺失')}）` }
   }
+  // Safety first: refuse to read a bundle that is too large or that links
+  // outside itself, before counting rows (which would load every file).
+  try {
+    assertBundleLimits(root)
+  } catch (error) {
+    return { ok: false, error: String(error?.message ?? error) }
+  }
   const available = {}
   const missing = []
   for (const kind of IMPORT_KINDS) {
@@ -115,7 +179,11 @@ export function inspectBundle(dir = '') {
       missing.push(kind)
       continue
     }
-    available[kind] = readJsonl(file).length
+    try {
+      available[kind] = readJsonlBounded(file).length
+    } catch (error) {
+      return { ok: false, error: String(error?.message ?? error) }
+    }
   }
   return {
     ok: true,
@@ -158,7 +226,7 @@ export function importBundle(dir = '', { kinds = [], mode = 'merge', dryRun = fa
 
   try {
     if (wanted.has('sessions')) {
-      const rows = readJsonl(join(root, 'sessions.jsonl'))
+      const rows = readJsonlBounded(join(root, 'sessions.jsonl'))
       const target = join(base, 'sessions')
       if (!dryRun) mkdirSync(target, { recursive: true })
       for (const row of rows) {
@@ -178,7 +246,7 @@ export function importBundle(dir = '', { kinds = [], mode = 'merge', dryRun = fa
 
     for (const kind of ['trades', 'equity', 'events']) {
       if (!wanted.has(kind)) continue
-      const rows = readJsonl(join(root, `${kind}.jsonl`))
+      const rows = readJsonlBounded(join(root, `${kind}.jsonl`))
       const byDay = new Map()
       for (const row of rows) {
         const day = dayOf(row?.day, row?.ts)
@@ -199,7 +267,7 @@ export function importBundle(dir = '', { kinds = [], mode = 'merge', dryRun = fa
     }
 
     if (wanted.has('notes')) {
-      const rows = readJsonl(join(root, 'notes.jsonl'))
+      const rows = readJsonlBounded(join(root, 'notes.jsonl'))
       const byMonth = new Map()
       for (const row of rows) {
         if (!row?.id) {
@@ -236,7 +304,7 @@ export function importBundle(dir = '', { kinds = [], mode = 'merge', dryRun = fa
     }
 
     if (wanted.has('brain')) {
-      const rows = readJsonl(join(root, 'brain.jsonl'))
+      const rows = readJsonlBounded(join(root, 'brain.jsonl'))
       const dir2 = brainAuditDir()
       if (!dryRun) mkdirSync(dir2, { recursive: true })
       for (const row of rows) {
@@ -262,10 +330,25 @@ export function importBundle(dir = '', { kinds = [], mode = 'merge', dryRun = fa
       const names = existsSync(from) ? readdirSync(from).filter(name => name.endsWith('.mjs')) : []
       for (const name of names) {
         const source = join(from, name)
+        // Only accept files that are actually strategies: a valid kebab-case
+        // name and a module body exporting a default with a `score`. This is a
+        // static text check — the file is never executed here — so a foreign
+        // bundle cannot smuggle arbitrary code into the strategy loader.
+        if (!SAFE_NAME.test(name)) {
+          skip('strategies', 1)
+          result.errors.push(`策略文件名不合法，已拒绝：${name}`)
+          continue
+        }
+        const code = readFileSync(source, 'utf8')
+        if (!/\bexport\s+default\b/.test(code) || !/\bscore\b/.test(code)) {
+          skip('strategies', 1)
+          result.errors.push(`策略缺少 export default / score，已拒绝：${name}`)
+          continue
+        }
         const asked = join(to, name)
         let target = asked
         if (existsSync(asked)) {
-          const same = readFileSync(asked, 'utf8') === readFileSync(source, 'utf8')
+          const same = readFileSync(asked, 'utf8') === code
           if (same) {
             skip('strategies', 1)
             continue

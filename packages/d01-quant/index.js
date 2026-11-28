@@ -475,13 +475,21 @@ export function apply(ctx) {
       const config = loadConfig()
       const { equity, state } = equityNow()
       const result = stopSession(reason, equity)
-      let closed = []
-      if (config.exitPolicy?.onStop === 'close' && Object.keys(state.positions).length) {
-        closed = await closePaper(['all'], 'session-stop')
+      // Idempotent: if the run was already stopped (e.g. a goal boundary fired,
+      // then a stale panel poll asked to stop again), do not close positions a
+      // second time and do not log a spurious session event.
+      if (result.stopped) {
+        let closed = []
+        if (config.exitPolicy?.onStop === 'close' && Object.keys(state.positions).length) {
+          closed = await closePaper(['all'], 'session-stop')
+        }
+        logEvent({ kind: 'session', action: 'stop', status: reason, note: `权益 ${Math.round(equity)} U${closed.length ? ` · 平掉 ${closed.length} 个仓位` : ''}` })
+        const snap = await quantSnapshot({ tick: false })
+        return { ...result, closed: closed.length, review: snap.review ?? null }
       }
-      logEvent({ kind: 'session', action: 'stop', status: reason, note: `权益 ${Math.round(equity)} U${closed.length ? ` · 平掉 ${closed.length} 个仓位` : ''}` })
+      // Already stopped: surface the existing review without mutating anything.
       const snap = await quantSnapshot({ tick: false })
-      return { ...result, closed: closed.length, review: snap.review ?? null }
+      return { ...result, closed: 0, review: snap.review ?? null, idempotent: true }
     })
 
     endpoint('close', async (url) => {

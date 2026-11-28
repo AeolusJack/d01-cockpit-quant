@@ -67,7 +67,12 @@ function readJsonl(file) {
 
 function csvCell(value) {
   if (value === null || value === undefined) return ''
-  const text = typeof value === 'object' ? JSON.stringify(value) : String(value)
+  const raw = typeof value === 'object' ? JSON.stringify(value) : String(value)
+  // Neutralise spreadsheet formula injection on the *value* before CSV quoting:
+  // Excel strips the field quotes and then evaluates a leading = + - @ (or a
+  // control character) as a formula/command. Prefix with a single quote — the
+  // spreadsheet-safe escape — so exported data can never execute on open.
+  const text = /^[=+\-@\t\r]/.test(raw) ? `'${raw}` : raw
   return /[",\n]/.test(text) ? `"${text.replace(/"/g, '""')}"` : text
 }
 

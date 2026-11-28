@@ -9,6 +9,7 @@
  *
  * The engine only trades while status === 'running'.
  */
+import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { stateDir } from './paths.js'
@@ -20,6 +21,9 @@ export const DEFAULT_GOALS = { profitPct: 3, lossPct: 2, hours: 24, maxTrades: 4
 
 const BLANK = {
   status: 'idle',
+  // Epoch of the current run. Bumped on every start so a stale tick or a late
+  // model result from an old run can never be mistaken for the live run.
+  runId: null,
   startedAt: null,
   stoppedAt: null,
   stopReason: null,
@@ -72,6 +76,7 @@ export function start({ profitPct, lossPct, hours, maxTrades, equity, extreme })
   const next = {
     ...state,
     status: 'running',
+    runId: randomUUID(),
     startedAt: Date.now(),
     stoppedAt: null,
     stopReason: null,
@@ -122,17 +127,32 @@ export function markEquity(equity) {
 export function stop(reason, equity) {
   const state = read()
   if (state.status !== 'running') return { stopped: false, session: state }
-  const next = write({ ...state, status: 'stopped', stoppedAt: Date.now(), stopReason: reason ?? 'manual', baselineEquity: state.baselineEquity, review: null })
-  next.history = [...(state.history ?? []), {
-    startedAt: state.startedAt,
-    stoppedAt: next.stoppedAt,
-    reason: next.stopReason,
-    goals: state.goals,
-    baselineEquity: state.baselineEquity,
-    equity: equity ?? null,
-  }].slice(-20)
+  const stoppedAt = Date.now()
+  // One atomic write: the previous double-write left a window where the file
+  // said 'stopped' before the history entry had landed, so a crash or a reader
+  // in between saw a stop with no record of why. Building the whole next state
+  // first keeps the stop and its history entry in the same rename.
+  const next = {
+    ...state,
+    status: 'stopped',
+    stoppedAt,
+    stopReason: reason ?? 'manual',
+    review: null,
+    history: [
+      ...(state.history ?? []),
+      {
+        startedAt: state.startedAt,
+        stoppedAt,
+        reason: reason ?? 'manual',
+        goals: state.goals,
+        baselineEquity: state.baselineEquity,
+        equity: equity ?? null,
+        runId: state.runId ?? null,
+      },
+    ].slice(-20),
+  }
   write(next)
-  return { stopped: true, reason: next.stopReason, session: next }
+  return { stopped: true, reason: next.stopReason, runId: next.runId, session: next }
 }
 
 export function noteTrade() {

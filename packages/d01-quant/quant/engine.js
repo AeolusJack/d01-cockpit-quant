@@ -411,15 +411,18 @@ function queued(work) {
 
 /** Full snapshot for the panel; also ticks the book and applies risk reactions. */
 export function snapshot({ tick = false } = {}) {
-  if (!tick) return buildSnapshot({ tick: false })
+  // Every snapshot — tick or not — queues behind the same serialisation point.
+  // A manual stop (tick:false) and the panel's tick:true poll must never race:
+  // otherwise an in-flight tick could still open a position after the run has
+  // already been stopped. The 60s loop and every poll collapse into one tick per
+  // gap; a non-tick read still waits for any tick in flight, then returns fresh.
   return queued(async () => {
-    // Several panels polling at once collapse into one evaluation per gap.
-    if (lastSnapshot && Date.now() - lastTickDoneAt < MIN_TICK_GAP_MS && Date.now() - lastTickStartedAt < MIN_TICK_GAP_MS) {
+    if (tick && lastSnapshot && Date.now() - lastTickDoneAt < MIN_TICK_GAP_MS && Date.now() - lastTickStartedAt < MIN_TICK_GAP_MS) {
       return lastSnapshot
     }
     lastTickStartedAt = Date.now()
     try {
-      return await buildSnapshot({ tick: true })
+      return await buildSnapshot({ tick })
     } finally {
       lastTickDoneAt = Date.now()
     }
@@ -455,11 +458,16 @@ async function buildSnapshot({ tick = false } = {}) {
   const beforeKeys = new Set(Object.keys(state.positions ?? {}))
   let events = []
   const sessionBefore = getSession()
-  const running = sessionBefore.status === 'running'
   const marks = Object.fromEntries(instruments.map(item => [item.key, item.price]))
   let risk = null
 
-  if (tick && running && instruments.length) {
+  // The evaluate phase above can take seconds (network bars), so the run may
+  // have been stopped while it ran. Re-read the session right before any
+  // mutation: a tick that began while running must not open positions, apply
+  // risk actions, fire the brain or write a review after the run is stopped.
+  const live = getSession().status === 'running'
+
+  if (tick && live && instruments.length) {
     const frozen = Date.now() < frozenUntil || Date.now() < brainFrozenUntil
     const updates = instruments
       .filter(item => item.kind !== 'index' && item.market !== 'cn')
@@ -576,7 +584,7 @@ async function buildSnapshot({ tick = false } = {}) {
     if (item.extras?.premiumBps !== undefined) premiumByKey[item.key] = item.extras.premiumBps
   }
   risk = assessRisk({ instruments, summary, session: sessionBefore, config, extras: { fundingByKey, premiumByKey } })
-  if (running) {
+  if (live) {
     const act = riskReaction(risk)
     // De-risking and locking only make sense once; repeat the same cut every tick
     // and the book is drained in a few minutes. Cooldown per action kind.
@@ -639,7 +647,7 @@ async function buildSnapshot({ tick = false } = {}) {
   let session = getSession()
   const fresh = session.review && session.review.sessionStartedAt && session.review.sessionStartedAt === session.startedAt
   let review = fresh ? session.review : null
-  if (running && session.status === 'running') {
+  if (live && session.status === 'running') {
     const outcome = markEquity(summary.equity)
     session = outcome.session ?? getSession()
     if (outcome.stopped) {
@@ -688,7 +696,7 @@ async function buildSnapshot({ tick = false } = {}) {
   // This is the passive trigger: nothing is asked before a run starts or after
   // it stops, and the call is fired in the background so a slow model never
   // delays stop-loss checks. The verdict is applied by the next tick.
-  if (running && brainReady(config) && brainDue(llmState, config) && !brainBusy) {
+  if (live && brainReady(config) && brainDue(llmState, config) && !brainBusy) {
     brainBusy = true
     llmState.lastAt = Date.now()
     llmState.asked += 1
