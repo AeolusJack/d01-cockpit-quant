@@ -5516,6 +5516,18 @@ window.__ModuleLoader__.load({
     const MUTED = 'var(--dsw-alias-label-secondary)'
     const BRAND = 'var(--dsw-alias-brand-primary)'
     const WARN = 'var(--dsw-alias-state-warn-primary, #d9a636)'
+    const STORE_KEY = 'd01-cockpit'
+    const NARROW_PX = 760
+    // 社区入口（规格 29.6）：群/社区链接，可配置。留空则不显示入口，不强制加群。
+    const COMMUNITY_LINK = ''
+
+    function readPref() {
+      try { return JSON.parse(localStorage.getItem(STORE_KEY) ?? '{}') } catch { return {} }
+    }
+
+    function writePref(patch) {
+      try { localStorage.setItem(STORE_KEY, JSON.stringify({ ...readPref(), ...patch })) } catch { /* 忽略配额/隐私模式异常 */ }
+    }
 
     function flattenKeys(source, prefix = '', target = {}) {
       for (const [key, value] of Object.entries(source ?? {})) {
@@ -5545,6 +5557,7 @@ window.__ModuleLoader__.load({
       'cockpit.marketClosed': '休市',
       'cockpit.link': '联动',
       'cockpit.hint': '拖拽中缝调整分屏；点击上方标签切换单屏。',
+      'cockpit.community': '社区',
     }
 
     const EN = {
@@ -5560,6 +5573,7 @@ window.__ModuleLoader__.load({
       'cockpit.marketClosed': 'Closed',
       'cockpit.link': 'Linked',
       'cockpit.hint': 'Drag the divider to resize; click a tab above for a full view.',
+      'cockpit.community': 'Community',
     }
 
     function PanelIcon({ size = 18, active }) {
@@ -5577,12 +5591,22 @@ window.__ModuleLoader__.load({
     }
 
     function Cockpit({ t, locale, marketT, quantT, marketPanel, quantPanel }) {
-      const [view, setView] = useState('cockpit')
-      const [split, setSplit] = useState(60)
+      const [view, setViewState] = useState(() => {
+        const v = readPref().view
+        return v === 'market' || v === 'quant' || v === 'cockpit' ? v : 'cockpit'
+      })
+      const [split, setSplit] = useState(() => {
+        const s = Number(readPref().split)
+        return s >= 28 && s <= 72 ? s : 60
+      })
       const [status, setStatus] = useState(null)
       const [market, setMarket] = useState(null)
       const [dragging, setDragging] = useState(false)
+      const [narrow, setNarrow] = useState(false)
       const bodyRef = useRef(null)
+      const shellRef = useRef(null)
+
+      const setView = (v) => { setViewState(v); writePref({ view: v }) }
 
       useEffect(() => {
         let alive = true
@@ -5624,6 +5648,23 @@ window.__ModuleLoader__.load({
           document.removeEventListener('mouseup', onUp)
         }
       }, [dragging])
+
+      // 拖拽结束后持久化分屏比例（拖拽过程中不写，避免高频写 localStorage）。
+      useEffect(() => {
+        if (!dragging) writePref({ split })
+      }, [dragging, split])
+
+      // 容器 < 760px 时切单屏（规格 29.1）。
+      useEffect(() => {
+        const el = shellRef.current
+        if (!el) return
+        const update = () => setNarrow(el.getBoundingClientRect().width < NARROW_PX)
+        update()
+        if (typeof ResizeObserver === 'undefined') return
+        const ro = new ResizeObserver(update)
+        ro.observe(el)
+        return () => ro.disconnect()
+      }, [])
 
       const running = status?.running === true
       const marketOpen = market?.session?.state === 'open' || market?.session?.state === 'break'
@@ -5670,6 +5711,13 @@ window.__ModuleLoader__.load({
           }, `${staleCount > 0 ? t('cockpit.stale') : t('cockpit.fresh')} · ${marketOpen ? t('cockpit.marketOpen') : t('cockpit.marketClosed')}`)
           : null,
         h('div', { style: { marginLeft: 'auto', display: 'flex', gap: 4, alignItems: 'center' } },
+          COMMUNITY_LINK
+            ? h('a', {
+              href: COMMUNITY_LINK, target: '_blank', rel: 'noopener noreferrer',
+              title: t('cockpit.community'),
+              style: { fontSize: 11.5, color: MUTED, textDecoration: 'none', padding: '3px 8px', cursor: 'pointer', flexShrink: 0 },
+            }, t('cockpit.community'))
+            : null,
           navChip('cockpit', t('cockpit.view.cockpit')),
           navChip('market', t('cockpit.view.market')),
           navChip('quant', t('cockpit.view.quant'))),
@@ -5682,6 +5730,14 @@ window.__ModuleLoader__.load({
       } else if (view === 'quant') {
         body = h('div', { style: { flex: 1, minHeight: 0, height: '100%', overflow: 'hidden' } },
           h(quantPanel, { t: quantT, locale }))
+      } else if (narrow) {
+        // 窄屏：上下分屏（复用 split 作纵向比例），标签页可切单屏。
+        body = h('div', { style: { flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden' } },
+          h('div', { style: { flex: `${split}%`, minHeight: 0, overflow: 'hidden', borderBottom: `1px solid ${LINE}` } },
+            h(marketPanel, { t: marketT, locale })),
+          h('div', { style: { flex: 1, minHeight: 0, overflow: 'hidden' } },
+            h(quantPanel, { t: quantT, locale })),
+        )
       } else {
         body = h('div', {
           ref: bodyRef,
@@ -5703,7 +5759,10 @@ window.__ModuleLoader__.load({
         )
       }
 
-      return h('div', { style: { display: 'flex', flexDirection: 'column', height: '100%', overflow: 'hidden' } },
+      return h('div', {
+        ref: shellRef,
+        style: { display: 'flex', flexDirection: 'column', height: '100%', overflow: 'hidden' },
+      },
         header,
         body)
     }
