@@ -38,6 +38,7 @@ import { saveStrategyFile, strategyLibrary, removeStrategyFile, strategyTemplate
 import { CHANNEL_TYPES, NOTIFY_KINDS, publicNotify, testNotify } from './quant/notify.js'
 import { apply as coachApply, coachReady, digest, history as coachHistory, suggest as coachSuggest } from './quant/coach.js'
 import { cacheKeys, proxyInfo } from './net.js'
+import { stateDir } from './quant/paths.js'
 
 const BASE = '/d01/api'
 
@@ -135,6 +136,40 @@ async function closePaper(keys, reason) {
   return trades
 }
 
+/**
+ * Local capability / entitlement contract (spec 19.1 feature gates, 24.1 local
+ * capability contract, 28.2 entitlement matrix). The community edition ships
+ * the engine + research + local import/export, and leaves every gated or
+ * commercial feature disabled. Effective entitlement is the intersection of
+ * this contract with the operator's own settings, not a permission grant.
+ */
+const CAPABILITIES = {
+  product: 'd01-quant',
+  edition: 'community',
+  schema: 'd01.capability.v1',
+  features: {
+    engine: true,
+    paper: true,
+    backtest: true,
+    replay: true,
+    brain: true,
+    local_import: true,
+    local_export: true,
+    llm_context: true,
+    live_review: false,
+    live_trading: false,
+    paid_credits: false,
+    public_market: false,
+    executable_market_strategy: false,
+    referral_rewards: false,
+    shadow_strategy: false,
+    position_lifecycle: false,
+    cost_engine: false,
+    research_lab: false,
+    agent_control: false,
+  },
+}
+
 async function runBacktest(key, limit, step) {
   const def = UNIVERSE.find(item => item.key === key) ?? UNIVERSE[0]
   const config = loadConfig()
@@ -188,17 +223,24 @@ export function apply(ctx) {
 
     endpoint('health', async () => {
       const config = loadConfig()
+      const archived = archiveStats()
+      const session = getSession()
       return {
         ok: true,
         build: 'd01-r3',
-        session: getSession().status,
+        session: session.status,
+        runId: session.runId ?? null,
         venue: venueInfo(),
         config: { universe: universeOf(config).length, margin: config.margin, onStop: config.exitPolicy?.onStop, llm: { enabled: config.llm?.enabled, ready: llmReady(config), intervalMin: config.llm?.intervalMin } },
         proxy: proxyInfo(),
         cached: cacheKeys(),
         universe: UNIVERSE.length,
+        storage: { state: stateDir(), archive: archived.dir },
+        archive: { enabled: archived.enabled, sessions: archived.sessions, bytes: archived.bytes, updatedAt: archived.updatedAt },
       }
     })
+
+    endpoint('capabilities', async () => CAPABILITIES)
 
     endpoint('snapshot', async (url) => quantSnapshot({ tick: url.searchParams.get('tick') === '1' }))
 

@@ -151,6 +151,7 @@ async function cached(key, ttl, loader) {
       const value = await loader()
       entry.value = value
       entry.at = Date.now()
+      entry.ttl = ttl
       return value
     } catch (error) {
       if (entry.value !== undefined) return entry.value
@@ -982,6 +983,29 @@ function json(res, status, body) {
 function registerRoutes(ctx) {
   const disposers = []
 
+  /**
+   * Local capability / entitlement contract (spec 24.1 + 28.2). A pure market
+   * board: public market data only, no account, no trading, no commercial gating.
+   */
+  const CAPABILITIES = {
+    product: 'market-radar',
+    edition: 'community',
+    schema: 'd01.capability.v1',
+    features: {
+      a_share_market: true,
+      crypto_market: true,
+      macro: true,
+      equity: true,
+      self_update: true,
+      live_trading: false,
+      account_access: false,
+      paid_credits: false,
+      public_market: false,
+      executable_market_strategy: false,
+      referral_rewards: false,
+    },
+  }
+
   /** One JSON endpoint that warms its cache instead of failing on first error. */
   const endpoint = (suffix, load, method = 'GET') => disposers.push(ctx.webServer.register({
     kind: 'exact',
@@ -1130,7 +1154,16 @@ function registerRoutes(ctx) {
       ...cacheStore.entries().map(([key, entry]) => ({ key, ageMs: entry.at ? Date.now() - entry.at : null })),
       ...netCacheKeys(),
     ],
+    sources: [...cacheStore.entries()].map(([key, entry]) => ({
+      key,
+      ageMs: entry.at ? Date.now() - entry.at : null,
+      ttlMs: entry.ttl ?? null,
+      state: entry.value === undefined ? 'unavailable'
+        : entry.ttl && entry.at && Date.now() - entry.at > entry.ttl ? 'stale' : 'fresh',
+    })),
   }))
+
+  endpoint('capabilities', () => Promise.resolve(CAPABILITIES))
 
   // ---- quant engine -------------------------------------------------------
   // The trading engine now lives in the D-01 量化 plugin (@local/d01-quant).
