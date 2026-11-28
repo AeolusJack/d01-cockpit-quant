@@ -15,7 +15,7 @@
 
 | 工作包 | 规格 | 差距 |
 | --- | --- | --- |
-| STRATEGY-TRANSFORM | 21.1 / 21.2 | 纯模块 `quant/signal-transform.js` 已交付并测试；未接入引擎/配置 |
+| STRATEGY-TRANSFORM | 21.1 / 21.2 | `transform_mode`(normal/reverse) 已接入引擎；shadow/adaptive 留研究实验室 |
 | LIFECYCLE | 21.3 | 纯模块 `quant/lifecycle.js` 已交付并测试；未接入引擎 |
 | COST | 21.4 | 纯模块 `quant/cost.js` 已交付并测试（定点 PnL 报告）；未接入引擎 |
 | ASSET | 21 / 22 | 本地资产库 UI |
