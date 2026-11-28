@@ -5558,6 +5558,7 @@ window.__ModuleLoader__.load({
       'cockpit.link': '联动',
       'cockpit.hint': '拖拽中缝调整分屏；点击上方标签切换单屏。',
       'cockpit.community': '社区',
+      'cockpit.signals': '信号',
     }
 
     const EN = {
@@ -5574,6 +5575,7 @@ window.__ModuleLoader__.load({
       'cockpit.link': 'Linked',
       'cockpit.hint': 'Drag the divider to resize; click a tab above for a full view.',
       'cockpit.community': 'Community',
+      'cockpit.signals': 'Signals',
     }
 
     function PanelIcon({ size = 18, active }) {
@@ -5613,9 +5615,14 @@ window.__ModuleLoader__.load({
         const poll = () => {
           void readJson(`${QUANT_API}/snapshot`).then((snap) => {
             if (!alive) return
+            const signals = (snap?.instruments ?? [])
+              .filter((it) => it?.signal && it.signal.direction && it.signal.direction !== 'flat' && !it.signal.vetoed)
+              .map((it) => ({ key: it.key, label: it.label ?? it.key, direction: it.signal.direction, conviction: it.signal.conviction ?? null }))
+              .slice(0, 6)
             setStatus({
               running: snap?.session?.status === 'running',
               equity: snap?.stats?.equity ?? snap?.session?.baselineEquity ?? null,
+              signals,
             })
           }).catch(() => {})
           void readJson(`${MARKET_API}/health`).then((mh) => {
@@ -5759,11 +5766,32 @@ window.__ModuleLoader__.load({
         )
       }
 
+      const signals = status?.signals ?? []
+      const signalStrip = view === 'cockpit' && signals.length
+        ? h('div', {
+          style: {
+            display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap',
+            padding: '4px 12px', borderBottom: `1px solid ${LINE}`,
+            fontSize: 10.5, color: MUTED,
+          },
+        },
+          h('span', { style: { fontWeight: 600, flexShrink: 0 } }, t('cockpit.signals')),
+          signals.map((s) => h('span', {
+            key: s.key,
+            style: {
+              color: s.direction === 'long' ? UP : DOWN,
+              fontVariantNumeric: 'tabular-nums', fontWeight: 600,
+            },
+          }, `${s.direction === 'long' ? '▲' : '▼'} ${s.label}${s.conviction != null ? ` ${Math.round(s.conviction * 100)}%` : ''}`)),
+        )
+        : null
+
       return h('div', {
         ref: shellRef,
         style: { display: 'flex', flexDirection: 'column', height: '100%', overflow: 'hidden' },
       },
         header,
+        signalStrip,
         body)
     }
 
