@@ -1,10 +1,10 @@
 {
   "name": "d01-suite",
-  "version": "1.7.0",
+  "version": "2.0.0",
   "private": true,
   "type": "module",
   "icon": "./icon.svg",
-  "description": "D-01 suite: an A-share / crypto / perps market board and a state-adaptive quant machine, as two panels inside DeepSeek Harness.",
+  "description": "D-01 · 行情与量化驾驶舱：双屏合一的市场看板（A股/币圈/合约）+ 纪律化量化执行 + AI 盘面大脑 + AI 接管（26 工具 MCP 控制面）+ 研究实验室，零依赖、本地优先。Dual-screen market + quant cockpit with an AI brain and an agent-takeover control plane.",
   "license": "MIT",
   "author": {
     "name": "AeolusJack",
@@ -23,10 +23,17 @@
     "deepseek-harness",
     "a-shares",
     "crypto",
+    "perps",
     "market-data",
-    "okx",
     "quant",
-    "trading"
+    "trading",
+    "cockpit",
+    "ai-brain",
+    "mcp",
+    "agent-control",
+    "backtest",
+    "okx",
+    "binance"
   ],
   "scripts": {
     "build": "node scripts/bundle-client.mjs",
@@ -70,6 +77,6 @@
     }
   },
   "d01Suite": {
-    "notes": "历史回放与实盘共用同一份规则、费用与移动止损，并在卡片上写清口径；导出增加盘面大脑判断与策略库源码，全部支持导入；大脑判断可配置保留与清空。"
+    "notes": "双屏驾驶舱（行情+量化可拖分屏）· AI 盘面大脑只拧旋钮 · AI 接管（26 工具 MCP + 人类批准的控制租约）· 研究实验室（正反向影子对比/参数扫描）· 纪律执行（自动停机+复盘）· 移动止损 · 插拔式策略库 · 真实成本核算 · 数据可信度（多源兜底+熔断）· 零依赖本地优先。"
   }
 }

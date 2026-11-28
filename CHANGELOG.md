@@ -1,3 +1,56 @@
+## v2.0.0 — 2026-11-29
+
+D-01 从「两个独立面板」升级为「行情 + 量化双屏驾驶舱 + AI 可接管」的组合体。这一版把规格书（D01_Cockpit 统一实施规格书 v6.0）里的 P0 与 P1 主体工作包落了地。
+
+### 双屏驾驶舱（新增 `packages/cockpit`）
+
+- 左行情右量化默认 60% / 40%，中缝可拖（28%–72%），顶部常驻**运行胶囊**（本轮状态 + 权益）与**数据新鲜度**（陈旧源计数）；窄屏自动上下分屏，布局按设备持久化。
+- 五个视图：**驾驶舱 / 行情 / 量化 / 研究 / 智能体**，可切换也可单屏最大化。
+- **信号条**：把当前真实开仓信号（▲/▼ + 信念度）直接顶在行情图上方，盘面与决策不再隔一层。
+- **研究页**：一次取数跑**正向 / 反向**两遍回测并排对比，验证「反转这套规则还成不成立」。
+- **智能体页**：控制权状态（native / 待批准 / 活跃 / 暂停）+ 批准/拒绝/重置按钮 + 审计日志 —— 网页面板人工批准补齐了 Agent 接管闭环。
+- **社区入口**：导航栏入口可配置（`COMMUNITY_LINK`），默认隐藏。
+
+### AI 可接管（MCP 26 工具 + 控制租约）
+
+- 一个 stdio MCP 服务器（`node packages/d01-quant/mcp/server.js`）把引擎的读面 + 控制面暴露给外部 AI，工具名 `mcp__d01-quant__<tool>`。
+- 四类共 26 个工具：**读面**（能力/状态/快照/历史/大脑报告/策略/组合/风险护栏/上下文/事件）、**纯计算**（回测/参数扫描/信号变换/成本估算）、**控制面**（请求/续期/释放接管、提交大脑报告、提交/读取决策、认领/查询任务、查询/取消作业）、**研究笔记**。
+- 控制租约走 `native → 待批准 → 活跃 → 暂停` 状态机，**人类批准才生效**；决策提交经确定性风险门，`live` 环境一律拒绝，模型自报的信心永远换不来风险额度。
+- 新增 SQLite 持久层（`quant/agent-db.js`，10 表 WAL）+ 编排层（`quant/agent-control.js`）+ 契约校验（`quant/providers.js`、`quant/control.js`、`quant/dataset.js`），Node ≥ 22.5（`node:sqlite`）。
+
+### 运行稳定性与数据可信度
+
+- **停止语义修复**（规格 26.2）：`session.stop()` 从「双重写」改为单次原子写，加 `runId`（每次启动随机 UUID）追踪本轮身份；`/d01/api/stop` 幂等化，重复停止不再二次平仓/记日志。
+- **runtime 单写者锁**（`quant/runtime-lock.js`）：`O_EXCL` 原子抢锁 + 10 秒心跳 + 60 秒陈旧判定（进程死亡/心跳过期自动接管）；抢不到锁的第二个实例自动降级只读、不交易。
+- **每源熔断器**（`market-radar/source-state.js`）：连续失败 5 次熔断 60 秒，cooldown 后半开探测；`/health` 新增 `sources`（fresh/stale/unavailable 分类）与 `breakers`。
+
+### 导入导出加固（规格 26.3–26.5）
+
+- 单文件 ≤32MiB / 单批 ≤128MiB / 条目 ≤10000 / 单附件 ≤16MiB；拒绝路径遍历、绝对路径、符号链接、嵌套归档、危险文件类型。
+- 策略导入静态校验：文件名合法（`SAFE_NAME`）+ 必须含 `export default` 与 `score`，否则拒绝并逐条报错，绝不 `eval`。
+- CSV 公式注入防护：以 `= + - @ \t \r` 开头的单元格加前导 `'`。
+
+### 策略变换 / 持仓生命周期 / 成本引擎
+
+- `quant/signal-transform.js`：正向/反向语义统一，`transform_mode` 接入引擎（`config.strategy_runtime.transform_mode`）与回放；`backtest/compare` 端点一次取数双跑。
+- `quant/lifecycle.js`：持仓生命周期状态机（idle→entry_pending→open→…→cooldown）+ 退出仲裁优先级（硬安全 > 硬时限 > 用户保护 > 策略 > 新开仓），硬截止锚定首笔成交、追加不延长。
+- `quant/cost.js`：定点（BigInt）成本引擎，手续费/滑点/价差/资金费逐项分解；纸面每笔平仓带 `costs` 审计字段，`summarise()` 聚合成本占比。
+
+### 能力与健康
+
+- 两面板各加 `/api/capabilities` 本地权益契约端点（edition: `community` + 特性开关，`live_review`/`paid_credits`/`public_market` 等默认 false）。
+- `/d01/api/health` 增强：`runId`、`storage.state`、`archive` 统计、`lock` 状态。
+
+### 回归测试与文档
+
+- 新增 `tests/`：161 项回归测试（stop / 导入导出 / 变换 / 生命周期 / 成本 / 锁 / MCP / 控制 / 熔断 / 数据集 / 提供商 / 配置守卫），`npm test` 一键跑。
+- 新增 `docs/PROGRESS.md`（工作包进度 + 提交历史）、`docs/SPEC-GAPS.md`（完成/剩余/暂缓）、`docs/legacy-defects.csv`、`docs/acceptance/traceability.csv`、`docs/operations-runbook.md`、`compatibility-matrix.json`（规格 28.4）。
+
+### 修复
+
+- `insertDecision` 主键列此前读 `decision_id` 导致存 null（规格主键是 `proposal_id`），已修正。
+- 引擎 tick 全量串行化：非 tick 快照也走队列，杜绝「面板轮询 + 插件循环」并发双写账本。
+
 ## v1.7.0 — 2026-11-29
 
 ### 历史回放不再是另一套规则

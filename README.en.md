@@ -1,19 +1,73 @@
-# D-01 Markets & Quant — DeepSeek Harness plugin suite
+# D-01 · Markets & Quant Cockpit
+
+> A DeepSeek Harness plugin suite — **one install: read the tape, trade with discipline, let an AI take the wheel.**
 
 ![A-share board](docs/images/market-radar-cn.png)
 
-Two [DeepSeek Harness](https://github.com/deepseek-ai) (DSH) plugins that form one trading workflow:
+**D-01** puts "reading the market" and "trading the market" into one resizable two-pane cockpit, then adds an AI that can take the wheel.
 
-| Package | Sidebar entry | Purpose |
+- **Markets board** reads the tape — A-shares / crypto / perps tabs with sector strength, leaders, fund flows, sentiment, and attribution. Three seconds to judge the market;
+- **Quant engine** enforces discipline — declare "take profit / stop loss / horizon / max trades" up front; it stops itself at the boundary and writes a review;
+- **Tape brain** keeps you honest — turns knobs only, never touches positions, and is allowed to say "no edge";
+- **MCP control plane** faces outward — 26 tools let an external AI watch, propose, backtest, and submit paper decisions — **but a human must approve**.
+
+Everything runs locally, pure Node standard library, **zero third-party dependencies, zero build step**, keys and data never leave the machine.
+
+---
+
+## One install, four identities
+
+| Identity | What it is | One-line pitch |
 | --- | --- | --- |
-| [`packages/market-radar`](packages/market-radar) | **D-01 Markets** | *Read*: a three-tab board (A-shares / crypto / perps) with sector heat, single-name leaders, fund flows, market breadth, and a global-liquidity + event-calendar bias call — every block charted and explained. |
-| [`packages/d01-quant`](packages/d01-quant) | **D-01 Quant** | *Act*: a contract execution panel with explicit take-profit / stop-loss / horizon goals, a regime-adaptive strategy mix, paper and live venues (OKX / Binance), a full execution trace, auto-review at stop, and an archive. |
+| 🎛 **Cockpit** | Markets + quant in one pane, draggable split, switchable, single-pane | One pane to read, one to act — the layout remembers |
+| 📈 **D-01 Markets** | A-shares / crypto / perps board | Sector strength, leaders, flows, sentiment, attribution |
+| ⚔️ **D-01 Quant** | Goal-driven contract execution panel | Declare TP/SL/horizon up front; auto-stop + review |
+| 🤖 **AI takeover** | 26-tool MCP + control lease | External AI reads, proposes, runs paper decisions — human approves |
 
-One reads the tape, the other enforces discipline. They share one market feed (Binance TRADIFI perps + major-coin perps) and keep separate state directories, so leaving the board open never disturbs a running round.
+---
 
-- Node standard library only — **zero dependencies, zero build step**; every chart is hand-written SVG.
-- All market data flows through anonymous read-only Host routes: no CORS in the browser, no request fingerprint leaked.
-- Quant secrets stay on the local machine in `~/.dsh/d01-quant/state/config.json`; the panel only ever renders a mask.
+## Why D-01
+
+**① Two-pane cockpit (v2.0.0)** — markets 60% + quant 40%, draggable divider (28%–72%), a header that always shows the **run capsule** (round status + equity) and **data freshness** (stale-source count); narrow screens stack vertically, layout persists per device. The signal strip pins real open signals (▲/▼ + conviction) right above the board, so the tape and the decision are never a layer apart.
+
+**② AI tape brain** — passive, fires only while a round is live, every N minutes, and answers "how much edge do I still have, and should I keep playing these parameters". It turns only four knobs (entry bar, pause new entries, trailing-stop tightness, per-symbol nudge) — **never position size, leverage, or exchange settings**. Every verdict is auditable, keeping the last 200.
+
+**③ AI-takeover (MCP, 26 tools)** — one stdio MCP server exposes the engine's read face + control face to any external AI (Claude Code, DeepSeek Harness, …). The control lease runs a `native → pending approval → active → paused` state machine — **human approval is required**. Decisions pass a deterministic risk gate; `live` is always rejected; a model's self-reported confidence never buys risk budget.
+
+**④ Discipline by construction** — a round declares four boundaries before it starts, stops itself when one is hit, and writes a review + next-round advice. The stop banner says **which** boundary fired. Risk monitoring only stops when **several** bad signals agree (a single breach just freezes new entries for 45 minutes).
+
+**⑤ Trailing stop that walks itself up** — at 1R the stop moves to break-even, after 1.6R it trails 0.8R behind. Getting stopped out is accepted and logged — trading a little upside for no round trips.
+
+**⑥ Pluggable strategy library** — seven built-ins + any number of your own `.mjs`, toggled and weighted (0–2) hot without restart, validated on save with instant rollback, per-file errors listed instead of breaking the engine.
+
+**⑦ Research lab** — normal vs. reverse shadow comparison (one fetch, two runs — "does flipping this rule still pay?"), parameter sweeps (threshold by threshold with a stats table); replay and live share the same rules, fees, and trailing stops.
+
+**⑧ Real costs** — every close records a fixed-point breakdown of round-trip fees, slippage, and funding, so the equity curve can't hide "looks profitable, fees ate it".
+
+**⑨ Data trust first** — crypto falls back `Binance → OKX → Gate`, each source has its own circuit breaker, drops are replayed from the last snapshot and marked `stale`; movers boards filter micro-cap noise.
+
+**⑩ Local-first, zero deps** — pure Node standard library, hand-written SVG; keys live only in `~/.dsh/d01-quant/state/config.json` (the panel only renders a mask); notes / strategies / history share one archive directory and can be exported/imported.
+
+---
+
+## Capability matrix
+
+| Work package | Status | Notes |
+| --- | --- | --- |
+| Markets board | ✅ | A-shares (sectors/leaders/flows/sentiment/limit-up ladder), crypto (candles/F&G/market-cap top 20/movers), perps (composite index/funding/basis/OI/forecast) |
+| Quant execution | ✅ | Goals/TP/SL/trailing/risk monitoring/auto-stop + review/extreme mode/trade notifications |
+| Two-pane cockpit | ✅ | Draggable split + view switch + run capsule + data freshness + signal strip + layout persistence + narrow-screen + community entry |
+| AI tape brain | ✅ | Four desks of evidence (money/positioning/weather/yourself) + auditable verdicts + knob whitelist + token budget |
+| Research lab | ✅ | Same-caliber replay, normal/reverse shadow comparison, parameter sweep |
+| Import/export | ✅ | `d01-suite-export` bundle (incl. brain verdicts + strategy sources); formula-injection/symlink/zip-bomb hardening |
+| Data trust | ✅ | Multi-source fallback, per-source circuit breaker, stale detection, runtime single-writer lock (crash recovery) |
+| MCP control plane | ✅ | 26 tools (read face + backtest/sweep + control lease + submit/read decisions + tasks/jobs + risk guard) |
+| Agent takeover | ✅ | Lease state machine + SQLite persistence (10 tables, WAL) + web-panel human approval |
+| Signal transform | ✅ | normal / reverse (`transform_mode`) wired into engine and replay |
+| Cost engine | ✅ | Fixed-point PnL report + per-trade `costs` audit field in paper |
+| Position lifecycle | 🔶 | State machine + exit arbitration ready, engine wiring pending |
+
+> Full progress, acceptance matrix and commit history: [`docs/PROGRESS.md`](docs/PROGRESS.md) and [`docs/SPEC-GAPS.md`](docs/SPEC-GAPS.md).
 
 ---
 
@@ -39,7 +93,7 @@ One reads the tape, the other enforces discipline. They share one market feed (B
 
 ## Install
 
-The repository root **is** the bundle manifest (`dsh.bundle` in `package.json`), so pasting the repo URL installs both panels at once.
+The repository root **is** the bundle manifest (`dsh.bundle` in `package.json`), so pasting the repo URL installs everything at once.
 
 ### From the GitHub URL (recommended)
 
@@ -49,37 +103,40 @@ DSH Web GUI → **Plugins** → **Add plugin**, paste:
 https://github.com/AeolusJack/d01-suite
 ```
 
-Or ask the agent to install `https://github.com/AeolusJack/d01-suite`. Both **D-01 Markets** and **D-01 Quant** show up in the left rail afterwards.
+Or ask the agent:
 
-To install just one panel, use a git subdirectory spec: `git+https://github.com/AeolusJack/d01-suite.git#path:/packages/market-radar` (or `.../packages/d01-quant`).
+> Install the D-01 bundle from https://github.com/AeolusJack/d01-suite and enable it.
+
+The left rail then shows **D-01 Cockpit**, **D-01 Markets**, and **D-01 Quant** — each row can be enabled/disabled independently.
 
 ### Post-install self-check (30 seconds)
 
-1. Both **D-01 Markets** and **D-01 Quant** are in the left rail;
-2. **D-01 Quant** shows four tabs: `Desk / Notes / Rules / Archive`;
-3. A version badge (`v1.3.0`) sits in the panel header.
+1. The left rail has **D-01 Cockpit**, **D-01 Markets**, and **D-01 Quant**;
+2. Open **D-01 Cockpit** — you should see the two-pane markets + quant view, a run capsule and data-freshness readout up top, a draggable divider, and a view switch for `Markets / Quant / Research / Agent`;
+3. The version badge reads `v2.0.0`; click it to see if you are behind.
 
-If step 1 fails the client entry did not mount. The usual cause is a **leftover single-package install** on the same machine (an old `@local/d01-quant` / `@local/market-radar` directory link): it owns the `d01-quant` locale name and the panel slot first, and the new bundle throws while mounting. This suite defends three ways — bundle-scoped locale namespaces (`d01-suite-quant` / `d01-suite-markets`), a failed locale register no longer aborts mounting, each panel mounts inside its own try/catch, and slots register at `priority: -1` to win over a stale entry — so the panels still appear. To be fully clean, remove the old single-package installs in the plugin manager and restart DSH once.
+If step 1 fails, the client entries did not mount. The usual cause is a **leftover single-package install** (`@local/d01-quant` / `@local/market-radar` directory link) on the same machine. This suite defends three ways — bundle-scoped locale namespaces, a failed locale register no longer aborts mounting, and slots registering at `priority: -1` to win over a stale entry — so the panels still appear. To be fully clean, remove the old single-package installs in the plugin manager and restart DSH once.
 
-### Through Plugin Manager with a local directory
+> To install just one panel, use a git subdirectory spec: `git+https://github.com/AeolusJack/d01-suite.git#path:/packages/market-radar` (or `.../packages/d01-quant`).
 
-1. Open the DSH Web GUI → **Plugins** in the left rail → **Add plugin**;
-2. Pick the package directory: `packages/market-radar` (board) and/or `packages/d01-quant` (quant);
-3. Once enabled, **D-01 Markets** / **D-01 Quant** appear in the left rail.
+### Local directory (for development)
 
-DSH installs local directories as links, so source edits need no reinstall — recomposing the plugin row is enough.
+Plugin manager → Add plugin → pick this repository root. DSH installs local directories as **links**, so source edits need no reinstall.
 
-### Through the agent
+### Three plugin rows, one browser bundle
 
-Ask the DSH agent:
+`cordis.patch.yml` inserts three rows, all required: `d01-suite` (mounts `host.js`, which puts `dsh.client` into the browser graph), `d01-suite/market-radar` (markets Host `/market-radar/api/*`), and `d01-suite/quant` (quant Host `/d01/api/*`). The browser bundle is generated from `packages/{market-radar,d01-quant,cockpit}/client.js`:
 
-> Install the two local plugin packages at `D:\path\to\d01-suite\packages\market-radar` and `D:\path\to\d01-suite\packages\d01-quant`.
+```bash
+node scripts/bundle-client.mjs          # regenerate root client.js
+node scripts/bundle-client.mjs --check  # check the committed client.js is up to date
+```
 
-The agent uses `plugin_manager` `install_bundle`, which installs and enables them.
+**Do not edit the root `client.js` by hand.**
 
 ### Requirements
 
-- DSH 1.x with the Web GUI, Node 18+;
+- DSH 1.x with the Web GUI, Node 18+ (the MCP control-plane tools need Node ≥ 22.5 for `node:sqlite`);
 - No `pnpm install`: neither package declares npm dependencies;
 - A local proxy if your network cannot reach Binance / East Money / Sina (see *Network & proxy*).
 
@@ -87,188 +144,83 @@ The agent uses `plugin_manager` `install_bundle`, which installs and enables the
 
 ## Versions and updates
 
-- The version lives in the root `package.json`; a release is a `vX.Y.Z` tag with notes, and the history is in [CHANGELOG.md](CHANGELOG.md).
-- The badge in the panel header reads three facts: the installed version (from the shipped `package.json`), the newest commit on the default branch, and that commit's version. When the published one is newer, an **Update** button appears.
-- **Update** hands the reinstall to the plugin manager's `updateBundle`, so a panel update and a manual update go through one code path. The reinstall restarts the plugin for a moment; the panel reconnects and treats a version change as success.
-- About pinning: pasting the repository URL saves the dependency as the branch-following `github:AeolusJack/d01-suite`, and the plugin manager only updates a registry copy or a Git copy pinned to a full commit. So on the **first** update the panel runs the same remove → reinstall-at-commit → (restore the old spec on failure) sequence itself, which also pins the install; later updates take the fast path. A failure keeps the diagnostic in `last.error` of `/market-radar/api/update`, and the badge shows "Update failed".
-- To roll back, pin the spec to that commit (`git+https://github.com/AeolusJack/d01-suite.git#<full 40-char commit>`); updating forward again works the same way.
-- Three install shapes:
-  - **GitHub install** (recommended for other people): the panel can update itself, and the first update pins the commit.
-  - **Local directory install** (recommended for development): the badge says "local directory install — edits apply directly" and offers no update button, because editing files is faster than downloading.
-  - **Single panel only**: `git+https://github.com/AeolusJack/d01-suite.git#path:/packages/market-radar` — a subdirectory plugin reads no root manifest, so it carries no version badge.
+- The version lives in the root `package.json`; a release is a `vX.Y.Z` tag; history is in [CHANGELOG.md](CHANGELOG.md).
+- The badge reads: installed version, the newest commit on the default branch, and that commit's version. When the published one is newer, an **Update** button appears.
+- **Update** hands the reinstall to the plugin manager's `updateBundle`, the same path as a manual update. The first update pins the install from "follow branch" to a specific commit; later updates take the fast path.
+- To roll back, pin the spec to that commit: `git+https://github.com/AeolusJack/d01-suite.git#<full 40-char commit>`.
+- Three install shapes: **GitHub install** (self-updating), **local directory install** (edits apply directly, no badge), **single panel only** (no version badge).
 
 ---
 
 ## First run
 
+### D-01 Cockpit
+
+Five views: **Cockpit** (two-pane), **Markets**, **Quant**, **Research**, **Agent**.
+
+- **Cockpit**: markets left, quant right; drag the divider; the header shows the run capsule (`running · equity X U`) and data freshness (`N stale sources`); the signal strip pins live open signals above the board.
+- **Research**: pick a symbol → one fetch runs **normal / reverse** backtests side by side (trades, net PnL, win rate, drawdown, profit factor) — verify "does flipping this rule still hold".
+- **Agent**: see control state (`native / pending / active / paused`), approve or reject an external AI's takeover request, read the audit log.
+
 ### D-01 Markets
 
-- Three tabs — **A-shares**, **Crypto**, **Perps**. Data is fetched per tab and on symbol change; refreshes every 30 s and pauses while the page is hidden.
+Three tabs — **A-shares**, **Crypto**, **Perps**. Data is fetched per tab and on symbol change; refreshes every 30 s and pauses while the page is hidden.
+
 - A-shares: index cards, sector heat grid (each cell names that sector's leader), advance/decline distribution, main-fund flow bars, gainers and net-inflow boards, limit-up ladder, leading concepts, attribution.
 - Crypto: major-coin cards, candles (15m/1h/4h/1d), fear & greed with market-cap structure, breadth, **market-cap top 20**, gainers/losers/turnover boards, attribution.
-- Perps: an equally weighted composite of 14 core US-equity contracts against a SPY baseline, an outlook block, sector strength, the full contract board (with annualised funding), live anomaly monitoring (price / funding / basis / open interest / long-short ratio), a single-symbol forecast (entry, stop, two targets, reward-to-risk, size per 10k U), and the global liquidity + event block.
-- The contract board falls back across three feeds — `Binance → OKX → Gate.io`. When Binance is unreachable from your network the panel switches to OKX automatically and says so in one line, including which data is missing (tokenised equities and open-interest history only exist on Binance); only when all three fail does the tab report an error.
-- Click any row to point the forecast at that symbol; switch the candle interval on the right.
+- Perps: an equally weighted composite of 14 core US-equity contracts against a SPY baseline, an outlook block, sector strength, the full contract board (with annualised funding), live anomaly monitoring, a single-symbol forecast (entry, stop, targets, R:R, size per 10k U), and the global liquidity + event block.
 
 ### D-01 Quant
 
-1. **Settings → Exchange keys**: paste an OKX or Binance API key (OKX also needs a passphrase), then **Test connection** — latency, contract count and balance confirm it.
-2. Choose **Paper** or **Live** (live without keys runs in shadow mode: decisions are logged, nothing is sent).
+1. **Settings → Exchange keys**: paste an OKX or Binance API key (OKX also needs a passphrase), then **Test connection**.
+2. Choose **Paper** or **Live** (live without keys runs in shadow mode).
 3. Set **take profit % / stop loss % / horizon h / max trades**, then **Start**.
-4. While running the panel shows equity, distance to take-profit and stop-loss, marked-to-market positions, regimes and signals, and the execution trace.
-5. The round stops itself on target, stop, horizon or trade count, and writes a review plus next-round advice. Manual stop needs a **second confirmation** click within 9 s.
+4. The round stops itself on target, stop, horizon or trade count, and writes a review plus next-round advice. Manual stop needs a second confirmation click.
 
-Keys only need contract-trading permission — **never enable withdrawals**. The optional LLM overlay may nudge a net score (±0.3) or veto a symbol, but can never change stops or sizing; if it fails, the system falls back to pure quant immediately.
+Keys only need contract-trading permission — **never enable withdrawals**.
 
-**Which rules voted is visible.** Every symbol row expands into the live votes of that tick (`trend 0.60 · breakout 0.75 · funding 0.55`), and the review lists which rules actually carried the round and how often each fired.
+**Which rules voted is visible**: every symbol row expands into the live votes of that tick (`trend 0.60 · breakout 0.75 · funding 0.55`), and the review lists which rules actually carried the round.
 
-**The stop walks up** (on by default): at 1R the stop moves to break-even, after 1.6R it trails 0.8R behind. Getting stopped out is accepted — the trace records `stop-breakeven` / `stop-trail` — trading a little upside for no round trips. Configure or disable it in `exitPolicy.trail`.
+**The stop walks up** (on by default): at 1R it moves to break-even, after 1.6R it trails 0.8R behind. Configure or disable it in `exitPolicy.trail`.
 
-### Trading notes (v1.3.0)
+Everything else — trading notes, strategy library, pre-run AI review, tape brain, bankroll & sizing, defaults from history, replay provenance, export/import, keeping verdicts, trade notifications, extreme mode — is documented per version in [CHANGELOG.md](CHANGELOG.md).
 
-The second tab is **Notes**: fragmented insights, plans, reviews, mistakes and watch items, typed and tagged (plus an optional symbol), with search, filtering, inline edit and two-step delete. They live in `<archive dir>/notes/yyyy-mm.jsonl` — the **same archive directory** as the quant history and your custom strategies, so one setting moves all three.
+### MCP (AI takeover)
 
-**Export to disk**: the notes tab and the history tab write sessions / trades / equity / events / notes as JSONL + CSV + Markdown into `<archive dir>/exports/<timestamp>/` and show the path, ready to hand to a model or a spreadsheet.
+Launch the stdio server:
 
-### Strategy library (v1.3.0)
+```bash
+node packages/d01-quant/mcp/server.js
+```
 
-The fourth tab is **Library**: the seven built-ins plus any number of your own rules. Each rule can be toggled and weighted (0–2, where 0 means off); changes apply on the next tick without a restart. "New rule" accepts a `.mjs` file (or starts from a template) and **validates it on save, rolling back on failure**. One rule = one file in `<archive dir>/strategies/`, hot-reloaded by mtime, with per-file errors listed in the panel instead of breaking the engine. To have an AI write one, send it the prompt in [`docs/STRATEGY-AUTHORING.md`](docs/STRATEGY-AUTHORING.md) §6 together with your own trading logic.
-
-### Pre-run AI review (v1.4.0)
-
-Tick **AI review before start** next to the start button. The panel packs the last rounds, the trade tape and your notes into a **bounded** digest, asks the model what to change, and shows the proposal before anything runs: **Apply and start** or **Start without it**.
-
-- Budget: 8 rounds, 12 notes, ≤ 11000 characters. Over budget, the oldest rounds go first, then the oldest notes — the modal always states what was sent (`3222 chars · 5 rounds · 60 trades · 2 notes`).
-- The model may only touch: the negative-risk action (derisk / freeze / stop), close-on-stop, the three trailing-stop numbers, max trades, and **rule weights / on-off**. It can never touch sizing, leverage or exchange settings — that is a hard wall.
-- Every proposal is stored in `<archive dir>/coach/<timestamp>.json`; applying it writes config and the strategy library, and its observations land in your notes tagged `AI复盘`, so the next review can see what it said last time.
-- No key → a plain "no model key configured yet" message. Timeout or bad JSON → you can still start immediately.
-
-The key goes in **Settings → Tape brain → Key** (defaults: `https://api.deepseek.com/v1`, `deepseek-chat`) and is shared with the in-run brain below.
-
-### Tape brain (v1.5.0)
-
-The in-run brain. It is **passive**: it only thinks while a round is live, every N minutes, and then decides whether a knob should move. It does not forecast prices or size positions — it answers "how much edge do I still have here, and should I keep playing with these parameters".
-
-- **Cadence and budget**: Settings → Tape brain offers `5 / 15 / 30 / 60` minutes plus any custom value (min 3). "Max per hour" is a hard cap (default 6) so a long session cannot quietly burn tokens. The card header shows `cadence 10 min · used 2/6 this hour · last read 14:32 · next ~8 min`.
-- **What it reads** — v1.5.0 replaced the old indicator list with four desks' worth of evidence:
-  1. **Money**: stablecoin float and its one-week delta, total market cap and 24h change, BTC dominance, advance ratio and median move — fuel for the move;
-  2. **Positioning**: the most crowded funding side, the symbols whose open interest is climbing, the top eight sectors, the 14-name tokenised-equity composite vs SPY, and the ready-made alerts — who is standing on the wrong side;
-  3. **Weather**: Dow / Nasdaq / S&P / Hang Seng / Nikkei, gold and crude, plus high-impact events in the next 120 hours (ForexFactory calendar) — the outside world and its diary;
-  4. **Yourself**: how long this round has run and how long it may still run, closed trades, win rate and profit factor, open P&L, risk state — plus your three latest notes and **its own previous verdict** (so it does not contradict itself every 15 minutes).
-- **The output is auditable**: tape, who is wrong, my edge, disproof, and four knobs — entry bar (±20%), pause new entries (20 minutes), trailing-stop tightness (0.75–1.3×), per-symbol score nudge (±0.3). Sizing, leverage and exchange settings are out of reach.
-- **It is allowed to say "no edge"**: that comes back as neutral with low conviction instead of a forced direction. Technical indicators are mostly harvested by someone, so they enter only as evidence of what others watch, never as a conclusion.
-- Every call is stored in `<archive dir>/brain/<timestamp>.json` with the full brief, keeping the last 200 — you can always check what it actually saw.
-- Style switches (balanced / contrarian / trend), and each knob can be revoked separately (e.g. allow the entry-bar nudge but forbid pausing entries).
-- No key → the card says "the brain is not running: Settings → Tape brain, switch it on and paste a key". **Think now** triggers one extra call outside the cadence (still counted by the hourly cap).
-- **Reasoning models (`deepseek-v4-pro` and friends) need a token budget**: they spend most tokens thinking, and a small budget returns a reasoning trace with no answer. The default is `max_tokens` 3000 with a 90s timeout; a truncated answer is retried once at double the budget (cap 8000). One real call takes 1–2 minutes and runs in the background, so stop-loss checks keep ticking and the verdict is applied on the next tick.
-
-### Bankroll and sizing (v1.6.0)
-
-"1% risk per trade" is only meaningful if the bankroll is real. It used to be a hard-coded 100k U, so a 7 U account still sized positions as if it had 1000 U to lose — sensible on paper, unfillable in practice.
-
-**Settings → Bankroll and sizing**:
-
-- **Manual** (default): type the bankroll for this run; works offline.
-- **Follow venue wallet**: before each start we read OKX equity and take *use %* of it as this run's bankroll. If it cannot be read we fall back to the manual number and say why on the panel — never trade a fake book.
-- The effective number is shown inline: `This run 2.9 U · venue 5.81 U × 50%`.
-- If the paper book's bankroll differs from the plan by more than 2%, it is re-based at start (logged as `bankroll 100000 → 2.9 U`) so 1% risk, the per-order notional cap and max drawdown all use the real figure.
-
-### Defaults from your history (v1.6.0)
-
-Profit target / stop / cycle / trade cap are no longer fixed at 3% / 2% / 24h / 40.
-
-- **Settings → From your history** takes the **median** of archived runs and shows it as a suggestion, together with the sample size and the *actual* average hours and closed trades (a better measure of your patience than the plan).
-- It only suggests: nothing changes until you click **Use suggestion**, which writes `startGoals`; the start form follows it from then on, and you can recalculate anytime.
-- With fewer than three clean runs it says so instead of inventing a number that looks like a default. Extreme-mode and experimental runs (target >12%, cap >200, cycle >48h) are excluded from the sample.
-
-### Replay provenance (v1.7.0)
-
-The backtest used to report a return with no indication of what it actually ran. The card now says it out loud:
-
-`ran with · gate 0.24 · stride 1 · fees 4+2bp · trail 1R → 0.8R · rules off 1 · weights tuned 1`
-
-- **Rules, weights, fees and trailing stops all come from the current settings.** A rule you disabled in the library is disabled in the replay, and a weight you tuned is the weight used (previously the replay quietly used defaults, which is why it never matched live behaviour).
-- Stride defaults to 1 (every candle) instead of every other one, so a signal can no longer be skipped between samples.
-- The trailing stop follows the same rules as live: breakeven at 1R, then 0.8R behind price after 1.6R; exits are labelled `stop / stop-breakeven / stop-trail / target / eod`.
-- Known limits, printed on the card: single position, no funding, fills at candle extremes; A-share T+1 and price limits are not modelled; no tape-brain knobs. It describes the shape of these rules on this history — not a promise about live trading.
-
-### Export and import (v1.7.0)
-
-**Archive → Export all** now writes one bundle:
-
-| File | Contents |
-| --- | --- |
-| `sessions.jsonl` / `sessions.md` | goal, outcome, stop reason and review notes per run |
-| `trades.jsonl` / `trades.csv` | every fill, with fee, holding time and exit reason |
-| `equity.jsonl` / `equity.csv` | equity-curve samples |
-| `events.jsonl` | execution trace (watches, switches, risk actions) |
-| `notes.jsonl` / `notes.md` | trading notes |
-| `brain.jsonl` / `brain.md` | every tape-brain verdict (stance, conviction, knobs, tape read, counter-argument) |
-| `strategies/*.mjs` + `strategies.jsonl` / `strategies.md` | strategy sources and metadata |
-| `manifest.json` | `format: d01-suite-export`, version, origin, per-kind counts |
-
-**Import uses the same shape**: at the bottom of the archive view, paste the export folder → **Check folder** (see what is importable and what is missing) → **Merge in** (adds only what is missing) or **Replace** (overwrites same-named files).
-
-- Trades / equity / events are de-duplicated line by line before appending; notes merge by `id`, verdicts by timestamp; strategy sources are copied byte for byte, and a same-named file with different content is renamed to `-imported-<timestamp>.mjs` instead of silently overwriting your edit.
-- Moving machines, backups, or merging a friend's history all go through this path.
-
-### Keeping verdicts (v1.7.0)
-
-**Settings → Tape brain → Keep verdicts**: on by default, keeps the most recent 200 (adjustable) with the current count next to it and a one-click **clear**. Each verdict is written to `<archive>/brain/` together with the brief it saw, so you can answer later what it was looking at. Turn it off and nothing is written — the judgement itself still happens.
-
-
-
-### Trade notifications (v1.4.0)
-
-**Settings → Notifications**: pick which events to push (stop loss / take profit / trailing stop / round end), then add channels by type:
-
-| Type | Needs | Notes |
-| --- | --- | --- |
-| WeCom | webhook URL | group-robot URL, `msgtype: markdown` works too |
-| ServerChan | SendKey | put it in the key field; the host builds `sctapi.ftqq.com` |
-| PushPlus | token | same, builds `www.pushplus.plus` |
-| Bark | `https://api.day.app/<device-key>` | device key alone also works |
-| Telegram | bot token + chat_id | needs reachable `api.telegram.org` |
-| Custom | any webhook URL | POSTs `{title, body, kind}` |
-
-The same kind is sent at most once per 90 s (`notify.quietMs`) so a trailing stop does not spam you. **Send test** really sends one message; gateway errors such as `errcode 93000` are shown verbatim in the trace — WeCom and ServerChan answer HTTP 200 even on failure, so the body decides. Keys and webhook paths are masked in the UI, and saving with the mask left in place keeps the stored secret.
-
-### Extreme mode (v1.4.0)
-
-A mode for collecting data and stressing a strategy: **it keeps going until the clock runs out**. Take profit, stop loss and the trade cap do not end the round, and neither does the risk monitor (it degrades to "no new entries for 45 minutes").
-
-- Tick **Extreme mode** next to the start button, or set the default in Settings → Extreme mode;
-- Positions still open, close and get stopped out normally — only the round keeps running; it ends on the horizon and writes the review;
-- Usable on live too, and that means "I accept continuous exposure for this window", so it is off by default and turns amber when enabled;
-- Good for: collecting samples for the AI review, checking one rule set across regimes. Bad for: leaving on without a thesis.
+Tools are exposed as `mcp__d01-quant__<tool>`. The 26 tools fall into four groups: **read face** (capabilities/status/snapshot/history/brain report/strategies/portfolio/risk budget/context/events), **pure compute** (backtest/parameter sweep/signal transform/cost estimate), **control plane** (request/renew/release control, submit brain report, submit/read decisions, claim/query tasks, query/cancel jobs), and **research notes**. Security boundaries: [`packages/d01-quant/mcp/README.md`](packages/d01-quant/mcp/README.md).
 
 ---
 
 ## Design notes
 
-**The board is ordered by reading order, not by data source**: sector strength → leader position → money direction → sentiment level → one attribution sentence. Three seconds to judge the tape, one layer down for detail. All blocks share one visual language (red up / green down, sector heat, horizontal flow bars, hand-written SVG) so no screen mixes two semantics.
+**The board is ordered by reading order, not by data source**: sector strength → leader position → money direction → sentiment level → one attribution sentence. All blocks share one visual language (red up / green down, sector heat, horizontal flow bars, hand-written SVG).
 
-**The attribution is actually computed.** The bias score is a weighted, clamped value (−100…100) built from the same snapshot that draws the charts, so the picture and the explanation cannot disagree. The full formulas for A-shares, crypto and perps — including the event penalty — live in [`packages/market-radar/docs/DETAIL.md`](packages/market-radar/docs/DETAIL.md).
+**The attribution is actually computed**: the bias score is a weighted, clamped value (−100…100) built from the same snapshot that draws the charts, so the picture and the explanation cannot disagree. Full formulas in [`packages/market-radar/docs/DETAIL.md`](packages/market-radar/docs/DETAIL.md).
 
-**Quant turns "when must I switch off" into a product decision.** A round declares its exit before it starts, stops itself when reached, and marks open positions to market at that instant so the trace and the panel never disagree. Each of the seven strategies states what it is betting on, so a non-quant reader can still judge whether the logic matches their own view.
+**Quant turns "when must I switch off" into a product decision**: a round declares its exit before it starts, stops itself when reached, and marks open positions to market at that instant.
 
-**Risk monitoring only stops a round when several bad signals agree** (since v1.3.0). Previously any single negative breach ended the round, which is why rounds appeared to stop "for no reason"; a single breach now only **freezes new entries for 45 minutes** (open positions keep their own stops and targets), and two or more distinct triggers are required to stop. The banner names the trigger.
+**Risk monitoring only stops when several bad signals agree**; a single breach only freezes new entries for 45 minutes. The banner names the trigger.
 
-**Data hygiene first.** The crypto boards drop stablecoins, wrapped assets (WBTC/WSTETH…), tokenised equities (NVDA/TSLA/SPY…) and leveraged tokens (3L/3S, SOXL family); the movers board only admits pairs with ≥ $20M turnover and |move| ≤ 45%, so micro-caps cannot hijack it. The composite index is aligned by timestamp before normalising, so it cannot invent fake swings. Upstream failures fall back to the previous usable snapshot; when East Money's quote cluster drops out entirely (only `push2*`, the website itself stays up) sectors, fund flow and the mover boards switch to equivalent Tencent + Sina sources, and the panel says so in one grey line instead of going blank. Each side of the movers board is filtered by sign before slicing to eight — on a broad rally it lists two real losers rather than padding with the smallest gainers.
+**Data hygiene first**: the crypto boards drop stablecoins, wrapped assets, tokenised equities and leveraged tokens; the movers board admits only pairs with ≥ $20M turnover and |move| ≤ 45%. Upstream failures fall back to the previous usable snapshot; East Money's quote cluster drops switch to Tencent + Sina equivalents.
 
 ---
 
 ## Network & proxy
 
-Node's `fetch` ignores system proxy settings, so the plugins probe `MARKET_RADAR_PROXY` → `HTTPS_PROXY` → `ALL_PROXY` → `127.0.0.1:7897` / `7890` / `10809`, switch to a proxy when a direct call fails, and remember the choice per host for the process lifetime. `/market-radar/api/health` reports the current proxy state.
+Node's `fetch` ignores system proxy settings, so the plugins probe `MARKET_RADAR_PROXY` → `HTTPS_PROXY` → `ALL_PROXY` → `127.0.0.1:7897` / `7890` / `10809`, switch to a proxy when a direct call fails, and remember the choice. `/market-radar/api/health` reports the current proxy state.
 
-- `api.binance.com` answers 451 in some regions; market data uses the official mirror `data-api.binance.vision`.
-- `fapi.binance.com` (perps) and CoinGecko usually need a proxy on restricted networks.
-- **Works without a proxy (v1.6.0)**: previously any call marked `useProxy: true` skipped the direct attempt entirely and asked for a local proxy, so machines without one got `no proxy available` and the whole page 502'd. The order is now "proxy only if one is known", then **always a direct attempt**, then a final proxy try; failures report both legs. Perps data also has a Binance → OKX → Gate.io fallback chain.
-- **Upstream hiccups no longer blank the page**: every successful `GET` is written to `~/.dsh/d01-market-radar/cache/<endpoint+query>.json` (kept 6 hours). A later failure for the same request returns **200 with the last payload** plus `stale: {at, ageMs, error}`, and the panel shows "Upstream unreachable — this is the last good payload: N min old".
-- East Money (`push2.eastmoney.com`) requires `Referer: https://quote.eastmoney.com/`; Sina (`hq.sinajs.cn`) requires `Referer: https://finance.sina.com.cn/` and serves GB18030 — both handled Host-side.
+- `api.binance.com` answers 451 in some regions; market data uses `data-api.binance.vision`.
+- **Works without a proxy** (v1.6.0): "proxy only if known", then **always a direct attempt**, then a final proxy try; failures report both legs.
+- **Upstream hiccups no longer blank the page**: every successful GET is cached to `~/.dsh/d01-market-radar/cache/` (6 h); a later failure returns 200 + `stale: {at, ageMs, error}`.
+- East Money requires `Referer: https://quote.eastmoney.com/`; Sina requires `Referer: https://finance.sina.com.cn/` and serves GB18030 — both handled Host-side.
 
-See [`docs/DATA-SOURCES.md`](docs/DATA-SOURCES.md) for the full source list and measured availability.
+Full source list: [`docs/DATA-SOURCES.md`](docs/DATA-SOURCES.md).
 
 ---
 
@@ -276,45 +228,55 @@ See [`docs/DATA-SOURCES.md`](docs/DATA-SOURCES.md) for the full source list and 
 
 ```
 d01-suite/
-├── README.md / README.en.md
-├── LICENSE
-├── docs/{ARCHITECTURE.md, DATA-SOURCES.md, images/}
+├── package.json               # bundle manifest: dsh.bundle.patch + dsh.client
+├── cordis.patch.yml           # three rows: d01-suite / market-radar / quant
+├── host.js                    # bare-row host: puts dsh.client into the browser graph
+├── client.js                  # browser bundle (generated)
+├── scripts/bundle-client.mjs  # generator + --check
+├── icon.svg  locale/{zh,en}.json
+├── README.md / README.en.md / CHANGELOG.md / LICENSE
+├── compatibility-matrix.json  # DSH/Node/upstream-commit compatibility matrix (spec 28.4)
+├── docs/                      # ARCHITECTURE / DATA-SOURCES / STRATEGY-AUTHORING / PROGRESS / SPEC-GAPS
+├── tests/                     # 161 regression tests (stop/import-export/transform/lifecycle/cost/lock/MCP/control/circuit/…)
 └── packages/
-    ├── market-radar/     # @local/market-radar  — "D-01 Markets"
-    │   ├── index.js      #   Host: routes, caches, aggregation, attribution
-    │   ├── client.js     #   Client: sidebar panel, all charts
-    │   ├── equity.js     #   US TRADIFI perps + major-coin perps
-    │   ├── macro.js      #   global liquidity + event bias
-    │   ├── net.js        #   HTTP client with proxy probing
-    │   ├── cordis.patch.yml, locale/, docs/DETAIL.md
-    └── d01-quant/        # @local/d01-quant    — "D-01 Quant"
-        ├── index.js      #   Host: /d01/api/* routes
-        ├── client.js     #   Client: quant panel
-        ├── quant/        #   regime, strategies, paper, engine, venues,
-        │                 #   risk, archive, config, execution …
-        └── cordis.patch.yml, locale/, docs/DETAIL.md
+    ├── cockpit/               # Cockpit Client source (two-pane + signal strip + research + agent views)
+    ├── market-radar/          # "D-01 Markets"
+    │   ├── index.js           #   Host: routes/cache/aggregation/attribution/circuit breakers
+    │   ├── source-state.js    #   per-source circuit breaker (spec 15.4)
+    │   ├── equity.js / macro.js / update.js / net.js
+    │   └── client.js          #   Client source
+    └── d01-quant/             # "D-01 Quant"
+        ├── index.js           #   Host: /d01/api/* routes
+        ├── client.js          #   Client source
+        ├── mcp/               #   MCP stdio server (26 tools) + tools.js + server.js
+        └── quant/             #   engine modules
+            ├── engine.js / paper.js / risk.js / execution.js / archive.js
+            ├── session.js / config.js / paths.js / runtime-lock.js
+            ├── strategies.js / user.js / library.js / notes.js / export.js / importer.js
+            ├── backtest.js / signal-transform.js / lifecycle.js / cost.js
+            ├── control.js / agent-db.js / agent-control.js / dataset.js / providers.js
+            └── venue.js / venue-okx.js / llm.js / context.js / ...
 ```
 
-Runtime state lives **outside the plugin**, under the user home: `~/.dsh/d01-quant/state/` (`config.json`, `session.json`, `paper.json`, `execution.json`, and the default `archive/`), overridable with `D01_STATE_DIR`.
-
-> Why this matters: a bundle is installed into the DSH profile's `node_modules`, and both `remove_bundle` and the panel's **Update** button delete that directory before installing the new version. The state used to live there, so **every upgrade wiped the keys, the paper book, the round in flight and the execution trace** (fixed in v1.4.1). It now follows the home directory, so upgrades and reinstalls leave it alone; the first run copies the old in-package folder over once and drops a `.migrated` marker.
+Runtime state lives **outside the plugin**, under the user home: `~/.dsh/d01-quant/state/` (overridable with `D01_STATE_DIR`), so upgrades and reinstalls never wipe keys, the paper book, the round in flight, or the execution trace. The archive directory (default `archive/` under the state dir) holds history, notes, strategy sources, and exports.
 
 ---
 
 ## Development
 
-- No build step: edit `index.js`, then recompose that plugin row in DSH; `client.js` changes reach open pages through Client HMR.
-- Syntax check: `node --check packages/market-radar/client.js`.
-- Read-only, anonymous debug routes: `/market-radar/api/health`, `/market-radar/api/cn|crypto|equity|macro|update`, `/d01/api/health|snapshot|session|execution|catalog|archive`.
-- Release: bump `version` in the root `package.json`, add a `CHANGELOG.md` entry, commit, `git tag vX.Y.Z && git push --tags`, then write the release notes on GitHub (the panel update badge reads the newest commit on the default branch).
+- Host side has no build: edit `packages/*/index.js`, then recompose the plugin row.
+- Browser side shares one artifact: edit `packages/<pkg>/client.js` → `node scripts/bundle-client.mjs` → Client HMR updates.
+- Self-check: `npm run check` (bundle --check + node --check ×4) and `npm test` (161 tests).
+- Read-only, anonymous debug routes: `/market-radar/api/health|caps`, `/d01/api/health|snapshot|session|execution|catalog|archive|caps`.
+- Release: bump `version` in the root `package.json`, add a `CHANGELOG.md` entry, commit, `git tag vX.Y.Z && git push --tags`, then write release notes on GitHub.
 
 ---
 
 ## Limits & disclaimer
 
 - Market data is public and **read-only**; nothing reads an account, position or login state, and the board needs no API key.
-- Live order placement uses your own exchange keys — risk and compliance remain yours.
-- Attribution and forecasts are rule-based factor weighting, not statistical fitting; they carry no news or earnings input, and they are **not a promise of returns or investment advice**.
+- Live order placement uses your own exchange keys — risk and compliance remain yours; keys only need contract-trading permission, never withdrawals.
+- Attribution and forecasts are rule-based factor weighting, not statistical fitting; they carry no news or earnings input, and are **not a promise of returns or investment advice**.
 - Pre-IPO contracts (OPENAI / ANTHROPIC / OURA / MOONSHOT) have no public equity to price against, so basis and funding distort more easily.
 - East Money's limit-up pool only has same-day data on trading days; on holidays it returns the previous session.
 
