@@ -7,9 +7,10 @@
 
 - STOP-FIX：停止修复（runId 世代 + 原子单写 + 幂等 stop + tick 串行化加固）。
 - LIBRARY-IO：笔记/策略库独立导入导出（大小上限、符号链接拒绝、条目上限、策略静态校验、原子提交）。
-- LEGACY-REGRESSION：`node --test` 回归套件（16 项）。
+- LEGACY-REGRESSION：`node --test` 回归套件（52 项）。
 - DATA-QUALITY：行情源新鲜度诊断。
 - ENTITLEMENT-RESERVE：本地权益契约 `/api/capabilities`。
+- RECOVERY：runtime 单写者锁（O_EXCL + PID 存活 + 心跳过期检测，崩溃偷锁；`quant/runtime-lock.js`）。
 
 ## P1（未实现，下一阶段）
 
@@ -28,9 +29,7 @@
 
 ## 暂缓（免费插件边界，非缺陷）
 
-- **Runtime 单写者进程锁**（15.1 / 16.1）：需要 `proper-lockfile` 或 OS 级文件锁，跨平台行为差异大，风险高于收益；当前以「单实例 + 原子写 + 串行 tick」缓解，未引入新依赖。
 - **SQLite runtime.db / MCP bridge**：免费组合包内建 MCP server 超出 DSH web 插件边界，列为 P1。
-- **compatibility-matrix.json**：规格 28.4 要求；依赖发布流水线签名，未在代码内落地。
 
 ## 诚实声明
 

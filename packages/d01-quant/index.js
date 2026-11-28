@@ -39,6 +39,7 @@ import { CHANNEL_TYPES, NOTIFY_KINDS, publicNotify, testNotify } from './quant/n
 import { apply as coachApply, coachReady, digest, history as coachHistory, suggest as coachSuggest } from './quant/coach.js'
 import { cacheKeys, proxyInfo } from './net.js'
 import { stateDir } from './quant/paths.js'
+import { acquireLock, isLockHeld, lockStatus, releaseLock } from './quant/runtime-lock.js'
 
 const BASE = '/d01/api'
 
@@ -192,6 +193,19 @@ async function runBacktest(key, limit, step) {
 }
 
 export function apply(ctx) {
+  // Single-writer guard (spec 15.1 / 16.4): exactly one instance may mutate the
+  // shared state directory. A second instance stays read-only and its session
+  // loop is disabled; the lock is released on dispose and on process exit.
+  ctx.effect(() => {
+    const result = acquireLock()
+    if (!result.acquired) {
+      const pid = result.holder?.pid ?? 'unknown'
+      ctx.logger?.warn?.(`[d01-quant] state dir owned by another instance (pid ${pid}); running read-only`)
+    }
+    process.once('exit', () => releaseLock())
+    return () => releaseLock()
+  }, 'd01-quant: runtime lock')
+
   ctx.effect(() => {
     const disposers = []
     const endpoint = (suffix, load, method = 'GET') => {
@@ -237,6 +251,7 @@ export function apply(ctx) {
         universe: UNIVERSE.length,
         storage: { state: stateDir(), archive: archived.dir },
         archive: { enabled: archived.enabled, sessions: archived.sessions, bytes: archived.bytes, updatedAt: archived.updatedAt },
+        lock: lockStatus(),
       }
     })
 
@@ -831,6 +846,7 @@ export function apply(ctx) {
     const loop = { timer: null, busy: false }
     const tick = async () => {
       if (loop.busy) return
+      if (!isLockHeld()) return          // read-only instance: never mutate
       if (getSession().status !== 'running') return
       loop.busy = true
       try {

@@ -12,8 +12,8 @@
 | LEGACY-REGRESSION | 26.6 / 27 | done | `node --test` 套件；commit `2103c7c` |
 | DATA-QUALITY | 15.3 / 24.1 | done | 行情源新鲜度诊断（fresh/stale/unavailable）；commit `064c014` |
 | ENTITLEMENT-RESERVE | 24.1 / 28.2 | done | 本地权益契约 `/api/capabilities`；commit `064c014` |
-| RECOVERY | 16.3 / 16.4 | partial | 已有启动恢复/原子写/单写者；runtime 进程锁暂缓（见 SPEC-GAPS） |
-| HOST-DIST | 28.4 / 28.5 | partial | 组合包可安装可自更新；compatibility-matrix.json 未补（gap） |
+| RECOVERY | 16.3 / 16.4 | done | runtime 单写者锁（O_EXCL + PID 存活 + 心跳过期检测，崩溃偷锁）；`quant/runtime-lock.js` |
+| HOST-DIST | 28.4 / 28.5 | done | 组合包可安装可自更新；`compatibility-matrix.json` 已补 |
 | UPDATE-NATIVE | 28.3 | done | market-radar 面板内自更新（Git commit 固定 + 分支兜底） |
 | STRATEGY-TRANSFORM | 21.1 / 21.2 | done | `transform_mode`（normal/reverse）已接入引擎；shadow 留研究实验室 |
 | LIFECYCLE | 21.3 | partial | 纯模块 `quant/lifecycle.js` + 测试（状态机 + 退出仲裁）；未接入引擎 |
@@ -34,7 +34,9 @@
 | `4e3c697` | feat(quant): add signal transform foundation (reverse/shadow) |
 | （生命周期/成本引擎） | feat(quant): add position lifecycle + cost engine foundations |
 | `8e1bc92` | feat(quant): wire strategy transform into the engine (normal/reverse) |
+| `eb447c3` | docs: mark strategy transform wired |
+| （runtime 锁） | feat(quant): add runtime single-writer lock with crash recovery |
 
 ## 测试
 
-`npm test`（`node --test "tests/*.test.mjs"`）覆盖：session 停止状态机、config 密钥掩码、导入导出（公式注入/符号链接/条目上限/策略静态校验）。当前 16 项全绿。
+`npm test`（`node --test "tests/*.test.mjs"`）覆盖：session 停止状态机、config 密钥掩码、导入导出（公式注入/符号链接/条目上限/策略静态校验）、策略变换、持仓生命周期、成本引擎、runtime 单写者锁。当前 52 项全绿。
