@@ -273,6 +273,45 @@ export const TOOLS = [
       required: ['decision'],
     },
   },
+  {
+    name: 'd01_get_task',
+    description: '查询任务队列中的一个任务（含状态与结果）。只读。',
+    inputSchema: {
+      type: 'object',
+      properties: { task_id: { type: 'string', description: '任务 ID，必填' } },
+      required: ['task_id'],
+    },
+  },
+  {
+    name: 'd01_claim_task',
+    description: '原子认领一个 pending 任务（置为 in_progress 并记录认领人）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        task_id: { type: 'string', description: '任务 ID，必填' },
+        principal_id: { type: 'string', description: '认领人身份，必填' },
+      },
+      required: ['task_id', 'principal_id'],
+    },
+  },
+  {
+    name: 'd01_get_job',
+    description: '查询一个后台作业的状态与结果。只读。',
+    inputSchema: {
+      type: 'object',
+      properties: { job_id: { type: 'string', description: '作业 ID，必填' } },
+      required: ['job_id'],
+    },
+  },
+  {
+    name: 'd01_cancel_job',
+    description: '取消一个未完成的后台作业。',
+    inputSchema: {
+      type: 'object',
+      properties: { job_id: { type: 'string', description: '作业 ID，必填' } },
+      required: ['job_id'],
+    },
+  },
 ]
 
 export async function callTool(name, args = {}) {
@@ -377,6 +416,30 @@ export async function callTool(name, args = {}) {
       if (!decision) return { ok: false, error: '缺少 decision 参数' }
       const result = getControlPlane().submitDecision(decision)
       return result.ok ? { ok: true, data: result.decision } : { ok: false, error: result.reason ?? result.errors?.join('; ') ?? result.error }
+    }
+    case 'd01_get_task': {
+      const taskId = args?.task_id
+      if (!taskId) return { ok: false, error: '缺少 task_id 参数' }
+      const result = getControlPlane().getTask(taskId)
+      return result.ok ? { ok: true, data: result.task } : { ok: false, error: result.error }
+    }
+    case 'd01_claim_task': {
+      const { task_id: taskId, principal_id: principalId } = args ?? {}
+      if (!taskId || !principalId) return { ok: false, error: '缺少 task_id 或 principal_id 参数' }
+      const result = getControlPlane().claimTask(taskId, principalId)
+      return result.ok ? { ok: true, data: result.task } : { ok: false, error: result.error }
+    }
+    case 'd01_get_job': {
+      const jobId = args?.job_id
+      if (!jobId) return { ok: false, error: '缺少 job_id 参数' }
+      const result = getControlPlane().getJob(jobId)
+      return result.ok ? { ok: true, data: result.job } : { ok: false, error: result.error }
+    }
+    case 'd01_cancel_job': {
+      const jobId = args?.job_id
+      if (!jobId) return { ok: false, error: '缺少 job_id 参数' }
+      const result = getControlPlane().cancelJob(jobId)
+      return result.ok ? { ok: true, data: result.job } : { ok: false, error: result.error }
     }
     default:
       return { ok: false, error: `未知工具: ${name}` }

@@ -19,8 +19,8 @@ resetConfig()
 const { TOOLS, CAPABILITIES, callTool } = await import('../packages/d01-quant/mcp/tools.js')
 const { handle } = await import('../packages/d01-quant/mcp/server.js')
 
-test('MCP 工具目录为 19 个工具，全部以 d01_ 前缀命名并带 inputSchema', () => {
-  assert.equal(TOOLS.length, 19)
+test('MCP 工具目录为 23 个工具，全部以 d01_ 前缀命名并带 inputSchema', () => {
+  assert.equal(TOOLS.length, 23)
   for (const tool of TOOLS) {
     assert.match(tool.name, /^d01_/, tool.name)
     assert.equal(typeof tool.description, 'string')
@@ -215,6 +215,44 @@ test('d01_submit_decision 接受 paper、拒绝 live', async () => {
   assert.match(live.error, /live/)
 })
 
+test('d01_get_task / d01_claim_task 认领并读取任务', async () => {
+  // 直接经同一 stateDir 下的 db 写入一个 pending 任务，再经 MCP 工具读/认领。
+  const { openAgentDb, insertTask, insertJob } = await import('../packages/d01-quant/quant/agent-db.js')
+  const { stateDir } = await import('../packages/d01-quant/quant/paths.js')
+  const db = openAgentDb(stateDir())
+  insertTask(db, { task_id: 'T-mcp', task_key: 'T-mcp', capability: 'research', status: 'pending' })
+  insertJob(db, { job_id: 'J-mcp', kind: 'backtest', status: 'queued' })
+
+  const found = await callTool('d01_get_task', { task_id: 'T-mcp' })
+  assert.equal(found.ok, true)
+  assert.equal(found.data.task_id, 'T-mcp')
+  assert.equal(found.data.status, 'pending')
+
+  const claimed = await callTool('d01_claim_task', { task_id: 'T-mcp', principal_id: 'agent-1' })
+  assert.equal(claimed.ok, true)
+  assert.equal(claimed.data.status, 'in_progress')
+  assert.equal(claimed.data.claimed_by, 'agent-1')
+
+  const again = await callTool('d01_claim_task', { task_id: 'T-mcp', principal_id: 'agent-2' })
+  assert.equal(again.ok, false)
+  assert.match(again.error, /不可认领/)
+})
+
+test('d01_get_job / d01_cancel_job 取消未完成作业', async () => {
+  const get = await callTool('d01_get_job', { job_id: 'J-mcp' })
+  assert.equal(get.ok, true)
+  assert.equal(get.data.job_id, 'J-mcp')
+  assert.equal(get.data.status, 'queued')
+
+  const cancel = await callTool('d01_cancel_job', { job_id: 'J-mcp' })
+  assert.equal(cancel.ok, true)
+  assert.equal(cancel.data.status, 'cancelled')
+
+  const again = await callTool('d01_cancel_job', { job_id: 'J-mcp' })
+  assert.equal(again.ok, false)
+  assert.match(again.error, /不可取消/)
+})
+
 test('JSON-RPC: initialize 返回协议版本与服务信息', async () => {
   const response = await handle({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} })
   assert.equal(response.id, 1)
@@ -223,9 +261,9 @@ test('JSON-RPC: initialize 返回协议版本与服务信息', async () => {
   assert.deepEqual(response.result.capabilities, { tools: {} })
 })
 
-test('JSON-RPC: tools/list 返回 19 个工具', async () => {
+test('JSON-RPC: tools/list 返回 23 个工具', async () => {
   const response = await handle({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} })
-  assert.equal(response.result.tools.length, 19)
+  assert.equal(response.result.tools.length, 23)
 })
 
 test('JSON-RPC: tools/call 成功返回 content 文本', async () => {

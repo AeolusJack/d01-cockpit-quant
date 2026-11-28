@@ -25,6 +25,8 @@ import {
   getControl, clearControl, upsertControl,
   insertSnapshot, listSnapshots,
   insertReport, insertDecision,
+  insertTask, updateTask, getTask, listTasks, claimTask,
+  insertJob, updateJob, getJob, listJobs, cancelJob,
   addAudit, listAudit,
 } from './agent-db.js'
 
@@ -163,6 +165,49 @@ export function createControlPlane({ db, now = () => Date.now(), scopeKey = SCOP
       insertDecision(db, proposal)
       audit('submit_decision', { decision_id: proposal.decision_id, intent: proposal.intent })
       return { ok: true, decision: proposal }
+    },
+
+    submitTask(task) {
+      insertTask(db, task)
+      audit('submit_task', { task_id: task.task_id, capability: task.capability })
+      return { ok: true, task: getTask(db, task.task_id) }
+    },
+
+    claimTask(taskId, principalId) {
+      if (!taskId || !principalId) return { ok: false, error: 'taskId 与 principalId 必填' }
+      const claimed = claimTask(db, taskId, principalId)
+      if (!claimed) return { ok: false, error: `任务不可认领: ${taskId}` }
+      audit('claim_task', { task_id: taskId, principal_id: principalId })
+      return { ok: true, task: claimed }
+    },
+
+    getTask(taskId) {
+      return { ok: true, task: getTask(db, taskId) }
+    },
+
+    listTasks({ status = null, limit = 50 } = {}) {
+      return { ok: true, tasks: listTasks(db, { status, limit }) }
+    },
+
+    submitJob(job) {
+      insertJob(db, job)
+      audit('submit_job', { job_id: job.job_id, kind: job.kind })
+      return { ok: true, job: getJob(db, job.job_id) }
+    },
+
+    getJob(jobId) {
+      return { ok: true, job: getJob(db, jobId) }
+    },
+
+    listJobs({ status = null, limit = 50 } = {}) {
+      return { ok: true, jobs: listJobs(db, { status, limit }) }
+    },
+
+    cancelJob(jobId) {
+      const cancelled = cancelJob(db, jobId)
+      if (!cancelled) return { ok: false, error: `作业不可取消: ${jobId}` }
+      audit('cancel_job', { job_id: jobId })
+      return { ok: true, job: cancelled }
     },
 
     auditLog({ limit = 100 } = {}) {

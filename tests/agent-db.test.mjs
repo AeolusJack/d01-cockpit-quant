@@ -6,9 +6,9 @@ import {
   openAgentDb, closeAgentDb,
   upsertControl, getControl, clearControl,
   insertSnapshot, listSnapshots,
-  insertTask, getTask, updateTask,
+  insertTask, getTask, updateTask, listTasks, claimTask,
   insertReport, insertDecision,
-  insertJob, updateJob,
+  insertJob, updateJob, getJob, listJobs, cancelJob,
   claimIdempotency, addAudit, listAudit,
 } from '../packages/d01-quant/quant/agent-db.js'
 
@@ -84,6 +84,39 @@ test('task lifecycle: insert, get, update status', () => {
   closeAgentDb(db)
   assert.equal(updated.status, 'done')
   assert.equal(updated.result.ok, true)
+})
+
+test('claimTask atomically claims a pending task', () => {
+  const db = fresh()
+  insertTask(db, { task_id: 'T2', task_key: 'k2', capability: 'research' })
+  const claimed = claimTask(db, 'T2', 'agent-1')
+  assert.equal(claimed.status, 'in_progress')
+  assert.equal(claimed.claimed_by, 'agent-1')
+  assert.ok(claimed.claimed_at > 0)
+  // 二次认领失败（原子条件）
+  assert.equal(claimTask(db, 'T2', 'agent-2'), null)
+  closeAgentDb(db)
+})
+
+test('listTasks filters by status', () => {
+  const db = fresh()
+  insertTask(db, { task_id: 'T3', task_key: 'k3' })
+  insertTask(db, { task_id: 'T4', task_key: 'k4', status: 'done' })
+  assert.equal(listTasks(db).length, 2)
+  assert.equal(listTasks(db, { status: 'done' }).length, 1)
+  closeAgentDb(db)
+})
+
+test('job lifecycle: get, list, cancel', () => {
+  const db = fresh()
+  insertJob(db, { job_id: 'J1', kind: 'backtest', status: 'queued' })
+  assert.equal(getJob(db, 'J1').status, 'queued')
+  assert.equal(listJobs(db).length, 1)
+  const cancelled = cancelJob(db, 'J1')
+  assert.equal(cancelled.status, 'cancelled')
+  // 已完成/已取消作业不可再取消
+  assert.equal(cancelJob(db, 'J1'), null)
+  closeAgentDb(db)
 })
 
 test('report and decision insert', () => {

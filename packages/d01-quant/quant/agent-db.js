@@ -57,6 +57,8 @@ CREATE TABLE IF NOT EXISTS agent_tasks (
   environment  TEXT,
   capability   TEXT,
   status       TEXT NOT NULL DEFAULT 'pending',
+  claimed_by   TEXT,
+  claimed_at   INTEGER,
   payload_json TEXT,
   result_json  TEXT,
   created_at   INTEGER NOT NULL,
@@ -222,6 +224,23 @@ export function getTask(db, taskId) {
   return { ...row, payload: row.payload_json ? JSON.parse(row.payload_json) : null, result: row.result_json ? JSON.parse(row.result_json) : null }
 }
 
+export function listTasks(db, { status = null, limit = 50 } = {}) {
+  const rows = status
+    ? db.prepare('SELECT * FROM agent_tasks WHERE status = ? ORDER BY created_at DESC LIMIT ?').all(status, limit)
+    : db.prepare('SELECT * FROM agent_tasks ORDER BY created_at DESC LIMIT ?').all(limit)
+  return rows.map(r => ({ ...r, payload: r.payload_json ? JSON.parse(r.payload_json) : null, result: r.result_json ? JSON.parse(r.result_json) : null }))
+}
+
+/** Atomically claim a pending task for a principal. Returns the claimed task, or null. */
+export function claimTask(db, taskId, principalId) {
+  const t = now()
+  const res = db.prepare(`
+    UPDATE agent_tasks SET status = 'in_progress', claimed_by = ?, claimed_at = ?, updated_at = ?
+    WHERE task_id = ? AND status = 'pending'
+  `).run(principalId, t, t, taskId)
+  return res.changes === 1 ? getTask(db, taskId) : null
+}
+
 // ---------------------------------------------------------------- reports / decisions
 export function insertReport(db, report) {
   db.prepare(`
@@ -260,6 +279,27 @@ export function updateJob(db, jobId, patch) {
   db.prepare(`
     UPDATE agent_jobs SET status = ?, result_json = ?, updated_at = ? WHERE job_id = ?
   `).run(patch.status ?? 'running', patch.result ? JSON.stringify(patch.result) : null, now(), jobId)
+}
+
+export function getJob(db, jobId) {
+  const row = db.prepare('SELECT * FROM agent_jobs WHERE job_id = ?').get(jobId)
+  if (!row) return null
+  return { ...row, payload: row.payload_json ? JSON.parse(row.payload_json) : null, result: row.result_json ? JSON.parse(row.result_json) : null }
+}
+
+export function listJobs(db, { status = null, limit = 50 } = {}) {
+  const rows = status
+    ? db.prepare('SELECT * FROM agent_jobs WHERE status = ? ORDER BY created_at DESC LIMIT ?').all(status, limit)
+    : db.prepare('SELECT * FROM agent_jobs ORDER BY created_at DESC LIMIT ?').all(limit)
+  return rows.map(r => ({ ...r, payload: r.payload_json ? JSON.parse(r.payload_json) : null, result: r.result_json ? JSON.parse(r.result_json) : null }))
+}
+
+/** Cancel a job that has not completed. Returns the updated job, or null. */
+export function cancelJob(db, jobId) {
+  const res = db.prepare(`
+    UPDATE agent_jobs SET status = 'cancelled', updated_at = ? WHERE job_id = ? AND status NOT IN ('done', 'failed', 'cancelled')
+  `).run(now(), jobId)
+  return res.changes === 1 ? getJob(db, jobId) : null
 }
 
 // ---------------------------------------------------------------- idempotency

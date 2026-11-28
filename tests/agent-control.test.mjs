@@ -157,3 +157,36 @@ test('persists control across reopen (same file db)', async () => {
     fs.rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('task submit → claim → get → list', () => {
+  const { cp } = plane()
+  const submitted = cp.submitTask({ task_id: 'T1', task_key: 'T1', capability: 'research' })
+  assert.equal(submitted.ok, true)
+  assert.equal(submitted.task.status, 'pending')
+
+  const claimed = cp.claimTask('T1', 'agent-1')
+  assert.equal(claimed.ok, true)
+  assert.equal(claimed.task.status, 'in_progress')
+  assert.equal(claimed.task.claimed_by, 'agent-1')
+
+  const got = cp.getTask('T1')
+  assert.equal(got.task.status, 'in_progress')
+  assert.equal(cp.listTasks().tasks.length, 1)
+  assert.equal(cp.listTasks({ status: 'done' }).tasks.length, 0)
+
+  // 重复认领失败
+  assert.equal(cp.claimTask('T1', 'agent-2').ok, false)
+})
+
+test('job submit → get → list → cancel', () => {
+  const { cp } = plane()
+  const submitted = cp.submitJob({ job_id: 'J1', kind: 'backtest' })
+  assert.equal(submitted.ok, true)
+  assert.equal(cp.getJob('J1').job.status, 'queued')
+  assert.equal(cp.listJobs().jobs.length, 1)
+
+  const cancelled = cp.cancelJob('J1')
+  assert.equal(cancelled.ok, true)
+  assert.equal(cancelled.job.status, 'cancelled')
+  assert.equal(cp.cancelJob('J1').ok, false)
+})

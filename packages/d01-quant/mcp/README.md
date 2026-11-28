@@ -20,7 +20,7 @@ node packages/d01-quant/mcp/server.js
 - 协议：MCP over stdio，JSON-RPC 2.0，每行一条消息。实现 `initialize` / `notifications/initialized` / `tools/list` / `tools/call`。
 - **Node ≥ 22.5**（控制面工具依赖 `node:sqlite`；读面工具在更低版本仍可用，控制面工具会报错）。
 
-## 工具（19 个）
+## 工具（23 个）
 
 | 工具 | 说明 |
 | --- | --- |
@@ -43,6 +43,10 @@ node packages/d01-quant/mcp/server.js
 | `d01_release_control` | 释放接管权，回到人类控制（进入 paused） |
 | `d01_submit_brain_report` | 提交盘面大脑报告（本地持久化） |
 | `d01_submit_decision` | 提交决策提案（仅 paper|replay，经风险门） |
+| `d01_get_task` | 查询任务队列中的一个任务（含状态与结果） |
+| `d01_claim_task` | 原子认领一个 pending 任务（记录认领人） |
+| `d01_get_job` | 查询一个后台作业的状态与结果 |
+| `d01_cancel_job` | 取消一个未完成的后台作业 |
 
 ## 接入 DSH
 
