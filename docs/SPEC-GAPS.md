@@ -7,8 +7,8 @@
 
 - STOP-FIX：停止修复（runId 世代 + 原子单写 + 幂等 stop + tick 串行化加固）。
 - LIBRARY-IO：笔记/策略库独立导入导出（大小上限、符号链接拒绝、条目上限、策略静态校验、原子提交）。
-- LEGACY-REGRESSION：`node --test` 回归套件（69 项）。
-- DATA-QUALITY：行情源新鲜度诊断。
+- LEGACY-REGRESSION：`node --test` 回归套件（112 项）。
+- DATA-QUALITY：行情源新鲜度诊断 + 每源熔断器（`market-radar/source-state.js`，连续 5 次失败熔断 60s，half-open 探测；接入 `cached()` 与 `/health` 的 `breakers`）。
 - ENTITLEMENT-RESERVE：本地权益契约 `/api/capabilities`。
 - RECOVERY：runtime 单写者锁（O_EXCL + PID 存活 + 心跳过期检测，崩溃偷锁；`quant/runtime-lock.js`）。
 - MCP-READ：只读 MCP stdio server（11 工具：9 只读 + 2 纯计算；JSON-RPC 2.0 framing；`mcp/server.js` + `mcp/tools.js`）。

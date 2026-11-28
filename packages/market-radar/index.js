@@ -26,6 +26,7 @@ import { equityForecast, equityKlines, equitySnapshot } from './equity.js'
 import { macroSnapshot } from './macro.js'
 import { cacheKeys as netCacheKeys, proxyInfo, request as netRequest } from './net.js'
 import { BUNDLE, REPO, installedVersion, versionState } from './update.js'
+import { createSourceState } from './source-state.js'
 
 /** Last good payloads, so an upstream outage never turns a panel blank. */
 const CACHE_DIR = process.env.D01_CACHE_DIR || join(homedir(), '.dsh', 'd01-market-radar', 'cache')
@@ -134,26 +135,37 @@ async function readJson(url, options = {}) {
 /** key -> { value, at, pending }; stale values survive a failing refresh. */
 const cacheStore = new Map()
 
+/** Per-source circuit breaker (spec 15.4/15.5), keyed by the cache-key prefix. */
+const sourceState = createSourceState()
+const sourceIdOf = (key) => key.split(':')[0]
+
 /**
  * Memoize one upstream read.
- * @param key - cache key.
+ * @param key - cache key (its `prefix:` segment names the upstream source).
  * @param ttl - milliseconds a fresh value stays usable.
  * @param loader - performs the read when the cached value is stale.
  */
 async function cached(key, ttl, loader) {
+  const sourceId = sourceIdOf(key)
   const now = Date.now()
   const entry = cacheStore.get(key) ?? {}
   cacheStore.set(key, entry)
   if (entry.value !== undefined && now - entry.at < ttl) return entry.value
   if (entry.pending) return entry.pending
+  if (sourceState.isOpen(sourceId, now)) {
+    if (entry.value !== undefined) return entry.value
+    throw new Error(`upstream ${sourceId} is circuit-open`)
+  }
   entry.pending = (async () => {
     try {
       const value = await loader()
       entry.value = value
       entry.at = Date.now()
       entry.ttl = ttl
+      sourceState.recordSuccess(sourceId)
       return value
     } catch (error) {
+      sourceState.recordFailure(sourceId)
       if (entry.value !== undefined) return entry.value
       throw error
     } finally {
@@ -1161,6 +1173,7 @@ function registerRoutes(ctx) {
       state: entry.value === undefined ? 'unavailable'
         : entry.ttl && entry.at && Date.now() - entry.at > entry.ttl ? 'stale' : 'fresh',
     })),
+    breakers: sourceState.snapshot(),
   }))
 
   endpoint('capabilities', () => Promise.resolve(CAPABILITIES))
