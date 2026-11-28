@@ -18,9 +18,9 @@
 | STRATEGY-TRANSFORM | 21.1 / 21.2 | done | `transform_mode`（normal/reverse）已接入引擎；shadow 留研究实验室 |
 | LIFECYCLE | 21.3 | partial | 纯模块 `quant/lifecycle.js` + 测试（状态机 + 退出仲裁）；未接入引擎 |
 | COST | 21.4 | partial | 纯模块 `quant/cost.js` + 测试（定点 PnL 报告）；未接入引擎 |
-| MCP-READ | 14.7 | gap | 只读 MCP 未实现（P1） |
-| COCKPIT-UI | 29 | gap | 原生驾驶舱 UI 未实现（P1） |
-| COMMUNITY-GROWTH | 28 | gap | 社区入口未实现（P1） |
+| MCP-READ | 14.7 | done | 只读 MCP stdio server（9 工具 + JSON-RPC framing）；`mcp/server.js` + `mcp/tools.js` |
+| COCKPIT-UI | 29 | gap | 原生驾驶舱 UI 未实现（P1，需浏览器验证） |
+| COMMUNITY-GROWTH | 28 | gap | 社区入口未实现（P1，UI） |
 | ASSET / MODEL / PAPER-CORE / AGENT-CONTROL / RESEARCH-LAB / MCP-EXT | 21 / 22 / 24 | gap | P1 工作包，见 SPEC-GAPS.md |
 
 ## 提交历史（本仓自基线起）
@@ -32,11 +32,14 @@
 | `064c014` | feat(health): add local capability contract and source-quality diagnostics |
 | `60869fb` | docs: add P0 baseline audit, defect register, traceability and runbook |
 | `4e3c697` | feat(quant): add signal transform foundation (reverse/shadow) |
-| （生命周期/成本引擎） | feat(quant): add position lifecycle + cost engine foundations |
+| `d90f529` | feat(quant): add position lifecycle state machine foundation |
+| `35d20f9` | feat(quant): add cost engine foundation (fixed-point PnL report) |
+| `a3cb710` | docs: track P1 foundation modules (transform/lifecycle/cost) |
+| `f320b56` | docs: add compatibility-matrix.json (spec 28.4) |
 | `8e1bc92` | feat(quant): wire strategy transform into the engine (normal/reverse) |
 | `eb447c3` | docs: mark strategy transform wired |
-| （runtime 锁） | feat(quant): add runtime single-writer lock with crash recovery |
+| `f936a90` | feat(quant): add runtime single-writer lock with crash recovery |
 
 ## 测试
 
-`npm test`（`node --test "tests/*.test.mjs"`）覆盖：session 停止状态机、config 密钥掩码、导入导出（公式注入/符号链接/条目上限/策略静态校验）、策略变换、持仓生命周期、成本引擎、runtime 单写者锁。当前 52 项全绿。
+`npm test`（`node --test "tests/*.test.mjs"`）覆盖：session 停止状态机、config 密钥掩码、导入导出（公式注入/符号链接/条目上限/策略静态校验）、策略变换、持仓生命周期、成本引擎、runtime 单写者锁、只读 MCP 工具 + JSON-RPC framing。当前 69 项全绿。

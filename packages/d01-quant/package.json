@@ -12,6 +12,8 @@
     "./client": "./client.js",
     "./net": "./net.js",
     "./quant/*": "./quant/*",
+    "./mcp/server": "./mcp/server.js",
+    "./mcp/tools": "./mcp/tools.js",
     "./locale/*.json": "./locale/*.json",
     "./icon": "./icon.svg"
   },
@@ -22,6 +24,7 @@
     "cordis.patch.yml",
     "quant/*.js",
     "quant/*.mjs",
+    "mcp/*.js",
     "locale/*.json",
     "docs",
     "icon.svg"

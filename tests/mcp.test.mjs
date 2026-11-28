@@ -1,0 +1,141 @@
+import { test } from 'node:test'
+import assert from 'node:assert'
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+// Point the engine at an isolated temp state dir BEFORE any quant module loads,
+// then reset the archive back inside the temp dir so read-only MCP calls never
+// touch the user's real D:\dsh-data archive.
+const root = mkdtempSync(join(tmpdir(), 'd01-mcp-'))
+process.env.D01_STATE_DIR = root
+process.on('exit', () => {
+  try { rmSync(root, { recursive: true, force: true }) } catch { /* ignore */ }
+})
+
+const { resetConfig } = await import('../packages/d01-quant/quant/config.js')
+resetConfig()
+
+const { TOOLS, CAPABILITIES, callTool } = await import('../packages/d01-quant/mcp/tools.js')
+const { handle } = await import('../packages/d01-quant/mcp/server.js')
+
+test('MCP 工具目录为 9 个只读工具，全部以 d01_ 前缀命名并带 inputSchema', () => {
+  assert.equal(TOOLS.length, 9)
+  for (const tool of TOOLS) {
+    assert.match(tool.name, /^d01_/, tool.name)
+    assert.equal(typeof tool.description, 'string')
+    assert.equal(typeof tool.inputSchema, 'object')
+  }
+})
+
+test('d01_get_capabilities 返回社区版只读权益', async () => {
+  const { ok, data } = await callTool('d01_get_capabilities')
+  assert.equal(ok, true)
+  assert.equal(data.edition, 'community')
+  assert.equal(data.mode, 'read-only')
+  assert.equal(data.features.engine, true)
+  assert.equal(data.features.live_trading, false)
+  assert.equal(CAPABILITIES.product, 'd01-quant')
+})
+
+test('d01_get_status 返回会话/锁/场所/归档/配置', async () => {
+  const { ok, data } = await callTool('d01_get_status')
+  assert.equal(ok, true)
+  assert.equal(typeof data.session.status, 'string')
+  assert.equal(typeof data.lock, 'object')
+  assert.equal(typeof data.venue.venue, 'string')
+  assert.equal(typeof data.archive.dir, 'string')
+  assert.equal(typeof data.config, 'object')
+})
+
+test('d01_get_snapshot 冷启动时返回可读错误而非假数据', async () => {
+  const result = await callTool('d01_get_snapshot')
+  assert.equal(result.ok, false)
+  assert.match(result.error, /快照/)
+})
+
+test('d01_get_history 返回数组', async () => {
+  const { ok, data } = await callTool('d01_get_history', { limit: 10 })
+  assert.equal(ok, true)
+  assert.ok(Array.isArray(data.sessions))
+})
+
+test('d01_get_brain_report 返回历史数组', async () => {
+  const { ok, data } = await callTool('d01_get_brain_report')
+  assert.equal(ok, true)
+  assert.ok(Array.isArray(data.history))
+})
+
+test('d01_list_strategies 返回非空内置目录 + 用户策略', async () => {
+  const { ok, data } = await callTool('d01_list_strategies')
+  assert.equal(ok, true)
+  assert.ok(Array.isArray(data.builtIn))
+  assert.ok(data.builtIn.length > 0, '内置策略目录不应为空')
+  assert.ok(data.builtIn.every(item => item.id && item.name))
+  assert.ok(Array.isArray(data.user))
+  assert.ok(Array.isArray(data.userErrors))
+})
+
+test('d01_get_portfolio_summary 返回权益与起始本金', async () => {
+  const { ok, data } = await callTool('d01_get_portfolio_summary')
+  assert.equal(ok, true)
+  assert.equal(typeof data.equity, 'number')
+  assert.ok(data.startEquity > 0)
+  assert.ok(Array.isArray(data.openPositions))
+})
+
+test('d01_build_context 返回含标题的文本', async () => {
+  const { ok, data } = await callTool('d01_build_context', { limit: 500 })
+  assert.equal(ok, true)
+  assert.match(data.text, /D-01/)
+  assert.ok(data.text.length <= 503, '应遵守 limit')
+})
+
+test('d01_list_events 返回事件数组', async () => {
+  const { ok, data } = await callTool('d01_list_events', { limit: 10 })
+  assert.equal(ok, true)
+  assert.ok(Array.isArray(data.events))
+})
+
+test('未知工具返回 ok:false', async () => {
+  const result = await callTool('d01_does_not_exist')
+  assert.equal(result.ok, false)
+  assert.match(result.error, /未知工具/)
+})
+
+test('JSON-RPC: initialize 返回协议版本与服务信息', async () => {
+  const response = await handle({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} })
+  assert.equal(response.id, 1)
+  assert.equal(response.result.protocolVersion, '2024-11-05')
+  assert.equal(response.result.serverInfo.name, 'd01-quant')
+  assert.deepEqual(response.result.capabilities, { tools: {} })
+})
+
+test('JSON-RPC: tools/list 返回 9 个工具', async () => {
+  const response = await handle({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} })
+  assert.equal(response.result.tools.length, 9)
+})
+
+test('JSON-RPC: tools/call 成功返回 content 文本', async () => {
+  const response = await handle({ jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'd01_get_capabilities', arguments: {} } })
+  assert.equal(response.result.isError, false)
+  assert.equal(response.result.content[0].type, 'text')
+  const payload = JSON.parse(response.result.content[0].text)
+  assert.equal(payload.features.engine, true)
+})
+
+test('JSON-RPC: tools/call 错误返回 isError:true', async () => {
+  const response = await handle({ jsonrpc: '2.0', id: 4, method: 'tools/call', params: { name: 'd01_nope', arguments: {} } })
+  assert.equal(response.result.isError, true)
+  assert.equal(typeof response.result.content[0].text, 'string')
+})
+
+test('JSON-RPC: 未知方法返回 -32601', async () => {
+  const response = await handle({ jsonrpc: '2.0', id: 5, method: 'resources/list', params: {} })
+  assert.equal(response.error.code, -32601)
+})
+
+test('JSON-RPC: notifications/initialized 不返回响应', async () => {
+  const response = await handle({ jsonrpc: '2.0', method: 'notifications/initialized', params: {} })
+  assert.equal(response, null)
+})

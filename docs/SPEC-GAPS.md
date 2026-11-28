@@ -7,10 +7,11 @@
 
 - STOP-FIX：停止修复（runId 世代 + 原子单写 + 幂等 stop + tick 串行化加固）。
 - LIBRARY-IO：笔记/策略库独立导入导出（大小上限、符号链接拒绝、条目上限、策略静态校验、原子提交）。
-- LEGACY-REGRESSION：`node --test` 回归套件（52 项）。
+- LEGACY-REGRESSION：`node --test` 回归套件（69 项）。
 - DATA-QUALITY：行情源新鲜度诊断。
 - ENTITLEMENT-RESERVE：本地权益契约 `/api/capabilities`。
 - RECOVERY：runtime 单写者锁（O_EXCL + PID 存活 + 心跳过期检测，崩溃偷锁；`quant/runtime-lock.js`）。
+- MCP-READ：只读 MCP stdio server（9 工具 + JSON-RPC 2.0 framing；`mcp/server.js` + `mcp/tools.js`）。
 
 ## P1（未实现，下一阶段）
 
@@ -21,15 +22,15 @@
 | COST | 21.4 | 纯模块 `quant/cost.js` 已交付并测试（定点 PnL 报告）；未接入引擎 |
 | ASSET | 21 / 22 | 本地资产库 UI |
 | MODEL / PAPER-CORE | 17 / 21 | Provider 契约（Brain/Decision/Model）与纸面核心 |
-| AGENT-CONTROL | 14 | Agent 接管（租约状态机 / MCP tools / ControlPlane） |
+| AGENT-CONTROL | 14 | Agent 接管（租约状态机 / 写 MCP tools / ControlPlane） |
 | RESEARCH-LAB | 22.4 | 回测/回放/影子对比 + 数据集 manifest |
-| MCP-READ / MCP-EXT | 14.7 | 23 + 12 只读/扩展 MCP 工具 |
+| MCP-EXT | 14.7 | 12 个扩展写 MCP 工具（submit_decision / run_backtest 等） |
 | COCKPIT-UI | 29 | 原生驾驶舱单/双屏 |
-| COMMUNITY-GROWTH | 28 | 社区入口 / 手动更新 / compatibility-matrix.json |
+| COMMUNITY-GROWTH | 28 | 社区入口 / 手动更新入口 UI |
 
 ## 暂缓（免费插件边界，非缺陷）
 
-- **SQLite runtime.db / MCP bridge**：免费组合包内建 MCP server 超出 DSH web 插件边界，列为 P1。
+- **写 MCP 工具 / Agent 接管**：租约、决策提交、回测执行需 ControlPlane（P1），只读 MCP 已交付。
 
 ## 诚实声明
 

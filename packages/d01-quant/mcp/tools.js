@@ -1,0 +1,195 @@
+// Read-only MCP tool surface for D-01 quant.
+// These wrap the same local functions the web panel uses, so an external agent
+// (or a DSH MCP client bundle) can inspect the local quant engine without ever
+// being able to start/stop a session, place an order, or mutate state.
+//
+// Spec: D01 统一实施规格书 14.7.1 (只读 MCP 子集) + 6.10 (外接数据 API).
+
+import { getSession } from '../quant/session.js'
+import { loadState, summarise } from '../quant/paper.js'
+import { catalog } from '../quant/strategies.js'
+import { recentEvents, venueInfo } from '../quant/execution.js'
+import { lastGood } from '../quant/engine.js'
+import { archiveStats, listSessions } from '../quant/archive.js'
+import { lockStatus } from '../quant/runtime-lock.js'
+import { userStrategies } from '../quant/user.js'
+import { loadConfig, publicConfig } from '../quant/config.js'
+
+export const CAPABILITIES = {
+  product: 'd01-quant',
+  edition: 'community',
+  schema: 'd01.capability.v1',
+  mode: 'read-only',
+  features: {
+    engine: true,
+    paper: true,
+    backtest: true,
+    replay: true,
+    brain: true,
+    local_import: true,
+    local_export: true,
+    llm_context: true,
+    live_review: false,
+    live_trading: false,
+    paid_credits: false,
+    public_market: false,
+    executable_market_strategy: false,
+    referral_rewards: false,
+    shadow_strategy: false,
+    position_lifecycle: false,
+    cost_engine: false,
+    research_lab: false,
+    agent_control: false,
+  },
+}
+
+const numberArg = (args, key, fallback) => {
+  const value = Number(args?.[key])
+  if (Number.isFinite(value) && value > 0) return value
+  return fallback
+}
+
+function brainReport() {
+  const { events } = recentEvents(200)
+  const brain = events.filter(event => event.kind === 'llm')
+  return {
+    latest: brain[0] ?? null,
+    count: brain.length,
+    history: brain.slice(0, 20),
+    generatedAt: brain[0]?.ts ?? null,
+  }
+}
+
+function buildContextText({ limit = 2400 } = {}) {
+  const snap = lastGood()
+  const session = getSession()
+  const state = loadState()
+  const summary = summarise(state)
+  const events = recentEvents(12)
+  const lines = []
+  lines.push('# D-01 盘面上下文')
+  lines.push(`会话: ${session.status}${session.runId ? ` (run ${session.runId.slice(0, 8)})` : ''}`)
+  if (session.status === 'running') {
+    const goals = session.goals ?? {}
+    lines.push(`目标: 盈利 ${goals.profitPct}% / 止损 ${goals.lossPct}% / ${goals.hours}h / ${goals.maxTrades} 笔`)
+  }
+  lines.push(`纸面: 权益 ${summary.equity} U · 净PnL ${summary.pnl} U (${summary.pnlPct}%) · 持仓 ${summary.openPositions.length} · 已平 ${summary.trades} 笔`)
+  if (snap?.stats) lines.push(`盘面统计: ${JSON.stringify(snap.stats)}`)
+  if (snap?.session?.stopReason) lines.push(`最近停止: ${snap.session.stopReason}`)
+  const notes = (events.events ?? []).slice(0, 6).map(event => `[${event.kind}] ${event.note ?? event.action ?? ''}`).filter(Boolean)
+  if (notes.length) lines.push(`最近事件: ${notes.join('; ')}`)
+  const text = lines.join('\n')
+  return text.length <= limit ? text : `${text.slice(0, limit - 3)}...`
+}
+
+export const TOOLS = [
+  {
+    name: 'd01_get_capabilities',
+    description: '本地量化引擎的能力与权益契约（只读）。列出哪些能力已启用、哪些被禁用。',
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'd01_get_status',
+    description: '本地运行状态：会话、单写者锁、交易场所与归档统计。',
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'd01_get_snapshot',
+    description: '最近一次盘面快照（缓存，不触发网络抓取）。含标的、统计、会话、进度与风险状态。',
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'd01_get_history',
+    description: '历史会话归档列表（按开始时间倒序）。',
+    inputSchema: {
+      type: 'object',
+      properties: { limit: { type: 'number', description: '返回条数，默认 20' } },
+    },
+  },
+  {
+    name: 'd01_get_brain_report',
+    description: '盘面大脑最近判断记录（只读）。',
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'd01_list_strategies',
+    description: '内置策略目录与用户本地策略文件清单（只读，不执行任何策略）。',
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'd01_get_portfolio_summary',
+    description: '纸面账户汇总：权益、净盈亏、胜率、持仓、近期成交。',
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'd01_build_context',
+    description: '为 LLM 组装一段本地盘面上下文文本（会话/纸面/盘面统计/最近事件）。',
+    inputSchema: {
+      type: 'object',
+      properties: { limit: { type: 'number', description: '最大字符数，默认 2400' } },
+    },
+  },
+  {
+    name: 'd01_list_events',
+    description: '本地事件日志（交易/风控/会话/模型判断等）。',
+    inputSchema: {
+      type: 'object',
+      properties: { limit: { type: 'number', description: '返回条数，默认 40' } },
+    },
+  },
+]
+
+export async function callTool(name, args = {}) {
+  switch (name) {
+    case 'd01_get_capabilities':
+      return { ok: true, data: CAPABILITIES }
+    case 'd01_get_status':
+      return {
+        ok: true,
+        data: {
+          session: getSession(),
+          lock: lockStatus(),
+          venue: venueInfo(),
+          archive: archiveStats(),
+          config: publicConfig(),
+        },
+      }
+    case 'd01_get_snapshot': {
+      const snap = lastGood()
+      return snap
+        ? { ok: true, data: snap }
+        : { ok: false, error: '还没有盘面快照，等一次 tick 或手动刷新' }
+    }
+    case 'd01_get_history': {
+      const sessions = listSessions(Math.floor(numberArg(args, 'limit', 20)))
+      return { ok: true, data: { sessions, total: sessions.length } }
+    }
+    case 'd01_get_brain_report':
+      return { ok: true, data: brainReport() }
+    case 'd01_list_strategies': {
+      const user = await userStrategies()
+      return {
+        ok: true,
+        data: {
+          builtIn: catalog(),
+          user: user.list,
+          userErrors: user.errors,
+          userDir: user.dir,
+          userFiles: user.files,
+        },
+      }
+    }
+    case 'd01_get_portfolio_summary':
+      return { ok: true, data: summarise(loadState()) }
+    case 'd01_build_context':
+      return { ok: true, data: { text: buildContextText({ limit: Math.floor(numberArg(args, 'limit', 2400)) }) } }
+    case 'd01_list_events':
+      return { ok: true, data: recentEvents(Math.floor(numberArg(args, 'limit', 40))) }
+    default:
+      return { ok: false, error: `未知工具: ${name}` }
+  }
+}
+
+// Re-exported so server.js and tests can agree on the config surface without
+// pulling the whole web plugin entry.
+export { loadConfig }
