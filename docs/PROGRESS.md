@@ -18,7 +18,7 @@
 | STRATEGY-TRANSFORM | 21.1 / 21.2 | done | `transform_mode`（normal/reverse）已接入引擎；`backtest` 支持 `transformMode` 反向回放；影子对比入口在驾驶舱「研究」页 |
 | LIFECYCLE | 21.3 | partial | 纯模块 `quant/lifecycle.js` + 测试（状态机 + 退出仲裁）；未接入引擎 |
 | COST | 21.4 | partial | 纯模块 `quant/cost.js` + 测试（定点 PnL 报告）；`paper.js` 每笔平仓记录附加 `costs` 往返费用分解，`summarise()` 聚合成本报告 |
-| MCP-READ / MCP-EXT | 14.7 | done | MCP stdio server（24 工具：读面 + 纯计算 + 研究笔记 + 控制面 + 提交/读取决策 + 任务/作业）；`mcp/server.js` + `mcp/tools.js` |
+| MCP-READ / MCP-EXT | 14.7 | done | MCP stdio server（25 工具：读面 + 纯计算（回测/反向回放/参数扫描/信号变换/成本估算）+ 研究笔记 + 控制面 + 提交/读取决策 + 任务/作业）；`mcp/server.js` + `mcp/tools.js` |
 | AGENT-CONTROL | 14.5 / 14.11 | done | 租约状态机 `quant/control.js` + SQLite 持久层 `quant/agent-db.js`（10 表 WAL）+ ControlPlane 编排 `quant/agent-control.js`（request/approve/renew/release/expire/reset + snapshot/report/decision/task/job + 审计）+ 网页面板人工批准（Host `/d01/api/agent*` + 驾驶舱「智能体」页） |
 | MODEL / PAPER-CORE | 14.3 / 14.6 | partial | Provider 契约校验 `quant/providers.js` + 测试（MarketSnapshot/BrainReport/DecisionProposal + 确定性 RiskGate 禁 live）；未接入引擎 |
 | RESEARCH-LAB | 22.4 / 25.1 | partial | 数据集 manifest `quant/dataset.js` + 测试（revision 派生、禁 look-ahead、reject 临时 K 线）；`/d01/api/backtest/compare` 正向/反向影子对比 + 驾驶舱「研究」页（单次取数双跑）；事件回放/参数扫描未实现 |
@@ -61,7 +61,8 @@
 | `315f54f` | feat(mcp): add task/job tools (claim/get/cancel, 23 tools total) |
 | `b410336` | feat(agent): add web approval endpoints + cockpit agent view |
 | `5a51d1b` | feat(mcp): add d01_get_decision + fix proposal_id persistence |
+| `bfd9b93` | feat(research): add shadow comparison (normal vs reverse backtest) + cockpit research view |
 
 ## 测试
 
-`npm test`（`node --test "tests/*.test.mjs"`）覆盖：session 停止状态机、config 密钥掩码、导入导出（公式注入/符号链接/条目上限/策略静态校验）、策略变换、持仓生命周期、成本引擎、runtime 单写者锁、MCP 工具（读面 + 回测执行/反向回放 + 研究笔记 + 控制面 + 提交/读取决策 + 任务认领 + 作业取消）+ JSON-RPC framing、Agent 接管租约状态机、SQLite 持久层、ControlPlane 编排、数据集 manifest、Provider 契约与 RiskGate、paper 往返费用分解、行情源熔断器。当前 158 项全绿。
+`npm test`（`node --test "tests/*.test.mjs"`）覆盖：session 停止状态机、config 密钥掩码、导入导出（公式注入/符号链接/条目上限/策略静态校验）、策略变换、持仓生命周期、成本引擎、runtime 单写者锁、MCP 工具（读面 + 回测执行/反向回放/参数扫描 + 研究笔记 + 控制面 + 提交/读取决策 + 任务认领 + 作业取消）+ JSON-RPC framing、Agent 接管租约状态机、SQLite 持久层、ControlPlane 编排、数据集 manifest、Provider 契约与 RiskGate、paper 往返费用分解、行情源熔断器。当前 160 项全绿。

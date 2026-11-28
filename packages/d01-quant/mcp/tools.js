@@ -195,9 +195,22 @@ export const TOOLS = [
       type: 'object',
       properties: {
         candles: { type: 'array', description: 'OHLCV 序列，形如 [[open, high, low, close, volume], ...]' },
-        options: { type: 'object', description: '{warmup?, threshold?, step?, chan?, fees?, trail?, strategies?}' },
+        options: { type: 'object', description: '{warmup?, threshold?, step?, chan?, fees?, trail?, strategies?, transformMode?}' },
       },
       required: ['candles'],
+    },
+  },
+  {
+    name: 'd01_run_parameter_sweep',
+    description: '对同一个回测参数（当前支持 threshold）在候选值上扫一遍，返回逐值统计表。纯计算，候选数 ≤32。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        candles: { type: 'array', description: 'OHLCV 序列，形如 [[open, high, low, close, volume], ...]' },
+        values: { type: 'array', items: { type: 'number' }, description: '候选门槛值数组，≤32 个' },
+        options: { type: 'object', description: '{warmup?, step?, chan?, fees?, trail?, strategies?}（threshold 由 values 提供）' },
+      },
+      required: ['candles', 'values'],
     },
   },
   {
@@ -390,6 +403,30 @@ export async function callTool(name, args = {}) {
       try {
         const result = backtest(candles, args?.options ?? {})
         return { ok: true, data: result }
+      } catch (error) {
+        return { ok: false, error: String(error?.message ?? error) }
+      }
+    }
+    case 'd01_run_parameter_sweep': {
+      const candles = args?.candles
+      const values = args?.values
+      if (!Array.isArray(candles) || candles.length === 0) return { ok: false, error: '缺少 candles（OHLCV 序列）' }
+      if (!Array.isArray(values) || values.length === 0) return { ok: false, error: '缺少 values（候选值数组）' }
+      if (values.length > 32) return { ok: false, error: 'values 候选数超过上限 32' }
+      try {
+        const base = args?.options ?? {}
+        const rows = values.map((value) => {
+          const result = backtest(candles, { ...base, threshold: Number(value) })
+          return {
+            value: Number(value),
+            trades: result.trades,
+            winRate: result.winRate,
+            profitFactor: result.profitFactor,
+            totalPnlPct: result.totalPnlPct,
+            maxDrawdownPct: result.maxDrawdownPct,
+          }
+        })
+        return { ok: true, data: { param: 'threshold', rows } }
       } catch (error) {
         return { ok: false, error: String(error?.message ?? error) }
       }

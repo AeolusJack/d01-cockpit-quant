@@ -19,8 +19,8 @@ resetConfig()
 const { TOOLS, CAPABILITIES, callTool } = await import('../packages/d01-quant/mcp/tools.js')
 const { handle } = await import('../packages/d01-quant/mcp/server.js')
 
-test('MCP 工具目录为 24 个工具，全部以 d01_ 前缀命名并带 inputSchema', () => {
-  assert.equal(TOOLS.length, 24)
+test('MCP 工具目录为 25 个工具，全部以 d01_ 前缀命名并带 inputSchema', () => {
+  assert.equal(TOOLS.length, 25)
   for (const tool of TOOLS) {
     assert.match(tool.name, /^d01_/, tool.name)
     assert.equal(typeof tool.description, 'string')
@@ -138,6 +138,30 @@ test('d01_run_backtest 缺少 candles 返回错误', async () => {
   const result = await callTool('d01_run_backtest', {})
   assert.equal(result.ok, false)
   assert.match(result.error, /candles/)
+})
+
+test('d01_run_parameter_sweep 扫描门槛值返回逐值统计表', async () => {
+  const candles = Array.from({ length: 160 }, (_, i) => [
+    100 + i * 0.1, 100.5 + i * 0.1, 99.5 + i * 0.1, 100.2 + i * 0.1, 1000 + i,
+  ])
+  const { ok, data } = await callTool('d01_run_parameter_sweep', {
+    candles, values: [0.18, 0.24, 0.3], options: { warmup: 120, step: 2 },
+  })
+  assert.equal(ok, true)
+  assert.equal(data.param, 'threshold')
+  assert.equal(data.rows.length, 3)
+  assert.deepEqual(data.rows.map((r) => r.value), [0.18, 0.24, 0.3])
+  for (const row of data.rows) {
+    assert.equal(typeof row.trades, 'number')
+    assert.ok(Number.isFinite(row.totalPnlPct))
+  }
+})
+
+test('d01_run_parameter_sweep 候选数超 32 拒绝', async () => {
+  const candles = Array.from({ length: 160 }, (_, i) => [100, 100.5, 99.5, 100.2, 1000 + i])
+  const result = await callTool('d01_run_parameter_sweep', { candles, values: Array.from({ length: 33 }, (_, i) => 0.1 + i * 0.01) })
+  assert.equal(result.ok, false)
+  assert.match(result.error, /32/)
 })
 
 test('d01_append_research_note 追加本地笔记并回读', async () => {
@@ -276,9 +300,9 @@ test('JSON-RPC: initialize 返回协议版本与服务信息', async () => {
   assert.deepEqual(response.result.capabilities, { tools: {} })
 })
 
-test('JSON-RPC: tools/list 返回 24 个工具', async () => {
+test('JSON-RPC: tools/list 返回 25 个工具', async () => {
   const response = await handle({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} })
-  assert.equal(response.result.tools.length, 24)
+  assert.equal(response.result.tools.length, 25)
 })
 
 test('JSON-RPC: tools/call 成功返回 content 文本', async () => {
