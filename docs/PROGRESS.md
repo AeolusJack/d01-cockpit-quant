@@ -15,10 +15,13 @@
 | RECOVERY | 16.3 / 16.4 | partial | 已有启动恢复/原子写/单写者；runtime 进程锁暂缓（见 SPEC-GAPS） |
 | HOST-DIST | 28.4 / 28.5 | partial | 组合包可安装可自更新；compatibility-matrix.json 未补（gap） |
 | UPDATE-NATIVE | 28.3 | done | market-radar 面板内自更新（Git commit 固定 + 分支兜底） |
+| STRATEGY-TRANSFORM | 21.1 / 21.2 | partial | 纯模块 `quant/signal-transform.js` + 测试（normal/reverse/shadow）；未接入引擎 |
+| LIFECYCLE | 21.3 | partial | 纯模块 `quant/lifecycle.js` + 测试（状态机 + 退出仲裁）；未接入引擎 |
+| COST | 21.4 | partial | 纯模块 `quant/cost.js` + 测试（定点 PnL 报告）；未接入引擎 |
 | MCP-READ | 14.7 | gap | 只读 MCP 未实现（P1） |
 | COCKPIT-UI | 29 | gap | 原生驾驶舱 UI 未实现（P1） |
 | COMMUNITY-GROWTH | 28 | gap | 社区入口未实现（P1） |
-| ASSET / MODEL / PAPER-CORE / AGENT-CONTROL / STRATEGY-TRANSFORM / LIFECYCLE / RESEARCH-LAB / MCP-EXT | 21 / 22 / 24 | gap | P1 工作包，见 SPEC-GAPS.md |
+| ASSET / MODEL / PAPER-CORE / AGENT-CONTROL / RESEARCH-LAB / MCP-EXT | 21 / 22 / 24 | gap | P1 工作包，见 SPEC-GAPS.md |
 
 ## 提交历史（本仓自基线起）
 
@@ -27,6 +30,9 @@
 | `b8055d9` | fix(quant): make stop reliable and harden import/export（stop 幂等 + runId + 导入导出加固 + CSV 公式注入防护） |
 | `2103c7c` | test(quant): add regression suite for stop/import-export/config guards |
 | `064c014` | feat(health): add local capability contract and source-quality diagnostics |
+| `60869fb` | docs: add P0 baseline audit, defect register, traceability and runbook |
+| `4e3c697` | feat(quant): add signal transform foundation (reverse/shadow) |
+| （生命周期/成本引擎） | feat(quant): add position lifecycle + cost engine foundations |
 
 ## 测试
 

@@ -15,11 +15,12 @@
 
 | 工作包 | 规格 | 差距 |
 | --- | --- | --- |
+| STRATEGY-TRANSFORM | 21.1 / 21.2 | 纯模块 `quant/signal-transform.js` 已交付并测试；未接入引擎/配置 |
+| LIFECYCLE | 21.3 | 纯模块 `quant/lifecycle.js` 已交付并测试；未接入引擎 |
+| COST | 21.4 | 纯模块 `quant/cost.js` 已交付并测试（定点 PnL 报告）；未接入引擎 |
 | ASSET | 21 / 22 | 本地资产库 UI |
 | MODEL / PAPER-CORE | 17 / 21 | Provider 契约（Brain/Decision/Model）与纸面核心 |
 | AGENT-CONTROL | 14 | Agent 接管（租约状态机 / MCP tools / ControlPlane） |
-| STRATEGY-TRANSFORM | 21 | 正反向/影子/自适应变换 |
-| LIFECYCLE | 21.3 | 持仓生命周期（固定时限/混合退出） |
 | RESEARCH-LAB | 22.4 | 回测/回放/影子对比 + 数据集 manifest |
 | MCP-READ / MCP-EXT | 14.7 | 23 + 12 只读/扩展 MCP 工具 |
 | COCKPIT-UI | 29 | 原生驾驶舱单/双屏 |
