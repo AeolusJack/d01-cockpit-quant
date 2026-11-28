@@ -19,9 +19,10 @@
 | LIFECYCLE | 21.3 | partial | 纯模块 `quant/lifecycle.js` + 测试（状态机 + 退出仲裁）；未接入引擎 |
 | COST | 21.4 | partial | 纯模块 `quant/cost.js` + 测试（定点 PnL 报告）；未接入引擎 |
 | MCP-READ | 14.7 | done | 只读 MCP stdio server（9 工具 + JSON-RPC framing）；`mcp/server.js` + `mcp/tools.js` |
+| AGENT-CONTROL | 14.5 | partial | 租约状态机 `quant/control.js` + 测试（request/approve/heartbeat/revoke/expire/reset + fence epoch）；SQLite 持久化与 ControlPlane 未实现 |
 | COCKPIT-UI | 29 | gap | 原生驾驶舱 UI 未实现（P1，需浏览器验证） |
 | COMMUNITY-GROWTH | 28 | gap | 社区入口未实现（P1，UI） |
-| ASSET / MODEL / PAPER-CORE / AGENT-CONTROL / RESEARCH-LAB / MCP-EXT | 21 / 22 / 24 | gap | P1 工作包，见 SPEC-GAPS.md |
+| ASSET / MODEL / PAPER-CORE / RESEARCH-LAB / MCP-EXT | 21 / 22 / 24 | gap | P1 工作包，见 SPEC-GAPS.md |
 
 ## 提交历史（本仓自基线起）
 
@@ -42,4 +43,4 @@
 
 ## 测试
 
-`npm test`（`node --test "tests/*.test.mjs"`）覆盖：session 停止状态机、config 密钥掩码、导入导出（公式注入/符号链接/条目上限/策略静态校验）、策略变换、持仓生命周期、成本引擎、runtime 单写者锁、只读 MCP 工具 + JSON-RPC framing。当前 69 项全绿。
+`npm test`（`node --test "tests/*.test.mjs"`）覆盖：session 停止状态机、config 密钥掩码、导入导出（公式注入/符号链接/条目上限/策略静态校验）、策略变换、持仓生命周期、成本引擎、runtime 单写者锁、只读 MCP 工具 + JSON-RPC framing、Agent 接管租约状态机。当前 82 项全绿。
