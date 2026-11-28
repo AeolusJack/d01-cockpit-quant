@@ -1,9 +1,11 @@
-// Read-only MCP tool surface for D-01 quant.
+// MCP tool surface for D-01 quant.
 // These wrap the same local functions the web panel uses, so an external agent
 // (or a DSH MCP client bundle) can inspect the local quant engine without ever
-// being able to start/stop a session, place an order, or mutate state.
+// being able to start/stop a session, place an order, or mutate account/trading
+// state. The only write allowed is appending a local research note — it never
+// touches positions, config, or the network.
 //
-// Spec: D01 统一实施规格书 14.7.1 (只读 MCP 子集) + 6.10 (外接数据 API).
+// Spec: D01 统一实施规格书 14.7.1 (只读 MCP 子集 + 研究工具) + 6.10 (外接数据 API).
 
 import { getSession } from '../quant/session.js'
 import { loadState, summarise } from '../quant/paper.js'
@@ -16,6 +18,8 @@ import { userStrategies } from '../quant/user.js'
 import { loadConfig, publicConfig } from '../quant/config.js'
 import { transformSignal } from '../quant/signal-transform.js'
 import { costBreakdown } from '../quant/cost.js'
+import { addNote } from '../quant/notes.js'
+import { backtest } from '../quant/backtest.js'
 
 export const CAPABILITIES = {
   product: 'd01-quant',
@@ -31,6 +35,7 @@ export const CAPABILITIES = {
     local_import: true,
     local_export: true,
     llm_context: true,
+    research_notes: true,
     live_review: false,
     live_trading: false,
     paid_credits: false,
@@ -165,6 +170,33 @@ export const TOOLS = [
       required: ['trade'],
     },
   },
+  {
+    name: 'd01_run_backtest',
+    description: '在给定 K 线序列上跑一次向前推进回测（纯计算，不落账、不联网、不改任何状态）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        candles: { type: 'array', description: 'OHLCV 序列，形如 [[open, high, low, close, volume], ...]' },
+        options: { type: 'object', description: '{warmup?, threshold?, step?, chan?, fees?, trail?, strategies?}' },
+      },
+      required: ['candles'],
+    },
+  },
+  {
+    name: 'd01_append_research_note',
+    description: '追加一条本地研究笔记（洞察/计划/复盘/错误/观察）。不改交易状态，不上传，不触发模型。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        text: { type: 'string', description: '笔记正文，必填，≤4000 字符' },
+        kind: { type: 'string', description: 'insight | plan | review | mistake | watch，默认 insight' },
+        symbol: { type: 'string', description: '关联标的，可选，≤20 字符' },
+        tags: { type: 'array', items: { type: 'string' }, description: '标签数组，≤8 个' },
+        mood: { type: 'string', description: 'calm | greedy | fearful | tilted，可选' },
+      },
+      required: ['text'],
+    },
+  },
 ]
 
 export async function callTool(name, args = {}) {
@@ -227,6 +259,20 @@ export async function callTool(name, args = {}) {
       } catch (error) {
         return { ok: false, error: String(error?.message ?? error) }
       }
+    }
+    case 'd01_run_backtest': {
+      const candles = args?.candles
+      if (!Array.isArray(candles) || candles.length === 0) return { ok: false, error: '缺少 candles（OHLCV 序列）' }
+      try {
+        const result = backtest(candles, args?.options ?? {})
+        return { ok: true, data: result }
+      } catch (error) {
+        return { ok: false, error: String(error?.message ?? error) }
+      }
+    }
+    case 'd01_append_research_note': {
+      const result = addNote(args ?? {})
+      return result.ok ? { ok: true, data: result.note } : { ok: false, error: result.error }
     }
     default:
       return { ok: false, error: `未知工具: ${name}` }

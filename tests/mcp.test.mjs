@@ -19,8 +19,8 @@ resetConfig()
 const { TOOLS, CAPABILITIES, callTool } = await import('../packages/d01-quant/mcp/tools.js')
 const { handle } = await import('../packages/d01-quant/mcp/server.js')
 
-test('MCP 工具目录为 11 个只读工具，全部以 d01_ 前缀命名并带 inputSchema', () => {
-  assert.equal(TOOLS.length, 11)
+test('MCP 工具目录为 13 个工具，全部以 d01_ 前缀命名并带 inputSchema', () => {
+  assert.equal(TOOLS.length, 13)
   for (const tool of TOOLS) {
     assert.match(tool.name, /^d01_/, tool.name)
     assert.equal(typeof tool.description, 'string')
@@ -122,6 +122,39 @@ test('d01_estimate_trading_cost 返回定点费用分解', async () => {
   assert.equal(typeof data.totalCost, 'string')
 })
 
+test('d01_run_backtest 对给定 K 线跑回测（纯计算）', async () => {
+  const candles = Array.from({ length: 160 }, (_, i) => [
+    100 + i * 0.1, 100.5 + i * 0.1, 99.5 + i * 0.1, 100.2 + i * 0.1, 1000 + i,
+  ])
+  const { ok, data } = await callTool('d01_run_backtest', { candles, options: { warmup: 120, step: 2 } })
+  assert.equal(ok, true)
+  assert.equal(typeof data.trades, 'number')
+  assert.ok(data.winRate === null || typeof data.winRate === 'number')
+  assert.ok(Number.isFinite(data.totalPnlPct))
+})
+
+test('d01_run_backtest 缺少 candles 返回错误', async () => {
+  const result = await callTool('d01_run_backtest', {})
+  assert.equal(result.ok, false)
+  assert.match(result.error, /candles/)
+})
+
+test('d01_append_research_note 追加本地笔记并回读', async () => {
+  const { ok, data } = await callTool('d01_append_research_note', {
+    text: '测试笔记：回测显示 regime 分组有意义', kind: 'insight', tags: ['mcp', 'smoke'],
+  })
+  assert.equal(ok, true)
+  assert.equal(typeof data.id, 'string')
+  assert.equal(data.kind, 'insight')
+  assert.match(data.text, /回测显示/)
+})
+
+test('d01_append_research_note 空文本返回错误', async () => {
+  const result = await callTool('d01_append_research_note', { text: '' })
+  assert.equal(result.ok, false)
+  assert.match(result.error, /text/)
+})
+
 test('JSON-RPC: initialize 返回协议版本与服务信息', async () => {
   const response = await handle({ jsonrpc: '2.0', id: 1, method: 'initialize', params: {} })
   assert.equal(response.id, 1)
@@ -130,9 +163,9 @@ test('JSON-RPC: initialize 返回协议版本与服务信息', async () => {
   assert.deepEqual(response.result.capabilities, { tools: {} })
 })
 
-test('JSON-RPC: tools/list 返回 11 个工具', async () => {
+test('JSON-RPC: tools/list 返回 13 个工具', async () => {
   const response = await handle({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} })
-  assert.equal(response.result.tools.length, 11)
+  assert.equal(response.result.tools.length, 13)
 })
 
 test('JSON-RPC: tools/call 成功返回 content 文本', async () => {

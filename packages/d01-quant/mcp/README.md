@@ -2,7 +2,7 @@
 
 一个 stdio MCP 服务器，把本地量化引擎的**只读**面暴露给外部 AI agent（Claude Code、DeepSeek Harness 等），遵循规格书 14.7 的 MCP 工具契约。
 
-**只读**意味着：任何工具都不会启动/停止会话、不会下单、不会改本地状态。它和网页面板读的是同一份本地状态（`~/.dsh/d01-quant/state`）。
+**只读**意味着：任何工具都不会启动/停止会话、不会下单、不会改账户/交易状态。唯一允许的写操作是追加一条本地研究笔记（`d01_append_research_note`）。它和网页面板读的是同一份本地状态（`~/.dsh/d01-quant/state`）。
 
 ## 启动
 
@@ -13,7 +13,7 @@ node packages/d01-quant/mcp/server.js
 - 状态目录默认 `~/.dsh/d01-quant/state`；可用环境变量 `D01_STATE_DIR` 覆盖，指向与网页面板相同的目录。
 - 协议：MCP over stdio，JSON-RPC 2.0，每行一条消息。实现 `initialize` / `notifications/initialized` / `tools/list` / `tools/call`。
 
-## 工具（11 个）
+## 工具（13 个）
 
 | 工具 | 说明 |
 | --- | --- |
@@ -28,6 +28,8 @@ node packages/d01-quant/mcp/server.js
 | `d01_list_events` | 本地事件日志 |
 | `d01_get_signal_transform` | 信号 normal/reverse/shadow 变换（纯计算） |
 | `d01_estimate_trading_cost` | 定点费用分解与净盈亏（纯计算） |
+| `d01_run_backtest` | 给定 K 线跑向前推进回测（纯计算） |
+| `d01_append_research_note` | 追加一条本地研究笔记（唯一写操作） |
 
 ## 接入 DSH
 

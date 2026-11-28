@@ -7,11 +7,11 @@
 
 - STOP-FIX：停止修复（runId 世代 + 原子单写 + 幂等 stop + tick 串行化加固）。
 - LIBRARY-IO：笔记/策略库独立导入导出（大小上限、符号链接拒绝、条目上限、策略静态校验、原子提交）。
-- LEGACY-REGRESSION：`node --test` 回归套件（112 项）。
+- LEGACY-REGRESSION：`node --test` 回归套件（116 项）。
 - DATA-QUALITY：行情源新鲜度诊断 + 每源熔断器（`market-radar/source-state.js`，连续 5 次失败熔断 60s，half-open 探测；接入 `cached()` 与 `/health` 的 `breakers`）。
 - ENTITLEMENT-RESERVE：本地权益契约 `/api/capabilities`。
 - RECOVERY：runtime 单写者锁（O_EXCL + PID 存活 + 心跳过期检测，崩溃偷锁；`quant/runtime-lock.js`）。
-- MCP-READ：只读 MCP stdio server（11 工具：9 只读 + 2 纯计算；JSON-RPC 2.0 framing；`mcp/server.js` + `mcp/tools.js`）。
+- MCP-READ：只读 MCP stdio server（13 工具：9 只读 + 3 纯计算 + 1 研究笔记；JSON-RPC 2.0 framing；`mcp/server.js` + `mcp/tools.js`）。
 
 ## P1（未实现，下一阶段）
 
@@ -24,7 +24,7 @@
 | MODEL / PAPER-CORE | 17 / 21 | Provider 契约校验 `quant/providers.js` 已交付并测试；Brain/Decision/Model 运行时未接入引擎 |
 | AGENT-CONTROL | 14 | 租约状态机 `quant/control.js` 已交付并测试；SQLite 持久化 + 写 MCP 工具 + ControlPlane 未实现 |
 | RESEARCH-LAB | 22.4 | 数据集 manifest `quant/dataset.js` 已交付并测试（禁 look-ahead / reject 临时 K 线）；回测/回放/影子 UI 未实现 |
-| MCP-EXT | 14.7 | 12 个扩展写 MCP 工具（submit_decision / run_backtest 等）；已加 2 个纯计算工具（信号变换、成本估算） |
+| MCP-EXT | 14.7 | 12 个扩展写 MCP 工具（submit_decision / run_paper 等）；已加 3 个纯计算工具（信号变换、成本估算、回测执行）+ 1 个研究笔记写工具（`d01_append_research_note`） |
 | COCKPIT-UI | 29 | 原生驾驶舱单/双屏 |
 | COMMUNITY-GROWTH | 28 | 社区入口 / 手动更新入口 UI |
 
