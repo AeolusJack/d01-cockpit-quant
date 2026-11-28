@@ -1,0 +1,10 @@
+requirement_id,section,work_package,impl_path,test_id,result,evidence,defect_id,commit
+BUG-STOP-001,26.2,STOP-FIX,packages/d01-quant/quant/session.js; packages/d01-quant/index.js; packages/d01-quant/quant/engine.js,SESSION-01..07,PASS,tests/session.test.mjs (7 项),STOP-001,b8055d9
+REQ-NOTE-IMPORT,26.3,LIBRARY-IO,packages/d01-quant/quant/importer.js; packages/d01-quant/quant/export.js,IE-01..05,PASS,tests/import-export.test.mjs,IMP-001/IMP-003,b8055d9
+REQ-STRATEGY-IMPORT,26.4,LIBRARY-IO,packages/d01-quant/quant/importer.js,IE-05,PASS,tests/import-export.test.mjs,IMP-002,b8055d9
+REQ-IMPORT-SERVICE,26.5,LIBRARY-IO,packages/d01-quant/quant/importer.js,IE-02..04,PASS,tests/import-export.test.mjs,IMP-001,b8055d9
+REQ-LEGACY-REGRESSION,26.6,LEGACY-REGRESSION,tests/session.test.mjs; tests/config.test.mjs; tests/import-export.test.mjs,ALL,PASS,npm test (16 pass / 0 fail),-,2103c7c
+REQ-DATA-QUALITY,15.3/24.1,DATA-QUALITY,packages/market-radar/index.js,HEALTH-01,PASS,node --check + npm run check,DATA-001,064c014
+REQ-ENTITLEMENT,24.1/28.2,ENTITLEMENT-RESERVE,packages/d01-quant/index.js; packages/market-radar/index.js,HEALTH-02,PASS,node --check + npm run check,-,064c014
+REQ-RECOVERY,16.3/16.4,RECOVERY,-,PARTIAL,-,原子写/启动恢复已存在; 进程锁暂缓,-,-
+REQ-SDLC,27,SDLC,docs/*,-,DONE,docs/{PROGRESS,baseline-audit,SPEC-GAPS,legacy-defects.csv,operations-runbook,acceptance/traceability.csv},-,064c014

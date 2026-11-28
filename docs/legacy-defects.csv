@@ -1,0 +1,6 @@
+defect_id,severity,status,source,title,root_cause,fix,evidence
+STOP-001,S0,VERIFIED,user_report+code_review,停止不可靠:双重写与不幂等 stop,quant/session.js stop() 先写 status=stopped(无history)再写 history(二次写); 且 index.js stop 路由对非 running 会话仍会重复平仓/记日志,"session.stop() 改为单次原子写并追加 runId 字段; index.js stop 路由幂等化(仅 stopped=true 才平仓记日志); engine.buildSnapshot 在写入前重新校验 live=getSession().status==='running'","tests/session.test.mjs + tests/import-export.test.mjs; commit b8055d9"
+IMP-001,S1,VERIFIED,code_review,导入无边界:可解压炸弹/符号链接/超限条目,quant/importer.js 无大小上限无 lstat 无符号链接检查,"加 MAX_FILE_BYTES=32MiB / MAX_BUNDLE_BYTES=128MiB / MAX_ENTRIES=10000; walkFiles 用 lstatSync 拒绝符号链接; readJsonlBounded 限条目","tests/import-export.test.mjs; commit b8055d9"
+IMP-002,S1,VERIFIED,code_review,策略导入可落任意文件与不可信内容,quant/importer.js strategies 分支 copyFileSync 直写无校验,"加 SAFE_NAME 校验 + 静态断言(export default/score)后才复制,否则 skip+errors","tests/import-export.test.mjs; commit b8055d9"
+IMP-003,S2,VERIFIED,code_review,CSV 导出公式注入,quant/export.js csvCell 对 = + - @ 等前导未转义,"在加引号前对前导 =+-@\t\r 前缀单引号(单引号不触发公式)","tests/import-export.test.mjs; commit b8055d9"
+DATA-001,S2,FIXED,code_review,行情健康度无法区分 fresh/stale/unavailable,market-radar cached() 未记录 TTL,"cached() 记录 entry.ttl; /health 增加 sources[] 新鲜度分类","commit 064c014"
