@@ -14,7 +14,7 @@ import { catalog, combine, planFor } from './strategies.js'
 import * as paper from './paper.js'
 import { logDecision, logEvent, recentEvents, venueInfo } from './execution.js'
 import { userStrategies } from './user.js'
-import { buildReview, getSession, markEquity, noteOpen, noteTrade, progressOf, saveReview, stop as stopSession } from './session.js'
+import { buildReview, getSession, markEquity, noteOpen, noteTrade, progressOf, saveReview, stop as stopSession, syncOpens } from './session.js'
 import { recordEquity as archiveEquity, recordSession } from './archive.js'
 import { loadConfig, publicConfig, universeOf } from './config.js'
 import { assess as assessRisk, reaction as riskReaction } from './risk.js'
@@ -449,6 +449,10 @@ async function buildSnapshot({ tick = false } = {}) {
 
   const state = paper.loadState()
   let current = state
+  // `paper.step` mutates the book in place and hands the same object back, so
+  // comparing the result against `state` always says "nothing new" — every
+  // entry went unlogged and 已开仓 stayed at 0. Snapshot the keys first.
+  const beforeKeys = new Set(Object.keys(state.positions ?? {}))
   let events = []
   const sessionBefore = getSession()
   const running = sessionBefore.status === 'running'
@@ -494,7 +498,7 @@ async function buildSnapshot({ tick = false } = {}) {
         note: `止损 ${trail.from} → ${trail.to}（浮盈 ${trail.peakR}R）`,
       })
     }
-    const opened = Object.keys(current.positions).filter(key => !state.positions[key])
+    const opened = Object.keys(current.positions).filter(key => !beforeKeys.has(key))
     for (const key of opened) {
       const position = current.positions[key]
       logEvent({
@@ -664,7 +668,21 @@ async function buildSnapshot({ tick = false } = {}) {
     session = getSession()
   }
 
+  // Entries opened after this run started, taken from the book itself. Used to
+  // repair `opens` for runs that predate the counting fix (or that lost a tick):
+  // safe to do only while nothing has closed yet, otherwise closes shift it.
+  if (session.status === 'running' && (session.trades ?? 0) === 0 && session.startedAt) {
+    const liveOpen = (summary.openPositions ?? []).filter(position => Number(position.openedAt ?? 0) >= session.startedAt).length
+    if (liveOpen > (session.opens ?? 0)) session = syncOpens(liveOpen)
+  }
+
   const progress = progressOf(session, summary.equity)
+  // A stopped run can keep its positions (exitPolicy.onStop = 'keep'), so the
+  // position count may include books this run never opened. Report that split
+  // instead of letting "Opened 0 / Positions 2" look like a broken counter.
+  progress.inherited = session.startedAt
+    ? (summary.openPositions ?? []).filter(position => Number(position.openedAt ?? 0) < session.startedAt).length
+    : 0
 
   // ---- the brain: only while a run is live, at most once per interval ------
   // This is the passive trigger: nothing is asked before a run starts or after

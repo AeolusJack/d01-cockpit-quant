@@ -152,6 +152,20 @@ export function noteOpen() {
   return write({ ...state, opens: (state.opens ?? 0) + 1 })
 }
 
+/**
+ * Lift `opens` up to a value the book can prove. Only ever raises it: entries
+ * the engine failed to count (v1.3.0–v1.6.2 never counted any, because
+ * paper.step mutated the book in place) can be recovered from `openedAt`,
+ * but a counter that is already higher is left alone.
+ */
+export function syncOpens(count) {
+  const state = read()
+  if (state.status !== 'running') return state
+  const target = Math.max(0, Number(count) || 0)
+  if ((state.opens ?? 0) >= target) return state
+  return write({ ...state, opens: target })
+}
+
 /** Progress towards the goals, for the panel header. */
 export function progressOf(session, equity) {
   if (!session || session.status !== 'running') return null
