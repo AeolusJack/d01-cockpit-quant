@@ -21,9 +21,9 @@
 | LIFECYCLE | 21.3 | 纯模块 `quant/lifecycle.js` 已交付并测试；未接入引擎 |
 | COST | 21.4 | 纯模块 `quant/cost.js` 已交付并测试（定点 PnL 报告）；未接入引擎 |
 | ASSET | 21 / 22 | 本地资产库 UI |
-| MODEL / PAPER-CORE | 17 / 21 | Provider 契约（Brain/Decision/Model）与纸面核心 |
+| MODEL / PAPER-CORE | 17 / 21 | Provider 契约校验 `quant/providers.js` 已交付并测试；Brain/Decision/Model 运行时未接入引擎 |
 | AGENT-CONTROL | 14 | 租约状态机 `quant/control.js` 已交付并测试；SQLite 持久化 + 写 MCP 工具 + ControlPlane 未实现 |
-| RESEARCH-LAB | 22.4 | 回测/回放/影子对比 + 数据集 manifest |
+| RESEARCH-LAB | 22.4 | 数据集 manifest `quant/dataset.js` 已交付并测试（禁 look-ahead / reject 临时 K 线）；回测/回放/影子 UI 未实现 |
 | MCP-EXT | 14.7 | 12 个扩展写 MCP 工具（submit_decision / run_backtest 等） |
 | COCKPIT-UI | 29 | 原生驾驶舱单/双屏 |
 | COMMUNITY-GROWTH | 28 | 社区入口 / 手动更新入口 UI |
