@@ -7,11 +7,12 @@
 
 - STOP-FIX：停止修复（runId 世代 + 原子单写 + 幂等 stop + tick 串行化加固）。
 - LIBRARY-IO：笔记/策略库独立导入导出（大小上限、符号链接拒绝、条目上限、策略静态校验、原子提交）。
-- LEGACY-REGRESSION：`node --test` 回归套件（116 项）。
+- LEGACY-REGRESSION：`node --test` 回归套件（146 项）。
 - DATA-QUALITY：行情源新鲜度诊断 + 每源熔断器（`market-radar/source-state.js`，连续 5 次失败熔断 60s，half-open 探测；接入 `cached()` 与 `/health` 的 `breakers`）。
 - ENTITLEMENT-RESERVE：本地权益契约 `/api/capabilities`。
 - RECOVERY：runtime 单写者锁（O_EXCL + PID 存活 + 心跳过期检测，崩溃偷锁；`quant/runtime-lock.js`）。
-- MCP-READ：只读 MCP stdio server（13 工具：9 只读 + 3 纯计算 + 1 研究笔记；JSON-RPC 2.0 framing；`mcp/server.js` + `mcp/tools.js`）。
+- MCP-READ / MCP-EXT：MCP stdio server（19 工具：读面 + 纯计算 + 研究笔记 + 控制面 request/get/renew/release + 提交 brain_report/decision；JSON-RPC 2.0 framing；`mcp/server.js` + `mcp/tools.js`）。
+- AGENT-CONTROL：租约状态机 `quant/control.js` + SQLite 持久层 `quant/agent-db.js`（10 表 WAL）+ ControlPlane 编排 `quant/agent-control.js`（控制权生命周期 + snapshot/report/decision 校验 + 审计）。
 
 ## P1（未实现，下一阶段）
 
@@ -22,15 +23,16 @@
 | COST | 21.4 | 纯模块 `quant/cost.js` 已交付并测试（定点 PnL 报告）；`paper.js` 已在每笔平仓记录附加 `costs` 往返费用分解（entry/exit 手续费+滑点+资金费+净PnL），`summarise()` 聚合为 `costs` 报告 |
 | ASSET | 21 / 22 | 本地资产库 UI |
 | MODEL / PAPER-CORE | 17 / 21 | Provider 契约校验 `quant/providers.js` 已交付并测试；Brain/Decision/Model 运行时未接入引擎 |
-| AGENT-CONTROL | 14 | 租约状态机 `quant/control.js` 已交付并测试；SQLite 持久化 + 写 MCP 工具 + ControlPlane 未实现 |
+| AGENT-CONTROL | 14 | 已实现：租约状态机 + SQLite 持久层 + ControlPlane 编排 + 写 MCP 工具（request/get/renew/release/submit）；**未接入网页面板**（接管仍需人类在 UI 批准，当前 ControlPlane 仅 MCP 侧） |
 | RESEARCH-LAB | 22.4 | 数据集 manifest `quant/dataset.js` 已交付并测试（禁 look-ahead / reject 临时 K 线）；回测/回放/影子 UI 未实现 |
-| MCP-EXT | 14.7 | 12 个扩展写 MCP 工具（submit_decision / run_paper 等）；已加 3 个纯计算工具（信号变换、成本估算、回测执行）+ 1 个研究笔记写工具（`d01_append_research_note`） |
+| MCP-EXT | 14.7 | 已实现控制面写工具（request/get/renew/release/submit brain_report/submit_decision，共 19 工具）；`run_paper` / `get_job` / `cancel_job` / `claim_task` 等纸面核心/任务队列工具未实现 |
 | COCKPIT-UI | 29 | 双屏驾驶舱 shell 已交付（可拖分屏 60/40 + 驾驶舱/行情/量化视图切换 + 头部运行胶囊 + 数据新鲜度 + 实时信号条 + 布局持久化 + 窄屏自适应，commit `d714eeb`）；K 线逐点标注真实信号（深联动）未实现 |
 | COMMUNITY-GROWTH | 28 | 社区入口已实现（`COMMUNITY_LINK` 可配置，默认隐藏）；手动更新沿用 market-radar 面板内自更新 |
 
 ## 暂缓（免费插件边界，非缺陷）
 
-- **写 MCP 工具 / Agent 接管**：租约、决策提交、回测执行需 ControlPlane（P1），只读 MCP 已交付。
+- **网页面板的 Agent 接管 UI**：ControlPlane 已实现（MCP 侧 + 持久化），但网页面板尚无批准/撤销接管的人工界面（需 UI 工作）。
+- **run_paper / 任务队列 MCP 工具**：纸面核心执行与任务调度需引擎接入（P1），当前 MCP 提供回测执行 + 控制面 + 提交，不含 run_paper/get_job/cancel_job/claim_task。
 
 ## 诚实声明
 

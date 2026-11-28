@@ -18,13 +18,13 @@
 | STRATEGY-TRANSFORM | 21.1 / 21.2 | done | `transform_mode`（normal/reverse）已接入引擎；shadow 留研究实验室 |
 | LIFECYCLE | 21.3 | partial | 纯模块 `quant/lifecycle.js` + 测试（状态机 + 退出仲裁）；未接入引擎 |
 | COST | 21.4 | partial | 纯模块 `quant/cost.js` + 测试（定点 PnL 报告）；`paper.js` 每笔平仓记录附加 `costs` 往返费用分解，`summarise()` 聚合成本报告 |
-| MCP-READ | 14.7 | done | 只读 MCP stdio server（13 工具：9 只读 + 3 纯计算 + 1 研究笔记；JSON-RPC framing）；`mcp/server.js` + `mcp/tools.js` |
-| AGENT-CONTROL | 14.5 | partial | 租约状态机 `quant/control.js` + 测试（request/approve/heartbeat/revoke/expire/reset + fence epoch）；SQLite 持久化与 ControlPlane 未实现 |
+| MCP-READ / MCP-EXT | 14.7 | done | MCP stdio server（19 工具：读面 + 纯计算 + 研究笔记 + 控制面 + 提交）；`mcp/server.js` + `mcp/tools.js` |
+| AGENT-CONTROL | 14.5 / 14.11 | done | 租约状态机 `quant/control.js` + SQLite 持久层 `quant/agent-db.js`（10 表 WAL）+ ControlPlane 编排 `quant/agent-control.js`（request/approve/renew/release/expire/reset + snapshot/report/decision + 审计） |
 | MODEL / PAPER-CORE | 14.3 / 14.6 | partial | Provider 契约校验 `quant/providers.js` + 测试（MarketSnapshot/BrainReport/DecisionProposal + 确定性 RiskGate 禁 live）；未接入引擎 |
 | RESEARCH-LAB | 22.4 / 25.1 | partial | 数据集 manifest `quant/dataset.js` + 测试（revision 派生、禁 look-ahead、reject 临时 K 线）；回测/回放 UI 未实现 |
 | COCKPIT-UI | 29 | done | 双屏驾驶舱 shell（可拖分屏 60/40 + 驾驶舱/行情/量化视图切换 + 头部运行胶囊 + 数据新鲜度 + 实时信号条 + 布局持久化 + 窄屏自适应 + 社区入口）；`packages/cockpit/client.js`；commit `d714eeb` |
 | COMMUNITY-GROWTH | 28 | partial | 社区入口已实现（`COMMUNITY_LINK` 可配置，默认隐藏）；手动更新入口沿用 market-radar 面板内自更新（`update.js`） |
-| ASSET / MCP-EXT | 21 / 22 / 14.7 | partial | P1 工作包，见 SPEC-GAPS.md（MCP 已含回测执行 + 研究笔记） |
+| ASSET | 21 / 22 | partial | P1 工作包，见 SPEC-GAPS.md（笔记/策略/历史已有基础视图，深视图与资产库 UI 未实现） |
 
 ## 提交历史（本仓自基线起）
 
@@ -54,7 +54,10 @@
 | `ad7e162` | docs: mark cockpit shell delivered (COCKPIT-UI done) |
 | `a1dbad0` | feat(cockpit): persist layout, adaptive narrow layout, community entry |
 | `d714eeb` | feat(cockpit): surface live quant signals alongside the market board |
+| `43e91ef` | feat(quant): add agent SQLite persistence layer (spec 14.11) |
+| `c0d719a` | feat(quant): add agent ControlPlane orchestrator (spec 14/17) |
+| `d002ee4` | feat(mcp): add control-plane + submit tools (19 tools total) |
 
 ## 测试
 
-`npm test`（`node --test "tests/*.test.mjs"`）覆盖：session 停止状态机、config 密钥掩码、导入导出（公式注入/符号链接/条目上限/策略静态校验）、策略变换、持仓生命周期、成本引擎、runtime 单写者锁、只读 MCP 工具（含回测执行 + 研究笔记）+ JSON-RPC framing、Agent 接管租约状态机、数据集 manifest、Provider 契约与 RiskGate、paper 往返费用分解、行情源熔断器。当前 116 项全绿。
+`npm test`（`node --test "tests/*.test.mjs"`）覆盖：session 停止状态机、config 密钥掩码、导入导出（公式注入/符号链接/条目上限/策略静态校验）、策略变换、持仓生命周期、成本引擎、runtime 单写者锁、MCP 工具（读面 + 回测执行 + 研究笔记 + 控制面 + 提交）+ JSON-RPC framing、Agent 接管租约状态机、SQLite 持久层、ControlPlane 编排、数据集 manifest、Provider 契约与 RiskGate、paper 往返费用分解、行情源熔断器。当前 146 项全绿。
