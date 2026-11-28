@@ -25,8 +25,8 @@
 | AGENT-CONTROL | 14 | 租约状态机 `quant/control.js` 已交付并测试；SQLite 持久化 + 写 MCP 工具 + ControlPlane 未实现 |
 | RESEARCH-LAB | 22.4 | 数据集 manifest `quant/dataset.js` 已交付并测试（禁 look-ahead / reject 临时 K 线）；回测/回放/影子 UI 未实现 |
 | MCP-EXT | 14.7 | 12 个扩展写 MCP 工具（submit_decision / run_paper 等）；已加 3 个纯计算工具（信号变换、成本估算、回测执行）+ 1 个研究笔记写工具（`d01_append_research_note`） |
-| COCKPIT-UI | 29 | 双屏驾驶舱 shell 已交付（可拖分屏 60/40 + 驾驶舱/行情/量化视图切换 + 头部运行胶囊 + 数据新鲜度，commit `ed86f89`）；双屏信号联动（K 线标注真实信号）、布局持久化、窄屏自适应单屏未实现 |
-| COMMUNITY-GROWTH | 28 | 社区入口 / 手动更新入口 UI |
+| COCKPIT-UI | 29 | 双屏驾驶舱 shell 已交付（可拖分屏 60/40 + 驾驶舱/行情/量化视图切换 + 头部运行胶囊 + 数据新鲜度 + 实时信号条 + 布局持久化 + 窄屏自适应，commit `d714eeb`）；K 线逐点标注真实信号（深联动）未实现 |
+| COMMUNITY-GROWTH | 28 | 社区入口已实现（`COMMUNITY_LINK` 可配置，默认隐藏）；手动更新沿用 market-radar 面板内自更新 |
 
 ## 暂缓（免费插件边界，非缺陷）
 

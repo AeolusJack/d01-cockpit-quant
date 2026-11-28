@@ -22,8 +22,8 @@
 | AGENT-CONTROL | 14.5 | partial | 租约状态机 `quant/control.js` + 测试（request/approve/heartbeat/revoke/expire/reset + fence epoch）；SQLite 持久化与 ControlPlane 未实现 |
 | MODEL / PAPER-CORE | 14.3 / 14.6 | partial | Provider 契约校验 `quant/providers.js` + 测试（MarketSnapshot/BrainReport/DecisionProposal + 确定性 RiskGate 禁 live）；未接入引擎 |
 | RESEARCH-LAB | 22.4 / 25.1 | partial | 数据集 manifest `quant/dataset.js` + 测试（revision 派生、禁 look-ahead、reject 临时 K 线）；回测/回放 UI 未实现 |
-| COCKPIT-UI | 29 | done | 双屏驾驶舱 shell（可拖分屏 60/40 + 驾驶舱/行情/量化视图切换 + 头部运行胶囊 + 数据新鲜度）；`packages/cockpit/client.js`；commit `ed86f89` |
-| COMMUNITY-GROWTH | 28 | gap | 社区入口 / 手动更新入口 UI 未实现（P1，UI） |
+| COCKPIT-UI | 29 | done | 双屏驾驶舱 shell（可拖分屏 60/40 + 驾驶舱/行情/量化视图切换 + 头部运行胶囊 + 数据新鲜度 + 实时信号条 + 布局持久化 + 窄屏自适应 + 社区入口）；`packages/cockpit/client.js`；commit `d714eeb` |
+| COMMUNITY-GROWTH | 28 | partial | 社区入口已实现（`COMMUNITY_LINK` 可配置，默认隐藏）；手动更新入口沿用 market-radar 面板内自更新（`update.js`） |
 | ASSET / MCP-EXT | 21 / 22 / 14.7 | partial | P1 工作包，见 SPEC-GAPS.md（MCP 已含回测执行 + 研究笔记） |
 
 ## 提交历史（本仓自基线起）
@@ -51,6 +51,9 @@
 | `ec97ff4` | feat(market-radar): add per-source circuit breaker (spec 15.4/15.5) |
 | `65ea993` | feat(mcp): add research backtest and note-append tools |
 | `ed86f89` | feat(cockpit): add dual-screen cockpit shell composing markets + quant (spec 29) |
+| `ad7e162` | docs: mark cockpit shell delivered (COCKPIT-UI done) |
+| `a1dbad0` | feat(cockpit): persist layout, adaptive narrow layout, community entry |
+| `d714eeb` | feat(cockpit): surface live quant signals alongside the market board |
 
 ## 测试
 
