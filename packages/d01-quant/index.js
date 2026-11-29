@@ -337,7 +337,9 @@ export function apply(ctx) {
       clearTimeout(timer)
       if (res.ok) latest = (await res.json())?.version ?? null
     } catch { /* offline: fall through and reinstall from the branch */ }
-    if (latest !== null && latest === installed) {
+    // The raw manifest can lag behind master for a minute or two after a push;
+    // never treat an older tag as an update, or the button downgrades itself.
+    if (latest !== null && cmpVersion(latest, installed) <= 0) {
       return { ok: true, started: false, reason: 'up-to-date', installed }
     }
     const spec = 'git+https://github.com/AeolusJack/d01-suite.git#master'
