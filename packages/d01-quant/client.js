@@ -3809,21 +3809,34 @@ window.__ModuleLoader__.load({
         void loadAll({ tick: false })
         void loadCatalog()
 
-        if (runtime.timer) clearInterval(runtime.timer)
-        runtime.timer = setInterval(() => {
-          if (typeof document !== 'undefined' && document.hidden) return
-          const state = store.get()
-          const running = state.session?.status === 'running'
-          if (!running)// nothing to poll when idle; still refresh every 5 minutes for context
-          {
-            if (!runtime.lastIdle || Date.now() - runtime.lastIdle > 300000) {
-              runtime.lastIdle = Date.now()
-              void loadAll({ tick: false })
+        // The run loop follows the shared cadence preference (market board and
+        // quant panel share one key): fixed seconds when the user picked one,
+        // otherwise "auto" = quick while a run is live, quiet when idle.
+        const readPollPref = () => {
+          try {
+            const n = Number(JSON.parse(localStorage.getItem('d01-suite.prefs') ?? '{}').pollMs ?? 0)
+            return Number.isFinite(n) && n > 0 ? n : 0
+          } catch { return 0 }
+        }
+        const armQuantPoll = () => {
+          if (runtime.timer) clearTimeout(runtime.timer)
+          const running = store.get().session?.status === 'running'
+          const pref = readPollPref()
+          const wait = running ? (pref || 5000) : 300000
+          runtime.timer = setTimeout(() => {
+            if (typeof document === 'undefined' || !document.hidden) {
+              const live = store.get().session?.status === 'running'
+              if (live) void loadAll({ tick: true })
+              else if (!runtime.lastIdle || Date.now() - runtime.lastIdle > 300000) {
+                runtime.lastIdle = Date.now()
+                void loadAll({ tick: false })
+              }
             }
-            return
-          }
-          void loadAll({ tick: true })
-        }, 15000)
+            armQuantPoll()
+          }, wait)
+        }
+        try { window.addEventListener('d01-suite:prefs', armQuantPoll) } catch { /* no window */ }
+        armQuantPoll()
       },
     }
   },

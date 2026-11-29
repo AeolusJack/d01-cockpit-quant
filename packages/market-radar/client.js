@@ -28,6 +28,18 @@ window.__ModuleLoader__.load({
     // Bundle-scoped namespace: a stale single-package install may already own the
     // plain name, and a failed register would render every label as a raw key.
     const NS = 'd01-suite-markets'
+
+    // Refresh cadence lives in one shared preference so the quant panel and the
+    // market board agree: 0 means "auto" (calm when idle, quick while a run lives).
+    const PREFS_KEY = 'd01-suite.prefs'
+    const POLL_CHOICES = [0, 3000, 5000, 10000, 30000]
+    function readPrefs() {
+      try { return JSON.parse(localStorage.getItem(PREFS_KEY) ?? '{}') } catch { return {} }
+    }
+    function writePrefs(patch) {
+      try { localStorage.setItem(PREFS_KEY, JSON.stringify({ ...readPrefs(), ...patch })) } catch { /* private mode */ }
+      try { window.dispatchEvent(new CustomEvent('d01-suite:prefs')) } catch { /* no window */ }
+    }
     const PANEL_ID = 'market-radar'
     const API = '/market-radar/api'
 
@@ -792,6 +804,16 @@ window.__ModuleLoader__.load({
                 if (!state.detail) void loadDetail(state.detailKey, state.detailInterval)
               },
             }, t('tab.equity')),
+            h('span', { style: { fontSize: 10, color: MUTED } }, t('cadence')),
+            ...POLL_CHOICES.map((ms) => h(Chip, {
+              key: `poll-${ms}`,
+              active: Number(state.pollMs ?? readPrefs().pollMs ?? 0) === ms,
+              title: ms === 0 ? t('cadence.autoHint') : '',
+              onClick: () => {
+                writePrefs({ pollMs: ms })
+                store.patch({ pollMs: ms })
+              },
+            }, ms === 0 ? t('cadence.auto') : `${ms / 1000}s`)),
             h(Chip, { title: t('refresh'), onClick: refresh }, busy ? t('loading') : t('refresh')),
             h(VersionChip, {
               update: state.update,
@@ -1425,6 +1447,9 @@ window.__ModuleLoader__.load({
     const ZH = {
       panel: 'D-01 行情',
       refresh: '刷新',
+  cadence: '刷新频率',
+  'cadence.auto': '自动',
+  'cadence.autoHint': '跑量化时自动加快，空闲时放慢',
       loading: '加载中',
       updated: '更新于',
       version: {
@@ -1519,6 +1544,9 @@ window.__ModuleLoader__.load({
     const EN = {
       panel: 'D-01 Markets',
       refresh: 'Refresh',
+  cadence: 'Refresh',
+  'cadence.auto': 'Auto',
+  'cadence.autoHint': 'Quick while a run is live, calm when idle',
       loading: 'Loading',
       updated: 'Updated',
       version: {
@@ -1627,8 +1655,9 @@ window.__ModuleLoader__.load({
       }
         const t = ctx.locale.bind(NS)
 
-        // One poller feeds the panel and the sidebar tail.
-        runtime.timer = setInterval(() => {
+        // One poller feeds the panel and the sidebar tail. It re-arms itself so a
+        // cadence change lands without a reload, and rounds never overlap.
+        const round = () => {
           try {
             if (document.hidden) return
           } catch {
@@ -1643,7 +1672,20 @@ window.__ModuleLoader__.load({
             void loadMacro()
             if (current.detail) void loadDetail(current.detailKey, current.detailInterval)
           }
-        }, 30000)
+        }
+        const arm = () => {
+          if (runtime.timer) clearTimeout(runtime.timer)
+          const pref = Number(readPrefs().pollMs ?? 0)
+          const wait = Number.isFinite(pref) && pref > 0 ? pref : 30000
+          runtime.timer = setTimeout(() => {
+            round()
+            arm()
+          }, wait)
+        }
+        try {
+          window.addEventListener('d01-suite:prefs', arm)
+        } catch { /* no window */ }
+        arm()
         void loadMarket('cn')
         // Version checks are cheap but pointless every 30s: once now, then hourly.
         void loadUpdate()
