@@ -5842,6 +5842,26 @@ window.__ModuleLoader__.load({
       return dict[key] ?? key
     }
 
+    // Walking into a main panel: ask the layout service first, and if the host
+    // refuses (panel still mounting, id not registered yet) click the very row
+    // the user would have clicked. Never leave the egg closing onto a blank page.
+    function enterPanel(layout, id, props) {
+      try {
+        layout?.selectPanel?.(id)
+        return true
+      } catch { /* fall through to the sidebar row */ }
+      try {
+        const row = Array.from(document.querySelectorAll('button, a, [role="button"]'))
+          .find((n) => n.getAttribute && (n.getAttribute('data-panel-id') === id || n.getAttribute('data-panelid') === id))
+        const name = props?.label || (typeof props?.t === 'function' ? props.t('panel.name') : '')
+        const labeled = name ? Array.from(document.querySelectorAll('button, a, [role="button"]'))
+          .find((n) => (n.textContent || '').includes(name)) : null
+        const hit = row || labeled
+        if (hit) { hit.click(); return true }
+      } catch { /* no sidebar on this host */ }
+      return false
+    }
+
     // Shell overlay shortcut: a ¥/$ chip pinned above the sidebar foot. Overlay
     // content is passive by default, so the chip re-enables pointer events on
     // itself; one click opens the breather card, which links into the cockpit.
@@ -5857,10 +5877,8 @@ window.__ModuleLoader__.load({
         }
       }, [])
       if (!on) return null
-      const open = () => {
-        try { layout?.selectPanel?.(PANEL_ID) } catch { /* main panel may be unregistered while loading */ }
-      }
-      return h('div', { style: { position: 'fixed', left: 16, bottom: 72, zIndex: 41, pointerEvents: 'auto' } },
+      const open = () => { enterPanel(layout, PANEL_ID, { t }) }
+      return h('div', { style: { position: 'fixed', left: 16, bottom: 96, zIndex: 41, pointerEvents: 'auto' } },
         h('button', {
           type: 'button',
           title: sayText(t, 'about.moneyHint'),
@@ -5869,10 +5887,10 @@ window.__ModuleLoader__.load({
           style: {
             appearance: 'none', border: '1px solid rgba(21, 94, 239, 0.28)',
             background: 'linear-gradient(140deg, #fff4ec 0%, #ffffff 58%)',
-            borderRadius: 14, padding: '10px 14px', cursor: 'pointer',
-            display: 'inline-flex', alignItems: 'center', gap: 3,
-            fontSize: 19, fontWeight: 800, lineHeight: 1, letterSpacing: 0.5,
-            boxShadow: '0 4px 14px rgba(15, 23, 42, 0.14)',
+            borderRadius: 12, padding: '7px 10px', cursor: 'pointer',
+            display: 'inline-flex', alignItems: 'center', gap: 2,
+            fontSize: 15, fontWeight: 800, lineHeight: 1, letterSpacing: 0.3,
+            boxShadow: '0 3px 10px rgba(15, 23, 42, 0.12)',
           },
         }, h('span', { style: { color: DOWN } }, '¥'), h('span', { style: { color: UP } }, '$')))
     }
@@ -5963,7 +5981,7 @@ window.__ModuleLoader__.load({
       const goPanel = (view) => {
         try { writePref({ view }) } catch { /* storage may be off */ }
         try { window.dispatchEvent(new CustomEvent('d01:prefs')) } catch { /* no window */ }
-        try { layout?.selectPanel?.(PANEL_ID) } catch { /* panel may not be registered yet */ }
+        enterPanel(layout, PANEL_ID, { t })
         try { onOpen?.() } catch { /* noop */ }
         close()
       }
