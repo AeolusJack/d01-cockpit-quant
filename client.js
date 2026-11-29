@@ -5777,16 +5777,37 @@ window.__ModuleLoader__.load({
     // running, its update state and the re-check action. Star / community /
     // sponsor / download live inside the cockpit panel (AboutLinks) so they are
     // one click away while trading; this card stays about the version.
+    // Which plugin page are we on? The host does not hand the subject down to
+    // every detail section, so read the page itself: the detail title sits in
+    // the content column, while the sidebar row lives left of it.
+    function looksLikeOurPage() {
+      try {
+        const href = typeof location !== 'undefined'
+          ? `${location.hash}${location.pathname}${location.search}` : ''
+        if (/d01/i.test(href)) return true
+        const nodes = Array.from(document.querySelectorAll('h1, h2, h3, [class*="title" i], [class*="name" i]'))
+        return nodes.some((n) => {
+          const text = (n.textContent || '').trim()
+          if (!text || text.length > 80) return false
+          if (!/D-01|d01-suite|行情与量化/.test(text)) return false
+          const rect = n.getBoundingClientRect()
+          return rect.width > 0 && rect.left > 150
+        })
+      } catch { return false }
+    }
+
     function AboutCard({ t, subject, strict }) {
       // The detail section renders for every plugin in the host, so when it is
       // drawn from there we require positive proof that this is D-01. The
       // settings card is already scoped to our plugin, so it passes strict=false.
-      if (strict) {
-        const who = subject == null ? ''
-          : (typeof subject === 'string' ? subject
-            : (subject.id ?? subject.name ?? subject.entryId ?? subject.bundle ?? subject.packageName ?? ''))
-        if (!/d01/i.test(String(who))) return null
-      }
+      const [mine, setMine] = useState(() => (strict ? looksLikeOurPage() : true))
+      useEffect(() => {
+        if (!strict) return undefined
+        const a = setTimeout(() => setMine(looksLikeOurPage()), 90)
+        const b = setTimeout(() => setMine(looksLikeOurPage()), 420)
+        return () => { clearTimeout(a); clearTimeout(b) }
+      }, [strict])
+      if (strict && !mine) return null
       const english = typeof navigator !== 'undefined' && navigator.language?.startsWith('en')
       // Translator keys can lag one host build behind; fall back to plain text
       // instead of leaking raw keys like "about.recheck" into the page.
@@ -6522,7 +6543,7 @@ window.__ModuleLoader__.load({
           ctx.slots.inject('plugins.detail.section', () => ctx.slots.register({
             name: 'plugins.detail.section',
             id: 'd01-suite-about',
-            order: 90,
+            order: 20,
             locale: NS,
             inject: () => ({ t }),
           }, (props) => h(AboutCard, { t, subject: props?.subject, strict: true })))
