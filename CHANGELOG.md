@@ -1,3 +1,12 @@
+## v2.8.0 — 2026-11-29
+
+- 行情源全部带兜底，量化不再因为单一上游被限制就整盘空白：
+  - 币圈永续走 fapi，被 451 时自动改用现货镜像（`data-api.binance.vision`），同一根 K 线；
+  - 美股永续（NVDA/TSLA/SPY/QQQ…）fapi 被限制时改用腾讯美股日线，日线严格对齐、1 小时槽位用日线替代并在 `dataNotes` 里明确标注「已降级」；
+  - 每一次成功抓取都会镜像到 `state/cache/bars/*.json`，网络彻底断掉时用最后一份好数据继续算，标注缓存时间；
+  - `/d01/api/snapshot` 新增 `dataNotes`（kind: cache / degraded），面板可以据此提示"数据不是最新"而不是显示空白。
+- 新增 `bars.staleSources()` / `clearDegraded()`，供健康检查与面板展示。
+
 ## v2.7.1 — 2026-11-29
 
 - 兼容升级前写下的 `session.json`：老文件只有 `status` 没有 `desired`，现在会按状态反推一次意图（running→愿意继续跑，stopped→保持停），避免升级那一刻把正在跑的盘误判成"用户主动停"。

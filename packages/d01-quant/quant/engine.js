@@ -880,6 +880,9 @@ async function buildSnapshot({ tick = false } = {}) {
     ts: Date.now(),
     instruments,
     failures,
+    // Series served from the disk cache instead of a live upstream. The panel
+    // shows this so "board is old" never looks like "board is empty".
+    dataNotes: bars.staleSources(),
     byMarket,
     stats: summary,
     events,
