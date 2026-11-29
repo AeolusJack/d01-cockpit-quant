@@ -125,6 +125,8 @@ window.__ModuleLoader__.load({
       'about.outdated': '有新版本',
       'about.checkFailed': '检查失败，稍后再试',
       'about.money': '面板左下角的 ¥/$ 快捷按钮',
+      'about.sidebar': '侧边栏里的 D-01 入口',
+      'about.sidebarHint': '关掉后只能用 ¥/$ 按钮进来',
       'about.moneyHint': '点一下，先别急着下单',
       'about.on': '显示',
       'about.off': '隐藏',
@@ -209,6 +211,8 @@ window.__ModuleLoader__.load({
       'about.outdated': 'Update available',
       'about.checkFailed': 'Check failed, try later',
       'about.money': '¥/$ shortcut in the panel corner',
+      'about.sidebar': 'D-01 entry in the sidebar',
+      'about.sidebarHint': 'When off, only the ¥/$ chip gets you in',
       'about.moneyHint': 'Press it before you press buy',
       'about.on': 'Shown',
       'about.off': 'Hidden',
@@ -322,9 +326,16 @@ window.__ModuleLoader__.load({
     // running, its update state and the re-check action. Star / community /
     // sponsor / download live inside the cockpit panel (AboutLinks) so they are
     // one click away while trading; this card stays about the version.
-    function AboutCard({ t, subject }) {
-      // The detail slot renders for every bundle; only draw on our own page.
-      if (subject && subject.id && !String(subject.id).toLowerCase().includes('d01')) return null
+    function AboutCard({ t, subject, strict }) {
+      // The detail section renders for every plugin in the host, so when it is
+      // drawn from there we require positive proof that this is D-01. The
+      // settings card is already scoped to our plugin, so it passes strict=false.
+      if (strict) {
+        const who = subject == null ? ''
+          : (typeof subject === 'string' ? subject
+            : (subject.id ?? subject.name ?? subject.entryId ?? subject.bundle ?? subject.packageName ?? ''))
+        if (!/d01/i.test(String(who))) return null
+      }
       const english = typeof navigator !== 'undefined' && navigator.language?.startsWith('en')
       // Translator keys can lag one host build behind; fall back to plain text
       // instead of leaking raw keys like "about.recheck" into the page.
@@ -334,6 +345,13 @@ window.__ModuleLoader__.load({
       }
       const [about, setAbout] = useState(null)
       const [money, setMoney] = useState(() => { try { return readPref().money !== false } catch { return true } })
+      const [side, setSide] = useState(() => { try { return readPref().sidebar !== false } catch { return true } })
+      const toggleSide = () => {
+        const next = !side
+        setSide(next)
+        writePref({ sidebar: next })
+        try { window.dispatchEvent(new CustomEvent('d01:prefs')) } catch { /* 事件不可用也不影响持久化 */ }
+      }
       const toggleMoney = () => {
         const next = !money
         setMoney(next)
@@ -372,6 +390,16 @@ window.__ModuleLoader__.load({
               padding: '1px 9px', fontSize: 11, cursor: 'pointer',
             },
           }, money ? say('about.on', '显示', 'Shown') : say('about.off', '隐藏', 'Hidden'))),
+        h('div', { style: { marginTop: 6, display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: MUTED, flexWrap: 'wrap' } },
+          h('span', {}, say('about.sidebar', '侧边栏里的 D-01 入口', 'D-01 entry in the sidebar')),
+          h('button', {
+            type: 'button', onClick: toggleSide, title: say('about.sidebarHint', '关掉后只能用 ¥/$ 按钮进来', 'When off, only the ¥/$ chip gets you in'),
+            style: {
+              appearance: 'none', border: `1px solid ${side ? BRAND : LINE}`, borderRadius: 999,
+              background: side ? BRAND : 'transparent', color: side ? '#fff' : MUTED,
+              padding: '1px 9px', fontSize: 11, cursor: 'pointer',
+            },
+          }, side ? say('about.on', '显示', 'Shown') : say('about.off', '隐藏', 'Hidden'))),
         h('div', { style: { marginTop: 10, paddingTop: 10, borderTop: `1px solid ${LINE}`, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' } },
           h('div', { style: { display: 'flex', alignItems: 'center', gap: 10, fontSize: 12, color: MUTED } },
             h('span', { style: { color: INK, fontWeight: 650 } }, `${t('about.version')} ${version}`),
@@ -408,11 +436,19 @@ window.__ModuleLoader__.load({
         const byId = document.querySelector('[data-panel-id="' + id + '"], [data-panelid="' + id + '"]')
         if (byId) { (byId.closest('button, a, [role="button"], li') || byId).click(); return true }
       } catch { /* ignore */ }
-      try {
-        layout?.selectPanel?.(id)
-        return true
-      } catch { /* panel may not be registered yet */ }
-      return false
+      // The row may be hidden on purpose; ask for a short reveal and retry.
+      try { window.dispatchEvent(new CustomEvent('d01:reveal')) } catch { /* no window */ }
+      setTimeout(() => {
+        try {
+          const name = props?.label || (typeof props?.t === 'function' ? props.t('panel.name') : '')
+          const label = name && Array.from(document.querySelectorAll('*'))
+            .find((n) => n.children.length === 0 && (n.textContent || '').trim() === name)
+          const row = label && (label.closest('button, a, [role="button"], [role="option"], li, [tabindex]') || label)
+          if (row) { row.click(); return }
+        } catch { /* ignore */ }
+        try { layout?.selectPanel?.(id) } catch { /* panel may not be registered yet */ }
+      }, 180)
+      return true
     }
 
     // The chip rests as bare glyphs; the frame only hints itself on hover, so
@@ -956,14 +992,49 @@ window.__ModuleLoader__.load({
         const marketT = ctx.locale.bind('d01-suite-markets')
         const quantT = ctx.locale.bind('d01-suite-quant')
 
-        ctx.slots.inject('sidebar.panellist', () => ctx.slots.register({
+        // The sidebar entry can be switched off (someone at your desk should not
+        // have to see it). The ¥/$ chip asks for a reveal, clicks the row and
+        // lets it disappear again, so hiding the entry never locks you out.
+        const registerEntry = () => ctx.slots.register({
           name: 'sidebar.panellist',
           id: PANEL_ID,
           order: 10,
           priority: -1,
           label: () => t('panel.name'),
           locale: NS,
-        }, PanelIcon))
+        }, PanelIcon)
+        let entryDispose = null
+        let revealTimer = null
+        const syncEntry = () => {
+          let show = true
+          try { show = readPref().sidebar !== false } catch { /* private mode */ }
+          if (show && !entryDispose) { try { entryDispose = registerEntry() } catch { entryDispose = null } }
+          else if (!show && entryDispose) { try { entryDispose() } catch { /* already gone */ } entryDispose = null }
+        }
+        const revealEntry = () => {
+          if (!entryDispose) { try { entryDispose = registerEntry() } catch { entryDispose = null } }
+          if (revealTimer) clearTimeout(revealTimer)
+          revealTimer = setTimeout(() => { syncEntry() }, 2600)
+        }
+        try {
+          ctx.slots.inject('sidebar.panellist', () => {
+            syncEntry()
+            try {
+              window.addEventListener('d01:prefs', syncEntry)
+              window.addEventListener('storage', syncEntry)
+              window.addEventListener('d01:reveal', revealEntry)
+            } catch { /* no window */ }
+            return () => {
+              try {
+                window.removeEventListener('d01:prefs', syncEntry)
+                window.removeEventListener('storage', syncEntry)
+                window.removeEventListener('d01:reveal', revealEntry)
+              } catch { /* no window */ }
+              if (revealTimer) clearTimeout(revealTimer)
+              if (entryDispose) { try { entryDispose() } catch { /* already gone */ } entryDispose = null }
+            }
+          })
+        } catch { /* host without sidebar */ }
 
         // Bottom-left shortcut, right beside the Settings icon at the sidebar
         // foot: one tap walks straight into the cockpit from any page. Lives in
@@ -993,7 +1064,7 @@ window.__ModuleLoader__.load({
               key: 'd01-suite',
               locale: NS,
               inject: () => ({ t }),
-            }, () => h(AboutCard, { t })))
+            }, () => h(AboutCard, { t, strict: false })))
           })
         } catch { /* host without the plugin-card seat */ }
         try {
@@ -1003,7 +1074,7 @@ window.__ModuleLoader__.load({
             order: 90,
             locale: NS,
             inject: () => ({ t }),
-          }, () => h(AboutCard, { t })))
+          }, (props) => h(AboutCard, { t, subject: props?.subject, strict: true })))
         } catch { /* older host */ }
 
         ctx.slots.inject('main', () => ctx.slots.register({
