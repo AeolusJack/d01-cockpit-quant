@@ -5866,11 +5866,26 @@ window.__ModuleLoader__.load({
       return false
     }
 
+    // The chip rests as bare glyphs; the frame only hints itself on hover, so
+    // the resting state truly has no box.
+    function ensureChipStyle() {
+      if (typeof document === 'undefined') return
+      const id = 'd01-suite-cockpit.money-chip-style'
+      if (document.getElementById(id)) return
+      const style = document.createElement('style')
+      style.id = id
+      style.textContent = '.d01-money-chip{background:transparent;border:none;box-shadow:none}'
+        + '.d01-money-chip:hover{background:rgba(15,23,42,0.06)}'
+        + '.d01-money-chip:active{background:rgba(15,23,42,0.12)}'
+      document.head.appendChild(style)
+    }
+
     // Shell overlay shortcut: a ¥/$ chip pinned above the sidebar foot. Overlay
     // content is passive by default, so the chip re-enables pointer events on
     // itself; one click opens the breather card, which links into the cockpit.
     function ShellShortcut({ t, layout }) {
       const [on, setOn] = useState(() => { try { return readPref().money !== false } catch { return true } })
+      ensureChipStyle()
       useEffect(() => {
         const sync = () => setOn(readPref().money !== false)
         window.addEventListener('d01:prefs', sync)
@@ -5888,14 +5903,13 @@ window.__ModuleLoader__.load({
           title: sayText(t, 'about.moneyHint'),
           'aria-label': sayText(t, 'about.moneyHint'),
           onClick: () => showMoneyEgg({ t, layout, onOpen: open }),
+          className: 'd01-money-chip',
           style: {
-            appearance: 'none', border: '1px solid rgba(15, 23, 42, 0.10)',
-            background: 'rgba(255, 255, 255, 0.28)',
-            backdropFilter: 'blur(2px)',
-            borderRadius: 999, padding: '5px 10px', cursor: 'pointer',
+            appearance: 'none', border: 'none', background: 'transparent',
+            borderRadius: 999, padding: '4px 6px', cursor: 'pointer',
             display: 'inline-flex', alignItems: 'center', gap: 2,
-            fontSize: 21, fontWeight: 800, lineHeight: 1, letterSpacing: 0.2,
-            boxShadow: '0 1px 4px rgba(15, 23, 42, 0.06)',
+            fontSize: 22, fontWeight: 800, lineHeight: 1, letterSpacing: 0.2,
+            boxShadow: 'none', transition: 'background 120ms ease',
           },
         }, h('span', { style: { color: DOWN } }, '¥'), h('span', { style: { color: UP } }, '$')))
     }
