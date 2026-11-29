@@ -51,7 +51,12 @@ function ensureDir() {
 function read() {
   try {
     const parsed = JSON.parse(readFileSync(FILE, 'utf8'))
-    return { ...BLANK, ...parsed, goals: { ...DEFAULT_GOALS, ...(parsed.goals ?? {}) } }
+    const merged = { ...BLANK, ...parsed, goals: { ...DEFAULT_GOALS, ...(parsed.goals ?? {}) } }
+    // Files written before `desired` existed only carry status. Infer the
+    // intent from it once, so an upgrade does not mistake a live run for a
+    // deliberately stopped one.
+    if (!('desired' in parsed)) merged.desired = merged.status === 'running' ? 'running' : 'stopped'
+    return merged
   } catch {
     return { ...BLANK }
   }

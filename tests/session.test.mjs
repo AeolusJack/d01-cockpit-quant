@@ -141,3 +141,16 @@ test('resume is idempotent while the run is already live', () => {
   assert.equal(again.error, 'already running')
   session.stop('manual', 100000)
 })
+
+test('a session file written before `desired` existed infers its intent from status', () => {
+  session.start({ ...GOALS, equity: 100000 })
+  const raw = JSON.parse(readFileSync(STATE_FILE, 'utf8'))
+  delete raw.desired
+  writeFileSync(STATE_FILE, JSON.stringify(raw))
+  assert.equal(session.getSession().desired, 'running')
+  session.stop('manual', 100000)
+  const stopped = JSON.parse(readFileSync(STATE_FILE, 'utf8'))
+  delete stopped.desired
+  writeFileSync(STATE_FILE, JSON.stringify(stopped))
+  assert.equal(session.getSession().desired, 'stopped')
+})
