@@ -5591,6 +5591,7 @@ window.__ModuleLoader__.load({
       'about.eggView.quant': '只看量化',
       'about.eggView.research': '去研究',
       'about.eggClose': '关掉',
+      'about.eggMarket': '逛逛集市',
     }
 
     const EN = {
@@ -5674,6 +5675,7 @@ window.__ModuleLoader__.load({
       'about.eggView.quant': 'Quant only',
       'about.eggView.research': 'Research',
       'about.eggClose': 'Close',
+      'about.eggMarket': 'Browse the market',
     }
 
     function PanelIcon({ size = 18, active }) {
@@ -5939,6 +5941,9 @@ window.__ModuleLoader__.load({
         h('span', { style: { fontSize: 11, color: BRAND, fontWeight: 700 } }, num),
         h('span', { style: line }, text))
       const viewKeys = ['market', 'quant', 'research']
+      const openPanel = (id) => {
+        try { layout?.selectPanel?.(id); onOpen(); onClose() } catch { /* panel may not be registered */ }
+      }
       const entry = (view, label, primary) => h('button', {
         key: view,
         type: 'button',
@@ -5965,9 +5970,16 @@ window.__ModuleLoader__.load({
           numbered('02', sayText(t, 'about.eggTwo')),
           numbered('03', sayText(t, 'about.eggThree'))),
         h('div', { style: { marginTop: 12, fontSize: 11, color: MUTED, lineHeight: 1.6 } }, sayText(t, 'about.eggRisk')),
-        h('div', { style: { marginTop: 14, display: 'flex', gap: 8, flexWrap: 'wrap' } },
+        h('div', { style: { marginTop: 14, display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' } },
           entry('cockpit', h('span', null, sayText(t, 'about.eggEnter')), true),
-          viewKeys.map((v) => entry(v, sayText(t, `about.eggView.${v}`), false))))
+          viewKeys.map((v) => entry(v, sayText(t, `about.eggView.${v}`), false)),
+          h('button', {
+            key: 'marketplace',
+            type: 'button',
+            title: sayText(t, 'about.eggMarket'),
+            onClick: () => openPanel('dsh-market'),
+            style: { appearance: 'none', border: 'none', background: 'transparent', color: MUTED, fontSize: 12, cursor: 'pointer', textDecoration: 'underline', textUnderlineOffset: 3, padding: '6px 2px' },
+          }, sayText(t, 'about.eggMarket'))))
       return h('div', {
         style: { position: 'fixed', inset: 0, zIndex: 999, background: 'rgba(12, 18, 32, 0.42)', display: 'flex', alignItems: 'center', justifyContent: 'center' },
         onClick: onClose,
