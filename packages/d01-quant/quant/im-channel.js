@@ -2,9 +2,9 @@
  * Bridge to `@xmanrui/dsh-im` (the IM robot plugin).
  *
  * When that plugin is installed and the operator has bound WeChat / Feishu /
- * Telegram targets, D-01 can push its notifications through the bot the operator
- * already reads, instead of asking them to configure yet another webhook. When
- * it is not installed, or the send fails, callers fall back to the plain
+ * Telegram, D-01 can push its notifications through the bot the operator already
+ * reads, instead of asking them to configure yet another webhook. When it is not
+ * installed, has no bound bot, or the send fails, callers fall back to the plain
  * channels in `notify.js` — this module never throws and always answers with a
  * verdict.
  *
@@ -12,16 +12,24 @@
  *
  *   ctx.get('dshIm') -> {
  *     send(botId, targetId, text, options?) ...
- *     listTargets() -> { targets: [...] }
- *     listBots() -> [...]
+ *     sendChecked(botId, targetId, text, options?) ...
+ *     listBots() -> [{ botId, channel }]
+ *     listTargets(botId) -> { botId, channel, targets: [...] }
+ *     listSuggestions(botId) -> [...]        // bound conversations, ready to save
+ *     createTarget(botId, { targetId, kind, route }) -> target
  *   }
  *
- * The exact call shape of `send` is not documented for third parties, so the
- * shapes are probed in order and the first one that works is remembered for the
- * rest of the process.
+ * Proactive delivery needs a saved target: a stable `{ botId, targetId }` pair.
+ * If the operator never created one we adopt the first bound conversation as a
+ * target named `d01-alerts`, so the feature works out of the box; the operator
+ * can rename or delete it from the IM plugin's own settings.
  */
+const TARGET_LABEL = 'd01-alerts'
 let runtime = null
 let sendShape = null
+let cachedTarget = null
+let cachedAt = 0
+const CACHE_MS = 60000
 
 export function bindIm(ctx) {
   if (ctx) runtime = ctx
@@ -39,42 +47,113 @@ export function imAvailable() {
   return Boolean(service())
 }
 
-function normaliseTarget(raw) {
-  if (!raw || typeof raw !== 'object') return null
-  const botId = raw.botId ?? raw.botID ?? raw.bot?.id ?? raw.bot?.botId ?? null
-  const targetId = raw.targetId ?? raw.targetID ?? raw.id ?? null
-  if (!botId || !targetId) return null
-  return {
-    botId: String(botId),
-    targetId: String(targetId),
-    label: raw.label ?? raw.name ?? raw.title ?? String(targetId),
-    platform: raw.platform ?? raw.channel ?? raw.kind ?? raw.bot?.platform ?? null,
-    sessionSync: raw.sessionSync ?? null,
+async function bots(svc) {
+  try {
+    const list = await svc.listBots()
+    const rows = Array.isArray(list) ? list : list?.bots ?? []
+    return rows.map(row => ({
+      botId: String(row?.botId ?? row?.id ?? ''),
+      channel: row?.channel ?? row?.platform ?? null,
+    })).filter(row => row.botId)
+  } catch {
+    return []
   }
+}
+
+async function targetsOf(svc, botId) {
+  try {
+    const out = await svc.listTargets(botId)
+    const rows = Array.isArray(out) ? out : out?.targets ?? []
+    return rows.map(row => ({
+      botId: String(row?.botId ?? botId),
+      targetId: String(row?.targetId ?? ''),
+      label: row?.label ?? row?.name ?? row?.kind ?? String(row?.targetId ?? ''),
+      kind: row?.kind ?? null,
+      route: row?.route ?? null,
+      sessionSync: row?.sessionSync ?? null,
+      created: false,
+    })).filter(row => row.targetId)
+  } catch {
+    return []
+  }
+}
+
+async function suggestionsOf(svc, botId) {
+  try {
+    const out = await svc.listSuggestions(botId)
+    const rows = Array.isArray(out) ? out : out?.suggestions ?? []
+    return rows.filter(row => row && typeof row === 'object')
+  } catch {
+    return []
+  }
+}
+
+async function adoptTarget(svc, botId, suggestion) {
+  const draft = {
+    targetId: TARGET_LABEL,
+    kind: suggestion.kind ?? 'user',
+    route: suggestion.route ?? null,
+  }
+  if (!draft.route) return null
+  try {
+    const created = await svc.createTarget(botId, draft)
+    return {
+      botId,
+      targetId: String(created?.targetId ?? draft.targetId),
+      label: created?.label ?? draft.targetId,
+      kind: draft.kind,
+      route: draft.route,
+      sessionSync: created?.sessionSync ?? null,
+      created: true,
+    }
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Resolve the target to send to. Bots with no saved target get one adopted from
+ * their first bound conversation; the result is cached for a minute.
+ */
+export async function resolveTarget({ force = false } = {}) {
+  const now = Date.now()
+  if (!force && cachedTarget && now - cachedAt < CACHE_MS) return cachedTarget
+  const svc = service()
+  if (!svc) return { available: false, target: null, reason: 'im-unavailable', bots: [] }
+  const rows = await bots(svc)
+  for (const bot of rows) {
+    const saved = await targetsOf(svc, bot.botId)
+    if (saved.length) {
+      cachedTarget = { available: true, target: saved[0], all: saved, reason: null, bots: rows }
+      cachedAt = now
+      return cachedTarget
+    }
+    const suggestions = await suggestionsOf(svc, bot.botId)
+    for (const suggestion of suggestions.slice(0, 4)) {
+      const adopted = await adoptTarget(svc, bot.botId, suggestion)
+      if (adopted) {
+        cachedTarget = { available: true, target: adopted, all: [adopted], reason: null, bots: rows }
+        cachedAt = now
+        return cachedTarget
+      }
+    }
+  }
+  cachedTarget = { available: true, target: null, all: [], reason: rows.length ? 'im-no-target' : 'im-no-bot', bots: rows }
+  cachedAt = now
+  return cachedTarget
 }
 
 export async function describeIm() {
   const svc = service()
   if (!svc) return { available: false, targets: [], bots: [] }
-  let targets = []
-  let bots = []
-  let error = null
-  try {
-    const list = typeof svc.listTargets === 'function' ? await svc.listTargets() : []
-    targets = (Array.isArray(list) ? list : list?.targets ?? []).map(normaliseTarget).filter(Boolean)
-  } catch (issue) {
-    error = String(issue?.message ?? issue)
+  const resolved = await resolveTarget()
+  return {
+    available: true,
+    targets: resolved.all ?? [],
+    bots: resolved.bots ?? [],
+    adopted: resolved.target?.created === true,
+    reason: resolved.reason ?? null,
   }
-  try {
-    const list = typeof svc.listBots === 'function' ? await svc.listBots() : []
-    bots = (Array.isArray(list) ? list : list?.bots ?? []).map(bot => ({
-      id: String(bot?.id ?? bot?.botId ?? ''),
-      label: bot?.label ?? bot?.name ?? bot?.platform ?? String(bot?.id ?? ''),
-      platform: bot?.platform ?? null,
-      running: bot?.running ?? bot?.status ?? null,
-    })).filter(bot => bot.id)
-  } catch { /* bots are nice to have only */ }
-  return { available: true, targets, bots, error }
 }
 
 async function attempt(shape, svc, target, text, format) {
@@ -98,10 +177,10 @@ export async function sendIm({ text, targetId = null, format = 'plain' } = {}) {
   if (!svc) return { sent: false, reason: 'im-unavailable' }
   const body = String(text ?? '').trim()
   if (!body) return { sent: false, reason: 'empty-text' }
-  const info = await describeIm()
-  const targets = info.targets ?? []
-  if (!targets.length) return { sent: false, reason: 'im-no-target', targets: [] }
-  const target = (targetId && targets.find(item => item.targetId === targetId)) || targets[0]
+  const resolved = await resolveTarget()
+  const all = resolved.all ?? []
+  if (!all.length) return { sent: false, reason: resolved.reason ?? 'im-no-target' }
+  const target = (targetId && all.find(item => item.targetId === targetId)) || all[0]
   const order = sendShape ? [sendShape, ...SHAPES.filter(shape => shape !== sendShape)] : SHAPES
   const failures = []
   for (const shape of order) {
