@@ -60,6 +60,13 @@ async function bots(svc) {
   }
 }
 
+const problems = []
+function note(where, issue) {
+  const text = `${where}: ${String(issue?.message ?? issue)}`
+  problems.push(text)
+  if (problems.length > 12) problems.shift()
+}
+
 async function targetsOf(svc, botId) {
   try {
     const out = await svc.listTargets(botId)
@@ -73,7 +80,8 @@ async function targetsOf(svc, botId) {
       sessionSync: row?.sessionSync ?? null,
       created: false,
     })).filter(row => row.targetId)
-  } catch {
+  } catch (issue) {
+    note(`listTargets(${botId})`, issue)
     return []
   }
 }
@@ -83,7 +91,8 @@ async function suggestionsOf(svc, botId) {
     const out = await svc.listSuggestions(botId)
     const rows = Array.isArray(out) ? out : out?.suggestions ?? []
     return rows.filter(row => row && typeof row === 'object')
-  } catch {
+  } catch (issue) {
+    note(`listSuggestions(${botId})`, issue)
     return []
   }
 }
@@ -106,7 +115,8 @@ async function adoptTarget(svc, botId, suggestion) {
       sessionSync: created?.sessionSync ?? null,
       created: true,
     }
-  } catch {
+  } catch (issue) {
+    note(`createTarget(${botId})`, issue)
     return null
   }
 }
@@ -153,6 +163,7 @@ export async function describeIm() {
     bots: resolved.bots ?? [],
     adopted: resolved.target?.created === true,
     reason: resolved.reason ?? null,
+    problems: problems.slice(),
   }
 }
 
