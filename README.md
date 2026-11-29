@@ -4,7 +4,8 @@ D-01 是 DeepSeek Harness 的一组插件：一个负责看盘，一个负责按
 
 它全部在本地跑，用 Node 标准库实现，没有第三方依赖，也没有构建步骤。密钥、纸面账本和复盘数据都留在你自己的机器上。
 
-![驾驶舱双屏](docs/images/market-radar-cn.png)
+![驾驶舱双屏]<img width="1704" height="1233" alt="0292aad7-ea99-465d-aa4b-8430a62a20ab" src="https://github.com/user-attachments/assets/290f66db-b5fe-4d1c-abfb-d275add336df" />
+
 
 ---
 
