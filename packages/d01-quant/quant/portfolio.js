@@ -1,0 +1,174 @@
+/**
+ * Portfolio book: the numbers a trader needs to judge a position at a glance.
+ *
+ * The paper ledger stores only what it needs to fill orders (entry, qty, stop,
+ * targets). Everything risk-shaped — margin, liquidation, share of equity,
+ * distance to the stop — is derived here so the ledger never has to grow fields
+ * that could drift out of sync with the price.
+ *
+ * Decimal discipline: prices and notionals are rounded at the edge (6 and 2
+ * places) so the panel does not print 59123.45678901.
+ */
+
+export const PERP_DEFAULTS = {
+  // Isolated-margin approximation. A real exchange liquidation also depends on
+  // the maintenance tier and any pending funding; 0.5% is a conservative floor.
+  maintenanceMarginRate: 0.005,
+  // Share of equity one symbol may occupy as *margin* (not notional).
+  maxSymbolPct: 0.2,
+  // Gross notional / equity. 1.5 means "at most 150% of the book in contracts".
+  maxGrossPct: 1.5,
+  minNotional: 25,
+}
+
+const num = (value, fallback = 0) => (Number.isFinite(Number(value)) ? Number(value) : fallback)
+const round = (value, places) => Number(num(value).toFixed(places))
+
+/** Longs get liquidated below entry, shorts above it. */
+export function liquidationPrice({ side, entry, leverage, mmr = PERP_DEFAULTS.maintenanceMarginRate }) {
+  const price = num(entry)
+  const L = Math.max(1, num(leverage, 1))
+  const m = Math.max(0, Math.min(0.5, num(mmr)))
+  if (!(price > 0)) return null
+  const liq = side === 'short' ? price * (1 + 1 / L - m) : price * (1 - 1 / L + m)
+  return liq > 0 ? round(liq, 6) : 0
+}
+
+/**
+ * How much of the normal risk budget a given tape deserves.
+ * A trend with room deserves full size; a squeeze or a shock does not.
+ */
+export function regimeFactor(regime) {
+  const id = String(regime?.id ?? regime ?? '').toLowerCase()
+  const tone = String(regime?.tone ?? '').toLowerCase()
+  if (id.includes('shock') || tone === 'shock' || tone === 'panic') return 0.35
+  if (id.includes('squeeze')) return 0.5
+  if (id.includes('range') || id.includes('chop')) return 0.6
+  if (id.includes('trend') || id === 'bull' || id === 'bear' || tone === 'bull' || tone === 'bear') return 1
+  return 0.7
+}
+
+/** One position, described for the book table. */
+export function describePosition(position, { price, equity, perp = PERP_DEFAULTS } = {}) {
+  const mark = num(price, num(position.lastPrice, num(position.entry)))
+  const entry = num(position.entry)
+  const qty = num(position.qty)
+  const side = position.side === 'short' ? 'short' : 'long'
+  const sign = side === 'long' ? 1 : -1
+  const leverage = Math.max(1, num(position.leverage, num(perp.leverage, 1)))
+  const notional = Math.abs(mark * qty)
+  const margin = leverage > 0 ? notional / leverage : notional
+  const riskUnit = Math.abs(num(position.stopDistance, Math.abs(entry - num(position.stop))))
+  const stop = num(position.stop, null)
+  const takeProfit = num(position.target1, null)
+  const unrealised = num(position.unrealised, (mark - entry) * qty * sign)
+  const liq = liquidationPrice({ side, entry, leverage, mmr: perp.maintenanceMarginRate })
+  const equitySafe = Math.max(1, num(equity, 0))
+  return {
+    key: position.key,
+    label: position.label ?? position.key,
+    side,
+    entry: round(entry, 6),
+    price: round(mark, 6),
+    qty: round(qty, 8),
+    notional: round(notional, 2),
+    margin: round(margin, 2),
+    leverage: round(leverage, 2),
+    pctOfEquity: round((margin / equitySafe) * 100, 2),
+    notionalPctOfEquity: round((notional / equitySafe) * 100, 2),
+    stop: stop === null ? null : round(stop, 6),
+    stopPct: stop === null || !(mark > 0) ? null : round(((sign > 0 ? mark - stop : stop - mark) / mark) * 100, 2),
+    takeProfit: takeProfit === null ? null : round(takeProfit, 6),
+    takeProfitPct: takeProfit === null || !(mark > 0) ? null : round(((sign > 0 ? takeProfit - mark : mark - takeProfit) / mark) * 100, 2),
+    liquidation: liq,
+    liquidationPct: liq === null || !(mark > 0) ? null : round(((sign > 0 ? mark - liq : liq - mark) / mark) * 100, 2),
+    riskAtStop: riskUnit > 0 ? round(riskUnit * qty, 2) : null,
+    rNow: riskUnit > 0 ? round(((mark - entry) * sign) / riskUnit, 2) : null,
+    unrealised: round(unrealised, 2),
+    unrealisedPct: margin > 0 ? round((unrealised / margin) * 100, 2) : null,
+    // 'breakeven' | 'trail' once the engine has moved the stop; null until then.
+    trail: position.trail ?? null,
+    regime: position.regime ?? null,
+  }
+}
+
+/**
+ * The whole book: every position plus the four totals that answer
+ * "how much of my money is at work, and how much can I lose if every stop fills".
+ */
+export function describeBook(state, marks = {}, { equity, perp = PERP_DEFAULTS, leverage } = {}) {
+  const book = Object.values(state?.positions ?? {})
+  const equityNow = Math.max(1, num(equity, num(state?.equity, 0)))
+  const fallbackLeverage = Math.max(1, num(leverage, num(perp.leverage, 1)))
+  const positions = book.map((position) => describePosition(position, {
+    price: marks[position.key] ?? position.lastPrice ?? position.entry,
+    equity: equityNow,
+    perp: { ...perp, leverage: num(position.leverage, fallbackLeverage) },
+  }))
+  const grossNotional = positions.reduce((sum, position) => sum + position.notional, 0)
+  const usedMargin = positions.reduce((sum, position) => sum + position.margin, 0)
+  const riskAtStop = positions.reduce((sum, position) => sum + num(position.riskAtStop, 0), 0)
+  const longs = positions.filter((position) => position.side === 'long').length
+  return {
+    positions,
+    totals: {
+      equity: round(equityNow, 2),
+      open: positions.length,
+      longs,
+      shorts: positions.length - longs,
+      grossNotional: round(grossNotional, 2),
+      grossPctOfEquity: round((grossNotional / equityNow) * 100, 2),
+      usedMargin: round(usedMargin, 2),
+      usedMarginPct: round((usedMargin / equityNow) * 100, 2),
+      freeMargin: round(equityNow - usedMargin, 2),
+      riskAtStop: round(riskAtStop, 2),
+      riskAtStopPct: round((riskAtStop / equityNow) * 100, 2),
+      unrealised: round(positions.reduce((sum, position) => sum + position.unrealised, 0), 2),
+      maxSymbolPct: round(num(perp.maxSymbolPct, PERP_DEFAULTS.maxSymbolPct) * 100, 1),
+      maxGrossPct: round(num(perp.maxGrossPct, PERP_DEFAULTS.maxGrossPct) * 100, 0),
+    },
+  }
+}
+
+/**
+ * Size one new entry.
+ *
+ * The order of constraints is deliberate: risk first (we never risk more than
+ * the budget), then the per-symbol margin cap, then the gross cap. The tightest
+ * one wins, and the tape's regime multiplies the risk budget before that.
+ */
+export function sizeEntry({ equity, price, stopDistance, perp = PERP_DEFAULTS, leverage, regime, openCount = 0, grossUsed = 0, riskPerTrade = 0.01, maxPositions = 6, maxLeverage = 1.5 }) {
+  const eq = Math.max(1, num(equity))
+  const entry = num(price)
+  const stop = Math.abs(num(stopDistance))
+  if (!(entry > 0) || !(stop > 0)) return { qty: 0, reason: 'bad-input' }
+  if (openCount >= maxPositions) return { qty: 0, reason: 'max-positions' }
+  const L = Math.max(1, num(leverage, num(perp.leverage, 1)))
+  const factor = regimeFactor(regime)
+  const riskBudget = eq * num(riskPerTrade, 0.01) * factor
+  let qty = riskBudget / stop
+  const symbolMarginCap = eq * num(perp.maxSymbolPct, PERP_DEFAULTS.maxSymbolPct)
+  const symbolNotionalCap = symbolMarginCap * L
+  const grossNotionalCap = Math.min(eq * num(maxLeverage, 1.5), eq * num(perp.maxGrossPct, PERP_DEFAULTS.maxGrossPct))
+  const grossRoom = Math.max(0, grossNotionalCap - num(grossUsed))
+  let cappedBy = null
+  if (qty * entry > symbolNotionalCap) {
+    qty = symbolNotionalCap / entry
+    cappedBy = 'symbol-cap'
+  }
+  if (qty * entry > grossRoom) {
+    qty = grossRoom / entry
+    cappedBy = 'gross-cap'
+  }
+  const minNotional = num(perp.minNotional, PERP_DEFAULTS.minNotional)
+  if (!(qty > 0) || qty * entry < minNotional) return { qty: 0, reason: 'below-min-notional' }
+  return {
+    qty: round(qty, 8),
+    notional: round(qty * entry, 2),
+    margin: round((qty * entry) / L, 2),
+    leverage: round(L, 2),
+    regimeFactor: round(factor, 2),
+    riskBudget: round(riskBudget, 2),
+    cappedBy,
+  }
+}

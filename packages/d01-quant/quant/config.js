@@ -35,6 +35,10 @@ export const CONFIG_DEFAULTS = {
   // 'keep' | 'close'; trail moves the stop up once a position is in profit
   exitPolicy: { onStop: 'keep', trail: { enabled: true, beAtR: 1, trailAtR: 1.6, trailR: 0.8 } },
   margin: { mode: 'isolated', leverage: 2 },      // 逐仓 by default, 2x
+  // Position sizing envelope. `margin.leverage` decides the multiplier; these
+  // cap how much one symbol and the whole book may occupy. The engine scales
+  // the risk budget by the tape's regime before applying them.
+  sizing: { maxSymbolPct: 0.2, maxGrossPct: 1.5, minNotional: 25, maintenanceMarginRate: 0.005 },
   fees: { takerBps: 4, slippageBps: 2, fundingAware: true },
   risk: {
     negative: { action: 'derisk', drawdownPct: 2.5, velocityPct: 1.2, fundingApr: 120, basisBps: 45 },

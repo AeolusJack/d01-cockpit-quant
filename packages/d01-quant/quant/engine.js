@@ -15,6 +15,7 @@ import { reverseDirection } from './signal-transform.js'
 import { evaluateHolding } from './holding-policy.js'
 import { summarizeDecision } from './decision.js'
 import * as paper from './paper.js'
+import { PERP_DEFAULTS, describeBook } from './portfolio.js'
 import { logDecision, logEvent, recentEvents, venueInfo } from './execution.js'
 import { userStrategies } from './user.js'
 import { buildReview, getSession, markEquity, noteOpen, noteTrade, progressOf, saveReview, stop as stopSession, syncOpens } from './session.js'
@@ -504,7 +505,15 @@ async function buildSnapshot({ tick = false } = {}) {
           fundingApr: item.extras?.fundingApr ?? null,
         }
       })
-    const result = paper.step(state, updates, { fees: config.fees, trail: scaleTrail(config.exitPolicy?.trail ?? null, overlay?.trailBias) })
+    const sizing = {
+      perp: {
+        ...PERP_DEFAULTS,
+        ...(config.sizing ?? {}),
+        leverage: Number(config.margin?.leverage ?? 1),
+      },
+      riskPerTrade: paper.PAPER_DEFAULTS.riskPerTrade,
+    }
+    const result = paper.step(state, updates, { fees: config.fees, trail: scaleTrail(config.exitPolicy?.trail ?? null, overlay?.trailBias), sizing })
     events = result.events
     current = result.state
     paper.saveState(current)
@@ -639,6 +648,11 @@ async function buildSnapshot({ tick = false } = {}) {
   }
 
   let summary = paper.summarise(current, marks)
+  summary.book = describeBook(current, marks, {
+    equity: summary.equity,
+    perp: { ...PERP_DEFAULTS, ...(config.sizing ?? {}) },
+    leverage: Number(config.margin?.leverage ?? 1),
+  })
 
   // ---- risk monitor: negative pain and positive give-back -----------------
   const fundingByKey = {}

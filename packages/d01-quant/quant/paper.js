@@ -14,6 +14,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { stateDir } from './paths.js'
+import { PERP_DEFAULTS, sizeEntry } from './portfolio.js'
 
 const STATE_DIR = stateDir()
 const STATE_FILE = path.join(STATE_DIR, 'paper.json')
@@ -192,7 +193,7 @@ export function closeAll(state, marks = {}, reason = 'session-stop', options = {
  * One engine tick.
  * updates: [{ key, label, price, high, low, atr, regime, conviction, direction }]
  */
-export function step(state, updates, { threshold = PAPER_DEFAULTS.threshold, ts = Date.now(), fees = null, fundingAware = undefined, trail = null } = {}) {
+export function step(state, updates, { threshold = PAPER_DEFAULTS.threshold, ts = Date.now(), fees = null, fundingAware = undefined, trail = null, sizing = null } = {}) {
   const costs = costOf({ fees })
   const useFunding = fundingAware ?? costs.fundingAware
   // Trailing stop is opt-out: once a position is up `beAtR` risk units the stop
@@ -272,10 +273,24 @@ export function step(state, updates, { threshold = PAPER_DEFAULTS.threshold, ts 
     if (!update.direction || update.conviction < threshold) continue
     if (Object.keys(state.positions).length >= PAPER_DEFAULTS.maxPositions) continue
     if (!(update.stopDistance > 0) || !Number.isFinite(update.price) || update.price <= 0) continue
-    const riskBudget = state.equity * PAPER_DEFAULTS.riskPerTrade
-    let qty = riskBudget / update.stopDistance
-    const notionalCap = (state.equity * PAPER_DEFAULTS.maxLeverage) / Math.max(1, Object.keys(state.positions).length + 1)
-    if (qty * update.price > notionalCap) qty = notionalCap / update.price
+    // Risk first, then the per-symbol margin cap, then the gross cap; the tape's
+    // regime scales the risk budget before any of that (see portfolio.js).
+    const perp = { ...PERP_DEFAULTS, ...(sizing?.perp ?? {}) }
+    const grossUsed = Object.values(state.positions).reduce((sum, held) => sum + Math.abs(Number(held.notional) || 0), 0)
+    const plan = sizeEntry({
+      equity: state.equity,
+      price: update.price,
+      stopDistance: update.stopDistance,
+      perp,
+      leverage: perp.leverage ?? PAPER_DEFAULTS.maxLeverage,
+      regime: update.regime ?? null,
+      openCount: Object.keys(state.positions).length,
+      grossUsed,
+      riskPerTrade: sizing?.riskPerTrade ?? PAPER_DEFAULTS.riskPerTrade,
+      maxPositions: PAPER_DEFAULTS.maxPositions,
+      maxLeverage: PAPER_DEFAULTS.maxLeverage,
+    })
+    const qty = plan.qty
     if (!(qty > 0)) continue
     const sign = update.direction === 'long' ? 1 : -1
     const notional = qty * update.price
@@ -289,6 +304,10 @@ export function step(state, updates, { threshold = PAPER_DEFAULTS.threshold, ts 
       entry: update.price,
       qty,
       notional: Number(notional.toFixed(2)),
+      margin: Number((plan.margin ?? 0).toFixed(2)),
+      leverage: plan.leverage,
+      regimeFactor: plan.regimeFactor,
+      cappedBy: plan.cappedBy ?? null,
       stop: update.stop,
       target1: update.target1,
       target2: update.target2,
