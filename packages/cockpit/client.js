@@ -124,6 +124,11 @@ window.__ModuleLoader__.load({
       'about.latest': '已是最新版本',
       'about.outdated': '有新版本',
       'about.checkFailed': '检查失败，稍后再试',
+      'about.settings': '设置',
+      'about.settingsHint': '只影响你自己的界面，随时能改回来。',
+      'about.expand': '展开',
+      'about.collapse': '收起',
+      'about.update': '版本更新',
       'about.money': '面板左下角的 ¥/$ 快捷按钮',
       'about.sidebar': '侧边栏里的 D-01 入口',
       'about.sidebarHint': '关掉后只能用 ¥/$ 按钮进来',
@@ -210,6 +215,11 @@ window.__ModuleLoader__.load({
       'about.latest': 'Up to date',
       'about.outdated': 'Update available',
       'about.checkFailed': 'Check failed, try later',
+      'about.settings': 'Settings',
+      'about.settingsHint': 'These only affect your own UI — flip them back any time.',
+      'about.expand': 'Expand',
+      'about.collapse': 'Collapse',
+      'about.update': 'Check update',
       'about.money': '¥/$ shortcut in the panel corner',
       'about.sidebar': 'D-01 entry in the sidebar',
       'about.sidebarHint': 'When off, only the ¥/$ chip gets you in',
@@ -434,6 +444,127 @@ window.__ModuleLoader__.load({
             type: 'button', onClick: runCheck, disabled: check.state === 'checking',
             style: { appearance: 'none', border: `1px solid ${LINE}`, background: 'transparent', color: INK, borderRadius: 7, padding: '4px 10px', fontSize: 12, cursor: check.state === 'checking' ? 'default' : 'pointer', opacity: check.state === 'checking' ? 0.6 : 1 },
           }, `↻ ${say('about.recheck', '重新检查', 'Check again')}`)))
+    }
+
+
+    // The two switches the plugin page owns. Both are local preferences, so the
+    // block only ever writes to this browser and tells the panel to re-read.
+    function SwitchRow({ t, label, hint, on, onToggle }) {
+      return h('div', { style: { display: 'flex', alignItems: 'center', gap: 10, fontSize: 12, color: MUTED, flexWrap: 'wrap' } },
+        h('span', { style: { color: INK } }, label),
+        h('span', { style: { fontSize: 11 } }, hint ?? ''),
+        h('button', {
+          type: 'button',
+          onClick: onToggle,
+          style: {
+            appearance: 'none', marginLeft: 'auto', border: `1px solid ${on ? BRAND : LINE}`, borderRadius: 999,
+            background: on ? BRAND : 'transparent', color: on ? '#fff' : MUTED,
+            padding: '2px 10px', fontSize: 11, cursor: 'pointer',
+          },
+        }, on ? sayText(t, 'about.on') : sayText(t, 'about.off')))
+    }
+
+    // Collapsible settings block. The host draws `plugins.bundle.config` right
+    // above the "包含的组件" list when a registration exists for the bundle, so
+    // this is the seat that keeps the switches on the plugin page instead of on
+    // a shared section every plugin writes into.
+    function BundleSettings({ t }) {
+      const [open, setOpen] = useState(true)
+      const [money, setMoney] = useState(() => { try { return readPref().money !== false } catch { return true } })
+      const [side, setSide] = useState(() => { try { return readPref().sidebar !== false } catch { return true } })
+      const flip = (key, value, set) => {
+        set(value)
+        writePref({ [key]: value })
+        try { window.dispatchEvent(new CustomEvent('d01:prefs')) } catch { /* 事件不可用也不影响持久化 */ }
+      }
+      return h('div', { style: { border: `1px solid ${LINE}`, borderRadius: 10, background: '#fff' } },
+        h('button', {
+          type: 'button',
+          onClick: () => setOpen((v) => !v),
+          style: {
+            appearance: 'none', width: '100%', border: 'none', background: 'transparent', cursor: 'pointer',
+            display: 'flex', alignItems: 'center', gap: 8, padding: '9px 12px', textAlign: 'left',
+          },
+        },
+          h('span', { style: { fontSize: 13, fontWeight: 650, color: INK } }, sayText(t, 'about.settings')),
+          h('span', { style: { marginLeft: 'auto', fontSize: 11, color: MUTED } },
+            open ? sayText(t, 'about.collapse') : sayText(t, 'about.expand'))),
+        open
+          ? h('div', { style: { borderTop: `1px solid ${LINE}`, padding: '10px 12px', display: 'flex', flexDirection: 'column', gap: 8 } },
+            h(SwitchRow, {
+              t,
+              label: sayText(t, 'about.money'),
+              hint: sayText(t, 'about.moneyHint'),
+              on: money,
+              onToggle: () => flip('money', !money, setMoney),
+            }),
+            h(SwitchRow, {
+              t,
+              label: sayText(t, 'about.sidebar'),
+              hint: sayText(t, 'about.sidebarHint'),
+              on: side,
+              onToggle: () => flip('sidebar', !side, setSide),
+            }),
+            h('div', { style: { fontSize: 11, color: MUTED } }, sayText(t, 'about.settingsHint')))
+          : null)
+    }
+
+    // True only on the bundle page that carries our own package name.
+    function ourBundlePage() {
+      try {
+        const node = document.querySelector('[data-plugin-name]')
+        return Boolean(node) && (node.textContent || '').trim() === 'd01-suite'
+      } catch {
+        return false
+      }
+    }
+
+    // "⟳ 版本更新" pinned to the right of the 来源信息 row. The host section that
+    // follows it sits directly under the source block, so a small negative lift
+    // lands the button on that row instead of adding a new line at the bottom.
+    function SourceRowUpdate({ t }) {
+      const [tick, setTick] = useState(0)
+      const [check, setCheck] = useState({ state: 'checking', latest: null })
+      const ok = ourBundlePage()
+      useEffect(() => {
+        if (ok) return undefined
+        const id = setInterval(() => setTick((n) => n + 1), 500)
+        return () => clearInterval(id)
+      }, [ok])
+      const runCheck = () => {
+        setCheck({ state: 'checking', latest: null })
+        void readJson(`${QUANT_API}/update/check`)
+          .then((r) => setCheck({
+            state: r?.upToDate === false ? 'outdated' : (r?.upToDate === true ? 'latest' : 'unknown'),
+            latest: r?.latest ?? null,
+          }))
+          .catch(() => setCheck({ state: 'error', latest: null }))
+      }
+      useEffect(() => { if (ok) runCheck() }, [ok])
+      if (!ok) return null
+      const status = check.state === 'checking' ? sayText(t, 'about.checking')
+        : check.state === 'latest' ? sayText(t, 'about.latest')
+          : check.state === 'outdated' ? `${sayText(t, 'about.outdated')} v${check.latest ?? '?'}`
+            : sayText(t, 'about.checkFailed')
+      const color = check.state === 'outdated' ? '#d97706' : (check.state === 'error' ? '#d93f3f' : MUTED)
+      return h('div', {
+        style: {
+          display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 8,
+          marginTop: -46, position: 'relative', zIndex: 2, pointerEvents: 'none', minHeight: 0,
+        },
+      },
+        h('span', { style: { fontSize: 11, color } }, status),
+        h('button', {
+          type: 'button',
+          onClick: runCheck,
+          disabled: check.state === 'checking',
+          style: {
+            pointerEvents: 'auto', appearance: 'none', border: `1px solid ${LINE}`, background: 'transparent',
+            color: INK, borderRadius: 7, padding: '3px 10px', fontSize: 12,
+            cursor: check.state === 'checking' ? 'default' : 'pointer',
+            opacity: check.state === 'checking' ? 0.6 : 1,
+          },
+        }, `⟳ ${sayText(t, 'about.update')}`))
     }
 
     // The host translator only knows the host's own strings. When a key is missing
@@ -1093,6 +1224,29 @@ window.__ModuleLoader__.load({
             }, () => h(AboutCard, { t, strict: false })))
           })
         } catch { /* host without the plugin-card seat */ }
+        // Plugin page: a collapsible settings block above the component list.
+        // `plugins.bundle.config` is keyed by bundle name and the host only draws
+        // the section when a registration exists for that key, so this cannot
+        // leak onto other plugins.
+        try {
+          ctx.slots.inject('plugins.bundle.config', () => ctx.slots.register({
+            name: 'plugins.bundle.config',
+            key: 'd01-suite',
+            locale: NS,
+            order: 10,
+            inject: () => ({ t }),
+          }, BundleSettings))
+        } catch { /* host without the bundle-config seat */ }
+
+        // Plugin page: the manual update button rides the 来源信息 row.
+        try {
+          ctx.slots.inject('plugins.detail.section', () => ctx.slots.register({
+            name: 'plugins.detail.section',
+            order: 90,
+            inject: () => ({ t }),
+          }, SourceRowUpdate))
+        } catch { /* host without the detail section seat */ }
+
         // The card deliberately lives ONLY on the keyed settings seat
         // (`settings.plugin.item`). The detail-page section is a single shared
         // region that every plugin writes into, and the host does not tell a
