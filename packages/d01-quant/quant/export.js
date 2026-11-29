@@ -25,12 +25,12 @@
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
-import { archiveDir } from './archive.js'
+import { archiveDir, listSizingPlans } from './archive.js'
 import { listNotes, notesMarkdown } from './notes.js'
 import { brainAudits, brainAuditDir } from './llm.js'
 import { userStrategyDir } from './user.js'
 
-export const EXPORT_KINDS = ['sessions', 'trades', 'equity', 'events', 'notes', 'brain', 'strategies']
+export const EXPORT_KINDS = ['sessions', 'trades', 'equity', 'events', 'notes', 'brain', 'strategies', 'plans']
 
 export function stampOf(ts = Date.now()) {
   const date = new Date(ts)
@@ -240,6 +240,11 @@ export function exportBundle({ kinds = EXPORT_KINDS, dir = '' } = {}) {
       counts.brain = rows.length
       files.push(writeJsonl(join(target, 'brain.jsonl'), rows))
       files.push(writeText(join(target, 'brain.md'), brainMarkdown(rows, brainAuditDir())))
+    }
+    if (wanted.has('plans')) {
+      const rows = listSizingPlans(100000)
+      counts.plans = rows.length
+      files.push(writeJsonl(join(target, 'plans.jsonl'), rows))
     }
     if (wanted.has('strategies')) {
       const dir2 = userStrategyDir()

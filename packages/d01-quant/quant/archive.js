@@ -167,6 +167,61 @@ export function recordSession({ session, review, summary, curve, instruments, ev
 }
 
 /** One fill, with the costs the engine actually charged. */
+const PLAN_FILE = 'sizing-plans.jsonl'
+const PLAN_KEEP = 5000
+
+export function sizingPlanFile() {
+  return join(archiveDir(), PLAN_FILE)
+}
+
+/**
+ * Keep the sizing trace of every entry so the plan can be audited, exported and
+ * replayed later. One JSONL line per opened position.
+ */
+export function recordSizingPlan(entry) {
+  const target = archiveDir()
+  mkdirSync(target, { recursive: true })
+  const file = join(target, PLAN_FILE)
+  appendFileSync(file, `${JSON.stringify(entry)}\n`)
+  try {
+    if (statSync(file).size > 4 * 1024 * 1024) {
+      const lines = readFileSync(file, 'utf8').trim().split('\n').filter(Boolean)
+      writeFileSync(file, `${lines.slice(-PLAN_KEEP).join('\n')}\n`)
+    }
+  } catch { /* best effort trim */ }
+  return entry
+}
+
+/**
+ * Merge imported plan rows back into the local ledger. Rows are de-duplicated on
+ * (ts, key) so exporting and re-importing the same file is a no-op.
+ */
+export function importSizingPlans(plans) {
+  const existing = new Set(listSizingPlans(1e6).map(row => `${row.ts}:${row.key}`))
+  let added = 0
+  let skipped = 0
+  for (const plan of plans) {
+    if (!plan || !Number.isFinite(Number(plan.ts)) || !plan.key) { skipped += 1; continue }
+    const id = `${plan.ts}:${plan.key}`
+    if (existing.has(id)) { skipped += 1; continue }
+    const target = archiveDir()
+    mkdirSync(target, { recursive: true })
+    appendFileSync(join(target, PLAN_FILE), `${JSON.stringify(plan)}\n`)
+    existing.add(id)
+    added += 1
+  }
+  return { added, skipped }
+}
+
+export function listSizingPlans(limit = 200) {
+  const file = sizingPlanFile()
+  if (!existsSync(file)) return []
+  const lines = readFileSync(file, 'utf8').trim().split('\n').filter(Boolean)
+  return lines.slice(-Math.max(1, limit)).map((line) => {
+    try { return JSON.parse(line) } catch { return null }
+  }).filter(Boolean)
+}
+
 export function recordTrade(trade) {
   if (!trade) return false
   return append('trades', { ...trade, archivedAt: Date.now() }, trade.ts ?? Date.now())

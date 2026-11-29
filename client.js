@@ -1749,7 +1749,15 @@ window.__ModuleLoader__.load({
       return response.json()
     }
 
-    function createStore(initial) {
+    // 一行「标签 / 数值」的等宽单元格：同一列的数字右对齐，方便竖着读。
+function cell(label, value, color) {
+  return h('span', { style: { display: 'flex', gap: 4, alignItems: 'baseline', minWidth: 0 } },
+    h('span', { style: { color: MUTED, flex: '0 0 auto', fontSize: 9 } }, label),
+    h('span', { style: { color: color ?? INK, marginLeft: 'auto', fontVariantNumeric: 'tabular-nums', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, value),
+  )
+}
+
+function createStore(initial) {
       let state = initial
       const listeners = new Set()
       return {
@@ -2211,6 +2219,41 @@ window.__ModuleLoader__.load({
       try {
         const data = await postJson(`${API}/brain/ask`, {})
         store.patch({ busy: null, brainNote: data?.ok ? 'brain.done' : 'brain.failed' })
+        await loadAll({ tick: false })
+      } catch (error) {
+        store.patch({ busy: null, error: String(error?.message ?? error) })
+      }
+    }
+
+    /** Download the full sizing-plan ledger (what each entry was based on). */
+    async function exportPlans() {
+      store.patch({ busy: 'planExport' })
+      try {
+        const data = await readJson(`${API}/plan/export`)
+        const blob = new Blob([JSON.stringify({ format: 'd01-sizing-plan', version: 1, plans: data.plans ?? [] }, null, 2)], { type: 'application/json' })
+        const url = URL.createObjectURL(blob)
+        const link = document.createElement('a')
+        link.href = url
+        link.download = `d01-sizing-plan-${new Date().toISOString().slice(0, 10)}.json`
+        document.body.appendChild(link)
+        link.click()
+        link.remove()
+        setTimeout(() => URL.revokeObjectURL(url), 2000)
+        store.patch({ busy: null, planNote: `plan.exported:${data.plans?.length ?? 0}` })
+      } catch (error) {
+        store.patch({ busy: null, error: String(error?.message ?? error) })
+      }
+    }
+
+    /** Merge an exported plan ledger back in (duplicates are skipped). */
+    async function importPlansFile(file) {
+      if (!file) return
+      store.patch({ busy: 'planImport' })
+      try {
+        const text = await file.text()
+        const parsed = JSON.parse(text)
+        const data = await postJson(`${API}/plan/import`, { plans: parsed?.plans ?? [] })
+        store.patch({ busy: null, planNote: `plan.imported:${data?.added ?? 0}/${data?.skipped ?? 0}` })
         await loadAll({ tick: false })
       } catch (error) {
         store.patch({ busy: null, error: String(error?.message ?? error) })
@@ -2851,9 +2894,21 @@ window.__ModuleLoader__.load({
           ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4, marginTop: 2 } },
             h('div', { style: { display: 'flex', alignItems: 'center', gap: 6 } },
               h('span', { style: { fontSize: 9.5, color: MUTED } }, `${t('account.positions')} ${open.length} · ${t('account.longs')} ${totals.longs ?? 0} / ${t('account.shorts')} ${totals.shorts ?? 0} · ${t('account.riskStop')} ${fmtMoney(totals.riskAtStop ?? 0)}`),
-              h('span', { style: { marginLeft: 'auto' } }, h(Chip, {
-                onClick: () => { void closePositions() },
-              }, state.busy === 'close' ? t('account.closing') : t('account.closeAll'))),
+              h('span', { style: { marginLeft: 'auto', display: 'flex', gap: 4, alignItems: 'center' } },
+                h(Chip, { onClick: () => { void exportPlans() } }, state.busy === 'planExport' ? t('account.exporting') : t('account.exportPlan')),
+                h('label', {
+                  style: { fontSize: 9.5, padding: '1px 7px', borderRadius: 999, border: `1px solid ${LINE}`, color: MUTED, cursor: 'pointer' },
+                  title: t('account.importPlanHint'),
+                },
+                state.busy === 'planImport' ? t('account.importing') : t('account.importPlan'),
+                h('input', {
+                  type: 'file',
+                  accept: 'application/json,.json',
+                  style: { display: 'none' },
+                  onChange: event => { void importPlansFile(event?.target?.files?.[0] ?? null) },
+                })),
+                h(Chip, { onClick: () => { void closePositions() } }, state.busy === 'close' ? t('account.closing') : t('account.closeAll')),
+              ),
             ),
             open.map(position => {
               const long = position.side === 'long'
@@ -2874,17 +2929,24 @@ window.__ModuleLoader__.load({
                   style: { fontSize: 9, padding: '1px 6px', borderRadius: 6, cursor: 'pointer', border: `1px solid ${LINE}`, background: 'transparent', color: MUTED },
                 }, t('account.closeOne'))),
               ),
-              h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 4, fontSize: 9.5, color: MUTED } },
-                h('span', null, `${t('account.qty')} ${position.qty}`),
-                h('span', null, `${t('account.notional')} ${fmtMoney(position.notional ?? 0)}`),
-                h('span', null, `${t('account.share')} ${position.pctOfEquity ?? 0}%`),
-                h('span', null, `${t('account.leverage')} ${position.leverage ?? 1}x`),
+              h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(4, 1fr)', gap: 6, fontSize: 9.5 } },
+                cell(t('account.qty'), String(position.qty)),
+                cell(t('account.notional'), fmtMoney(position.notional ?? 0)),
+                cell(t('account.share'), `${position.pctOfEquity ?? 0}%`),
+                cell(t('account.leverage'), `${position.leverage ?? 1}x`),
               ),
-              h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 4, fontSize: 9.5 } },
-                h('span', { style: { color: INK } }, `${t('account.stop')} ${position.stop == null ? '—' : fmtPrice(position.stop)}${position.stopPct != null ? ` (${position.stopPct}%)` : ''}${position.trail === 'breakeven' ? ` · ${t('account.breakeven')}` : position.trail === 'trail' ? ` · ${t('account.trail')}` : ''}`),
-                h('span', { style: { color: INK } }, `${t('account.takeProfit')} ${position.takeProfit == null ? '—' : fmtPrice(position.takeProfit)}${position.takeProfitPct != null ? ` (${position.takeProfitPct}%)` : ''}`),
-                h('span', { style: { color: liqNear ? WARN : MUTED } }, `${t('account.liquidation')} ${position.liquidation == null ? '—' : fmtPrice(position.liquidation)}${position.liquidationPct != null ? ` (${position.liquidationPct}%)` : ''}`),
-              ))
+              h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(3, 1fr)', gap: 6, fontSize: 9.5 } },
+                cell(t('account.stop'), `${position.stop == null ? '—' : fmtPrice(position.stop)}${position.stopPct != null ? ` (${position.stopPct}%)` : ''}${position.trail === 'breakeven' ? ` ${t('account.breakeven')}` : position.trail === 'trail' ? ` ${t('account.trail')}` : ''}`, INK),
+                cell(t('account.takeProfit'), `${position.takeProfit == null ? '—' : fmtPrice(position.takeProfit)}${position.takeProfitPct != null ? ` (${position.takeProfitPct}%)` : ''}`, INK),
+                cell(t('account.liquidation'), `${position.liquidation == null ? '—' : fmtPrice(position.liquidation)}${position.liquidationPct != null ? ` (${position.liquidationPct}%)` : ''}`, liqNear ? WARN : MUTED),
+              ),
+              position.planExplain
+                ? h('div', { style: { fontSize: 9, color: MUTED, display: 'flex', gap: 6, alignItems: 'baseline' } },
+                  h('span', { style: { flex: '0 0 auto' } }, `${t('account.planTrace')}${position.planSource === 'override' ? ` · ${t('account.planOverride')}` : position.planSource === 'bias' ? ` · ${t('account.planBias')} ×${position.bias}` : ''}`),
+                  h('span', { style: { fontVariantNumeric: 'tabular-nums' } }, position.planExplain),
+                )
+                : null
+              )
             }),
           )
           : null,
@@ -4658,6 +4720,14 @@ window.__ModuleLoader__.load({
     'account.liquidation': '强平',
     'account.trail': '追踪',
     'account.breakeven': '保本',
+    'account.exportPlan': '导出规划',
+    'account.importPlan': '导入规划',
+    'account.exporting': '导出中…',
+    'account.importing': '导入中…',
+    'account.importPlanHint': '把导出的规划记录合并回来，重复的会自动跳过',
+    'account.planTrace': '规划依据',
+    'account.planOverride': '人工覆盖',
+    'account.planBias': '人为/模型系数',
     'account.longs': '多',
     'account.shorts': '空',
       'account.positions': '持仓',
@@ -5195,6 +5265,14 @@ window.__ModuleLoader__.load({
     'account.liquidation': 'Liq.',
     'account.trail': 'trail',
     'account.breakeven': 'breakeven',
+    'account.exportPlan': 'Export plans',
+    'account.importPlan': 'Import plans',
+    'account.exporting': 'Exporting…',
+    'account.importing': 'Importing…',
+    'account.importPlanHint': 'Merge an exported plan ledger back; duplicates are skipped',
+    'account.planTrace': 'Plan',
+    'account.planOverride': 'manual override',
+    'account.planBias': 'manual/model bias',
     'account.longs': 'long',
     'account.shorts': 'short',
       'account.positions': 'Positions',

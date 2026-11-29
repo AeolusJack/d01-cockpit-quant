@@ -21,12 +21,12 @@
 import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 
-import { archiveDir } from './archive.js'
+import { archiveDir, importSizingPlans } from './archive.js'
 import { notesDir } from './notes.js'
 import { brainAuditDir } from './llm.js'
 import { userStrategyDir } from './user.js'
 
-export const IMPORT_KINDS = ['sessions', 'trades', 'equity', 'events', 'notes', 'brain', 'strategies']
+export const IMPORT_KINDS = ['sessions', 'trades', 'equity', 'events', 'notes', 'brain', 'strategies', 'plans']
 
 const FORMAT = 'd01-suite-export'
 
@@ -320,6 +320,17 @@ export function importBundle(dir = '', { kinds = [], mode = 'merge', dryRun = fa
         }
         if (!dryRun) writeFileSync(file, JSON.stringify(row, null, 2), 'utf8')
         bump('brain', 1)
+      }
+    }
+
+    if (wanted.has('plans')) {
+      const rows = readJsonlBounded(join(root, 'plans.jsonl'))
+      if (!dryRun) {
+        const result = importSizingPlans(rows)
+        bump('plans', result.added)
+        skip('plans', result.skipped)
+      } else {
+        bump('plans', rows.length)
       }
     }
 

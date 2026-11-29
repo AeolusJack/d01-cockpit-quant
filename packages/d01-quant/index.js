@@ -29,7 +29,7 @@ import {
 } from './quant/venue-okx.js'
 import { askBrainNow as brainAsk } from './quant/engine.js'
 import { llmReady } from './quant/llm.js'
-import { archiveStats, getSession as getArchivedSession, listSessions, prune, tradesOf } from './quant/archive.js'
+import { archiveStats, getSession as getArchivedSession, importSizingPlans, listSessions, listSizingPlans, prune, tradesOf } from './quant/archive.js'
 import { addNote, listNotes, notesSummary, removeNote, updateNote } from './quant/notes.js'
 import { exportBundle } from './quant/export.js'
 import { importBundle, inspectBundle } from './quant/importer.js'
@@ -48,6 +48,8 @@ import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 const BASE = '/d01/api'
+const listPlanHistory = limit => listSizingPlans(limit)
+const importPlanHistory = plans => importSizingPlans(plans)
 
 export const inject = ['webServer']
 
@@ -860,6 +862,81 @@ export function apply(ctx) {
       logEvent({ kind: 'paper', action: 'reset', status: 'ok', note: 'paper book reset' })
       return { ok: true, resetAt: Date.now() }
     })
+    // ---- sizing plan --------------------------------------------------------
+    // 仓位规划是可审计的：这里是当前生效的参数、每个标的的人为/模型覆盖，
+    // 以及历史每一次开仓的规划依据（导出后可以拿去做回放或训练）。
+    endpoint('plan', async (_url, req) => {
+      const config = loadConfig()
+      const sizing = { ...(config.sizing ?? {}) }
+      return {
+        ok: true,
+        sizing,
+        leverage: config.margin?.leverage ?? 1,
+        marginMode: config.margin?.mode ?? 'isolated',
+        riskPerTrade: sizing.riskPerTrade ?? 0.01,
+        recent: listPlanHistory(30),
+      }
+    })
+
+    endpoint('plan/apply', async (_url, req) => {
+      const body = await readJson(req)
+      const current = loadConfig()
+      const sizing = { ...(current.sizing ?? {}) }
+      const num = value => (Number.isFinite(Number(value)) ? Number(value) : undefined)
+      if (num(body?.riskPerTrade) !== undefined) sizing.riskPerTrade = Math.max(0, Math.min(0.1, num(body.riskPerTrade)))
+      if (num(body?.maxSymbolPct) !== undefined) sizing.maxSymbolPct = Math.max(0.01, Math.min(1, num(body.maxSymbolPct)))
+      if (num(body?.maxGrossPct) !== undefined) sizing.maxGrossPct = Math.max(0.1, Math.min(5, num(body.maxGrossPct)))
+      if (num(body?.minNotional) !== undefined) sizing.minNotional = Math.max(1, num(body.minNotional))
+      // 人为 / 模型给单个标的加权重（bias）或直接覆盖参数（overrides）。
+      if (body?.bias && typeof body.bias === 'object') {
+        const bias = { ...(sizing.bias ?? {}) }
+        for (const [key, value] of Object.entries(body.bias)) {
+          const n = num(value)
+          if (n === undefined) { delete bias[key]; continue }
+          const clamped = Math.max(0, Math.min(3, n))
+          if (clamped === 1) delete bias[key]
+          else bias[key] = clamped
+        }
+        sizing.bias = bias
+      }
+      if (body?.overrides && typeof body.overrides === 'object') {
+        sizing.overrides = body.overrides
+      }
+      if (body?.clearBias === true) sizing.bias = {}
+      if (body?.clearOverrides === true) sizing.overrides = {}
+      saveConfig({ sizing })
+      const leverage = num(body?.leverage)
+      if (leverage !== undefined) {
+        saveConfig({ margin: { ...current.margin, leverage: Math.max(1, Math.min(20, leverage)) } })
+      }
+      logEvent({
+        kind: 'plan',
+        action: 'apply',
+        status: 'ok',
+        note: `规划参数更新：风险 ${((sizing.riskPerTrade ?? 0.01) * 100).toFixed(2)}% · 单标的 ${((sizing.maxSymbolPct ?? 0.2) * 100).toFixed(0)}% · 总敞口 ${((sizing.maxGrossPct ?? 1.5) * 100).toFixed(0)}%`,
+      })
+      return { ok: true, sizing: loadConfig().sizing, leverage: loadConfig().margin?.leverage ?? 1 }
+    }, 'POST')
+
+    endpoint('plan/history', async url => {
+      const limit = Number(url.searchParams.get('limit') ?? 200)
+      return { ok: true, plans: listPlanHistory(Number.isFinite(limit) ? limit : 200) }
+    })
+
+    endpoint('plan/export', async () => {
+      const plans = listPlanHistory(5000)
+      logEvent({ kind: 'plan', action: 'export', status: 'ok', note: `导出 ${plans.length} 条规划记录` })
+      return { ok: true, format: 'd01-sizing-plan', version: 1, exportedAt: Date.now(), plans }
+    })
+
+    endpoint('plan/import', async (_url, req) => {
+      const body = await readJson(req)
+      const plans = Array.isArray(body?.plans) ? body.plans : []
+      const result = importPlanHistory(plans)
+      logEvent({ kind: 'plan', action: 'import', status: 'ok', note: `导入 ${result.added} 条规划记录（跳过重复 ${result.skipped}）` })
+      return { ok: true, ...result }
+    }, 'POST')
+
     // ---- operator notes ----------------------------------------------------
     // 碎片化的复盘、判断、错误，和归档写在同一个目录（archive.dir），
     // 导出时和历史数据一起打包，方便以后拿去做策略训练。

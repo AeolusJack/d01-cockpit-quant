@@ -19,7 +19,7 @@ import { PERP_DEFAULTS, describeBook } from './portfolio.js'
 import { logDecision, logEvent, recentEvents, venueInfo } from './execution.js'
 import { userStrategies } from './user.js'
 import { buildReview, getSession, markEquity, noteOpen, noteTrade, progressOf, saveReview, stop as stopSession, syncOpens } from './session.js'
-import { recordEquity as archiveEquity, recordSession } from './archive.js'
+import { listSizingPlans, recordEquity as archiveEquity, recordSizingPlan, recordSession } from './archive.js'
 import { loadConfig, publicConfig, universeOf } from './config.js'
 import { assess as assessRisk, reaction as riskReaction } from './risk.js'
 import { brainDue, brainReady, consult as brainConsult } from './llm.js'
@@ -511,7 +511,9 @@ async function buildSnapshot({ tick = false } = {}) {
         ...(config.sizing ?? {}),
         leverage: Number(config.margin?.leverage ?? 1),
       },
-      riskPerTrade: paper.PAPER_DEFAULTS.riskPerTrade,
+      riskPerTrade: Number(config.sizing?.riskPerTrade ?? paper.PAPER_DEFAULTS.riskPerTrade),
+      overrides: config.sizing?.overrides ?? null,
+      bias: config.sizing?.bias ?? null,
     }
     const result = paper.step(state, updates, { fees: config.fees, trail: scaleTrail(config.exitPolicy?.trail ?? null, overlay?.trailBias), sizing })
     events = result.events
@@ -550,6 +552,29 @@ async function buildSnapshot({ tick = false } = {}) {
         note: `成本 ${position.entryFee} U`,
         latencyMs: Math.round(Number(instruments.find(item => item.key === key)?.latency?.totalMs ?? 0)),
       })
+      try {
+        recordSizingPlan({
+          ts,
+          key,
+          label: position.label,
+          side: position.side,
+          equity: Number(state.equity.toFixed(2)),
+          price: position.entry,
+          qty: position.qty,
+          notional: position.notional,
+          margin: position.margin,
+          leverage: position.leverage,
+          regime: position.regime ?? null,
+          regimeFactor: position.regimeFactor ?? null,
+          bias: position.bias ?? 1,
+          source: position.planSource ?? 'auto',
+          riskBudget: position.riskBudget ?? null,
+          cappedBy: position.cappedBy ?? null,
+          explain: position.planExplain ?? null,
+          stop: position.stop ?? null,
+          takeProfit: position.target1 ?? null,
+        })
+      } catch { /* history is best effort */ }
       await mirrorOrder({ position, side: position.side === 'long' ? 'BUY' : 'SELL', qty: position.qty, reduceOnly: false, reason: 'entry' })
       noteOpen()
     }

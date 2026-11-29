@@ -275,20 +275,24 @@ export function step(state, updates, { threshold = PAPER_DEFAULTS.threshold, ts 
     if (!(update.stopDistance > 0) || !Number.isFinite(update.price) || update.price <= 0) continue
     // Risk first, then the per-symbol margin cap, then the gross cap; the tape's
     // regime scales the risk budget before any of that (see portfolio.js).
-    const perp = { ...PERP_DEFAULTS, ...(sizing?.perp ?? {}) }
+    const override = sizing?.overrides?.[update.key] ?? null
+    const perp = { ...PERP_DEFAULTS, ...(sizing?.perp ?? {}), ...(override?.perp ?? {}) }
     const grossUsed = Object.values(state.positions).reduce((sum, held) => sum + Math.abs(Number(held.notional) || 0), 0)
     const plan = sizeEntry({
       equity: state.equity,
       price: update.price,
       stopDistance: update.stopDistance,
       perp,
-      leverage: perp.leverage ?? PAPER_DEFAULTS.maxLeverage,
+      leverage: override?.leverage ?? perp.leverage ?? PAPER_DEFAULTS.maxLeverage,
       regime: update.regime ?? null,
       openCount: Object.keys(state.positions).length,
       grossUsed,
-      riskPerTrade: sizing?.riskPerTrade ?? PAPER_DEFAULTS.riskPerTrade,
+      riskPerTrade: override?.riskPerTrade ?? sizing?.riskPerTrade ?? PAPER_DEFAULTS.riskPerTrade,
       maxPositions: PAPER_DEFAULTS.maxPositions,
       maxLeverage: PAPER_DEFAULTS.maxLeverage,
+      // Manual / model nudges multiply the risk budget; 1 means untouched.
+      bias: (override?.bias ?? 1) * (sizing?.bias?.[update.key] ?? 1),
+      source: override ? 'override' : (sizing?.bias?.[update.key] ? 'bias' : 'auto'),
     })
     const qty = plan.qty
     if (!(qty > 0)) continue
@@ -307,7 +311,11 @@ export function step(state, updates, { threshold = PAPER_DEFAULTS.threshold, ts 
       margin: Number((plan.margin ?? 0).toFixed(2)),
       leverage: plan.leverage,
       regimeFactor: plan.regimeFactor,
+      bias: plan.bias ?? 1,
+      planSource: plan.source ?? 'auto',
+      riskBudget: plan.riskBudget ?? null,
       cappedBy: plan.cappedBy ?? null,
+      planExplain: plan.explain ?? null,
       stop: update.stop,
       target1: update.target1,
       target2: update.target2,
