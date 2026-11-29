@@ -27,6 +27,10 @@ import { runPaper } from '../quant/paper-run.js'
 import { stateDir } from '../quant/paths.js'
 import { openAgentDb } from '../quant/agent-db.js'
 import { createControlPlane } from '../quant/agent-control.js'
+import {
+  memoryDb, listEvents as memoryEvents, decisionTrace, graphQuery, computeMetrics, similarCases,
+  evidenceGaps, lineageView, diffVersions, proposeExperience, validateExperience, researchExport,
+} from '../quant/memory/index.js'
 
 export const CAPABILITIES = {
   product: 'd01-quant',
@@ -55,6 +59,7 @@ export const CAPABILITIES = {
     cost_engine: false,
     research_lab: true,
     paper_execution: true,
+    evolution_memory: true,
   },
 }
 
@@ -110,6 +115,131 @@ function buildContextText({ limit = 2400 } = {}) {
 }
 
 export const TOOLS = [
+  {
+    name: 'd01_query_events',
+    description: '查询演化记忆事件（只读、有界）：按类型/运行/标的/时间过滤，返回证据缺口标记。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        type: { type: 'string', description: 'command 类型，如 decision / execution.order / risk.action' },
+        run_id: { type: 'string', description: '运行 ID' },
+        instrument: { type: 'string', description: '标的' },
+        from: { type: 'number', description: '起始毫秒时间戳' },
+        to: { type: 'number', description: '结束毫秒时间戳' },
+        limit: { type: 'number', description: '返回条数，默认 40，最大 100' },
+      },
+    },
+  },
+  {
+    name: 'd01_get_decision_trace',
+    description: '一次运行的决策轨迹：行情输入、信号、风控、纸面委托、复盘与证据完整度（只读）。',
+    inputSchema: {
+      type: 'object',
+      properties: { run_id: { type: 'string', description: '运行 ID，缺省为最近一次运行' } },
+    },
+  },
+  {
+    name: 'd01_query_evolution_graph',
+    description: '演化图谱投影（聚合节点与关系，按时间/标的/类型过滤，只读）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        limit: { type: 'number', description: '节点上限，默认 200，最大 600' },
+        kinds: { type: 'string', description: '逗号分隔的节点类型，如 instrument,strategy,decision' },
+        instrument: { type: 'string', description: '按标的过滤' },
+      },
+    },
+  },
+  {
+    name: 'd01_get_evolution_metrics',
+    description: '演化度量：证据完整率、复盘覆盖率、经验验证覆盖率、认知覆盖与系统指标（只读）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        from: { type: 'number', description: '起始毫秒时间戳，默认 30 天前' },
+        to: { type: 'number', description: '结束毫秒时间戳，默认现在' },
+        min_samples: { type: 'number', description: '认知覆盖的最小样本，默认 5' },
+      },
+    },
+  },
+  {
+    name: 'd01_find_similar_cases',
+    description: '检索相似案例：同标的/同状态的历史决策与当时结果，未知结果单列（只读）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        instrument: { type: 'string' },
+        regime: { type: 'string' },
+        strategy_id: { type: 'string' },
+        limit: { type: 'number', description: '默认 12，最大 30' },
+      },
+    },
+  },
+  {
+    name: 'd01_get_strategy_lineage',
+    description: '策略/运行/提示词版本谱系与父子关系（只读）。',
+    inputSchema: {
+      type: 'object',
+      properties: { limit: { type: 'number', description: '返回版本数，默认 200' } },
+    },
+  },
+  {
+    name: 'd01_compare_versions',
+    description: '对比两个版本节点的配置差异（只读，不切换当前配置）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        a: { type: 'string', description: '版本 A 的 versionId' },
+        b: { type: 'string', description: '版本 B 的 versionId' },
+      },
+      required: ['a', 'b'],
+    },
+  },
+  {
+    name: 'd01_get_evidence_gaps',
+    description: '证据缺口：部分/不可用事件、未完成快照与旧数据计数（只读）。',
+    inputSchema: {
+      type: 'object',
+      properties: { limit: { type: 'number', description: '返回条数，默认 120' } },
+    },
+  },
+  {
+    name: 'd01_export_research_graph',
+    description: '导出研究图谱摘要（清单 + 聚合图，只读、有界，不含交易密钥）。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        from: { type: 'number', description: '起始毫秒时间戳' },
+        to: { type: 'number', description: '结束毫秒时间戳' },
+      },
+    },
+  },
+  {
+    name: 'd01_propose_experience',
+    description: '（研究候选）提交一条可证伪的候选经验，默认进入 candidate，不会自动晋级。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        title: { type: 'string', description: '标题' },
+        hypothesis: { type: 'string', description: '可证伪假设' },
+        scope: { type: 'object', description: '适用范围 {key, regime}' },
+        test_key: { type: 'string', description: '机械检验所用标的' },
+      },
+      required: ['title', 'hypothesis'],
+    },
+  },
+  {
+    name: 'd01_validate_experience',
+    description: '（研究候选）对候选经验运行正反镜像检验，最高只到 validating，需人工确认才能晋级。',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: { type: 'string', description: '经验 ID' },
+        days: { type: 'number', description: '数据集天数，默认 180' },
+      },
+      required: ['id'],
+    },
+  },
   {
     name: 'd01_get_capabilities',
     description: '本地量化引擎的能力与权益契约（只读）。列出哪些能力已启用、哪些被禁用。',
@@ -533,6 +663,66 @@ export async function callTool(name, args = {}) {
       if (!jobId) return { ok: false, error: '缺少 job_id 参数' }
       const result = getControlPlane().cancelJob(jobId)
       return result.ok ? { ok: true, data: result.job } : { ok: false, error: result.error }
+    }
+    case 'd01_query_events': {
+      const from = numberArg(args, 'from', 0)
+      const to = Number(args?.to) > 0 ? Number(args.to) : Date.now()
+      return { ok: true, data: memoryEvents(memoryDb(), {
+        type: args?.type, runId: args?.run_id, instrument: args?.instrument,
+        from, to, limit: Math.min(100, Math.floor(numberArg(args, 'limit', 40))),
+      }) }
+    }
+    case 'd01_get_decision_trace': {
+      const runId = args?.run_id ?? getSession().runId
+      const trace = runId ? decisionTrace(memoryDb(), runId) : null
+      return trace ? { ok: true, data: trace } : { ok: false, error: '没有可回溯的运行' }
+    }
+    case 'd01_query_evolution_graph': {
+      const kinds = String(args?.kinds ?? '').split(',').map(item => item.trim()).filter(Boolean)
+      return { ok: true, data: graphQuery(memoryDb(), {
+        kinds: kinds.length ? kinds : undefined,
+        instrument: args?.instrument,
+        limit: Math.min(600, Math.floor(numberArg(args, 'limit', 200))),
+      }) }
+    }
+    case 'd01_get_evolution_metrics': {
+      const to = Number(args?.to) > 0 ? Number(args.to) : Date.now()
+      const from = Number(args?.from) > 0 ? Number(args.from) : to - 30 * 86400000
+      return { ok: true, data: computeMetrics(memoryDb(), { from, to, minSamples: numberArg(args, 'min_samples', 5) }) }
+    }
+    case 'd01_find_similar_cases':
+      return { ok: true, data: similarCases({
+        db: memoryDb(), instrument: args?.instrument ?? null, regime: args?.regime ?? null,
+        strategyId: args?.strategy_id ?? null, limit: Math.min(30, Math.floor(numberArg(args, 'limit', 12))),
+      }) }
+    case 'd01_get_strategy_lineage':
+      return { ok: true, data: lineageView(memoryDb(), { limit: Math.min(500, Math.floor(numberArg(args, 'limit', 200))) }) }
+    case 'd01_compare_versions': {
+      const result = args?.a && args?.b ? diffVersions(memoryDb(), args.a, args.b) : null
+      return result ? { ok: true, data: result } : { ok: false, error: '缺少版本 id 或版本不存在' }
+    }
+    case 'd01_get_evidence_gaps':
+      return { ok: true, data: evidenceGaps(memoryDb(), { limit: Math.min(500, Math.floor(numberArg(args, 'limit', 120))) }) }
+    case 'd01_export_research_graph': {
+      const to = Number(args?.to) > 0 ? Number(args.to) : Date.now()
+      const from = Number(args?.from) > 0 ? Number(args.from) : to - 30 * 86400000
+      const pack = researchExport(memoryDb(), { from, to })
+      return { ok: true, data: { manifest: pack.manifest, graph: pack.graph, experiences: pack.experiences } }
+    }
+    case 'd01_propose_experience': {
+      const title = String(args?.title ?? '').trim()
+      const hypothesis = String(args?.hypothesis ?? '').trim()
+      if (!title || !hypothesis) return { ok: false, error: '缺少 title 或 hypothesis' }
+      const result = proposeExperience({
+        title, hypothesis, scope: args?.scope ?? {}, testSpec: { key: args?.test_key ?? args?.scope?.key ?? 'BTCUSDT', transformMode: 'normal' },
+      }, { db: memoryDb(), source: 'external' })
+      return result.ok ? { ok: true, data: result.experience } : { ok: false, error: result.error }
+    }
+    case 'd01_validate_experience': {
+      const id = args?.id
+      if (!id) return { ok: false, error: '缺少 id' }
+      const result = await validateExperience(id, { days: numberArg(args, 'days', 180), db: memoryDb() })
+      return result.ok ? { ok: true, data: result } : { ok: false, error: result.error }
     }
     default:
       return { ok: false, error: `未知工具: ${name}` }

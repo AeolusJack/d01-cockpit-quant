@@ -1,0 +1,74 @@
+# 私用增强：演化记忆（v2.9.0）
+
+本文件只属于本机私用副本，记录本轮在 D-01 量化插件内新增的“演化记忆”能力、边界与验证方式。不要把这个分支/目录推到公开仓库。
+
+## 这轮加在哪
+
+全部在 DSH 插件内部，单入口、五视图、演化作为量化面板内部的一个页签，没有新增客户端或独立服务。
+
+| 层 | 位置 | 作用 |
+| --- | --- | --- |
+| 存储 | `packages/d01-quant/quant/memory/store.js` | `state/memory.db`（SQLite WAL）：事件、快照、证据、经验、实验、版本谱系、聚合图 |
+| 采集 | `quant/memory/capture.js` | 引擎 tick 末尾、运行开始/停止、策略保存时留证据；幂等、不阻塞 |
+| 读模型 | `quant/memory/query.js` | 轨迹、时间长河、图查询、邻居、路径、证据缺口、研究导出 |
+| 度量 | `quant/memory/metrics.js` | 证据完整率、复盘覆盖率、验证覆盖率、认知覆盖、系统指标、分组 |
+| 经验 | `quant/memory/experiences.js` | 候选→验证→人工晋级；反事实；复盘提炼；Meta Brain；外部决策模拟 |
+| 谱系 | `quant/memory/lineage.js` | 运行配置/策略/提示词版本与差异 |
+| HTTP | `packages/d01-quant/index.js` | `/d01/api/memory/*` 只读查询与受控研究写入 |
+| MCP | `packages/d01-quant/mcp/tools.js` | 11 个只读/研究工具，不能下单、改密钥或自批经验 |
+| 前端 | `packages/d01-quant/client.js` | 「演化」页签：图谱、时间长河、轨迹、规律与验证、研究快照 |
+| 行情联动 | `packages/market-radar/client.js` | K 线真实决策/执行标注，点击跳到演化轨迹 |
+
+设计原则：证据优先、缺失标“未知/部分”、统计相关不等于因果、外部 Agent 只能研究、晋级必须人工确认。
+
+## 数据契约（摘要）
+
+- 事件：`event_id / type / run_id / occurred_at / parent_ids / payload / availability / legacy`，按 `event_id` 去重。
+- 缺口：`complete / partial / unavailable / na`；磁盘 80% 提醒、90% 减采样，只删旧 tick，不删被引用证据。
+- 经验：`candidate → validating → validated / disputed / falsified / expired / archived`；`validated` 必须带 `approvedBy`。
+- 图：节点按类型聚合，边携带关系类型与证据引用；投影可按 `asOf` 冻结。
+
+## 使用
+
+1. 正常启动/停止一轮量化（纸面或实盘由你原有设置决定）。
+2. 打开「D-01 量化」→「演化」：先看聚合图，点节点看邻居；「时间长河」点某天冻结历史；「决策轨迹」看那一轮当时真实事件。
+3. 「规律与验证」里：从最近复盘提炼候选、提交自己的可证伪假设、跑正/反镜像检验；只有你点“人工确认晋级”才会变成已验证。
+4. K 线图上的 ▲ 标注来自真实记忆事件，点击会跳到对应运行的轨迹。
+5. 研究完成后可“导出证据”：只含事件/经验/图谱清单，不含 API key、账户或私钥。
+
+## 边界（刻意保留）
+
+- 演化页签只读：不会启动/停止引擎、不会改配置、不会碰交易所。
+- 反事实/镜像检验只写实验记录，不改变原运行；历史重放不重新推演。
+- 外部 Agent / MCP：只能读取、提交候选经验、跑机械检验；不能自批、不能改风险参数、不能下单。
+- 导入记忆包只接受 `d01.memory.package.v1`，事件作为 `legacy` 研究证据，不恢复运行。
+- 认知覆盖在样本不足时显示“未知”，不会用 0% 冒充结论。
+
+## 验证
+
+```bash
+# 源码与生成物一致
+npm run check
+
+# 全量回归（含 9 个记忆用例）
+npm test
+```
+
+本轮结果：`npm run check` 通过；`npm test` 200/200 通过。
+
+## 备份与恢复
+
+- 安装前已备份用户数据与 profile 清单：
+  - `~/Documents/d01-suite-backup-20261130/state/`（原 `~/.dsh/d01-quant/state`）
+  - `~/Documents/d01-suite-backup-20261130/profile-package.json`
+  - `~/Documents/d01-suite-backup-20261130/pnpm-lock.yaml`
+- 要完全回到旧版：把备份的 `state/` 放回 `~/.dsh/d01-quant/state`，在 DSH 插件页把 `d01-suite` 重新指回 GitHub 版本并重载。
+- 记忆库删除：停用插件后删除 `state/memory.db*` 即可；不会动原有 `session.json / paper.json / execution.json / archive/`。
+- 私有源码：`/Users/apple/Documents/d01-suite-private`。远端已改成只读上游 + 本地私有 bare 仓库，公开仓库无法直接 push。
+
+## 已知限制
+
+- 策略版本谱系以“保存时的文件内容哈希”为准，没有自动为每次参数微调生成草稿分支。
+- Meta Brain 需要在原有设置里启用模型并填好 API key；未配置时按钮会返回离线原因，不会伪造结果。
+- 旧历史（2.9.0 之前）没有事件级证据，只能标记 `legacy/partial`，不会被补造成“完整”。
+- 图谱布局是确定性的轻量 SVG，没有引入图形库；节点很多时依赖聚合与筛选。

@@ -343,8 +343,28 @@ window.__ModuleLoader__.load({
       )
     }
 
-    /** Candles with MA5/MA20, a volume strip, and the last-price marker. */
-    function Candles({ candles, height = 236 }) {
+    /** Candles with MA5/MA20, a volume strip, and the last-price marker.
+     *
+     * `markerKey` optionally asks the D-01 quant memory for real decision/execution
+     * events on this instrument. The markers are evidence, not a fresh replay:
+     * clicking one opens the evolution trace that produced it. */
+    function Candles({ candles, height = 236, markerKey }) {
+      const [markers, setMarkers] = React.useState([])
+      React.useEffect(() => {
+        if (!markerKey) return undefined
+        let alive = true
+        ;(async () => {
+          try {
+            const response = await fetch(`/d01/api/memory/markers?key=${encodeURIComponent(markerKey)}&limit=200`, { headers: { accept: 'application/json' } })
+            if (!response.ok) throw new Error(String(response.status))
+            const data = await response.json()
+            if (alive) setMarkers(Array.isArray(data?.markers) ? data.markers : [])
+          } catch {
+            if (alive) setMarkers([])
+          }
+        })()
+        return () => { alive = false }
+      }, [markerKey])
       if (!candles || candles.length < 5) {
         return h('div', { style: { height, display: 'grid', placeItems: 'center', color: MUTED, fontSize: 12 } }, '—')
       }
@@ -390,6 +410,27 @@ window.__ModuleLoader__.load({
       const lastColor = pctColor(last - closes[0])
       const grid = [0, 0.25, 0.5, 0.75, 1].map(fraction => min + span * fraction)
       const stamp = ts => new Intl.DateTimeFormat('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', hour12: false }).format(new Date(ts))
+      const firstTs = candles[0][0]
+      const lastTs = candles[candles.length - 1][0]
+      const barSpan = candles.length > 1 ? Math.max(1, candles[1][0] - candles[0][0]) : 1
+      const markerIndex = marker => {
+        if (!Number.isFinite(Number(marker?.at)) || marker.at < firstTs || marker.at > lastTs + barSpan) return -1
+        return Math.min(candles.length - 1, Math.max(0, Math.floor((Number(marker.at) - firstTs) / barSpan)))
+      }
+      const markerGroups = new Map()
+      for (const marker of markers) {
+        const index = markerIndex(marker)
+        if (index < 0) continue
+        if (!markerGroups.has(index)) markerGroups.set(index, [])
+        markerGroups.get(index).push(marker)
+      }
+      const openTrace = marker => {
+        try {
+          window.dispatchEvent(new CustomEvent('d01-suite:evolution', {
+            detail: { runId: marker.runId, eventId: marker.eventId, key: markerKey },
+          }))
+        } catch { /* no window */ }
+      }
 
       return h('svg', {
         viewBox: `0 0 ${W} ${height}`,
@@ -414,6 +455,23 @@ window.__ModuleLoader__.load({
             h('rect', { x, y: height - axisH - barH, width: bodyW, height: barH, fill: color, opacity: 0.25 }),
           )
         }),
+        [...markerGroups.entries()].map(([index, group]) => {
+          const candle = candles[index]
+          const isDecision = group.some(marker => String(marker.type).startsWith('decision'))
+          const tone = group.some(marker => marker.direction === 'long')
+            ? UP
+            : group.some(marker => marker.direction === 'short')
+              ? DOWN
+              : isDecision ? '#0ea5e9' : '#f97316'
+          const x = padLeft + index * step + step / 2
+          const y = Math.max(padTop + 4, yOf(candle[2]) - 8)
+          const label = group.length > 1 ? String(group.length) : ''
+          return h('g', { key: `mk${index}`, style: { cursor: 'pointer' }, onClick: () => openTrace(group[0]) },
+            h('title', null, group.slice(0, 4).map(marker => `${new Date(marker.at).toLocaleString('zh-CN')} ${marker.type} ${marker.action ?? ''} ${marker.reason ?? ''}`).join('\n')),
+            h('path', { d: `M${x},${y} l4,-7 l-8,0 Z`, fill: tone, opacity: 0.95 }),
+            h('text', { x, y: y - 9, fill: tone, fontSize: 8, textAnchor: 'middle', fontWeight: 600 }, label),
+          )
+        }),
         h('path', { d: lineOf(ma(5)), fill: 'none', stroke: '#d9a636', strokeWidth: 1.2 }),
         h('path', { d: lineOf(ma(20)), fill: 'none', stroke: '#7b8cf0', strokeWidth: 1.2 }),
         h('line', { x1: padLeft, x2: W - padRight, y1: yOf(last), y2: yOf(last), stroke: lastColor, strokeWidth: 1, strokeDasharray: '5 4', opacity: 0.75 }),
@@ -422,6 +480,9 @@ window.__ModuleLoader__.load({
         h('text', { x: padLeft, y: height - 3, fill: '#d9a636', fontSize: 9.5 }, 'MA5'),
         h('text', { x: padLeft + 30, y: height - 3, fill: '#7b8cf0', fontSize: 9.5 }, 'MA20'),
         h('text', { x: W - padRight, y: height - 3, fill: MUTED, fontSize: 9.5, textAnchor: 'end' }, `${stamp(candles[0][0])} → ${stamp(candles[candles.length - 1][0])}`),
+        markers.length
+          ? h('text', { x: padLeft + 72, y: height - 3, fill: '#0ea5e9', fontSize: 9 }, `▲ ${markers.length} 个可回溯信号 · 点击跳转`)
+          : null,
       )
     }
 
@@ -947,7 +1008,7 @@ window.__ModuleLoader__.load({
             title: `${t('klines.title')} · ${klines?.symbol ?? 'BTCUSDT'}`,
             hint: t('klines.hint'),
             right: intervals.map(item => h(Chip, { key: item, active: interval === item, onClick: () => onInterval(item) }, item)),
-          }, h(Candles, { candles: klines?.candles, height: 236 })),
+          }, h(Candles, { candles: klines?.candles, height: 236, markerKey: klines?.symbol })),
           h('div', { style: { display: 'grid', gap: 10 } },
             h(Section, { title: t('sentiment.title'), hint: t('sentiment.hint') },
               h('div', { style: { display: 'grid', gridTemplateColumns: 'auto 1fr', gap: 10, alignItems: 'center' } },
@@ -1258,7 +1319,7 @@ window.__ModuleLoader__.load({
       },
         detailError ? h('div', { style: { fontSize: 10.5, color: 'var(--dsw-alias-state-error-primary)' } }, detailError) : null,
         h('div', { style: { display: 'grid', gridTemplateColumns: 'minmax(0, 1.45fr) minmax(0, 1fr)', gap: 12, alignItems: 'start' } },
-          h(Candles, { candles: detail?.klines?.candles, height: 226 }),
+          h(Candles, { candles: detail?.klines?.candles, height: 226, markerKey: forecast?.symbol }),
           h(ForecastPanel, { forecast, t }),
         ),
       )

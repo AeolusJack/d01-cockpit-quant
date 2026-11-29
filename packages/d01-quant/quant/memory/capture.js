@@ -1,0 +1,599 @@
+/**
+ * Evolution Memory — capture plane.
+ *
+ * Turns the engine's existing snapshot + execution log into durable, replayable
+ * evidence. It never blocks trading: every write is wrapped, and an error only
+ * marks the memory subsystem as degraded in `/memory/summary`.
+ *
+ * Event families:
+ *   session.start / market.snapshot / brain.report / decision /
+ *   risk.action / execution.order / execution.trail / review / external.decision
+ *
+ * Every event keeps: run id, trace id, occurrence + observation time, parent
+ * event ids, a payload hash, the evidence ids it cites and a completeness
+ * grade (complete / partial / unavailable / not_applicable).
+ */
+import { createHash } from 'node:crypto'
+import { loadConfig, publicConfig } from '../config.js'
+import { recentEvents } from '../execution.js'
+import { getSession } from '../session.js'
+import { stateDir } from '../paths.js'
+import { recordRunVersion } from './lineage.js'
+import {
+  memoryDb, insertEvent, insertEvidence, upsertScenario, getScenario,
+  upsertNode, upsertEdge, metaGet, metaSet, sha, makeEventId,
+} from './store.js'
+
+const HOUR = 3600000
+const BAR_STALE = { crypto: 4 * HOUR, us: 4 * HOUR, cn: 3 * 86400000 }
+const VERSION = 1
+
+let lastError = null
+let lastCaptureAt = 0
+const lineageRuns = new Set()
+
+export function captureHealth() {
+  return { ok: !lastError, error: lastError, lastAt: lastCaptureAt || null }
+}
+
+function guard(fn, fallback = null) {
+  try {
+    return fn()
+  } catch (error) {
+    lastError = String(error?.message ?? error)
+    return fallback
+  }
+}
+
+function instrumentEvidence(snapshot, item) {
+  const bar = item.lastBar ?? null
+  const age = bar?.ts ? Date.now() - Number(bar.ts) : Infinity
+  const stale = Number.isFinite(age) && age > (BAR_STALE[item.market] ?? 4 * HOUR)
+  const availability = !bar ? 'unavailable' : stale ? 'partial' : 'complete'
+  const hash = sha(JSON.stringify([item.key, bar?.ts ?? null, bar?.close ?? item.price, item.spark?.slice(-24) ?? []]))
+  const evidenceId = `bars:${item.key}:${bar?.ts ?? 'none'}`
+  return {
+    evidenceId,
+    kind: 'bars',
+    hash,
+    source: snapshot.dataNotes?.includes?.(item.key) ? 'cache' : (item.market === 'cn' ? 'ashare' : 'upstream'),
+    availability,
+    retention: 'standard',
+    meta: { key: item.key, market: item.market, lastBar: bar ?? null, stale },
+  }
+}
+
+function compactInstrument(snapshot, item, evidenceId) {
+  return {
+    key: item.key,
+    label: item.label,
+    market: item.market,
+    kind: item.kind,
+    price: item.price,
+    pct24: item.pct24 ?? null,
+    regime: item.regime?.id ?? null,
+    regimeLabel: item.regime?.label ?? item.regime?.zh ?? null,
+    signal: {
+      net: item.signal?.net ?? null,
+      direction: item.signal?.direction ?? null,
+      conviction: item.signal?.conviction ?? null,
+      baseNet: item.signal?.baseNet ?? null,
+      llmAdjust: item.signal?.llmAdjust ?? null,
+      vetoed: item.signal?.vetoed === true,
+      contributions: (item.signal?.contributions ?? []).slice(0, 4),
+    },
+    features: item.features ?? null,
+    plan: item.plan ?? null,
+    lastBarTs: item.lastBar?.ts ?? null,
+    source: snapshot.dataNotes?.includes?.(item.key) ? 'cache' : 'live',
+    latencyMs: item.latency?.totalMs ?? null,
+    evidence: evidenceId,
+  }
+}
+
+function nodeId(kind, value) {
+  return `${kind}:${String(value)}`
+}
+
+function touchNode(db, kind, value, patch = {}) {
+  upsertNode(db, {
+    nodeId: nodeId(kind, value),
+    kind,
+    label: patch.label ?? String(value),
+    ...patch,
+    lastSeen: patch.lastSeen ?? Date.now(),
+  })
+}
+
+function edge(db, from, to, relation, evidence, weight = 1, at = Date.now()) {
+  if (!from || !to || from === to) return
+  upsertEdge(db, {
+    edgeId: `${from}->${relation}->${to}`,
+    fromId: from, toId: to,
+    relation, evidence, weight,
+    firstSeen: at, lastSeen: at,
+  })
+}
+
+function instrumentsOf(snapshot) {
+  return Array.isArray(snapshot?.instruments) ? snapshot.instruments : []
+}
+
+function availabilityOf(snapshot) {
+  const items = instrumentsOf(snapshot)
+  if (!items.length) return 'unavailable'
+  const failures = snapshot.failures?.length ?? 0
+  const stale = items.filter(item => {
+    const bar = item.lastBar
+    if (!bar) return true
+    return Date.now() - Number(bar.ts) > (BAR_STALE[item.market] ?? 4 * HOUR)
+  }).length
+  if (stale === items.length) return 'unavailable'
+  if (failures || stale) return 'partial'
+  return 'complete'
+}
+
+function ensureScenario(db, snapshot) {
+  const session = snapshot.session ?? {}
+  const runId = session.runId
+  if (!runId) return null
+  const existing = getScenario(db, `scn:${runId}`)
+  const instruments = instrumentsOf(snapshot)
+  const latestBar = instruments.reduce((max, item) => Math.max(max, Number(item.lastBar?.ts ?? 0)), 0)
+  const metrics = {
+    equity: snapshot.stats?.equity ?? null,
+    pnl: snapshot.stats?.pnl ?? null,
+    pnlPct: snapshot.stats?.pnlPct ?? null,
+    trades: snapshot.review?.trades ?? session.trades ?? 0,
+    openPositions: snapshot.stats?.openPositions?.length ?? 0,
+    winRate: snapshot.review?.winRate ?? null,
+  }
+  const tickIds = db.prepare("SELECT event_id FROM memory_events WHERE type = 'market.snapshot' AND run_id = ? ORDER BY occurred_at DESC LIMIT 200").all(runId).map(row => row.event_id)
+  const scenario = {
+    snapshotId: `scn:${runId}`,
+    runId,
+    instrument: '*' ,
+    source: 'engine',
+    revision: snapshot.dataNotes?.join(',') ?? 'live',
+    strategyId: (snapshot.strategies?.custom ?? []).map(rule => rule.id).join(',') || null,
+    model: snapshot.llm?.last?.model ?? snapshot.config?.llm?.model ?? null,
+    promptVersion: null,
+    dataAsOf: latestBar || Date.now(),
+    windowStart: existing?.windowStart ?? session.startedAt ?? Date.now(),
+    windowEnd: session.status === 'running' ? null : (session.stoppedAt ?? Date.now()),
+    metrics,
+    eventIds: tickIds,
+    completeness: availabilityOf(snapshot),
+    environment: snapshot.venue?.live ? 'live' : 'paper',
+  }
+  upsertScenario(db, scenario)
+  return scenario
+}
+
+function insertTick(db, snapshot) {
+  const session = snapshot.session ?? {}
+  const at = Number(snapshot.ts ?? Date.now())
+  const evidenceIds = []
+  const rows = []
+  for (const item of instrumentsOf(snapshot)) {
+    const evidence = instrumentEvidence(snapshot, item)
+    insertEvidence(db, evidence)
+    evidenceIds.push(evidence.evidenceId)
+    rows.push(compactInstrument(snapshot, item, evidence.evidenceId))
+  }
+  const tickId = makeEventId('market.snapshot', session.runId, at, { ts: at, runId: session.runId })
+  const payload = {
+    ts: at,
+    equity: snapshot.stats?.equity ?? null,
+    pnl: snapshot.stats?.pnl ?? null,
+    pnlPct: snapshot.stats?.pnlPct ?? null,
+    openPositions: (snapshot.stats?.openPositions ?? []).length,
+    exposure: snapshot.stats?.exposure ?? null,
+    instruments: rows,
+    failures: snapshot.failures ?? [],
+    dataNotes: snapshot.dataNotes ?? [],
+    timing: snapshot.timing ?? null,
+    risk: snapshot.risk ? { level: snapshot.risk.level, group: snapshot.risk.group, summary: snapshot.risk.summary } : null,
+    frozen: snapshot.frozen === true,
+  }
+  const availability = availabilityOf(snapshot)
+  const { inserted } = insertEvent(db, {
+    eventId: tickId,
+    type: 'market.snapshot',
+    runId: session.runId,
+    traceId: session.runId,
+    environment: snapshot.venue?.live ? 'live' : 'paper',
+    occurredAt: at,
+    observedAt: Date.now(),
+    parentIds: [],
+    payload,
+    instrument: rows.length === 1 ? rows[0].key : '*',
+    status: snapshot.frozen ? 'frozen' : 'live',
+    availability,
+    source: 'engine',
+  })
+  if (!inserted) return tickId
+
+  const runNode = nodeId('run', session.runId)
+  touchNode(db, 'run', session.runId, {
+    label: `运行 ${session.runId}`,
+    status: session.status,
+    firstSeen: session.startedAt ?? at,
+    lastSeen: at,
+    meta: { startedAt: session.startedAt ?? null, goals: session.goals ?? null },
+  })
+  const snapNode = nodeId('snapshot', `scn:${session.runId}`)
+  touchNode(db, 'snapshot', `scn:${session.runId}`, {
+    label: '研究快照',
+    status: availability,
+    firstSeen: session.startedAt ?? at,
+    lastSeen: at,
+    meta: { runId: session.runId, completeness: availability },
+  })
+  edge(db, snapNode, runNode, 'freezes', tickId, 1, at)
+  for (const row of rows) {
+    const instNode = nodeId('instrument', row.key)
+    touchNode(db, 'instrument', row.key, {
+      label: row.label ?? row.key, instrument: row.key, market: row.market,
+      firstSeen: at, lastSeen: at, meta: { market: row.market, kind: row.kind },
+    })
+    edge(db, runNode, instNode, 'evaluates', tickId, 1, at)
+    if (row.regime) {
+      const regimeNode = nodeId('regime', row.regime)
+      touchNode(db, 'regime', row.regime, { label: row.regimeLabel ?? row.regime, firstSeen: at, lastSeen: at })
+      edge(db, instNode, regimeNode, 'in_regime', tickId, 1, at)
+    }
+    for (const contribution of row.signal?.contributions?.slice(0, 2) ?? []) {
+      const stratNode = nodeId('strategy', contribution.id)
+      touchNode(db, 'strategy', contribution.id, {
+        label: contribution.id, strategyId: contribution.id, firstSeen: at, lastSeen: at,
+        meta: { family: contribution.family ?? null, custom: contribution.custom === true },
+      })
+      edge(db, instNode, stratNode, 'uses', tickId, Math.abs(Number(contribution.score ?? 0)) || 1, at)
+    }
+  }
+  const model = snapshot.llm?.last?.model ?? null
+  if (model) {
+    const modelNode = nodeId('model', model)
+    touchNode(db, 'model', model, { label: model, model, firstSeen: at, lastSeen: at, meta: { promptVersion: null } })
+    edge(db, runNode, modelNode, 'consults', tickId, 1, at)
+  }
+  if (rows.length) {
+    const latest = rows[0]
+    edge(db, nodeId('instrument', latest.key), nodeId('snapshot', `scn:${session.runId}`), 'observed_in', tickId, 1, at)
+  }
+  return tickId
+}
+
+function enrichDecision(db, snapshot, execEntry) {
+  const items = instrumentsOf(snapshot)
+  const item = items.find(entry => entry.key === execEntry.key) ?? null
+  const contribution = item?.signal?.contributions?.[0] ?? null
+  const availability = !item ? 'partial' : (!item.lastBar ? 'unavailable' : 'complete')
+  return {
+    key: execEntry.key ?? null,
+    label: execEntry.label ?? item?.label ?? null,
+    market: item?.market ?? null,
+    action: execEntry.action ?? null,
+    direction: item?.signal?.direction ?? null,
+    conviction: execEntry.conviction ?? item?.signal?.conviction ?? null,
+    threshold: execEntry.threshold ?? null,
+    reason: execEntry.reason ?? null,
+    status: execEntry.status ?? null,
+    price: item?.price ?? null,
+    regime: item?.regime?.id ?? null,
+    features: item?.features ?? null,
+    plan: item?.plan ?? null,
+    signal: item?.signal ?? null,
+    strategyId: contribution?.id ?? null,
+    llm: snapshot.llm?.last ? {
+      stance: snapshot.llm.last.stance,
+      conviction: snapshot.llm.last.conviction,
+      veto: snapshot.llm.last.veto ?? [],
+      adjust: snapshot.llm.last.adjust ?? {},
+      note: snapshot.llm.last.note ?? null,
+    } : null,
+    evidenceAvailability: availability,
+  }
+}
+
+function captureExecution(db, snapshot, afterTs) {
+  const runId = snapshot.session?.runId
+  if (!runId) return 0
+  const session = snapshot.session
+  const { events } = recentEvents(120)
+  let count = 0
+  const items = instrumentsOf(snapshot)
+  const byKey = new Map(items.map(item => [item.key, item]))
+  const latestTick = db.prepare("SELECT event_id FROM memory_events WHERE type = 'market.snapshot' AND run_id = ? ORDER BY occurred_at DESC LIMIT 1").get(runId)?.event_id
+  const floor = Math.max(afterTs ?? 0, Number(session.startedAt ?? 0) - 60000)
+  const runNode = nodeId('run', runId)
+  const openOrders = db.prepare("SELECT event_id FROM memory_events WHERE type = 'execution.order' AND run_id = ? ORDER BY occurred_at DESC LIMIT 40").all(runId).map(row => row.event_id)
+  let lastOpen = openOrders[0] ? nodeId('execution', openOrders[0]) : null
+
+  for (const entry of [...events].reverse()) {
+    if (Number(entry.ts ?? 0) < floor) continue
+    const eventId = `exec:${entry.id}`
+    if (db.prepare('SELECT 1 FROM memory_events WHERE event_id = ?').get(eventId)) continue
+    const at = Number(entry.ts ?? Date.now())
+    let type = null
+    let payload = { ...entry }
+    let instrument = entry.key ?? null
+    let regime = null
+    let strategyId = null
+    let status = entry.status ?? entry.action ?? null
+    let availability = 'complete'
+    let parentIds = latestTick ? [latestTick] : []
+    let model = null
+
+    if (entry.kind === 'trade') {
+      type = 'execution.order'
+      const item = byKey.get(entry.key)
+      regime = item?.regime?.id ?? null
+      strategyId = item?.signal?.contributions?.[0]?.id ?? null
+      payload = {
+        ...entry,
+        market: byKey.get(entry.key)?.market ?? null,
+        regime,
+        strategyId,
+        fee: entry.fee ?? null,
+        funding: entry.funding ?? null,
+        pnl: entry.pnl ?? null,
+        holdingMs: entry.holdingMs ?? entry.heldMs ?? null,
+        plan: item?.plan ?? null,
+        signal: item?.signal ?? null,
+      }
+      availability = entry.status === 'filled' ? 'complete' : 'partial'
+    } else if (entry.kind === 'decision') {
+      type = 'decision'
+      const enriched = enrichDecision(db, snapshot, entry)
+      regime = enriched.regime
+      strategyId = enriched.strategyId
+      payload = enriched
+      availability = enriched.evidenceAvailability
+      parentIds = latestTick ? [latestTick] : []
+    } else if (entry.kind === 'risk') {
+      type = 'risk.action'
+      regime = snapshot.risk?.group ?? null
+      payload = { ...entry, risk: snapshot.risk ?? null }
+    } else if (entry.kind === 'llm') {
+      type = 'brain.report'
+      model = snapshot.llm?.last?.model ?? null
+      payload = {
+        ...entry,
+        report: snapshot.llm?.last ?? null,
+        model,
+        promptVersion: null,
+        structured: Boolean(snapshot.llm?.last),
+      }
+      availability = entry.status === 'ok' && snapshot.llm?.last ? 'complete' : 'partial'
+      if (model) {
+        const modelNode = nodeId('model', model)
+        touchNode(db, 'model', model, { label: model, model, firstSeen: at, lastSeen: at })
+        edge(db, runNode, modelNode, 'consults', eventId, 1, at)
+      }
+    } else if (entry.kind === 'trail') {
+      type = 'execution.trail'
+    } else if (entry.kind === 'session') {
+      type = entry.action === 'stop' ? 'session.stop' : 'session.event'
+    } else if (entry.kind === 'order') {
+      type = 'execution.order'
+    } else {
+      continue
+    }
+
+    const { inserted } = insertEvent(db, {
+      eventId,
+      type,
+      runId,
+      traceId: latestTick ?? runId,
+      environment: snapshot.venue?.live ? 'live' : 'paper',
+      occurredAt: at,
+      observedAt: Date.now(),
+      parentIds,
+      payload,
+      instrument,
+      regime,
+      strategyId,
+      model,
+      status,
+      availability,
+      source: 'execution',
+    })
+    if (!inserted) continue
+    count += 1
+
+    const eventNode = nodeId(type === 'decision' ? 'decision' : type === 'execution.order' ? 'execution' : type.replace('.', '_'), eventId)
+    const kind = type === 'decision' ? 'decision'
+      : type === 'execution.order' ? 'execution'
+        : type === 'brain.report' ? 'brain'
+          : type === 'risk.action' ? 'risk'
+            : type === 'review' ? 'review'
+              : type.split('.')[0]
+    touchNode(db, kind, eventId, {
+      label: instrument ? `${instrument} ${entry.action ?? entry.kind ?? ''}` : (entry.action ?? type),
+      instrument, strategyId, model, status, firstSeen: at, lastSeen: at,
+      meta: { type, regime, availability },
+    })
+    edge(db, runNode, eventNode, 'contains', eventId, 1, at)
+    if (type === 'decision') {
+      const instNode = instrument ? nodeId('instrument', instrument) : null
+      if (instNode) edge(db, instNode, eventNode, 'produces', eventId, 1, at)
+      if (strategyId) edge(db, eventNode, nodeId('strategy', strategyId), 'uses', eventId, 1, at)
+      if (regime) edge(db, eventNode, nodeId('regime', regime), 'in_regime', eventId, 1, at)
+      if (snapshot.llm?.last && model) edge(db, nodeId('model', model), eventNode, 'informs', eventId, 1, at)
+      if (latestTick) edge(db, latestTick, eventNode, 'supports', eventId, 1, at)
+    }
+    if (type === 'execution.order') {
+      if (lastOpen) edge(db, lastOpen, eventNode, 'leads_to', eventId, 1, at)
+      if (instrument) edge(db, nodeId('instrument', instrument), eventNode, 'produced', eventId, 1, at)
+      edge(db, runNode, eventNode, 'contains', eventId, 1, at)
+      if (entry.action === 'open') lastOpen = eventNode
+    }
+    if (type === 'risk.action') {
+      edge(db, runNode, eventNode, 'reacts', eventId, 1, at)
+    }
+    if (type === 'session.stop') {
+      touchNode(db, 'run', runId, { status: 'stopped', label: `运行 ${runId}`, lastSeen: at })
+    }
+  }
+  return count
+}
+
+function captureReview(db, snapshot) {
+  const session = snapshot.session ?? {}
+  const review = snapshot.review
+  if (!review || !session.runId) return
+  const eventId = `rev:${session.runId}:${review.sessionStartedAt ?? session.startedAt ?? 0}`
+  if (db.prepare('SELECT 1 FROM memory_events WHERE event_id = ?').get(eventId)) return
+  const at = Number(session.stoppedAt ?? Date.now())
+  const trades = db.prepare("SELECT event_id FROM memory_events WHERE type = 'execution.order' AND run_id = ? AND payload LIKE '%\"action\":\"close\"%'").all(session.runId).map(row => row.event_id)
+  insertEvent(db, {
+    eventId,
+    type: 'review',
+    runId: session.runId,
+    traceId: session.runId,
+    environment: snapshot.venue?.live ? 'live' : 'paper',
+    occurredAt: at,
+    observedAt: Date.now(),
+    parentIds: trades.slice(0, 12),
+    payload: review,
+    status: 'complete',
+    availability: review.trades > 0 ? 'complete' : 'not_applicable',
+    source: 'engine',
+  })
+  const reviewNode = nodeId('review', session.runId)
+  touchNode(db, 'review', session.runId, {
+    label: `复盘 ${session.runId}`, status: review.trades > 0 ? 'complete' : 'not_applicable',
+    firstSeen: at, lastSeen: at,
+  })
+  edge(db, nodeId('run', session.runId), reviewNode, 'summarized_by', eventId, 1, at)
+  for (const tradeId of trades.slice(0, 12)) edge(db, tradeId, reviewNode, 'reviewed_in', eventId, 1, at)
+  if (session.reviewed) {
+    /* already recorded */
+  }
+}
+
+/**
+ * Main tick entry: called at the end of `buildSnapshot`. Swallows every error.
+ */
+export function captureTick(snapshot) {
+  return guard(() => {
+    if (!snapshot || !snapshot.session?.runId) return { captured: 0 }
+    const session = snapshot.session
+    const stoppedAt = Number(session.stoppedAt ?? 0)
+    const active = session.status === 'running' || (stoppedAt && Date.now() - stoppedAt < 10 * 60000)
+    if (!active) return { captured: 0 }
+    const db = memoryDb()
+    const after = Number(metaGet(db, 'capture.exec_after', 0)) || 0
+    insertTick(db, snapshot)
+    if (!lineageRuns.has(session.runId)) {
+      try {
+        recordRunVersion(db, { runId: session.runId, config: snapshot.config, startedAt: Number(session.startedAt ?? Date.now()) })
+        lineageRuns.add(session.runId)
+      } catch { /* lineage failure must not stop capture */ }
+    }
+    const before = captureExecution(db, snapshot, after)
+    ensureScenario(db, snapshot)
+    captureReview(db, snapshot)
+    if (before > 0) metaSet(db, 'capture.exec_after', Date.now())
+    lastCaptureAt = Date.now()
+    lastError = null
+    return { captured: before }
+  }, { captured: 0, error: lastError })
+}
+
+/** Session lifecycle hook for /start and /stop (before the first tick exists). */
+export function captureSession(action, session, extra = {}) {
+  return guard(() => {
+    const db = memoryDb()
+    const at = action === 'stop' ? Number(session.stoppedAt ?? Date.now()) : Number(session.startedAt ?? Date.now())
+    const runId = session.runId ?? null
+    if (!runId) return null
+    const eventId = `ses:${action}:${runId}`
+    insertEvent(db, {
+      eventId,
+      type: `session.${action}`,
+      runId,
+      traceId: runId,
+      environment: extra.live ? 'live' : 'paper',
+      occurredAt: at,
+      observedAt: Date.now(),
+      parentIds: [],
+      payload: {
+        goals: session.goals ?? null,
+        extreme: session.extreme === true,
+        reason: extra.reason ?? null,
+        equity: extra.equity ?? null,
+        configHash: extra.configHash ?? null,
+        transform: extra.transform ?? null,
+        venue: extra.venue ?? null,
+      },
+      status: action,
+      availability: 'complete',
+      source: 'api',
+    })
+    touchNode(db, 'run', runId, {
+      label: `运行 ${runId}`, status: action === 'start' ? 'running' : 'stopped',
+      firstSeen: at, lastSeen: at,
+      meta: { goals: session.goals ?? null, extreme: session.extreme === true },
+    })
+    if (action === 'stop') {
+      const review = extra.review
+      if (review) {
+        insertEvent(db, {
+          eventId: `rev:${runId}:${review.sessionStartedAt ?? at}`,
+          type: 'review', runId, traceId: runId,
+          occurredAt: at, observedAt: Date.now(), parentIds: [],
+          payload: review, status: 'complete',
+          availability: review.trades > 0 ? 'complete' : 'not_applicable', source: 'api',
+        })
+      }
+    }
+    return eventId
+  })
+}
+
+/** A scenario frozen for research replay (used by the research view). */
+export function captureScenario(snapshot, label = 'manual') {
+  return guard(() => {
+    const db = memoryDb()
+    const scenario = ensureScenario(db, snapshot)
+    if (!scenario) return null
+    metaSet(db, 'scenario.last', scenario.snapshotId)
+    upsertNode(db, {
+      nodeId: nodeId('snapshot', scenario.snapshotId), kind: 'snapshot',
+      label: `快照 ${label}`, status: scenario.completeness,
+      firstSeen: scenario.windowStart, lastSeen: Date.now(),
+      meta: { label, runId: scenario.runId },
+    })
+    return scenario
+  })
+}
+
+/** External decision proposal, accepted only as a simulation draft. */
+export function captureExternalDecision(payload, meta = {}) {
+  return guard(() => {
+    const db = memoryDb()
+    const at = Date.now()
+    const eventId = makeEventId('external.decision', meta.runId ?? 'external', at, payload)
+    insertEvent(db, {
+      eventId, type: 'external.decision', runId: meta.runId ?? 'external',
+      traceId: meta.traceId ?? null, occurredAt: at, observedAt: at,
+      payload: { ...payload, mode: 'simulation-only', principal: meta.principal ?? null },
+      status: 'draft', availability: 'partial', source: 'external',
+      instrument: payload.instrument ?? null, model: payload.model ?? null,
+    })
+    touchNode(db, 'external', eventId, {
+      label: payload.action ? `外部决策 ${payload.action}` : '外部决策',
+      instrument: payload.instrument ?? null, status: 'draft', firstSeen: at, lastSeen: at,
+      meta: { mode: 'simulation-only' },
+    })
+    return eventId
+  })
+}
+
+export function configFingerprint(config) {
+  const pub = publicConfig(config ?? loadConfig())
+  return sha(JSON.stringify(pub))
+}

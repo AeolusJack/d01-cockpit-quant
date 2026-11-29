@@ -1,3 +1,16 @@
+## v2.9.0 — 2026-11-30（私用增强，未公开发布）
+
+本轮在 DSH 插件内补齐“可回溯的演化记忆”，界面与原有驾驶舱/量化面板保持同一套视觉与操作习惯，不新增独立客户端。
+
+- 新增本地记忆库 `state/memory.db`（node:sqlite，WAL）：事件、场景/快照、证据引用、经验、实验、版本谱系与聚合图投影；事件按 `event_id` 幂等，旧数据缺证据时标 `partial/unavailable`，不伪造补全。
+- 引擎每次 tick 记录行情快照、信号、风险、纸面委托与复盘的证据链；运行开始/停止、策略保存也留版本节点。采集失败只把健康状态标成 degraded，绝不影响交易 tick。
+- 量化面板新增「演化」页签：聚合星图（按类型/标的/时间过滤，节点可点开邻居，支持缩放、搜索、历史冻结）、时间长河、决策轨迹（行情输入/信号/风控/委托/大脑/复盘下钻，证据完整度单列）、规律与验证、研究快照。
+- 经验生命周期：candidate → validating → validated/disputed/falsified/expired/archived；机械的正/反镜像检验最高只到 validating，晋级 validated 必须在界面里人工确认，且不会自动改代码或实盘风险参数。支持从复盘提炼候选、Meta Brain 审查（复用已配置模型）、相似案例检索（支持/反例/未知结果分开）、认知盲区（样本不足显示未知而非 0%）、证据缺口与导出证据包。
+- 反事实对比会生成独立实验与 run_id，只做研究镜像，不改变原记录；恢复研究快照只恢复条件，不恢复运行。
+- 行情 K 线新增真实决策/执行标注（来自记忆库，点击跳量化演化轨迹），不再只画静态参考点。
+- MCP 新增只读/研究工具：query_events、get_decision_trace、query_evolution_graph、get_evolution_metrics、find_similar_cases、get_strategy_lineage、compare_versions、get_evidence_gaps、export_research_graph、propose_experience、validate_experience（共 38 个工具）。
+- 测试：新增 tests/memory.test.mjs 9 个用例；`npm test` 200 全绿，`npm run check` 通过。
+
 ## v2.8.1 — 2026-11-29
 
 - 美股兜底改成"通用识别"：凡是 D-01 里没用过的标的（AMD/MU/PLTR 这类后来加进 universe 的）在 fapi 被限制时也会去取公开美股日线，不再需要维护一张固定名单。

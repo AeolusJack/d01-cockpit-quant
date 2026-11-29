@@ -25,6 +25,7 @@ import { assess as assessRisk, reaction as riskReaction } from './risk.js'
 import { brainDue, brainReady, consult as brainConsult } from './llm.js'
 import { kindOf as notifyKind, notify } from './notify.js'
 import { marketOrder } from './venue.js'
+import { captureTick } from './memory/capture.js'
 import { marketOrder as okxMarketOrder, applySettings as okxApplySettings, test as okxTest } from './venue-okx.js'
 import { cached, json } from '../net.js'
 
@@ -947,6 +948,7 @@ async function buildSnapshot({ tick = false } = {}) {
     review,
   }
   lastError = null
+  try { captureTick(lastSnapshot) } catch { /* memory capture must never break a tick */ }
   return lastSnapshot
 }
 

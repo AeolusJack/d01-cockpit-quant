@@ -1,0 +1,429 @@
+/**
+ * Evolution Memory — experience lifecycle, validation experiments, counter-
+ * factual comparison and meta-brain proposals.
+ *
+ * The lifecycle is deliberately slow: rules are never promoted automatically.
+ * A mechanical test moves a candidate to `validating`; only a human-approved
+ * transition reaches `validated`. `falsified` and `disputed` are outcomes too,
+ * and validation always stores its dataset window, fees and sample size so a
+ * later reader can tell a real result from a convenient one.
+ */
+import { backtest } from '../backtest.js'
+import { perpBars, ashareBars } from '../bars.js'
+import { defOf } from '../engine.js'
+import { loadConfig, publicConfig } from '../config.js'
+import { request as netRequest } from '../../net.js'
+import {
+  getExperience, insertExperience, updateExperience, listExperiences, getEvent,
+  insertExperiment, getExperiment, listExperiments, sha, metaGet, metaSet, upsertNode, upsertEdge, memoryDb, insertEvent,
+} from './store.js'
+
+export const EXPERIENCE_STATUS = ['candidate', 'validating', 'validated', 'disputed', 'falsified', 'expired', 'archived']
+const TERMINAL = new Set(['validated', 'disputed', 'falsified', 'expired', 'archived'])
+const TRANSITIONS = {
+  candidate: ['validating', 'expired', 'archived'],
+  validating: ['validated', 'disputed', 'falsified', 'expired', 'archived'],
+  validated: ['disputed', 'expired', 'archived'],
+  disputed: ['validating', 'expired', 'archived'],
+  falsified: ['archived'],
+  expired: ['archived'],
+  archived: [],
+}
+
+export function canTransition(from, to) {
+  return (TRANSITIONS[from] ?? []).includes(to)
+}
+
+export function proposeExperience(input = {}, { db = memoryDb(), source = 'user' } = {}) {
+  const title = String(input.title ?? '').trim().slice(0, 120)
+  const hypothesis = String(input.hypothesis ?? '').trim().slice(0, 1200)
+  if (!title || !hypothesis) return { ok: false, error: '经验需要标题和可验证的假设' }
+  const id = `exp:${sha(`${title}|${hypothesis}|${Date.now()}`, 12)}`
+  const row = insertExperience(db, {
+    id,
+    title,
+    hypothesis,
+    scope: input.scope ?? {},
+    status: 'candidate',
+    supportIds: input.supportIds ?? [],
+    counterIds: input.counterIds ?? [],
+    dataset: input.dataset ?? {},
+    asOf: input.asOf ?? Date.now(),
+    metrics: input.metrics ?? {},
+    version: Number(input.version ?? 1),
+    testSpec: input.testSpec ?? null,
+    lineage: input.lineage ?? {},
+    parentId: input.parentId ?? null,
+    source,
+    note: input.note ?? null,
+  })
+  upsertNode(db, { nodeId: id, kind: 'experience', label: title, status: 'candidate', meta: { hypothesis: hypothesis.slice(0, 240), source } })
+  if (input.parentId) upsertEdge(db, { edgeId: `edge:${input.parentId}->${id}`, fromId: input.parentId, toId: id, relation: 'derived_from' })
+  return { ok: true, experience: row }
+}
+
+export function transitionExperience(id, status, { approvedBy = null, note = null, db = memoryDb() } = {}) {
+  const current = getExperience(db, id)
+  if (!current) return { ok: false, error: 'not found' }
+  if (!EXPERIENCE_STATUS.includes(status)) return { ok: false, error: `unknown status ${status}` }
+  if (!canTransition(current.status, status)) return { ok: false, error: `不能从 ${current.status} 转到 ${status}`, allowed: TRANSITIONS[current.status] ?? [] }
+  if (status === 'validated' && !approvedBy) return { ok: false, error: '晋级为已验证需要人工确认（approvedBy）' }
+  const updated = updateExperience(db, id, {
+    status,
+    approvedBy: status === 'validated' ? String(approvedBy).slice(0, 80) : null,
+    validatedAt: TERMINAL.has(status) ? Date.now() : null,
+    note: note ?? current.note,
+  })
+  upsertNode(db, { nodeId: id, kind: 'experience', label: updated.title, status, meta: { hypothesis: String(updated.hypothesis).slice(0, 240) } })
+  return { ok: true, experience: updated }
+}
+
+function loadBarsFor(key, limit = 500, config = loadConfig()) {
+  const def = defOf(key)
+  const bars = def.market === 'cn'
+    ? ashareBars(def.secid ?? def.key, Math.min(400, limit), 101)
+    : perpBars(def.symbol ?? key, '1h', Math.min(500, limit))
+  return Promise.resolve(bars).then(candles => ({ def, candles }))
+}
+
+function runVersion(def, config, candles, transformMode) {
+  return backtest(candles, {
+    key: def.key,
+    warmup: 150,
+    step: 1,
+    threshold: def.market === 'cn' ? 0.18 : 0.24,
+    chan: def.market === 'cn',
+    fees: config.fees,
+    trail: config.exitPolicy?.trail ?? null,
+    strategies: config.strategies ?? {},
+    transformMode,
+  })
+}
+
+function compareVersions(normal, reverse, minTrades = 8) {
+  const sample = Math.min(normal.stats?.trades ?? 0, reverse.stats?.trades ?? 0)
+  const enough = sample >= minTrades
+  const delta = (normal.stats?.expectancy ?? 0) - (reverse.stats?.expectancy ?? 0)
+  const verdict = !enough
+    ? { label: '样本不足', reason: `有效交易 ${sample} < ${minTrades}，按未知处理而不是 0` }
+    : delta > 0.05
+      ? { label: '方向一致', reason: `正向期望 ${normal.stats.expectancy} 高于反向 ${reverse.stats.expectancy}` }
+      : delta < -0.05
+        ? { label: '反向更强', reason: `反向期望 ${reverse.stats.expectancy} 高于正向 ${normal.stats.expectancy}` }
+        : { label: '无差异', reason: '正反期望差在噪声范围内' }
+  return { sample, enough, delta: Number(delta.toFixed(3)), verdict }
+}
+
+/** Mechanical check: does the current configuration beat its mirror image? */
+export async function validateExperience(id, { days = 180, step = 1, db = memoryDb() } = {}) {
+  const experience = getExperience(db, id)
+  if (!experience) return { ok: false, error: 'not found' }
+  if (TERMINAL.has(experience.status) && experience.status !== 'validated') return { ok: false, error: `经验已 ${experience.status}，不再运行验证` }
+  const spec = experience.testSpec ?? {}
+  const key = spec.key ?? experience.scope?.key ?? experience.scope?.instrument ?? 'BTCUSDT'
+  const config = loadConfig()
+  let loaded
+  try {
+    loaded = await loadBarsFor(key, Math.min(500, Math.round((Math.max(7, days) * 24) / 1)), config)
+  } catch (error) {
+    return { ok: false, error: `K 线获取失败：${String(error?.message ?? error)}` }
+  }
+  const { def, candles } = loaded
+  if (!candles?.length) return { ok: false, error: '没有可用 K 线' }
+  const normal = runVersion(def, config, candles, 'normal')
+  const reverse = runVersion(def, config, candles, 'reverse')
+  const comparison = compareVersions(normal, reverse)
+  const metrics = {
+    normal: normal.stats,
+    reverse: reverse.stats,
+    sample: comparison.sample,
+    verdict: comparison.verdict,
+    applied: normal.applied,
+    transformMode: spec.transformMode ?? 'normal',
+  }
+  const experimentId = `ex:${sha(`${id}|${Date.now()}`, 12)}`
+  const row = insertExperiment(db, {
+    id: experimentId,
+    experienceId: id,
+    baseline: { hypothesis: String(experience.hypothesis) },
+    status: comparison.enough ? 'completed' : 'insufficient',
+    dataset: { key: def.key, market: def.market, candles: candles.length, from: normal.from, to: normal.to, asOf: Date.now(), days },
+    metrics,
+    note: comparison.verdict.reason,
+  })
+  const nextStatus = experience.status === 'candidate' ? 'validating' : experience.status
+  const updated = updateExperience(db, id, {
+    status: nextStatus,
+    metrics,
+    dataset: row.dataset,
+    version: Number(experience.version ?? 1) + 1,
+    validatedAt: null,
+    note: `机械检验：${comparison.verdict.reason}；晋级仍需人工确认。`,
+  })
+  upsertNode(db, { nodeId: id, kind: 'experience', label: updated.title, status: updated.status, meta: { hypothesis: String(updated.hypothesis).slice(0, 240), lastVerdict: comparison.verdict.label } })
+  return { ok: true, experiment: row, experience: updated, comparison }
+}
+
+/**
+ * Before a mechanical test can run, the hypothesis must name a falsifiable
+ * comparison. This is what the UI shows the user before they approve anything.
+ */
+export function validationPlan(experience) {
+  const spec = experience?.testSpec ?? {}
+  return {
+    key: spec.key ?? experience?.scope?.key ?? 'BTCUSDT',
+    transformMode: spec.transformMode ?? 'normal',
+    checks: ['同一数据集、同一费用口径', '正反变换镜像对照', '样本 >= 8 笔才给出方向判断', '人工确认后才晋级'],
+    caveat: '机械对照只检验方向是否优于镜像，不证明因果；样本外与滚动验证仍由后续实验补充。',
+  }
+}
+
+/** Turn a completed review into candidate lessons (rule-based, no LLM). */
+export function distillReview(review, snapshot = null, { db = memoryDb() } = {}) {
+  if (!review) return { ok: false, error: '没有复盘内容' }
+  const created = []
+  const byRegime = review.byRegime ?? []
+  const worst = [...byRegime].filter(row => row.n >= 3).sort((a, b) => (a.pnl ?? 0) - (b.pnl ?? 0))[0]
+  const best = [...byRegime].filter(row => row.n >= 3).sort((a, b) => (b.pnl ?? 0) - (a.pnl ?? 0))[0]
+  const scope = { key: review.instrumentsWatched?.[0] ?? snapshot?.instruments?.[0]?.key ?? 'BTCUSDT' }
+  if (worst && worst.pnl < 0) {
+    const candidate = proposeExperience({
+      title: `${worst.regime} 状态下的亏损集中`,
+      hypothesis: `在 ${worst.regime} 状态中，当前策略的平均每笔收益为负（${worst.pnl}），降低该状态权重或暂停应改善整体期望。`,
+      scope: { ...scope, regime: worst.regime },
+      supportIds: [],
+      dataset: { runId: review.session?.runId ?? null, asOf: Date.now(), n: worst.n },
+      metrics: worst,
+      testSpec: { key: scope.key, regime: worst.regime, transformMode: 'normal' },
+      source: 'review',
+      note: '由复盘规则自动提炼，需独立验证。',
+    }, { db, source: 'review' })
+    if (candidate.ok) created.push(candidate.experience)
+  }
+  if (best && best.pnl > 0) {
+    const candidate = proposeExperience({
+      title: `${best.regime} 是当前优势状态`,
+      hypothesis: `在 ${best.regime} 状态中，当前策略保持正期望（${best.pnl}），可保留或小幅提高权重。`,
+      scope: { ...scope, regime: best.regime },
+      dataset: { runId: review.session?.runId ?? null, asOf: Date.now(), n: best.n },
+      metrics: best,
+      testSpec: { key: scope.key, regime: best.regime, transformMode: 'normal' },
+      source: 'review',
+      note: '由复盘规则自动提炼；优势可能来自样本偏差。',
+    }, { db, source: 'review' })
+    if (candidate.ok) created.push(candidate.experience)
+  }
+  for (const finding of review.findings ?? []) {
+    if (created.length >= 4) break
+    const text = String(finding).slice(0, 300)
+    if (!text) continue
+    const candidate = proposeExperience({
+      title: `复盘发现：${text.slice(0, 40)}`,
+      hypothesis: `${text} 若重复出现，应能通过冻结数据集复现。`,
+      scope,
+      dataset: { runId: review.session?.runId ?? null, asOf: Date.now() },
+      testSpec: { key: scope.key, transformMode: 'normal' },
+      source: 'review',
+    }, { db, source: 'review' })
+    if (candidate.ok) created.push(candidate.experience)
+  }
+  return { ok: true, created: created.length, experiences: created, note: created.length ? null : '复盘样本不足，未生成候选经验' }
+}
+
+/** Compare the recorded decision against its mirror on the same bars. */
+export async function counterfactual(eventId, { db = memoryDb(), days = 30 } = {}) {
+  const event = getEvent(db, eventId)
+  if (!event) return { ok: false, error: 'event not found' }
+  if (event.type !== 'decision') return { ok: false, error: '只支持对 decision 事件做反事实比较' }
+  const key = event.instrument
+  const config = loadConfig()
+  let loaded
+  try {
+    loaded = await loadBarsFor(key, 400, config)
+  } catch (error) {
+    return { ok: false, error: `K 线获取失败：${String(error?.message ?? error)}` }
+  }
+  const { def, candles } = loaded
+  const normal = runVersion(def, config, candles, 'normal')
+  const reverse = runVersion(def, config, candles, 'reverse')
+  const comparison = compareVersions(normal, reverse, 4)
+  const experimentId = `cf:${sha(`${eventId}|${Date.now()}`, 12)}`
+  const experiment = insertExperiment(db, {
+    id: experimentId,
+    experienceId: null,
+    baseline: { hypothesis: `反事实：${event.payload?.direction ?? '—'} ${event.instrument} 若反向执行，结果是否更好？` },
+    status: 'completed',
+    dataset: { key: def.key, market: def.market, candles: candles.length, from: normal.from, to: normal.to, asOf: Date.now(), days, eventId },
+    metrics: { normal: normal.stats, reverse: reverse.stats, sample: comparison.sample, verdict: comparison.verdict },
+    note: comparison.verdict.reason,
+    config: { eventId },
+  })
+  return {
+    ok: true,
+    eventId,
+    decision: { action: event.payload?.action, direction: event.payload?.direction, time: event.occurredAt },
+    experiment,
+    caveat: '反事实使用同一段 K 线与相同费用口径，只回答“镜像执行是否更好”，不等于当时真实可得收益；未执行分支同列。',
+  }
+}
+
+/** Similar cases: same instrument and/or regime, with their next close outcome. */
+export function similarCases({ db = memoryDb(), instrument = null, regime = null, strategyId = null, limit = 12 } = {}) {
+  const where = []
+  const params = []
+  if (instrument) { where.push('instrument = ?'); params.push(instrument) }
+  if (regime) { where.push('regime = ?'); params.push(regime) }
+  if (strategyId) { where.push("json_extract(payload, '$.strategyId') = ?"); params.push(strategyId) }
+  where.push("type = 'decision'")
+  const rows = db.prepare(`SELECT * FROM memory_events WHERE ${where.join(' AND ')} ORDER BY occurred_at DESC LIMIT ?`).all(...params, Math.min(200, Number(limit) * 4))
+  const cases = []
+  for (const row of rows) {
+    const payload = JSON.parse(row.payload ?? '{}')
+    const close = db.prepare(`
+      SELECT * FROM memory_events WHERE type = 'execution.order' AND run_id = ? AND instrument = ?
+        AND occurred_at >= ? AND json_extract(payload, '$.action') = 'close'
+      ORDER BY occurred_at ASC LIMIT 1
+    `).get(row.run_id, row.instrument, row.occurred_at)
+    const closePayload = close ? JSON.parse(close.payload ?? '{}') : null
+    cases.push({
+      eventId: row.event_id,
+      at: row.occurred_at,
+      runId: row.run_id,
+      instrument: row.instrument,
+      regime: row.regime,
+      action: payload.action,
+      direction: payload.direction,
+      reason: payload.reason,
+      outcome: closePayload ? { pnl: closePayload.pnl ?? null, closedAt: close.occurred_at, source: 'recorded' } : { pnl: null, source: 'unrecorded', note: '该决策没有对应的平仓记录，结果未知' },
+    })
+    if (cases.length >= Number(limit)) break
+  }
+  return {
+    query: { instrument, regime, strategyId },
+    cases,
+    supports: cases.filter(item => (item.outcome.pnl ?? 0) > 0).length,
+    counters: cases.filter(item => (item.outcome.pnl ?? 0) <= 0 && item.outcome.source === 'recorded').length,
+    unknown: cases.filter(item => item.outcome.source !== 'recorded').length,
+    note: '结果来自当时记录，缺失的平仓保持未知，不以 0 计入。',
+  }
+}
+
+/** Meta Brain: ask the configured model for falsifiable candidate lessons. */
+export async function metaPropose({ db = memoryDb(), config = loadConfig(), metrics = null } = {}) {
+  if (!config.llm?.enabled || !config.llm?.apiKey || !config.llm?.baseUrl) {
+    return { ok: false, error: '未配置外部模型（llm.enabled/apiKey/baseUrl），Meta Brain 保持离线' }
+  }
+  const recent = listExperiences(db, { limit: 20 })
+  const brief = {
+    metrics: metrics ?? {},
+    recent: recent.map(exp => ({ title: exp.title, hypothesis: exp.hypothesis, status: exp.status, metrics: exp.metrics })),
+  }
+  const prompt = [
+    '你是个人交易研究系统的审查者。只输出 JSON。',
+    '基于给定指标与近期经验，提出最多 3 条可证伪的候选经验。',
+    '不要声称因果；每条必须给出 scope（key/regime）、可复现的检验方向与风险提示。',
+    '格式：{"items":[{"title":"","hypothesis":"","scope":{"key":""},"testSpec":{"key":"","transformMode":"normal"},"reason":""}]}',
+  ].join('\n')
+  let text
+  try {
+    text = await netRequest(`${String(config.llm.baseUrl).replace(/\/$/, '')}/chat/completions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${config.llm.apiKey}` },
+      body: JSON.stringify({
+        model: config.llm.model || 'deepseek-chat',
+        temperature: 0.3,
+        max_tokens: 1200,
+        response_format: { type: 'json_object' },
+        messages: [{ role: 'system', content: prompt }, { role: 'user', content: JSON.stringify(brief) }],
+      }),
+      timeout: 60000,
+      useProxy: true,
+    })
+  } catch (error) {
+    return { ok: false, error: `Meta Brain 请求失败：${String(error?.message ?? error)}` }
+  }
+  let parsed
+  try {
+    parsed = JSON.parse(String(text))
+  } catch {
+    return { ok: false, error: 'Meta Brain 返回不是 JSON' }
+  }
+  const content = parsed?.choices?.[0]?.message?.content
+  let items = []
+  try {
+    items = JSON.parse(content)?.items ?? []
+  } catch {
+    items = []
+  }
+  const created = []
+  for (const item of items.slice(0, 3)) {
+    const title = String(item?.title ?? '').trim()
+    const hypothesis = String(item?.hypothesis ?? '').trim()
+    if (!title || !hypothesis) continue
+    const result = proposeExperience({
+      title,
+      hypothesis,
+      scope: item.scope ?? {},
+      testSpec: { transformMode: 'normal', ...(item.testSpec ?? {}) },
+      dataset: { source: 'meta_brain', asOf: Date.now() },
+      source: 'meta',
+      note: String(item.reason ?? '').slice(0, 400),
+    }, { db, source: 'meta' })
+    if (result.ok) created.push(result.experience)
+  }
+  metaSet(db, 'meta.last', { at: Date.now(), created: created.length })
+  return { ok: true, created: created.length, experiences: created, provider: config.llm.model ?? null }
+}
+
+/**
+ * External Brain / Decision closed loop, simulation only: an outside decision
+ * is recorded, mirrored against the same bars, and never touches the venue.
+ */
+export async function simulateExternalDecision(input = {}, { db = memoryDb() } = {}) {
+  const instrument = input.instrument ?? input.key
+  const action = String(input.action ?? '').toLowerCase()
+  if (!instrument) return { ok: false, error: '缺少 instrument' }
+  if (!['long', 'short', 'wait', 'close'].includes(action)) return { ok: false, error: 'action 仅支持 long/short/wait/close' }
+  const eventId = `ext:${sha(`${instrument}|${action}|${Date.now()}`, 12)}`
+  const config = loadConfig()
+  const normal = action === 'wait' ? null : await loadBarsFor(instrument, 400, config).then(({ def, candles }) => ({ def, candles, result: runVersion(def, config, candles, 'normal') })).catch(() => null)
+  const reverse = action === 'wait' || !normal ? null : runVersion(normal.def, config, normal.candles, 'reverse')
+  const comparison = normal && reverse ? compareVersions(normal.result, reverse, 4) : null
+  const target = normal ? { key: normal.def.key, market: normal.def.market } : { key: instrument, market: null }
+  const experimentId = `ext-exp:${sha(eventId, 12)}`
+  const experiment = insertExperiment(db, {
+    id: experimentId,
+    experienceId: null,
+    baseline: { hypothesis: `外部决策 ${action} ${instrument}（仅模拟）` },
+    status: 'simulated',
+    dataset: { key: target.key, market: target.market, candles: normal?.candles?.length ?? 0, from: normal?.result?.from ?? null, to: normal?.result?.to ?? null, asOf: Date.now() },
+    metrics: comparison ? { normal: normal.result.stats, reverse: reverse?.stats ?? null, sample: comparison.sample, verdict: comparison.verdict } : { skipped: true },
+    note: comparison ? comparison.verdict.reason : 'wait 决策不产生委托，仅记录',
+    config: { external: true, source: String(input.source ?? 'external') },
+  })
+  const event = {
+    eventId, type: 'external.decision', occurredAt: Date.now(), observedAt: Date.now(),
+    status: 'draft', availability: comparison?.enough ? 'complete' : 'partial',
+    instrument: String(instrument), payload: { instrument: String(instrument), action, note: input.note ?? null, source: input.source ?? 'external', simulationOnly: true, experimentId, comparison: comparison?.verdict ?? null, explicit: true },
+  }
+  const result = insertEvent(db, event)
+  metaSet(db, 'external.last', { at: Date.now(), instrument: String(instrument), action, simulationOnly: true })
+  return {
+    ok: true,
+    eventId: result.inserted ? result.eventId : result.eventId,
+    experiment,
+    comparison,
+    constraints: ['仅记录与模拟，未提交真实委托', '不修改风控/账户/密钥', '外部决策不能自行晋级为已验证经验'],
+  }
+}
+
+export function experienceDetail(id, { db = memoryDb() } = {}) {
+  const experience = getExperience(db, id)
+  if (!experience) return null
+  return {
+    ...experience,
+    allowed: TRANSITIONS[experience.status] ?? [],
+    plan: validationPlan(experience),
+    experiments: listExperiments(db, { experienceId: id, limit: 20 }),
+  }
+}

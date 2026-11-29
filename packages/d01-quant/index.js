@@ -28,6 +28,16 @@ import {
   test as okxTest,
 } from './quant/venue-okx.js'
 import { askBrainNow as brainAsk } from './quant/engine.js'
+import {
+  memoryDb, memorySummary, listEvents, getEvent, decisionTrace, graph as memoryGraph,
+  neighbours as memoryNeighbours, path as memoryPath, river as memoryRiver,
+  listScenarios, getScenario, computeMetrics, cognitiveMatrix, similarCases, evidenceGaps,
+  listExperiences, getExperience, experienceDetail, listExperiments, proposeExperience,
+  transitionExperience, validateExperience, distillReview, counterfactual, metaPropose,
+  simulateExternalDecision, lineageView, diffVersions, researchExport, captureSession,
+  captureHealth, prune as pruneMemory, recordStrategyVersion, configFingerprint,
+} from './quant/memory/index.js'
+import { insertEvent as insertMemoryEvent } from './quant/memory/store.js'
 import { llmReady } from './quant/llm.js'
 import { archiveStats, getSession as getArchivedSession, importSizingPlans, listSessions, listSizingPlans, prune, tradesOf } from './quant/archive.js'
 import { addNote, listNotes, notesSummary, removeNote, updateNote } from './quant/notes.js'
@@ -716,6 +726,13 @@ export function apply(ctx) {
         const symbols = universeOf(config).filter(key => UNIVERSE.find(def => def.key === key && def.kind === 'perp'))
         applySettings(symbols, config).catch(() => null)
       }
+      try {
+        captureSession('start', result.session, {
+          configHash: configFingerprint(config),
+          transform: config.strategy_runtime?.transform_mode ?? 'normal',
+          live: venueInfo().live === true,
+        })
+      } catch { /* memory capture must not block a start */ }
       logEvent({
         kind: 'session',
         action: 'start',
@@ -739,6 +756,7 @@ export function apply(ctx) {
           closed = await closePaper(['all'], 'session-stop')
         }
         logEvent({ kind: 'session', action: 'stop', status: reason, note: `权益 ${Math.round(equity)} U${closed.length ? ` · 平掉 ${closed.length} 个仓位` : ''}` })
+        try { captureSession('stop', result.session, { reason, equity }) } catch { /* never block */ }
         const snap = await quantSnapshot({ tick: false })
         return { ...result, closed: closed.length, review: snap.review ?? null }
       }
@@ -1045,6 +1063,9 @@ export function apply(ctx) {
     endpoint('strategies/save', async (_url, req) => {
       const body = await readJson(req)
       const result = await saveStrategyFile({ filename: body.filename, code: body.code, overwrite: body.overwrite !== false })
+      if (result.ok) {
+        try { recordStrategyVersion(memoryDb(), { file: result.file ?? body.filename, content: body.code, ids: result.ids }) } catch { /* lineage is best effort */ }
+      }
       logEvent({
         kind: 'strategy',
         action: 'save',
@@ -1132,6 +1153,285 @@ export function apply(ctx) {
       const result = coachApply(String(body.id ?? ''))
       logEvent({ kind: 'coach', action: 'apply', status: result.ok ? 'ok' : 'error', note: `${body.id ?? '—'} · ${(result.changed ?? []).join(' / ')}`.slice(0, 200) })
       return result
+    }, 'POST')
+
+
+    // ---- evolution memory --------------------------------------------------
+    // Read-only history for the panel and the MCP surface. Every list is
+    // bounded; the panel never asks for "everything".
+    const mem = () => memoryDb()
+    const bounded = (value, fallback, max) => Math.min(max, Math.max(1, Number(value ?? fallback)))
+    const rangeOf = url => {
+      const to = Number(url.searchParams.get('to') ?? Date.now())
+      const from = Number(url.searchParams.get('from') ?? to - 30 * 86400000)
+      return { from: Number.isFinite(from) ? from : 0, to: Number.isFinite(to) ? to : Date.now() }
+    }
+
+    endpoint('memory/summary', async () => {
+      const summary = memorySummary(mem())
+      return { ok: true, ...summary, capture: captureHealth(), session: getSession(), live: venueInfo().live === true }
+    })
+
+    endpoint('memory/events', async (url) => {
+      const { from, to } = rangeOf(url)
+      return {
+        ok: true,
+        ...listEvents(mem(), {
+          type: url.searchParams.get('type') ?? null,
+          runId: url.searchParams.get('runId') ?? null,
+          instrument: url.searchParams.get('instrument') ?? null,
+          status: url.searchParams.get('status') ?? null,
+          from, to,
+          q: url.searchParams.get('q') ?? null,
+          limit: bounded(url.searchParams.get('limit'), 40, 200),
+          offset: Math.max(0, Number(url.searchParams.get('offset') ?? 0)),
+          order: url.searchParams.get('order') === 'asc' ? 'asc' : 'desc',
+        }),
+      }
+    })
+
+    endpoint('memory/event', async (url) => {
+      const id = url.searchParams.get('id')
+      const event = id ? getEvent(mem(), id) : null
+      return event ? { ok: true, event } : { ok: false, error: 'event not found' }
+    })
+
+    endpoint('memory/trace', async (url) => {
+      const runId = url.searchParams.get('runId') || getSession().runId || memorySummary(mem()).lastRun?.runId
+      const trace = runId ? decisionTrace(mem(), runId) : null
+      return trace ? { ok: true, ...trace } : { ok: false, error: '还没有可回溯的运行轨迹' }
+    })
+
+    endpoint('memory/graph', async (url) => {
+      const { from, to } = rangeOf(url)
+      const kinds = (url.searchParams.get('kinds') ?? '').split(',').map(item => item.trim()).filter(Boolean)
+      const asOf = url.searchParams.get('asOf')
+      return {
+        ok: true,
+        ...memoryGraph(mem(), {
+          from, to,
+          asOf: asOf ? Number(asOf) : undefined,
+          kinds: kinds.length ? kinds : undefined,
+          instrument: url.searchParams.get('instrument') ?? undefined,
+          strategyId: url.searchParams.get('strategyId') ?? undefined,
+          status: url.searchParams.get('status') ?? undefined,
+          limit: bounded(url.searchParams.get('limit'), 300, 1200),
+        }),
+      }
+    })
+
+    endpoint('memory/neighbours', async (url) => {
+      const node = url.searchParams.get('node')
+      if (!node) return { ok: false, error: 'node required' }
+      return { ok: true, ...memoryNeighbours(mem(), node, { asOf: url.searchParams.get('asOf'), limit: bounded(url.searchParams.get('limit'), 120, 400) }) }
+    })
+
+    endpoint('memory/path', async (url) => {
+      const from = url.searchParams.get('from')
+      const to = url.searchParams.get('to')
+      const result = memoryPath(mem(), from, to)
+      return result ? { ok: true, path: result } : { ok: false, error: '两个节点之间没有可见路径' }
+    })
+
+    endpoint('memory/river', async (url) => {
+      const { from, to } = rangeOf(url)
+      return { ok: true, ...memoryRiver(mem(), { from, to }) }
+    })
+
+    endpoint('memory/snapshots', async (url) => ({
+      ok: true,
+      snapshots: listScenarios(mem(), { runId: url.searchParams.get('runId') ?? undefined, limit: bounded(url.searchParams.get('limit'), 20, 100) }),
+    }))
+
+    endpoint('memory/scenario', async (url) => {
+      const id = url.searchParams.get('id')
+      const scenario = id ? getScenario(mem(), id) : null
+      return scenario ? { ok: true, scenario } : { ok: false, error: 'snapshot not found' }
+    })
+
+    endpoint('memory/metrics', async (url) => {
+      const { from, to } = rangeOf(url)
+      return {
+        ok: true,
+        ...computeMetrics(mem(), {
+          from, to,
+          minSamples: bounded(url.searchParams.get('minSamples'), 5, 200),
+          dueDays: bounded(url.searchParams.get('dueDays'), 7, 90),
+        }),
+      }
+    })
+
+    endpoint('memory/cognitive', async (url) => {
+      const { from, to } = rangeOf(url)
+      return { ok: true, ...cognitiveMatrix(mem(), { from, to, minSamples: bounded(url.searchParams.get('minSamples'), 5, 200) }) }
+    })
+
+    endpoint('memory/similar', async (url) => ({
+      ok: true,
+      ...similarCases({
+        db: mem(),
+        instrument: url.searchParams.get('instrument') ?? null,
+        regime: url.searchParams.get('regime') ?? null,
+        strategyId: url.searchParams.get('strategyId') ?? null,
+        limit: bounded(url.searchParams.get('limit'), 12, 50),
+      }),
+    }))
+
+    endpoint('memory/gaps', async (url) => ({ ok: true, ...evidenceGaps(mem(), { limit: bounded(url.searchParams.get('limit'), 120, 500) }) }))
+
+    endpoint('memory/experiences', async (url) => {
+      const experiences = listExperiences(mem(), {
+        status: url.searchParams.get('status') ?? undefined,
+        limit: bounded(url.searchParams.get('limit'), 50, 200),
+      })
+      const counts = {}
+      for (const item of listExperiences(mem(), { limit: 500 })) counts[item.status] = (counts[item.status] ?? 0) + 1
+      return { ok: true, experiences, counts }
+    })
+
+    endpoint('memory/experience', async (url) => {
+      const id = url.searchParams.get('id')
+      const detail = id ? experienceDetail(id, { db: mem() }) : null
+      return detail ? { ok: true, experience: detail } : { ok: false, error: 'experience not found' }
+    })
+
+    endpoint('memory/experiments', async (url) => ({
+      ok: true,
+      experiments: listExperiments(mem(), {
+        experienceId: url.searchParams.get('experienceId') ?? undefined,
+        status: url.searchParams.get('status') ?? undefined,
+        limit: bounded(url.searchParams.get('limit'), 50, 120),
+      }),
+    }))
+
+    endpoint('memory/lineage', async (url) => ({ ok: true, ...lineageView(mem(), { limit: bounded(url.searchParams.get('limit'), 200, 500) }) }))
+
+    endpoint('memory/lineage/diff', async (url) => {
+      const a = url.searchParams.get('a')
+      const b = url.searchParams.get('b')
+      const result = a && b ? diffVersions(mem(), a, b) : null
+      return result ? { ok: true, ...result } : { ok: false, error: '缺少版本 id 或版本不存在' }
+    })
+
+    endpoint('memory/export', async (url) => {
+      const { from, to } = rangeOf(url)
+      const pack = researchExport(mem(), { from, to })
+      return { ok: true, ...pack }
+    })
+
+    /** Bar-aligned markers for the market-radar K-line overlay. */
+    endpoint('memory/markers', async (url) => {
+      const key = url.searchParams.get('key')
+      if (!key) return { ok: true, markers: [] }
+      const runId = url.searchParams.get('runId') ?? null
+      const limit = bounded(url.searchParams.get('limit'), 80, 300)
+      const rows = mem().prepare(`
+        SELECT event_id, type, occurred_at, run_id, payload, status FROM memory_events
+        WHERE instrument = ? AND type IN ('decision','execution.order') ${runId ? 'AND run_id = ?' : ''}
+        ORDER BY occurred_at DESC LIMIT ?
+      `).all(...(runId ? [key, runId, limit] : [key, limit]))
+      const markers = rows.map(row => {
+        const payload = JSON.parse(row.payload ?? '{}')
+        return {
+          eventId: row.event_id,
+          type: row.type,
+          at: row.occurred_at,
+          runId: row.run_id,
+          action: payload.action ?? null,
+          direction: payload.direction ?? null,
+          reason: payload.reason ?? payload.note ?? null,
+          price: payload.price ?? null,
+          status: row.status,
+          traceable: true,
+        }
+      })
+      return { ok: true, key, runId, markers }
+    })
+
+    endpoint('memory/experiences/propose', async (_url, req) => {
+      const body = await readJson(req)
+      const result = proposeExperience(body, { db: mem(), source: 'user' })
+      if (result.ok) logEvent({ kind: 'memory', action: 'propose', status: 'ok', note: String(result.experience?.title ?? '').slice(0, 120) })
+      return result
+    }, 'POST')
+
+    endpoint('memory/experience/transition', async (_url, req) => {
+      const body = await readJson(req)
+      const result = transitionExperience(body.id, body.status, { approvedBy: body.approvedBy ?? null, note: body.note ?? null, db: mem() })
+      if (result.ok) logEvent({ kind: 'memory', action: 'transition', status: 'ok', note: `${body.id} → ${body.status}` })
+      return result
+    }, 'POST')
+
+    endpoint('memory/experience/validate', async (_url, req) => {
+      const body = await readJson(req)
+      const result = await validateExperience(body.id, { days: Number(body.days ?? 180), step: Number(body.step ?? 1), db: mem() })
+      logEvent({ kind: 'memory', action: 'validate', status: result.ok ? 'ok' : 'error', note: String(body.id ?? '') })
+      return result
+    }, 'POST')
+
+    endpoint('memory/distill', async () => {
+      const snap = lastGood()
+      const review = snap?.review
+      if (!review) return { ok: false, error: '还没有复盘可提炼' }
+      const result = distillReview(review, snap, { db: mem() })
+      if (result.created) logEvent({ kind: 'memory', action: 'distill', status: 'ok', note: `新增 ${result.created} 条候选经验` })
+      return result
+    }, 'POST')
+
+    endpoint('memory/counterfactual', async (_url, req) => {
+      const body = await readJson(req)
+      return counterfactual(String(body.eventId ?? ''), { db: mem(), days: Number(body.days ?? 30) })
+    }, 'POST')
+
+    endpoint('memory/meta', async (url) => {
+      const { from, to } = rangeOf(url)
+      const metrics = computeMetrics(mem(), { from, to })
+      return metaPropose({ db: mem(), metrics })
+    }, 'POST')
+
+    endpoint('memory/external/simulate', async (_url, req) => {
+      const body = await readJson(req)
+      const result = await simulateExternalDecision(body, { db: mem() })
+      logEvent({ kind: 'memory', action: 'external', status: result.ok ? 'ok' : 'error', note: `${body.instrument ?? '—'} ${body.action ?? '—'} · 仅模拟` })
+      return result
+    }, 'POST')
+
+    endpoint('memory/prune', async (_url, req) => {
+      const body = await readJson(req)
+      const result = pruneMemory(mem(), {
+        keepDailyDays: Number(body.keepDailyDays ?? 30),
+        keepTickDays: Number(body.keepTickDays ?? 14),
+      })
+      logEvent({ kind: 'memory', action: 'prune', status: 'ok', note: JSON.stringify(result).slice(0, 160) })
+      return { ok: true, ...result }
+    }, 'POST')
+
+    endpoint('memory/import', async (_url, req) => {
+      const body = await readJson(req)
+      if (body?.manifest?.schema !== 'd01.memory.package.v1') return { ok: false, error: '不是 d01.memory.package.v1 记忆包' }
+      const db = mem()
+      let importedEvents = 0
+      for (const event of (Array.isArray(body.events) ? body.events : []).slice(0, 3000)) {
+        if (!event?.type || !event?.occurredAt) continue
+        const inserted = insertMemoryEvent(db, {
+          ...event,
+          eventId: `imp:${event.eventId ?? event.type + event.occurredAt}`,
+          legacy: true,
+          source: 'import',
+          workspaceId: event.workspaceId ?? 'd01-local',
+        })
+        if (inserted.inserted) importedEvents += 1
+      }
+      let importedExperiences = 0
+      for (const item of (Array.isArray(body.experiences) ? body.experiences : []).slice(0, 200)) {
+        const result = proposeExperience({
+          title: item.title, hypothesis: item.hypothesis, scope: item.scope, metrics: item.metrics,
+          dataset: item.dataset, note: `导入自记忆包（${item.status ?? 'candidate'}）：${item.note ?? ''}`,
+        }, { db, source: 'import' })
+        if (result.ok) importedExperiences += 1
+      }
+      logEvent({ kind: 'memory', action: 'import', status: 'ok', note: `${importedEvents} 事件 · ${importedExperiences} 经验` })
+      return { ok: true, importedEvents, importedExperiences, note: '导入内容作为历史草稿，不参与自动晋级。' }
     }, 'POST')
 
     return () => { for (const dispose of disposers) dispose() }

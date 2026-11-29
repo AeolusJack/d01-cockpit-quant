@@ -1116,7 +1116,23 @@ window.__ModuleLoader__.load({
                 padding: '5px 12px', borderRadius: 6, color: '#fff', background: BRAND,
                 border: `1px solid ${BRAND}`, opacity: researchBusy ? 0.5 : 1,
               },
-            }, researchBusy ? t('cockpit.research.busy') : t('cockpit.research.run'))),
+            }, researchBusy ? t('cockpit.research.busy') : t('cockpit.research.run')),
+            h('button', {
+              type: 'button',
+              title: '打开量化面板的演化图谱：证据、轨迹、经验与版本谱系',
+              onClick: () => {
+                setView('quant')
+                setTimeout(() => {
+                  try { window.dispatchEvent(new CustomEvent('d01-suite:evolution', { detail: {} })) } catch { /* no window */ }
+                }, 80)
+              },
+              style: {
+                cursor: 'pointer', fontSize: 11.5, fontWeight: 600,
+                padding: '5px 12px', borderRadius: 6, color: INK, background: 'var(--dsw-alias-bg-layer-2)',
+                border: `1px solid ${LINE}`,
+              },
+            }, '演化图谱'),
+          ),
           h('div', { style: { fontSize: 10.5, color: MUTED } }, t('cockpit.research.hint')),
           (research && research.ok !== false)
             ? h('div', { style: { display: 'flex', gap: 12, flexWrap: 'wrap' } },
