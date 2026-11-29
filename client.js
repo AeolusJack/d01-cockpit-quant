@@ -5807,9 +5807,9 @@ window.__ModuleLoader__.load({
           }, `↻ ${say('about.recheck', '重新检查', 'Check again')}`)))
     }
 
-    // Shell-level shortcut: a ¥/$ dot pinned to the bottom-left of the DSH
-    // window. One click opens the cockpit panel. Shown only while the pref is on;
-    // the plugin card writes that pref and fires "d01:prefs" so it flips live.
+    // Sidebar-foot shortcut: a ¥/$ chip beside the Settings icon. One click opens
+    // the cockpit panel. Shown only while the pref is on; the plugin card writes
+    // that pref and fires "d01:prefs" so it flips live.
     function ShellShortcut({ t, layout }) {
       const [on, setOn] = useState(() => { try { return readPref().money !== false } catch { return true } })
       useEffect(() => {
@@ -5822,22 +5822,19 @@ window.__ModuleLoader__.load({
         }
       }, [])
       if (!on) return null
+      const open = () => {
+        try { layout?.selectPanel?.(PANEL_ID) } catch { /* main panel may be unregistered while loading */ }
+      }
       return h('button', {
         type: 'button',
         title: t('about.moneyHint'),
-        onClick: () => {
-          try {
-            if (layout?.selectPanel) layout.selectPanel(PANEL_ID)
-            else if (layout?.panelInfo) layout.panelInfo.select?.(PANEL_ID)
-          } catch { /* host without panel routing: the sidebar entry still works */ }
-        },
+        'aria-label': t('about.moneyHint'),
+        onClick: open,
         style: {
-          position: 'fixed', left: 10, bottom: 74, zIndex: 70,
-          width: 40, height: 40, borderRadius: 20, cursor: 'pointer',
-          border: `1px solid ${LINE}`, background: '#fff',
-          boxShadow: '0 3px 12px rgba(15, 23, 42, 0.16)',
-          display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 1,
-          fontSize: 15, fontWeight: 700, lineHeight: 1,
+          appearance: 'none', border: `1px solid ${LINE}`, background: '#fff',
+          borderRadius: 8, padding: '4px 7px', cursor: 'pointer',
+          display: 'inline-flex', alignItems: 'center', gap: 1,
+          fontSize: 13, fontWeight: 700, lineHeight: 1,
         },
       }, h('span', { style: { color: DOWN } }, '¥'), h('span', { style: { color: UP } }, '$'))
     }
@@ -6217,19 +6214,22 @@ window.__ModuleLoader__.load({
           locale: NS,
         }, PanelIcon))
 
-        // Bottom-left ¥/$ shortcut that walks straight into the cockpit. Lives in
-        // the shell overlay layer so it is there from any page, and only when the
+        // Bottom-left shortcut, right beside the Settings icon at the sidebar
+        // foot: one tap walks straight into the cockpit from any page. Lives in
+        // the sidebar footer list so it never overlays content, and only when the
         // user keeps it on in the plugin card.
         try {
           ctx.inject(['layout'], (layout) => {
-            ctx.slots.inject('shell.overlay', () => ctx.slots.register({
-              name: 'shell.overlay',
+            ctx.slots.inject('sidebar.footer.action', () => ctx.slots.register({
+              name: 'sidebar.footer.action',
               id: `${NS}.money`,
+              order: 10,
+              label: () => t('about.money'),
               locale: NS,
               inject: () => ({ t, layout }),
             }, ShellShortcut))
           })
-        } catch { /* host without the overlay layer */ }
+        } catch { /* host without the sidebar footer seat */ }
 
         // Plugin card: the plugin manager projects one card for a plugin that
         // ships a browser half, plus a section on the detail page. Pointing both
