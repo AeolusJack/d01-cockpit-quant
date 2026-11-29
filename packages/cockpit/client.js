@@ -125,9 +125,21 @@ window.__ModuleLoader__.load({
       'about.outdated': '有新版本',
       'about.checkFailed': '检查失败，稍后再试',
       'about.money': '面板左下角的 ¥/$ 快捷按钮',
-      'about.moneyHint': '点一下直接进量化视图',
+      'about.moneyHint': '点一下，先别急着下单',
       'about.on': '显示',
       'about.off': '隐藏',
+      'about.eggKicker': '三句话，看完再决定',
+      'about.eggTitle': '你盯了这一盘，够了',
+      'about.eggBody': '按下的这一刻，行情什么都没变。变的是你有没有在收盘前，把该做的三件事做完。',
+      'about.eggOne': '第一件：把今天的单子过一遍。赚的、亏的、扛单的，各写一行原因，不写结论。',
+      'about.eggTwo': '第二件：别加仓来追回亏损。手会痒，那是情绪，不是机会。',
+      'about.eggThree': '第三件：定好明天的边界。止盈多少、止损多少、最多做几笔，写下来就不算破戒。',
+      'about.eggRisk': '这里不给点位、不承诺收益。任何一笔交易都可能亏光；别借钱、别满仓、别把生活押上去。',
+      'about.eggEnter': '进驾驶舱',
+      'about.eggView.market': '只看行情',
+      'about.eggView.quant': '只看量化',
+      'about.eggView.research': '去研究',
+      'about.eggClose': '关掉',
     }
 
     const EN = {
@@ -196,9 +208,21 @@ window.__ModuleLoader__.load({
       'about.outdated': 'Update available',
       'about.checkFailed': 'Check failed, try later',
       'about.money': '¥/$ shortcut in the panel corner',
-      'about.moneyHint': 'Jump straight to the quant view',
+      'about.moneyHint': 'Press it before you press buy',
       'about.on': 'Shown',
       'about.off': 'Hidden',
+      'about.eggKicker': 'Three lines, then decide',
+      'about.eggTitle': 'You watched the tape. That is enough.',
+      'about.eggBody': 'Nothing in the market changed when you pressed this. What changes is whether you closed the day properly.',
+      'about.eggOne': 'First: walk today’s orders. One line of why per trade — wins, losses, holds. No conclusions yet.',
+      'about.eggTwo': 'Second: do not size up to win it back. The itch is emotion, not an edge.',
+      'about.eggThree': 'Third: write tomorrow’s boundaries. Take profit, stop, max trades. Written down is not broken.',
+      'about.eggRisk': 'No calls, no promised returns. Any trade can lose everything: no borrowed money, no all-in, no betting your life on it.',
+      'about.eggEnter': 'Open cockpit',
+      'about.eggView.market': 'Market only',
+      'about.eggView.quant': 'Quant only',
+      'about.eggView.research': 'Research',
+      'about.eggClose': 'Close',
     }
 
     function PanelIcon({ size = 18, active }) {
@@ -361,6 +385,7 @@ window.__ModuleLoader__.load({
     // that pref and fires "d01:prefs" so it flips live.
     function ShellShortcut({ t, layout }) {
       const [on, setOn] = useState(() => { try { return readPref().money !== false } catch { return true } })
+      const [egg, setEgg] = useState(false)
       useEffect(() => {
         const sync = () => setOn(readPref().money !== false)
         window.addEventListener('d01:prefs', sync)
@@ -374,18 +399,122 @@ window.__ModuleLoader__.load({
       const open = () => {
         try { layout?.selectPanel?.(PANEL_ID) } catch { /* main panel may be unregistered while loading */ }
       }
-      return h('button', {
+      return h('span', { style: { display: 'inline-flex', alignItems: 'center' } },
+        h('button', {
+          type: 'button',
+          title: t('about.moneyHint'),
+          'aria-label': t('about.moneyHint'),
+          onClick: () => setEgg(true),
+          style: {
+            appearance: 'none', border: '1px solid rgba(21, 94, 239, 0.22)',
+            background: 'linear-gradient(140deg, #fff6f1 0%, #fff 55%)',
+            borderRadius: 10, padding: '6px 10px', cursor: 'pointer',
+            display: 'inline-flex', alignItems: 'center', gap: 2,
+            fontSize: 15, fontWeight: 800, lineHeight: 1,
+            boxShadow: '0 1px 3px rgba(15, 23, 42, 0.08)',
+          },
+        }, h('span', { style: { color: DOWN } }, '¥'), h('span', { style: { color: UP } }, '$')),
+        egg ? h(MoneyEgg, { t, layout, onOpen: open, onClose: () => setEgg(false) }) : null)
+    }
+
+    const EGG_STYLE_ID = `${NS}.money-egg-style`
+
+    function ensureEggStyle() {
+      if (typeof document === 'undefined' || document.getElementById(EGG_STYLE_ID)) return
+      const style = document.createElement('style')
+      style.id = EGG_STYLE_ID
+      style.textContent = `
+@keyframes d01-egg-in { from { opacity: 0; transform: translateY(16px) scale(.97) } to { opacity: 1; transform: none } }
+@keyframes d01-egg-piece { 0% { opacity: 0; transform: translate3d(0,0,0) rotate(0deg) } 10% { opacity: 1 } 100% { opacity: 0; transform: translate3d(var(--dx), var(--dy), 0) rotate(var(--rot)) } }
+@keyframes d01-egg-pulse { 0%,100% { transform: scale(1) } 50% { transform: scale(1.045) } }`
+      document.head.appendChild(style)
+    }
+
+    // The ¥/$ press opens a small, story-shaped breather instead of jumping
+    // straight into the cockpit. Nobody is promised a number here; the point is
+    // to slow the hand down after a long session, then let them pick where to go.
+    function MoneyEgg({ t, layout, onOpen, onClose }) {
+      const [pieces] = useState(() => {
+        const colors = [DOWN, UP, BRAND, '#e8b23f', '#7c5cff', '#22a06b']
+        return Array.from({ length: 34 }, (_, i) => ({
+          id: i,
+          color: colors[i % colors.length],
+          left: 42 + Math.random() * 16,
+          top: 38 + Math.random() * 10,
+          dx: `${(Math.random() * 2 - 1) * 240}px`,
+          dy: `${-120 - Math.random() * 220}px`,
+          rot: `${(Math.random() * 2 - 1) * 540}deg`,
+          delay: `${Math.random() * 0.45}s`,
+          size: 5 + Math.random() * 6,
+        }))
+      })
+      useEffect(() => { ensureEggStyle() }, [])
+      const go = (view) => {
+        try {
+          writePref({ view })
+          window.dispatchEvent(new CustomEvent('d01:prefs'))
+        } catch { /* 私有模式忽略 */ }
+        onOpen?.()
+        onClose?.()
+      }
+      const line = { fontSize: 13, color: INK, lineHeight: 1.75 }
+      const dim = { fontSize: 12, color: MUTED, lineHeight: 1.7 }
+      const pieceStyle = (p) => ({
+        position: 'absolute', left: `${p.left}%`, top: `${p.top}%`,
+        width: p.size, height: p.size * 1.6, borderRadius: 2,
+        background: p.color, opacity: 0,
+        animation: `d01-egg-piece 1.5s cubic-bezier(.2,.7,.3,1) ${p.delay} forwards`,
+        '--dx': p.dx, '--dy': p.dy, '--rot': p.rot,
+      })
+      const kicker = h('div', { style: { display: 'flex', alignItems: 'center', gap: 8 } },
+        h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 1, fontWeight: 800, fontSize: 18, color: BRAND, animation: 'd01-egg-pulse 2.4s ease-in-out infinite' } },
+          h('span', { style: { color: DOWN } }, '¥'),
+          h('span', { style: { color: UP } }, '$')),
+        h('span', { style: { fontSize: 12, color: MUTED } }, t('about.eggKicker')))
+      const closeButton = h('button', {
+        type: 'button', onClick: onClose, title: t('about.eggClose'), 'aria-label': t('about.eggClose'),
+        style: { appearance: 'none', border: 'none', background: 'transparent', cursor: 'pointer', fontSize: 18, lineHeight: 1, color: MUTED, padding: '2px 4px' },
+      }, '×')
+      const numbered = (num, text) => h('div', { style: { display: 'flex', gap: 8, alignItems: 'baseline' } },
+        h('span', { style: { fontSize: 11, color: BRAND, fontWeight: 700 } }, num),
+        h('span', { style: line }, text))
+      const viewKeys = ['market', 'quant', 'research']
+      const entry = (view, label, primary) => h('button', {
+        key: view,
         type: 'button',
-        title: t('about.moneyHint'),
-        'aria-label': t('about.moneyHint'),
-        onClick: open,
+        onClick: () => go(view),
         style: {
-          appearance: 'none', border: `1px solid ${LINE}`, background: '#fff',
-          borderRadius: 8, padding: '4px 7px', cursor: 'pointer',
-          display: 'inline-flex', alignItems: 'center', gap: 1,
-          fontSize: 13, fontWeight: 700, lineHeight: 1,
+          appearance: 'none',
+          border: `1px solid ${primary ? BRAND : LINE}`,
+          background: primary ? BRAND : 'transparent',
+          color: primary ? '#fff' : INK,
+          borderRadius: 8, padding: '6px 12px', fontSize: 12, fontWeight: primary ? 600 : 400, cursor: 'pointer',
         },
-      }, h('span', { style: { color: DOWN } }, '¥'), h('span', { style: { color: UP } }, '$'))
+      }, label)
+      const card = h('div', {
+        onClick: (event) => event.stopPropagation(),
+        style: { position: 'relative', width: 500, maxWidth: 'calc(100vw - 40px)', background: '#fff', borderRadius: 16, border: `1px solid ${LINE}`, boxShadow: '0 24px 70px rgba(9, 14, 26, 0.28)', padding: '24px 26px 20px', animation: 'd01-egg-in .28s ease-out' },
+      },
+        h('div', { style: { display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 12 } },
+          kicker,
+          closeButton),
+        h('div', { style: { marginTop: 14, ...line, fontWeight: 650, fontSize: 15 } }, t('about.eggTitle')),
+        h('div', { style: { marginTop: 8, ...dim } }, t('about.eggBody')),
+        h('div', { style: { marginTop: 12, paddingTop: 12, borderTop: `1px dashed ${LINE}`, display: 'grid', gap: 8 } },
+          numbered('01', t('about.eggOne')),
+          numbered('02', t('about.eggTwo')),
+          numbered('03', t('about.eggThree'))),
+        h('div', { style: { marginTop: 12, fontSize: 11, color: MUTED, lineHeight: 1.6 } }, t('about.eggRisk')),
+        h('div', { style: { marginTop: 14, display: 'flex', gap: 8, flexWrap: 'wrap' } },
+          entry('cockpit', h('span', null, t('about.eggEnter')), true),
+          viewKeys.map((v) => entry(v, t(`about.eggView.${v}`), false))))
+      return h('div', {
+        style: { position: 'fixed', inset: 0, zIndex: 999, background: 'rgba(12, 18, 32, 0.42)', display: 'flex', alignItems: 'center', justifyContent: 'center' },
+        onClick: onClose,
+      },
+        h('div', { style: { position: 'absolute', inset: 0, overflow: 'hidden', pointerEvents: 'none' } },
+          pieces.map((p) => h('span', { key: p.id, style: pieceStyle(p) }))),
+        card)
     }
 
     function Cockpit({ t, locale, marketT, quantT, marketPanel, quantPanel }) {
@@ -410,6 +539,17 @@ window.__ModuleLoader__.load({
       const shellRef = useRef(null)
 
       const setView = (v) => { setViewState(v); writePref({ view: v }) }
+
+      // Anything outside the panel can steer the view through the shared pref
+      // (the ¥/$ card in the sidebar foot does); follow it live.
+      useEffect(() => {
+        const sync = () => {
+          const v = readPref().view
+          if (v === 'market' || v === 'quant' || v === 'cockpit' || v === 'agent' || v === 'research') setViewState(v)
+        }
+        window.addEventListener('d01:prefs', sync)
+        return () => window.removeEventListener('d01:prefs', sync)
+      }, [])
 
       const loadAgent = () => {
         void readJson(`${QUANT_API}/agent`).then((a) => setAgent(a)).catch(() => setAgent(null))
