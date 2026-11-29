@@ -265,6 +265,33 @@ export const STRATEGIES = [
   },
 ]
 
+/**
+ * Any rule — built in or dropped in by the operator — may hand back a plain
+ * number, a boolean, or a half-filled object. One bad shape used to throw inside
+ * the combine loop and take every instrument down with it (the panel then showed
+ * no stages and no signals at all), so every result is normalised here and
+ * anything unusable is skipped instead of thrown.
+ */
+function normalizeScore(result) {
+  if (result === null || result === undefined) return null
+  if (typeof result === 'number') {
+    if (!Number.isFinite(result)) return null
+    return { direction: Math.sign(result), strength: Math.min(1, Math.abs(result)), reason: 'customScore', note: null }
+  }
+  if (typeof result === 'boolean') {
+    return { direction: result ? 1 : 0, strength: result ? 1 : 0, reason: 'customScore', note: null }
+  }
+  if (typeof result !== 'object') return null
+  const rawDirection = Number(result.direction)
+  const rawStrength = Number(result.strength)
+  const hasDirection = Number.isFinite(rawDirection)
+  const hasStrength = Number.isFinite(rawStrength)
+  if (!hasDirection && !hasStrength) return null
+  const direction = hasDirection ? Math.max(-1, Math.min(1, rawDirection)) : Math.sign(rawStrength)
+  const strength = hasStrength ? Math.min(1, Math.abs(rawStrength)) : Math.abs(direction)
+  return { direction, strength, reason: result.reason ?? null, note: result.note ?? null }
+}
+
 /** How much each rule is trusted in each regime (0 = ignore, 1 = full). */
 export const AFFINITY = {
   trendUp: { trend: 1, breakout: 0.75, reversion: 0.15, shock: 0.3, funding: 0.55, event: 0.5, chan: 0.85 },
@@ -311,18 +338,20 @@ export function combine(ctx, options = {}) {
       * (Number.isFinite(tune) && tune >= 0 ? tune : 1)
       * (Number.isFinite(own) && own >= 0 ? own : 1)
     if (!(weight > 0)) continue
-    const signed = (result.direction ?? 0) * (result.strength ?? 0)
+    const view = normalizeScore(result)
+    if (!view) continue
+    const signed = view.direction * view.strength
     weighted += signed * weight
     totalWeight += weight
     contributions.push({
       id: strategy.id,
       family: strategy.family,
-      direction: result.direction,
-      strength: Number(result.strength.toFixed(3)),
+      direction: view.direction,
+      strength: Number(view.strength.toFixed(3)),
       weight: Number(weight.toFixed(3)),
       score: Number((signed * weight).toFixed(3)),
-      reason: result.reason,
-      note: result.note ?? null,
+      reason: view.reason,
+      note: view.note,
       custom: strategy.custom === true,
       file: strategy.file ?? null,
     })
