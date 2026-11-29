@@ -312,6 +312,18 @@ function guardChannelKeys(patch) {
   return patch
 }
 
+/**
+ * Replace the whole sizing block. deepMerge cannot delete nested keys, and the
+ * plan editor needs to clear per-symbol bias/overrides for real.
+ */
+export function saveSizing(sizing) {
+  const current = loadConfig()
+  const next = { ...current }
+  if (sizing && typeof sizing === 'object' && Object.keys(sizing).length) next.sizing = sizing
+  else delete next.sizing
+  return writeRaw(next)
+}
+
 export function saveConfig(patch) {
   const next = deepMerge(loadConfig(), guardChannelKeys(guardSecrets(patch)))
   return writeRaw(next)

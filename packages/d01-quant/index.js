@@ -18,7 +18,7 @@ import { historyDefaults } from './quant/defaults.js'
 import { logEvent, recentEvents, venueInfo } from './quant/execution.js'
 import { getSession, start as startSession, stop as stopSession } from './quant/session.js'
 import { userStrategyInfo } from './quant/user.js'
-import { clearSecrets, isMasked, loadConfig, publicConfig, saveConfig, resetConfig, universeOf, secretsOf } from './quant/config.js'
+import { clearSecrets, isMasked, loadConfig, publicConfig, saveConfig, saveSizing, resetConfig, universeOf, secretsOf } from './quant/config.js'
 import { applySettings, positions as venuePositions, balance as venueBalance, marketOrder, test as venueTest } from './quant/venue.js'
 import {
   applySettings as okxApplySettings,
@@ -904,7 +904,7 @@ export function apply(ctx) {
       }
       if (body?.clearBias === true) sizing.bias = {}
       if (body?.clearOverrides === true) sizing.overrides = {}
-      saveConfig({ sizing })
+      saveSizing(sizing)
       const leverage = num(body?.leverage)
       if (leverage !== undefined) {
         saveConfig({ margin: { ...current.margin, leverage: Math.max(1, Math.min(20, leverage)) } })
