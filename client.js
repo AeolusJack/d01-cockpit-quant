@@ -5831,9 +5831,9 @@ window.__ModuleLoader__.load({
           }, `↻ ${say('about.recheck', '重新检查', 'Check again')}`)))
     }
 
-    // Sidebar-foot shortcut: a ¥/$ chip beside the Settings icon. One click opens
-    // the cockpit panel. Shown only while the pref is on; the plugin card writes
-    // that pref and fires "d01:prefs" so it flips live.
+    // Shell overlay shortcut: a ¥/$ chip pinned above the sidebar foot. Overlay
+    // content is passive by default, so the chip re-enables pointer events on
+    // itself; one click opens the breather card, which links into the cockpit.
     function ShellShortcut({ t, layout }) {
       const [on, setOn] = useState(() => { try { return readPref().money !== false } catch { return true } })
       const [egg, setEgg] = useState(false)
@@ -5850,19 +5850,19 @@ window.__ModuleLoader__.load({
       const open = () => {
         try { layout?.selectPanel?.(PANEL_ID) } catch { /* main panel may be unregistered while loading */ }
       }
-      return h('span', { style: { display: 'inline-flex', alignItems: 'center' } },
+      return h('div', { style: { position: 'fixed', left: 16, bottom: 72, zIndex: 41, pointerEvents: 'auto' } },
         h('button', {
           type: 'button',
           title: t('about.moneyHint'),
           'aria-label': t('about.moneyHint'),
           onClick: () => setEgg(true),
           style: {
-            appearance: 'none', border: '1px solid rgba(21, 94, 239, 0.22)',
-            background: 'linear-gradient(140deg, #fff6f1 0%, #fff 55%)',
-            borderRadius: 10, padding: '6px 10px', cursor: 'pointer',
-            display: 'inline-flex', alignItems: 'center', gap: 2,
-            fontSize: 15, fontWeight: 800, lineHeight: 1,
-            boxShadow: '0 1px 3px rgba(15, 23, 42, 0.08)',
+            appearance: 'none', border: '1px solid rgba(21, 94, 239, 0.28)',
+            background: 'linear-gradient(140deg, #fff4ec 0%, #ffffff 58%)',
+            borderRadius: 14, padding: '10px 14px', cursor: 'pointer',
+            display: 'inline-flex', alignItems: 'center', gap: 3,
+            fontSize: 19, fontWeight: 800, lineHeight: 1, letterSpacing: 0.5,
+            boxShadow: '0 4px 14px rgba(15, 23, 42, 0.14)',
           },
         }, h('span', { style: { color: DOWN } }, '¥'), h('span', { style: { color: UP } }, '$')),
         egg ? h(MoneyEgg, { t, layout, onOpen: open, onClose: () => setEgg(false) }) : null)
@@ -6360,16 +6360,16 @@ window.__ModuleLoader__.load({
         // user keeps it on in the plugin card.
         try {
           ctx.inject(['layout'], (layout) => {
-            ctx.slots.inject('sidebar.footer.action', () => ctx.slots.register({
-              name: 'sidebar.footer.action',
+            // Overlay content is passive by default; the chip re-enables pointer
+            // events on itself so it stays clickable above the sidebar foot.
+            ctx.slots.inject('shell.overlay', () => ctx.slots.register({
+              name: 'shell.overlay',
               id: `${NS}.money`,
-              order: 10,
-              label: () => t('about.money'),
-              locale: NS,
+              order: 5,
               inject: () => ({ t, layout }),
             }, ShellShortcut))
           })
-        } catch { /* host without the sidebar footer seat */ }
+        } catch { /* host without the overlay seat */ }
 
         // Plugin card: the plugin manager projects one card for a plugin that
         // ships a browser half, plus a section on the detail page. Pointing both
