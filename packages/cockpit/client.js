@@ -395,19 +395,23 @@ window.__ModuleLoader__.load({
     // refuses (panel still mounting, id not registered yet) click the very row
     // the user would have clicked. Never leave the egg closing onto a blank page.
     function enterPanel(layout, id, props) {
+      // The sidebar row is the path a human click takes, and it always works.
+      // Prefer it, and only ask the layout service when the sidebar is closed.
+      try {
+        const name = props?.label || (typeof props?.t === 'function' ? props.t('panel.name') : '')
+        const nodes = Array.from(document.querySelectorAll('*'))
+        const label = nodes.find((n) => n.children.length === 0 && name && (n.textContent || '').trim() === name)
+        const row = label && (label.closest('button, a, [role="button"], [role="option"], [role="menuitem"], li, [tabindex]') || label)
+        if (row) { row.click(); return true }
+      } catch { /* no sidebar on this host */ }
+      try {
+        const byId = document.querySelector('[data-panel-id="' + id + '"], [data-panelid="' + id + '"]')
+        if (byId) { (byId.closest('button, a, [role="button"], li') || byId).click(); return true }
+      } catch { /* ignore */ }
       try {
         layout?.selectPanel?.(id)
         return true
-      } catch { /* fall through to the sidebar row */ }
-      try {
-        const row = Array.from(document.querySelectorAll('button, a, [role="button"]'))
-          .find((n) => n.getAttribute && (n.getAttribute('data-panel-id') === id || n.getAttribute('data-panelid') === id))
-        const name = props?.label || (typeof props?.t === 'function' ? props.t('panel.name') : '')
-        const labeled = name ? Array.from(document.querySelectorAll('button, a, [role="button"]'))
-          .find((n) => (n.textContent || '').includes(name)) : null
-        const hit = row || labeled
-        if (hit) { hit.click(); return true }
-      } catch { /* no sidebar on this host */ }
+      } catch { /* panel may not be registered yet */ }
       return false
     }
 
