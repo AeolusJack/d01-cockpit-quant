@@ -5575,6 +5575,10 @@ window.__ModuleLoader__.load({
       'about.latest': '已是最新版本',
       'about.outdated': '有新版本',
       'about.checkFailed': '检查失败，稍后再试',
+      'about.money': '面板左下角的 ¥/$ 快捷按钮',
+      'about.moneyHint': '点一下直接进量化视图',
+      'about.on': '显示',
+      'about.off': '隐藏',
     }
 
     const EN = {
@@ -5642,6 +5646,10 @@ window.__ModuleLoader__.load({
       'about.latest': 'Up to date',
       'about.outdated': 'Update available',
       'about.checkFailed': 'Check failed, try later',
+      'about.money': '¥/$ shortcut in the panel corner',
+      'about.moneyHint': 'Jump straight to the quant view',
+      'about.on': 'Shown',
+      'about.off': 'Hidden',
     }
 
     function PanelIcon({ size = 18, active }) {
@@ -5750,6 +5758,13 @@ window.__ModuleLoader__.load({
         return value === key ? (english ? en : zh) : value
       }
       const [about, setAbout] = useState(null)
+      const [money, setMoney] = useState(() => { try { return readPref().money !== false } catch { return true } })
+      const toggleMoney = () => {
+        const next = !money
+        setMoney(next)
+        writePref({ money: next })
+        try { window.dispatchEvent(new CustomEvent('d01:prefs')) } catch { /* 事件不可用也不影响持久化 */ }
+      }
       const [check, setCheck] = useState({ state: 'checking', latest: null })
       const runCheck = () => {
         setCheck({ state: 'checking', latest: null })
@@ -5772,6 +5787,16 @@ window.__ModuleLoader__.load({
       const statusColor = check.state === 'outdated' ? '#d97706' : (check.state === 'error' ? '#d93f3f' : MUTED)
       return h('div', { style: { padding: '4px 0' } },
         h('div', { style: { fontSize: 12, color: MUTED } }, t('about.tagline')),
+        h('div', { style: { marginTop: 8, display: 'flex', alignItems: 'center', gap: 8, fontSize: 12, color: MUTED, flexWrap: 'wrap' } },
+          h('span', {}, say('about.money', '面板左下角的 ¥/$ 快捷按钮', '¥/$ shortcut in the panel corner')),
+          h('button', {
+            type: 'button', onClick: toggleMoney, title: say('about.moneyHint', '点一下进入量化视图', 'Jump straight to the quant view'),
+            style: {
+              appearance: 'none', border: `1px solid ${money ? BRAND : LINE}`, borderRadius: 999,
+              background: money ? BRAND : 'transparent', color: money ? '#fff' : MUTED,
+              padding: '1px 9px', fontSize: 11, cursor: 'pointer',
+            },
+          }, money ? say('about.on', '显示', 'Shown') : say('about.off', '隐藏', 'Hidden'))),
         h('div', { style: { marginTop: 10, paddingTop: 10, borderTop: `1px solid ${LINE}`, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 12, flexWrap: 'wrap' } },
           h('div', { style: { display: 'flex', alignItems: 'center', gap: 10, fontSize: 12, color: MUTED } },
             h('span', { style: { color: INK, fontWeight: 650 } }, `${t('about.version')} ${version}`),
@@ -5780,6 +5805,41 @@ window.__ModuleLoader__.load({
             type: 'button', onClick: runCheck, disabled: check.state === 'checking',
             style: { appearance: 'none', border: `1px solid ${LINE}`, background: 'transparent', color: INK, borderRadius: 7, padding: '4px 10px', fontSize: 12, cursor: check.state === 'checking' ? 'default' : 'pointer', opacity: check.state === 'checking' ? 0.6 : 1 },
           }, `↻ ${say('about.recheck', '重新检查', 'Check again')}`)))
+    }
+
+    // Shell-level shortcut: a ¥/$ dot pinned to the bottom-left of the DSH
+    // window. One click opens the cockpit panel. Shown only while the pref is on;
+    // the plugin card writes that pref and fires "d01:prefs" so it flips live.
+    function ShellShortcut({ t, layout }) {
+      const [on, setOn] = useState(() => { try { return readPref().money !== false } catch { return true } })
+      useEffect(() => {
+        const sync = () => setOn(readPref().money !== false)
+        window.addEventListener('d01:prefs', sync)
+        window.addEventListener('storage', sync)
+        return () => {
+          window.removeEventListener('d01:prefs', sync)
+          window.removeEventListener('storage', sync)
+        }
+      }, [])
+      if (!on) return null
+      return h('button', {
+        type: 'button',
+        title: t('about.moneyHint'),
+        onClick: () => {
+          try {
+            if (layout?.selectPanel) layout.selectPanel(PANEL_ID)
+            else if (layout?.panelInfo) layout.panelInfo.select?.(PANEL_ID)
+          } catch { /* host without panel routing: the sidebar entry still works */ }
+        },
+        style: {
+          position: 'fixed', left: 10, bottom: 74, zIndex: 70,
+          width: 40, height: 40, borderRadius: 20, cursor: 'pointer',
+          border: `1px solid ${LINE}`, background: '#fff',
+          boxShadow: '0 3px 12px rgba(15, 23, 42, 0.16)',
+          display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 1,
+          fontSize: 15, fontWeight: 700, lineHeight: 1,
+        },
+      }, h('span', { style: { color: DOWN } }, '¥'), h('span', { style: { color: UP } }, '$'))
     }
 
     function Cockpit({ t, locale, marketT, quantT, marketPanel, quantPanel }) {
@@ -6156,6 +6216,20 @@ window.__ModuleLoader__.load({
           label: () => t('panel.name'),
           locale: NS,
         }, PanelIcon))
+
+        // Bottom-left ¥/$ shortcut that walks straight into the cockpit. Lives in
+        // the shell overlay layer so it is there from any page, and only when the
+        // user keeps it on in the plugin card.
+        try {
+          ctx.inject(['layout'], (layout) => {
+            ctx.slots.inject('shell.overlay', () => ctx.slots.register({
+              name: 'shell.overlay',
+              id: `${NS}.money`,
+              locale: NS,
+              inject: () => ({ t, layout }),
+            }, ShellShortcut))
+          })
+        } catch { /* host without the overlay layer */ }
 
         // Plugin card: the plugin manager projects one card for a plugin that
         // ships a browser half, plus a section on the detail page. Pointing both
