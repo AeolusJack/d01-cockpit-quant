@@ -208,3 +208,6 @@ d01-suite/
 ## License
 
 [MIT](LICENSE) © 2026 AeolusJack
+
+[<img width="121" height="20" alt="image" src="https://github.com/user-attachments/assets/373d9ad2-7632-4e86-9257-23391a1c1de0" />
+](https://github.com/deepseek-ai/deepseek-harness)
