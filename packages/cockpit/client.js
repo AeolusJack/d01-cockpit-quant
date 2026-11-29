@@ -438,12 +438,13 @@ window.__ModuleLoader__.load({
           'aria-label': sayText(t, 'about.moneyHint'),
           onClick: () => showMoneyEgg({ t, layout, onOpen: open }),
           style: {
-            appearance: 'none', border: '1px solid rgba(21, 94, 239, 0.28)',
-            background: 'linear-gradient(140deg, #fff4ec 0%, #ffffff 58%)',
-            borderRadius: 12, padding: '7px 10px', cursor: 'pointer',
+            appearance: 'none', border: '1px solid rgba(15, 23, 42, 0.10)',
+            background: 'rgba(255, 255, 255, 0.28)',
+            backdropFilter: 'blur(2px)',
+            borderRadius: 999, padding: '5px 10px', cursor: 'pointer',
             display: 'inline-flex', alignItems: 'center', gap: 2,
-            fontSize: 15, fontWeight: 800, lineHeight: 1, letterSpacing: 0.3,
-            boxShadow: '0 3px 10px rgba(15, 23, 42, 0.12)',
+            fontSize: 21, fontWeight: 800, lineHeight: 1, letterSpacing: 0.2,
+            boxShadow: '0 1px 4px rgba(15, 23, 42, 0.06)',
           },
         }, h('span', { style: { color: DOWN } }, '¥'), h('span', { style: { color: UP } }, '$')))
     }
