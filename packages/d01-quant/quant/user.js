@@ -54,7 +54,7 @@ function normalize(entry, file) {
     name: entry.name ?? { zh: String(entry.id), en: String(entry.id) },
     explain: entry.explain ?? { zh: '', en: '' },
     affinity: entry.affinity ?? null,
-    weight: Number.isFinite(weight) ? Math.min(1, Math.max(0, weight)) : 1,
+    weight: Number.isFinite(weight) ? Math.min(1.5, Math.max(0, weight)) : 1,
     score: entry.score,
     custom: true,
     file: file.split(/[\\/]/).pop(),
