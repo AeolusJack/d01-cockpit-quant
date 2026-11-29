@@ -2817,7 +2817,7 @@ window.__ModuleLoader__.load({
       const equity = stats.equity ?? 0
       const base = session.baselineEquity ?? equity
       const runPnl = equity - base
-      const open = stats.openPositions ?? []
+      const open = stats.book?.positions ?? stats.openPositions ?? []
       const totals = stats.book?.totals ?? {}
       const unrealised = open.reduce((sum, position) => sum + (position.unrealised ?? 0), 0)
       const realised = (stats.pnl ?? 0) - unrealised
