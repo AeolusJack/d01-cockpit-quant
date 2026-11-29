@@ -1663,8 +1663,9 @@ window.__ModuleLoader__.load({
         }
         const arm = () => {
           if (runtime.timer) clearTimeout(runtime.timer)
-          const pref = Number(readPrefs().pollMs ?? 0)
-          const wait = Number.isFinite(pref) && pref > 0 ? pref : 30000
+          const prefsNow = readPrefs()
+          const pref = Number(prefsNow.pollMs ?? 0)
+          const wait = Number.isFinite(pref) && pref > 0 ? pref : (prefsNow.sessionRunning ? 5000 : 30000)
           runtime.timer = setTimeout(() => {
             round()
             arm()
@@ -1704,6 +1705,7 @@ window.__ModuleLoader__.load({
     // the same panel may already own the plain name, and a failed register would
     // leave every label rendering as a raw key.
     const NS = 'd01-suite-quant'
+    const PREFS_KEY = 'd01-suite.prefs'
     const API = '/d01/api'
 
     const UP = '#e5484d'
@@ -5497,6 +5499,14 @@ window.__ModuleLoader__.load({
         const armQuantPoll = () => {
           if (runtime.timer) clearTimeout(runtime.timer)
           const running = store.get().session?.status === 'running'
+          // Silent flag for the market board's auto cadence: never fires the
+          // prefs event, so the two panels cannot re-arm each other in a loop.
+          try {
+            const store0 = JSON.parse(localStorage.getItem(PREFS_KEY) ?? '{}')
+            if (store0.sessionRunning !== running) {
+              localStorage.setItem(PREFS_KEY, JSON.stringify({ ...store0, sessionRunning: running }))
+            }
+          } catch { /* private mode */ }
           const pref = readPollPref()
           const wait = running ? (pref || 5000) : 300000
           runtime.timer = setTimeout(() => {

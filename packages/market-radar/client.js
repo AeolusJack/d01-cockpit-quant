@@ -1675,8 +1675,9 @@ window.__ModuleLoader__.load({
         }
         const arm = () => {
           if (runtime.timer) clearTimeout(runtime.timer)
-          const pref = Number(readPrefs().pollMs ?? 0)
-          const wait = Number.isFinite(pref) && pref > 0 ? pref : 30000
+          const prefsNow = readPrefs()
+          const pref = Number(prefsNow.pollMs ?? 0)
+          const wait = Number.isFinite(pref) && pref > 0 ? pref : (prefsNow.sessionRunning ? 5000 : 30000)
           runtime.timer = setTimeout(() => {
             round()
             arm()
