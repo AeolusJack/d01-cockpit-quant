@@ -289,7 +289,16 @@ window.__ModuleLoader__.load({
     // running, its update state and the re-check action. Star / community /
     // sponsor / download live inside the cockpit panel (AboutLinks) so they are
     // one click away while trading; this card stays about the version.
-    function AboutCard({ t }) {
+    function AboutCard({ t, subject }) {
+      // The detail slot renders for every bundle; only draw on our own page.
+      if (subject && subject.id && !String(subject.id).toLowerCase().includes('d01')) return null
+      const english = typeof navigator !== 'undefined' && navigator.language?.startsWith('en')
+      // Translator keys can lag one host build behind; fall back to plain text
+      // instead of leaking raw keys like "about.recheck" into the page.
+      const say = (key, zh, en) => {
+        const value = t(key)
+        return value === key ? (english ? en : zh) : value
+      }
       const [about, setAbout] = useState(null)
       const [check, setCheck] = useState({ state: 'checking', latest: null })
       const runCheck = () => {
@@ -306,10 +315,10 @@ window.__ModuleLoader__.load({
         runCheck()
       }, [])
       const version = about?.version ?? '—'
-      const status = check.state === 'checking' ? t('about.checking')
-        : check.state === 'latest' ? t('about.latest')
-          : check.state === 'outdated' ? `${t('about.outdated')} v${check.latest ?? '?'}`
-            : t('about.checkFailed')
+      const status = check.state === 'checking' ? say('about.checking', '检查中…', 'Checking…')
+        : check.state === 'latest' ? say('about.latest', '已是最新版本', 'Up to date')
+          : check.state === 'outdated' ? `${say('about.outdated', '有新版本', 'Update available')} v${check.latest ?? '?'}`
+            : say('about.checkFailed', '检查失败，稍后再试', 'Check failed, try later')
       const statusColor = check.state === 'outdated' ? '#d97706' : (check.state === 'error' ? '#d93f3f' : MUTED)
       return h('div', { style: { padding: '4px 0' } },
         h('div', { style: { fontSize: 12, color: MUTED } }, t('about.tagline')),
@@ -320,7 +329,7 @@ window.__ModuleLoader__.load({
           h('button', {
             type: 'button', onClick: runCheck, disabled: check.state === 'checking',
             style: { appearance: 'none', border: `1px solid ${LINE}`, background: 'transparent', color: INK, borderRadius: 7, padding: '4px 10px', fontSize: 12, cursor: check.state === 'checking' ? 'default' : 'pointer', opacity: check.state === 'checking' ? 0.6 : 1 },
-          }, `↻ ${t('about.recheck')}`)))
+          }, `↻ ${say('about.recheck', '重新检查', 'Check again')}`)))
     }
 
     function Cockpit({ t, locale, marketT, quantT, marketPanel, quantPanel }) {
