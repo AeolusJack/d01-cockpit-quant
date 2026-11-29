@@ -5510,6 +5510,18 @@ window.__ModuleLoader__.load({
       return response.json()
     }
 
+    // Mutating endpoints on the plugin's own server take a JSON body; the panel
+    // uses this for the update action, which must not be a GET.
+    async function postJson(url, body) {
+      const response = await fetch(url, {
+        method: 'POST',
+        headers: { accept: 'application/json', 'content-type': 'application/json' },
+        body: JSON.stringify(body ?? {}),
+      })
+      if (!response.ok) throw new Error(`${response.status} ${response.statusText}`)
+      return response.json()
+    }
+
     const ZH = {
       'panel.name': 'D-01 Cockpit · 量化',
       'cockpit.running': '运行中',
@@ -5580,6 +5592,8 @@ window.__ModuleLoader__.load({
       'about.expand': '展开',
       'about.collapse': '收起',
       'about.update': '版本更新',
+      'about.updating': '更新中…',
+      'about.updated': '已更新，刷新页面生效',
       'about.money': '面板左下角的 ¥/$ 快捷按钮',
       'about.sidebar': '侧边栏里的 D-01 入口',
       'about.sidebarHint': '关掉后只能用 ¥/$ 按钮进来',
@@ -5671,6 +5685,8 @@ window.__ModuleLoader__.load({
       'about.expand': 'Expand',
       'about.collapse': 'Collapse',
       'about.update': 'Check update',
+      'about.updating': 'Updating…',
+      'about.updated': 'Updated — reload the page',
       'about.money': '¥/$ shortcut in the panel corner',
       'about.sidebar': 'D-01 entry in the sidebar',
       'about.sidebarHint': 'When off, only the ¥/$ chip gets you in',
@@ -5898,6 +5914,89 @@ window.__ModuleLoader__.load({
     }
 
 
+
+    // Version line inside the settings block: the host hides its own version
+    // section for a Git-installed bundle, so D-01 carries the check and the
+    // update itself. The update reuses the panel's update endpoint, which hands
+    // the job to the plugin manager and reinstalls from a pinned commit.
+    function VersionRow({ t }) {
+      const [state, setState] = useState({ phase: 'idle', installed: null, latest: null, behind: false, error: null })
+      const say = (key) => sayText(t, key)
+      const refresh = (force) => {
+        setState((prev) => ({ ...prev, phase: 'checking', error: null }))
+        void readJson(`${MARKET_API}/update${force ? '?force=1' : ''}`)
+          .then((r) => setState({
+            phase: 'idle',
+            installed: r?.current ?? null,
+            latest: r?.latest ?? null,
+            behind: r?.behind === true,
+            error: r?.error ?? null,
+          }))
+          .catch((error) => setState((prev) => ({ ...prev, phase: 'idle', error: String(error?.message ?? error) })))
+      }
+      const apply = () => {
+        setState((prev) => ({ ...prev, phase: 'updating', error: null }))
+        void postJson(`${MARKET_API}/update/apply`, {})
+          .then(() => {
+            const started = Date.now()
+            const timer = setInterval(() => {
+              void readJson(`${MARKET_API}/update`).then((r) => {
+                const moved = r?.current && state.installed && r.current !== state.installed
+                const done = r?.last?.state === 'done' || moved
+                const failed = r?.last?.state === 'failed'
+                if (done || failed || Date.now() - started > 90000) {
+                  clearInterval(timer)
+                  setState({
+                    phase: done ? 'done' : 'idle',
+                    installed: r?.current ?? state.installed,
+                    latest: r?.latest ?? null,
+                    behind: r?.behind === true,
+                    error: failed ? (r?.last?.error ?? 'update failed') : null,
+                  })
+                }
+              }).catch(() => clearInterval(timer))
+            }, 2000)
+          })
+          .catch((error) => setState((prev) => ({ ...prev, phase: 'idle', error: String(error?.message ?? error) })))
+      }
+      useEffect(() => { refresh(false) }, [])
+      const version = state.installed ?? '—'
+      const label = state.phase === 'checking' ? say('about.checking')
+        : state.phase === 'updating' ? say('about.updating')
+          : state.phase === 'done' ? say('about.updated')
+            : state.error ? say('about.checkFailed')
+              : state.behind ? `${say('about.outdated')} v${state.latest ?? '?'}`
+                : say('about.latest')
+      const color = state.error ? '#d93f3f' : (state.behind ? '#d97706' : MUTED)
+      const busy = state.phase === 'checking' || state.phase === 'updating'
+      return h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 12 } },
+        h('span', { style: { color: INK, fontWeight: 650 } }, `${sayText(t, 'about.version')} ${version}`),
+        h('span', { style: { color } }, label),
+        h('div', { style: { marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 6 } },
+          h('button', {
+            type: 'button',
+            onClick: () => refresh(true),
+            disabled: busy,
+            style: {
+              appearance: 'none', border: `1px solid ${LINE}`, background: 'transparent', color: INK,
+              borderRadius: 7, padding: '3px 10px', fontSize: 12, cursor: busy ? 'default' : 'pointer',
+              opacity: busy ? 0.6 : 1,
+            },
+          }, `↻ ${say('about.recheck')}`),
+          h('button', {
+            type: 'button',
+            onClick: apply,
+            disabled: busy || state.behind !== true,
+            title: state.behind ? '' : say('about.updateHint'),
+            style: {
+              appearance: 'none', border: `1px solid ${state.behind ? BRAND : LINE}`,
+              background: state.behind ? BRAND : 'transparent', color: state.behind ? '#fff' : MUTED,
+              borderRadius: 7, padding: '3px 10px', fontSize: 12, cursor: busy || !state.behind ? 'default' : 'pointer',
+              opacity: busy ? 0.6 : 1,
+            },
+          }, `⬆ ${say('about.update')}`)))
+    }
+
     // The two switches the plugin page owns. Both are local preferences, so the
     // block only ever writes to this browser and tells the panel to re-read.
     function SwitchRow({ t, label, hint, on, onToggle }) {
@@ -5956,7 +6055,8 @@ window.__ModuleLoader__.load({
               on: side,
               onToggle: () => flip('sidebar', !side, setSide),
             }),
-            h('div', { style: { fontSize: 11, color: MUTED } }, sayText(t, 'about.settingsHint')))
+            h('div', { style: { fontSize: 11, color: MUTED } }, sayText(t, 'about.settingsHint')),
+            h('div', { style: { borderTop: `1px solid ${LINE}`, paddingTop: 8 } }, h(VersionRow, { t })))
           : null)
     }
 
@@ -5968,54 +6068,6 @@ window.__ModuleLoader__.load({
       } catch {
         return false
       }
-    }
-
-    // "⟳ 版本更新" pinned to the right of the 来源信息 row. The host section that
-    // follows it sits directly under the source block, so a small negative lift
-    // lands the button on that row instead of adding a new line at the bottom.
-    function SourceRowUpdate({ t }) {
-      const [tick, setTick] = useState(0)
-      const [check, setCheck] = useState({ state: 'checking', latest: null })
-      const ok = ourBundlePage()
-      useEffect(() => {
-        if (ok) return undefined
-        const id = setInterval(() => setTick((n) => n + 1), 500)
-        return () => clearInterval(id)
-      }, [ok])
-      const runCheck = () => {
-        setCheck({ state: 'checking', latest: null })
-        void readJson(`${QUANT_API}/update/check`)
-          .then((r) => setCheck({
-            state: r?.upToDate === false ? 'outdated' : (r?.upToDate === true ? 'latest' : 'unknown'),
-            latest: r?.latest ?? null,
-          }))
-          .catch(() => setCheck({ state: 'error', latest: null }))
-      }
-      useEffect(() => { if (ok) runCheck() }, [ok])
-      if (!ok) return null
-      const status = check.state === 'checking' ? sayText(t, 'about.checking')
-        : check.state === 'latest' ? sayText(t, 'about.latest')
-          : check.state === 'outdated' ? `${sayText(t, 'about.outdated')} v${check.latest ?? '?'}`
-            : sayText(t, 'about.checkFailed')
-      const color = check.state === 'outdated' ? '#d97706' : (check.state === 'error' ? '#d93f3f' : MUTED)
-      return h('div', {
-        style: {
-          display: 'flex', alignItems: 'center', justifyContent: 'flex-end', gap: 8,
-          marginTop: -46, position: 'relative', zIndex: 2, pointerEvents: 'none', minHeight: 0,
-        },
-      },
-        h('span', { style: { fontSize: 11, color } }, status),
-        h('button', {
-          type: 'button',
-          onClick: runCheck,
-          disabled: check.state === 'checking',
-          style: {
-            pointerEvents: 'auto', appearance: 'none', border: `1px solid ${LINE}`, background: 'transparent',
-            color: INK, borderRadius: 7, padding: '3px 10px', fontSize: 12,
-            cursor: check.state === 'checking' ? 'default' : 'pointer',
-            opacity: check.state === 'checking' ? 0.6 : 1,
-          },
-        }, `⟳ ${sayText(t, 'about.update')}`))
     }
 
     // The host translator only knows the host's own strings. When a key is missing
@@ -6688,15 +6740,6 @@ window.__ModuleLoader__.load({
             inject: () => ({ t }),
           }, BundleSettings))
         } catch { /* host without the bundle-config seat */ }
-
-        // Plugin page: the manual update button rides the 来源信息 row.
-        try {
-          ctx.slots.inject('plugins.detail.section', () => ctx.slots.register({
-            name: 'plugins.detail.section',
-            order: 90,
-            inject: () => ({ t }),
-          }, SourceRowUpdate))
-        } catch { /* host without the detail section seat */ }
 
         // The card deliberately lives ONLY on the keyed settings seat
         // (`settings.plugin.item`). The detail-page section is a single shared
