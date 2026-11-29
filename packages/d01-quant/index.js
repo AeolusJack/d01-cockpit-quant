@@ -53,11 +53,11 @@ export const inject = ['webServer']
 
 const require = createRequire(import.meta.url)
 const PKG = (() => {
+  try { return require('../../package.json') } catch { return {} }
+})()
 
 // Progress of the last one-click bundle update, surfaced by `update/state`.
 let updateJob = null
-  try { return require('../../package.json') } catch { return {} }
-})()
 const ASSETS_DIR = join(import.meta.dirname, 'assets')
 
 // Where the free community edition lives. Kept in one place so the About card,
@@ -373,7 +373,7 @@ export function apply(ctx) {
         updateJob = { ...updateJob, state: 'failed', error: String(error?.message ?? error).slice(0, 200), at: Date.now() }
       })
     return { ok: true, started: true, from: installed, to: latest, spec }
-  })
+  }, 'POST')
 
   endpoint('update/state', async () => ({ ok: true, job: updateJob }))
 
