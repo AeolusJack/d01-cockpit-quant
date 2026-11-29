@@ -4,8 +4,9 @@ D-01 是 DeepSeek Harness 的一组插件：一个负责看盘，一个负责按
 
 它全部在本地跑，用 Node 标准库实现，没有第三方依赖，也没有构建步骤。密钥、纸面账本和复盘数据都留在你自己的机器上。
 
-![驾驶舱双屏]<img width="1704" height="1233" alt="0292aad7-ea99-465d-aa4b-8430a62a20ab" src="https://github.com/user-attachments/assets/290f66db-b5fe-4d1c-abfb-d275add336df" />
-
+<img width="1704" height="1233" alt="0292aad7-ea99-465d-aa4b-8430a62a20ab" src="https://github.com/user-attachments/assets/290f66db-b5fe-4d1c-abfb-d275add336df" />
+<img width="1710" height="1217" alt="96e100f3-73b1-4957-a470-dcc8ee1dab97" src="https://github.com/user-attachments/assets/a263ef15-f947-438e-b286-4d8267bfa6d3" />
+<img width="1708" height="1225" alt="50927c2c-be90-40d4-8e56-12c85f51e3f4" src="https://github.com/user-attachments/assets/5760de86-026f-4997-a117-45a7ced44596" />
 
 ---
 
@@ -46,7 +47,7 @@ https://github.com/AeolusJack/d01-suite
 
 ---
 
-## 你装完能得到什么
+## 装完得到
 
 ### 驾驶舱
 
@@ -111,25 +112,6 @@ node packages/d01-quant/mcp/server.js
 
 ---
 
-## 截图
-
-**A股：板块热度、龙头、资金、情绪、归因**
-
-![A股页签](docs/images/market-radar-cn.png)
-
-**币圈：主流币、K 线、情绪、市值榜、异动**
-
-![币圈页签](docs/images/market-radar-crypto.png)
-
-**合约：综合指数、板块强弱、资金费率、走势预测**
-
-![合约页签](docs/images/market-radar-equity.png)
-
-**量化：目标、运行、自动停止、复盘**
-
-![量化面板](docs/images/d01-quant.png)
-
----
 
 ## 版本与更新
 
