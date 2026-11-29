@@ -465,50 +465,62 @@ window.__ModuleLoader__.load({
 
 
     // Version line inside the settings block: the host hides its own version
-    // section for a Git-installed bundle, so D-01 carries the check and the
-    // update itself. The update reuses the panel's update endpoint, which hands
-    // the job to the plugin manager and reinstalls from a pinned commit.
+    // section for a Git-installed bundle, so D-01 carries both the re-check and
+    // the real update. The update endpoint starts a reinstall in the background
+    // (the plugin is disposed mid-flight), so polling the check endpoint — not
+    // the response — is what tells us it landed.
     function VersionRow({ t }) {
-      const [state, setState] = useState({ phase: 'idle', installed: null, latest: null, behind: false, error: null })
       const say = (key) => sayText(t, key)
-      const refresh = (force) => {
-        setState((prev) => ({ ...prev, phase: 'checking', error: null }))
-        void readJson(`${MARKET_API}/update${force ? '?force=1' : ''}`)
-          .then((r) => setState({
-            phase: 'idle',
-            installed: r?.current ?? null,
-            latest: r?.latest ?? null,
-            behind: r?.behind === true,
-            error: r?.error ?? null,
-          }))
+      const [state, setState] = useState({ phase: 'idle', installed: null, latest: null, behind: false, error: null })
+      const startedRef = useRef(null)
+      const check = (force) => {
+        void readJson(`${QUANT_API}/update/check`)
+          .then((r) => setState((prev) => ({
+            phase: prev.phase === 'checking' ? 'idle' : prev.phase,
+            installed: r?.installed ?? prev.installed,
+            latest: r?.latest ?? prev.latest,
+            behind: r?.upToDate === false,
+            error: r?.ok === false ? (r?.error ?? 'check failed') : null,
+          })))
           .catch((error) => setState((prev) => ({ ...prev, phase: 'idle', error: String(error?.message ?? error) })))
+      }
+      const refresh = () => {
+        setState((prev) => ({ ...prev, phase: 'checking', error: null }))
+        check(true)
       }
       const apply = () => {
         setState((prev) => ({ ...prev, phase: 'updating', error: null }))
-        void postJson(`${MARKET_API}/update/apply`, {})
-          .then(() => {
-            const started = Date.now()
+        startedRef.current = state.installed ?? null
+        void postJson(`${QUANT_API}/update/apply`, {})
+          .then((r) => {
+            if (r?.ok === false) {
+              setState((prev) => ({ ...prev, phase: 'idle', error: String(r?.error ?? 'update failed') }))
+              return
+            }
+            if (r?.started === false) {
+              setState((prev) => ({ ...prev, phase: 'idle', behind: false }))
+              return
+            }
+            const begun = Date.now()
             const timer = setInterval(() => {
-              void readJson(`${MARKET_API}/update`).then((r) => {
-                const moved = r?.current && state.installed && r.current !== state.installed
-                const done = r?.last?.state === 'done' || moved
-                const failed = r?.last?.state === 'failed'
-                if (done || failed || Date.now() - started > 90000) {
-                  clearInterval(timer)
-                  setState({
-                    phase: done ? 'done' : 'idle',
-                    installed: r?.current ?? state.installed,
-                    latest: r?.latest ?? null,
-                    behind: r?.behind === true,
-                    error: failed ? (r?.last?.error ?? 'update failed') : null,
-                  })
-                }
+              void readJson(`${QUANT_API}/update/check`).then((c) => {
+                const moved = c?.installed && startedRef.current && c.installed !== startedRef.current
+                const settled = moved || Date.now() - begun > 120000
+                if (!settled) return
+                clearInterval(timer)
+                setState({
+                  phase: moved ? 'done' : 'idle',
+                  installed: c?.installed ?? null,
+                  latest: c?.latest ?? null,
+                  behind: c?.upToDate === false,
+                  error: null,
+                })
               }).catch(() => clearInterval(timer))
-            }, 2000)
+            }, 2500)
           })
           .catch((error) => setState((prev) => ({ ...prev, phase: 'idle', error: String(error?.message ?? error) })))
       }
-      useEffect(() => { refresh(false) }, [])
+      useEffect(() => { check(false) }, [])
       const version = state.installed ?? '—'
       const label = state.phase === 'checking' ? say('about.checking')
         : state.phase === 'updating' ? say('about.updating')
@@ -524,7 +536,7 @@ window.__ModuleLoader__.load({
         h('div', { style: { marginLeft: 'auto', display: 'flex', alignItems: 'center', gap: 6 } },
           h('button', {
             type: 'button',
-            onClick: () => refresh(true),
+            onClick: refresh,
             disabled: busy,
             style: {
               appearance: 'none', border: `1px solid ${LINE}`, background: 'transparent', color: INK,

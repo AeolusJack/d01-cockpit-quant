@@ -53,6 +53,9 @@ export const inject = ['webServer']
 
 const require = createRequire(import.meta.url)
 const PKG = (() => {
+
+// Progress of the last one-click bundle update, surfaced by `update/state`.
+let updateJob = null
   try { return require('../../package.json') } catch { return {} }
 })()
 const ASSETS_DIR = join(import.meta.dirname, 'assets')
@@ -316,6 +319,64 @@ export function apply(ctx) {
   // the installed spec and its latest version); fall back to the raw manifest on
   // GitHub for installs the manager cannot resolve. Never throws: a null latest
   // means "could not check", which the card renders as a retry hint.
+  // One-click update: the host's own version section is hidden for a bundle
+  // installed straight from Git, so D-01 ships its own button. The reinstall
+  // disposes this plugin, so the response cannot wait for it — it starts the job
+  // and the panel polls `update/check` until the installed version moves.
+  endpoint('update/apply', async () => {
+    const manager = typeof ctx.get === 'function' ? ctx.get('pluginManager') : ctx.pluginManager
+    if (!manager || typeof manager.removeBundle !== 'function' || typeof manager.installBundle !== 'function') {
+      return { ok: false, error: 'no-plugin-manager' }
+    }
+    const installed = PKG.version ?? '0.0.0'
+    let latest = null
+    try {
+      const ctrl = new AbortController()
+      const timer = setTimeout(() => ctrl.abort(), 5000)
+      const res = await fetch('https://raw.githubusercontent.com/AeolusJack/d01-suite/master/package.json', { signal: ctrl.signal })
+      clearTimeout(timer)
+      if (res.ok) latest = (await res.json())?.version ?? null
+    } catch { /* offline: fall through and reinstall from the branch */ }
+    if (latest !== null && latest === installed) {
+      return { ok: true, started: false, reason: 'up-to-date', installed }
+    }
+    const spec = 'git+https://github.com/AeolusJack/d01-suite.git#master'
+    updateJob = { state: 'running', from: installed, to: latest, spec, at: Date.now(), error: null }
+    void Promise.resolve()
+      .then(async () => {
+        let removed
+        try {
+          removed = await manager.removeBundle('d01-suite')
+        } catch (error) {
+          updateJob = { ...updateJob, state: 'failed', error: String(error?.message ?? error).slice(0, 200), at: Date.now() }
+          return
+        }
+        const failed = removed?.application === 'failed' || removed?.application === 'cancelled'
+        if (failed) {
+          updateJob = { ...updateJob, state: 'failed', error: String(removed?.error?.diagnostic ?? 'remove failed'), at: Date.now() }
+          return
+        }
+        try {
+          const installedResult = await manager.installBundle(spec, { enabled: true })
+          const bad = installedResult?.application === 'failed' || installedResult?.application === 'cancelled'
+          updateJob = {
+            ...updateJob,
+            state: bad ? 'failed' : 'done',
+            error: bad ? String(installedResult?.error?.diagnostic ?? 'install failed') : null,
+            at: Date.now(),
+          }
+        } catch (error) {
+          updateJob = { ...updateJob, state: 'failed', error: String(error?.message ?? error).slice(0, 200), at: Date.now() }
+        }
+      })
+      .catch((error) => {
+        updateJob = { ...updateJob, state: 'failed', error: String(error?.message ?? error).slice(0, 200), at: Date.now() }
+      })
+    return { ok: true, started: true, from: installed, to: latest, spec }
+  })
+
+  endpoint('update/state', async () => ({ ok: true, job: updateJob }))
+
   endpoint('update/check', async () => {
     const installed = PKG.version ?? '0.0.0'
     let latest = null

@@ -1,3 +1,9 @@
+## v2.4.7 — 2026-11-29
+
+- 「版本更新」换成本插件自己的接口 `/d01/api/update/apply`：后台 `removeBundle → installBundle(git+…/#master)`，面板轮询到版本变化后提示刷新。
+- 原因：`api.github.com` 在本机被限流（403），插件市场那条检查路径会失败；D-01 的检查改走 `raw.githubusercontent.com` + 插件管理器列表，两条都能用。
+- 新增 `/d01/api/update/state` 暴露后台更新任务状态。
+
 ## v2.4.6 — 2026-11-29
 
 - 设置区块里补上版本行：`版本 X · 已是最新/有新版本` + `↻ 重新检查` + `⬆ 版本更新`。
