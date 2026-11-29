@@ -4,7 +4,6 @@ D-01 是 DeepSeek Harness 的一组插件：一个负责看盘，一个负责按
 
 它全部在本地跑，用 Node 标准库实现，没有第三方依赖，也没有构建步骤。密钥、纸面账本和复盘数据都留在你自己的机器上。
 
-<img width="1200" height="800" alt="0292aad7-ea99-465d-aa4b-8430a62a20ab" src="https://github.com/user-attachments/assets/290f66db-b5fe-4d1c-abfb-d275add336df" />
 <img width="1200" height="800" alt="96e100f3-73b1-4957-a470-dcc8ee1dab97" src="https://github.com/user-attachments/assets/a263ef15-f947-438e-b286-4d8267bfa6d3" />
 <img width="1200" height="800" alt="50927c2c-be90-40d4-8e56-12c85f51e3f4" src="https://github.com/user-attachments/assets/5760de86-026f-4997-a117-45a7ced44596" />
 
@@ -209,5 +208,4 @@ d01-suite/
 
 [MIT](LICENSE) © 2026 AeolusJack
 
-[<img width="121" height="20" alt="image" src="https://github.com/user-attachments/assets/373d9ad2-7632-4e86-9257-23391a1c1de0" />
-](https://github.com/deepseek-ai/deepseek-harness)
+[![](https://img.shields.io/badge/powered_by-dsh-4D6BFE?style=flat-square&logo=deepseek&logoColor=white)](https://github.com/deepseek-ai/deepseek-harness)
