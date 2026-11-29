@@ -10,7 +10,7 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -82,4 +82,62 @@ test('runId changes on every restart, so a stale caller cannot revive a stopped 
 
 test('state file lives outside the package and is created on demand', () => {
   assert.equal(existsSync(STATE_FILE), true)
+})
+
+// --- resume after the runtime went away -------------------------------------
+
+function rewrite(patch) {
+  const raw = JSON.parse(readFileSync(STATE_FILE, 'utf8'))
+  writeFileSync(STATE_FILE, JSON.stringify({ ...raw, ...patch }))
+}
+
+test('resume puts back a run the user asked for, keeping counters and baseline', () => {
+  session.start({ ...GOALS, equity: 100000 })
+  session.noteTrade()
+  session.noteOpen()
+  const before = JSON.parse(readFileSync(STATE_FILE, 'utf8'))
+  // Simulate a process swap: the file still says the run was wanted, but the
+  // status came back stopped because the old runtime died mid-flight.
+  rewrite({ status: 'stopped', stoppedAt: Date.now(), stopReason: 'runtime-lost' })
+  const resumed = session.resume('runtime-restart', 99000)
+  assert.equal(resumed.ok, true)
+  assert.equal(resumed.session.status, 'running')
+  assert.equal(resumed.session.desired, 'running')
+  assert.equal(resumed.session.trades, before.trades)
+  assert.equal(resumed.session.opens, before.opens)
+  assert.equal(resumed.session.baselineEquity, 100000)
+  assert.equal(resumed.session.stopReason, null)
+  assert.notEqual(resumed.session.runId, before.runId)
+  assert.equal(resumed.session.resumeCount, 1)
+  const last = resumed.session.history.at(-1)
+  assert.equal(last.kind, 'resume')
+  assert.equal(last.reason, 'runtime-restart')
+  session.stop('manual', 99000)
+})
+
+test('resume refuses a run the user actually stopped', () => {
+  session.start({ ...GOALS, equity: 100000 })
+  session.stop('manual', 100000)
+  const resumed = session.resume('runtime-restart', 100000)
+  assert.equal(resumed.ok, false)
+  assert.equal(resumed.error, 'not-requested')
+  assert.equal(resumed.session.status, 'stopped')
+})
+
+test('a goal stop clears the intent, so a restart does not revive it', () => {
+  session.start({ ...GOALS, profitPct: 0.01, lossPct: 50, hours: 24, maxTrades: 40, equity: 100 })
+  const marked = session.markEquity(200)
+  assert.equal(marked.stopped, true)
+  assert.equal(marked.reason, 'profit')
+  const resumed = session.resume('runtime-restart', 200)
+  assert.equal(resumed.ok, false)
+  assert.equal(resumed.error, 'not-requested')
+})
+
+test('resume is idempotent while the run is already live', () => {
+  session.start({ ...GOALS, equity: 100000 })
+  const again = session.resume('runtime-restart', 100000)
+  assert.equal(again.ok, false)
+  assert.equal(again.error, 'already running')
+  session.stop('manual', 100000)
 })

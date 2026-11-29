@@ -9,7 +9,7 @@
  *
  * Routes are anonymous same-origin JSON under /d01/api.
  */
-import { snapshot as quantSnapshot, setError as setQuantError, catalogOf, lastGood, UNIVERSE } from './quant/engine.js'
+import { snapshot as quantSnapshot, setError as setQuantError, catalogOf, lastGood, resumeIfNeeded, UNIVERSE } from './quant/engine.js'
 import { backtest as runBacktestSeries } from './quant/backtest.js'
 import { ashareBars, perpBars } from './quant/bars.js'
 import { PAPER_DEFAULTS, loadState, resetState as resetPaperState, summarise, closeAll, closeInstrument, saveState } from './quant/paper.js'
@@ -1143,6 +1143,11 @@ export function apply(ctx) {
     const tick = async () => {
       if (loop.busy) return
       if (!isLockHeld()) return          // read-only instance: never mutate
+      // Watchdog: a run the user asked for must survive a process swap, so if
+      // the intent says running but the session came back stopped, put it back
+      // before deciding the loop has nothing to do.
+      const live = getSession()
+      if (live.desired === 'running' && live.status !== 'running') resumeIfNeeded('loop-watchdog')
       if (getSession().status !== 'running') return
       loop.busy = true
       try {

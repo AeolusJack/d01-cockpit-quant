@@ -21,6 +21,11 @@ export const DEFAULT_GOALS = { profitPct: 3, lossPct: 2, hours: 24, maxTrades: 4
 
 const BLANK = {
   status: 'idle',
+  // What the user *wants* the machine to do. status is what the process is
+  // actually doing; desired survives a crash, a reinstall or a restart, so the
+  // runtime can put a run back the way the user left it instead of silently
+  // coming back stopped.
+  desired: 'stopped',
   // Epoch of the current run. Bumped on every start so a stale tick or a late
   // model result from an old run can never be mistaken for the live run.
   runId: null,
@@ -76,6 +81,7 @@ export function start({ profitPct, lossPct, hours, maxTrades, equity, extreme })
   const next = {
     ...state,
     status: 'running',
+    desired: 'running',
     runId: randomUUID(),
     startedAt: Date.now(),
     stoppedAt: null,
@@ -124,6 +130,39 @@ export function markEquity(equity) {
   return { stopped: false, session: next, changePct }
 }
 
+/**
+ * Put a run back after the runtime that owned it went away (page reload kept
+ * the UI, a plugin reinstall replaced the process, the app restarted).
+ *
+ * Only a run the user *asked* for comes back: `desired` is what start() wrote
+ * and only stop() clears it. A run that ended because a goal was hit stays
+ * ended, because that stop wrote desired:'stopped' as well.
+ *
+ * Positions, counters and the baseline survive: the paper book lives in its own
+ * file, and the time goal keeps counting from the original start so a restart
+ * cannot buy extra hours.
+ */
+export function resume(reason = 'runtime-restart', equity = null) {
+  const state = read()
+  if (state.status === 'running') return { ok: false, error: 'already running', session: state }
+  if (state.desired !== 'running') return { ok: false, error: 'not-requested', session: state }
+  const at = Date.now()
+  const next = {
+    ...state,
+    status: 'running',
+    runId: randomUUID(),
+    startedAt: state.startedAt ?? at,
+    stoppedAt: null,
+    stopReason: null,
+    review: null,
+    resumedAt: at,
+    resumeCount: (state.resumeCount ?? 0) + 1,
+    history: [...(state.history ?? []), { kind: 'resume', at, reason, equity: equity ?? null }].slice(-20),
+  }
+  write(next)
+  return { ok: true, reason, session: next }
+}
+
 export function stop(reason, equity) {
   const state = read()
   if (state.status !== 'running') return { stopped: false, session: state }
@@ -135,6 +174,7 @@ export function stop(reason, equity) {
   const next = {
     ...state,
     status: 'stopped',
+    desired: 'stopped',
     stoppedAt,
     stopReason: reason ?? 'manual',
     review: null,

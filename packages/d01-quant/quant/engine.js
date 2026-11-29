@@ -18,7 +18,7 @@ import * as paper from './paper.js'
 import { PERP_DEFAULTS, describeBook } from './portfolio.js'
 import { logDecision, logEvent, recentEvents, venueInfo } from './execution.js'
 import { userStrategies } from './user.js'
-import { buildReview, getSession, markEquity, noteOpen, noteTrade, progressOf, saveReview, stop as stopSession, syncOpens } from './session.js'
+import { buildReview, getSession, markEquity, noteOpen, noteTrade, progressOf, resume as resumeSession, saveReview, stop as stopSession, syncOpens } from './session.js'
 import { listSizingPlans, recordEquity as archiveEquity, recordSizingPlan, recordSession } from './archive.js'
 import { loadConfig, publicConfig, universeOf } from './config.js'
 import { assess as assessRisk, reaction as riskReaction } from './risk.js'
@@ -1010,4 +1010,43 @@ export async function regimeOf(key) {
 
 export function catalogOf() {
   return catalog()
+}
+
+/**
+ * A run must outlive the process that happened to host it.
+ *
+ * Refreshing the panel, reloading the plugin row or restarting the app all
+ * rebuild the runtime, which used to come back with an empty tick pipeline and
+ * a stopped session while the UI still said running. The intent now lives in
+ * session.json (`desired`), so boot puts the machine back the way the user left
+ * it, and only an explicit stop (or a hit goal) leaves it stopped.
+ */
+export function resumeIfNeeded(reason = 'runtime-restart') {
+  const session = getSession()
+  if (session.desired !== 'running' || session.status === 'running') {
+    return { resumed: false, session }
+  }
+  const paperState = paper.loadState()
+  const equity = paperState?.equity ?? session.baselineEquity ?? null
+  const result = resumeSession(reason, equity)
+  if (!result.ok) return { resumed: false, session: result.session }
+  logEvent({
+    kind: 'session',
+    action: 'resume',
+    status: reason,
+    note: `运行状态已恢复 · 第 ${result.session.resumeCount ?? 1} 次重连 · 权益 ${equity == null ? '—' : Math.round(equity)} U`,
+  })
+  return { resumed: true, session: result.session }
+}
+
+const AUTO_RESUME_ENABLED = process.env.D01_AUTO_RESUME !== '0'
+if (AUTO_RESUME_ENABLED) {
+  const boot = setTimeout(() => {
+    try {
+      resumeIfNeeded('runtime-restart')
+    } catch {
+      // A failed recovery must never take the runtime down; the next tick retries.
+    }
+  }, 1500)
+  if (typeof boot.unref === 'function') boot.unref()
 }
