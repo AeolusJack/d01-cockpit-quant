@@ -380,6 +380,15 @@ window.__ModuleLoader__.load({
           }, `↻ ${say('about.recheck', '重新检查', 'Check again')}`)))
     }
 
+    // The host translator only knows the host's own strings. When a key is missing
+    // it returns the key itself, so fall back to our packed dictionaries.
+    function sayText(t, key) {
+      const value = t(key)
+      if (value !== key) return value
+      const dict = (typeof navigator !== 'undefined' && navigator.language?.startsWith('en')) ? EN : ZH
+      return dict[key] ?? key
+    }
+
     // Shell overlay shortcut: a ¥/$ chip pinned above the sidebar foot. Overlay
     // content is passive by default, so the chip re-enables pointer events on
     // itself; one click opens the breather card, which links into the cockpit.
@@ -402,8 +411,8 @@ window.__ModuleLoader__.load({
       return h('div', { style: { position: 'fixed', left: 16, bottom: 72, zIndex: 41, pointerEvents: 'auto' } },
         h('button', {
           type: 'button',
-          title: t('about.moneyHint'),
-          'aria-label': t('about.moneyHint'),
+          title: sayText(t, 'about.moneyHint'),
+          'aria-label': sayText(t, 'about.moneyHint'),
           onClick: () => setEgg(true),
           style: {
             appearance: 'none', border: '1px solid rgba(21, 94, 239, 0.28)',
@@ -470,9 +479,9 @@ window.__ModuleLoader__.load({
         h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 1, fontWeight: 800, fontSize: 18, color: BRAND, animation: 'd01-egg-pulse 2.4s ease-in-out infinite' } },
           h('span', { style: { color: DOWN } }, '¥'),
           h('span', { style: { color: UP } }, '$')),
-        h('span', { style: { fontSize: 12, color: MUTED } }, t('about.eggKicker')))
+        h('span', { style: { fontSize: 12, color: MUTED } }, sayText(t, 'about.eggKicker')))
       const closeButton = h('button', {
-        type: 'button', onClick: onClose, title: t('about.eggClose'), 'aria-label': t('about.eggClose'),
+        type: 'button', onClick: onClose, title: sayText(t, 'about.eggClose'), 'aria-label': sayText(t, 'about.eggClose'),
         style: { appearance: 'none', border: 'none', background: 'transparent', cursor: 'pointer', fontSize: 18, lineHeight: 1, color: MUTED, padding: '2px 4px' },
       }, '×')
       const numbered = (num, text) => h('div', { style: { display: 'flex', gap: 8, alignItems: 'baseline' } },
@@ -498,16 +507,16 @@ window.__ModuleLoader__.load({
         h('div', { style: { display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 12 } },
           kicker,
           closeButton),
-        h('div', { style: { marginTop: 14, ...line, fontWeight: 650, fontSize: 15 } }, t('about.eggTitle')),
-        h('div', { style: { marginTop: 8, ...dim } }, t('about.eggBody')),
+        h('div', { style: { marginTop: 14, ...line, fontWeight: 650, fontSize: 15 } }, sayText(t, 'about.eggTitle')),
+        h('div', { style: { marginTop: 8, ...dim } }, sayText(t, 'about.eggBody')),
         h('div', { style: { marginTop: 12, paddingTop: 12, borderTop: `1px dashed ${LINE}`, display: 'grid', gap: 8 } },
-          numbered('01', t('about.eggOne')),
-          numbered('02', t('about.eggTwo')),
-          numbered('03', t('about.eggThree'))),
-        h('div', { style: { marginTop: 12, fontSize: 11, color: MUTED, lineHeight: 1.6 } }, t('about.eggRisk')),
+          numbered('01', sayText(t, 'about.eggOne')),
+          numbered('02', sayText(t, 'about.eggTwo')),
+          numbered('03', sayText(t, 'about.eggThree'))),
+        h('div', { style: { marginTop: 12, fontSize: 11, color: MUTED, lineHeight: 1.6 } }, sayText(t, 'about.eggRisk')),
         h('div', { style: { marginTop: 14, display: 'flex', gap: 8, flexWrap: 'wrap' } },
-          entry('cockpit', h('span', null, t('about.eggEnter')), true),
-          viewKeys.map((v) => entry(v, t(`about.eggView.${v}`), false))))
+          entry('cockpit', h('span', null, sayText(t, 'about.eggEnter')), true),
+          viewKeys.map((v) => entry(v, sayText(t, `about.eggView.${v}`), false))))
       return h('div', {
         style: { position: 'fixed', inset: 0, zIndex: 999, background: 'rgba(12, 18, 32, 0.42)', display: 'flex', alignItems: 'center', justifyContent: 'center' },
         onClick: onClose,
