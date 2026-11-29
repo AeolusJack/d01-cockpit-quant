@@ -43,7 +43,8 @@ export default {
   score(ctx) {
     const f = ctx?.features ?? {}
     const candles = Array.isArray(ctx?.candles) ? ctx.candles : []
-    const price = Number(f.price)
+    const lastClose = candles.at(-1)?.[4]
+    const price = Number.isFinite(Number(f.price)) ? Number(f.price) : Number(lastClose)
     const ema20 = Number(f.ema20)
     const ema50 = Number(f.ema50)
     if (!candles.length || !Number.isFinite(price) || !Number.isFinite(ema20) || !Number.isFinite(ema50)) {
@@ -101,10 +102,12 @@ export default {
     if (up && !turningUp) return { direction: 0, strength: 0.2, reason: 'waiting-momentum' }
     if (down && !turningDown) return { direction: 0, strength: 0.2, reason: 'waiting-momentum' }
 
-    const trendScore = clamp((adx - 16) / 40, 0, 0.35)
-    const depthScore = clamp(Math.abs(low - ema20) / (atr * 1.5), 0, 0.3)
-    const momentumScore = clamp((up ? rsi - rsiBefore : rsiBefore - rsiNow) / 8, 0, 0.3)
-    const strength = clamp(0.3 + trendScore + depthScore + momentumScore, 0.25, 0.9)
+    // 强度用质量打分，别一律顶格：趋势越顺、回踩越贴、动能回得越干脆，才越敢下
+    const trendQ = clamp((adx - 16) / 24, 0, 1)
+    const depthQ = clamp(Math.abs(low - ema20) / (atr * 0.8), 0, 1)
+    const momentumQ = clamp((up ? rsiNow - rsiBefore : rsiBefore - rsiNow) / 4, 0, 1)
+    const quality = trendQ * 0.4 + depthQ * 0.3 + momentumQ * 0.3
+    const strength = clamp(0.3 + quality * 0.5, 0.25, 0.85)
 
     return {
       direction: up ? 1 : -1,
