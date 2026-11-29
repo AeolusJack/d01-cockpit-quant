@@ -82,6 +82,11 @@ async function withLastGood(key, loader) {
  * timeframe is recorded in `degradedSources()` instead of being passed off as
  * hourly.
  */
+const CRYPTO_BASES = new Set([
+  'BTC', 'ETH', 'SOL', 'BNB', 'XRP', 'DOGE', 'ADA', 'AVAX', 'LINK', 'DOT',
+  'LTC', 'BCH', 'TRX', 'TON', 'SUI', 'APT', 'ARB', 'OP', 'NEAR', 'FIL',
+])
+
 const US_EQUITY = {
   NVDA: 'OQ', TSLA: 'OQ', META: 'OQ', AAPL: 'OQ', MSFT: 'OQ', AMZN: 'OQ',
   GOOGL: 'OQ', AVGO: 'OQ', COIN: 'OQ', MSTR: 'OQ', QQQ: 'OQ',
@@ -218,13 +223,22 @@ export async function perpBars(symbol, interval = '1h', limit = 400) {
           // crypto mirror miss; an equity name may still be reachable below
         }
       }
+      // Anything that is not a crypto pair is treated as a US equity: the
+      // perp venue carries TradFi names under the same USDT suffix, and the
+      // public equity endpoint knows the ones this build has never seen.
       const base = baseAsset(symbol)
-      if (US_EQUITY[base]) {
-        const rows = await usEquityDaily(symbol, interval === '1d' ? 260 : 320)
-        if (interval !== '1d') {
-          degraded.set(key, { at: Date.now(), reason: `美股永续源被区域限制（fapi 451），改用腾讯日线代替 ${interval}` })
+      if (!CRYPTO_BASES.has(base)) {
+        try {
+          const rows = await usEquityDaily(symbol, interval === '1d' ? 260 : 320)
+          if (rows.length >= 5) {
+            if (interval !== '1d') {
+              degraded.set(key, { at: Date.now(), reason: `美股永续源被区域限制（fapi 451），改用腾讯日线代替 ${interval}` })
+            }
+            return rows
+          }
+        } catch {
+          // not an equity either; fall through to the original error
         }
-        return rows
       }
       throw error
     }
