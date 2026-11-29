@@ -5800,14 +5800,11 @@ window.__ModuleLoader__.load({
       // The detail section renders for every plugin in the host, so when it is
       // drawn from there we require positive proof that this is D-01. The
       // settings card is already scoped to our plugin, so it passes strict=false.
-      const [mine, setMine] = useState(() => (strict ? looksLikeOurPage() : true))
-      useEffect(() => {
-        if (!strict) return undefined
-        const a = setTimeout(() => setMine(looksLikeOurPage()), 90)
-        const b = setTimeout(() => setMine(looksLikeOurPage()), 420)
-        return () => { clearTimeout(a); clearTimeout(b) }
-      }, [strict])
-      if (strict && !mine) return null
+      // The host keeps one instance of this section alive while you walk
+      // between plugin pages, so the page check cannot run once at mount: it is
+      // evaluated on every render, and while we are on somebody else's page a
+      // small timer keeps re-rendering until the D-01 page shows up.
+      const [, setTick] = useState(0)
       const english = typeof navigator !== 'undefined' && navigator.language?.startsWith('en')
       // Translator keys can lag one host build behind; fall back to plain text
       // instead of leaking raw keys like "about.recheck" into the page.
@@ -5844,6 +5841,14 @@ window.__ModuleLoader__.load({
         void readJson(`${QUANT_API}/about`).then((data) => setAbout(data)).catch(() => setAbout(null))
         runCheck()
       }, [])
+      const mine = !strict || looksLikeOurPage()
+      useEffect(() => {
+        if (!strict || mine) return undefined
+        const id = setInterval(() => setTick((n) => n + 1), 400)
+        return () => clearInterval(id)
+      }, [strict, mine])
+      if (!mine) return null
+
       const version = about?.version ?? '—'
       const status = check.state === 'checking' ? say('about.checking', '检查中…', 'Checking…')
         : check.state === 'latest' ? say('about.latest', '已是最新版本', 'Up to date')
