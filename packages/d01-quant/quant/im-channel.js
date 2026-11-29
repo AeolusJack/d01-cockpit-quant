@@ -24,7 +24,12 @@
  * target named `d01-alerts`, so the feature works out of the box; the operator
  * can rename or delete it from the IM plugin's own settings.
  */
+import { existsSync, readFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { join } from 'node:path'
+
 const TARGET_LABEL = 'd01-alerts'
+const TARGET_NAME = 'D-01 通知'
 let runtime = null
 let sendShape = null
 let cachedTarget = null
@@ -97,9 +102,37 @@ async function suggestionsOf(svc, botId) {
   }
 }
 
+/**
+ * The bound account's owner id. `dsh-im` never exposes the conversation list to
+ * third parties, but the channel integrations do keep the owner id on disk, and
+ * for WeChat that id is exactly `route.toUserId`.
+ */
+function ownerIdOf(botId) {
+  const home = join(homedir(), '.dsh', 'integrations')
+  const candidates = [
+    join(home, 'dsh-weixin', 'config.json'),
+    join(home, 'dsh-im', 'config.json'),
+    join(home, 'dsh-feishu', 'config.json'),
+  ]
+  for (const file of candidates) {
+    try {
+      if (!existsSync(file)) continue
+      const data = JSON.parse(readFileSync(file, 'utf8'))
+      const accounts = Array.isArray(data?.accounts) ? data.accounts : []
+      const hit = accounts.find(row => String(row?.botId ?? '') === botId)
+      const owner = hit?.ownerUserId ?? hit?.ownerOpenId ?? hit?.ownerId ?? null
+      if (owner) return { owner: String(owner), channel: hit?.channel ?? null, file }
+    } catch (issue) {
+      note(`ownerIdOf(${botId})`, issue)
+    }
+  }
+  return null
+}
+
 async function adoptTarget(svc, botId, suggestion) {
   const draft = {
     targetId: TARGET_LABEL,
+    name: TARGET_NAME,
     kind: suggestion.kind ?? 'user',
     route: suggestion.route ?? null,
   }
@@ -137,6 +170,18 @@ export async function resolveTarget({ force = false } = {}) {
       cachedTarget = { available: true, target: saved[0], all: saved, reason: null, bots: rows }
       cachedAt = now
       return cachedTarget
+    }
+    const owner = ownerIdOf(bot.botId)
+    if (owner) {
+      const adopted = await adoptTarget(svc, bot.botId, {
+        kind: 'user',
+        route: owner.channel === 'feishu' ? { openId: owner.owner } : { toUserId: owner.owner },
+      })
+      if (adopted) {
+        cachedTarget = { available: true, target: adopted, all: [adopted], reason: null, bots: rows }
+        cachedAt = now
+        return cachedTarget
+      }
     }
     const suggestions = await suggestionsOf(svc, bot.botId)
     for (const suggestion of suggestions.slice(0, 4)) {
