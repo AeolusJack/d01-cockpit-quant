@@ -5847,7 +5847,6 @@ window.__ModuleLoader__.load({
     // itself; one click opens the breather card, which links into the cockpit.
     function ShellShortcut({ t, layout }) {
       const [on, setOn] = useState(() => { try { return readPref().money !== false } catch { return true } })
-      const [egg, setEgg] = useState(false)
       useEffect(() => {
         const sync = () => setOn(readPref().money !== false)
         window.addEventListener('d01:prefs', sync)
@@ -5866,7 +5865,7 @@ window.__ModuleLoader__.load({
           type: 'button',
           title: sayText(t, 'about.moneyHint'),
           'aria-label': sayText(t, 'about.moneyHint'),
-          onClick: () => setEgg(true),
+          onClick: () => showMoneyEgg({ t, layout, onOpen: open }),
           style: {
             appearance: 'none', border: '1px solid rgba(21, 94, 239, 0.28)',
             background: 'linear-gradient(140deg, #fff4ec 0%, #ffffff 58%)',
@@ -5875,8 +5874,7 @@ window.__ModuleLoader__.load({
             fontSize: 19, fontWeight: 800, lineHeight: 1, letterSpacing: 0.5,
             boxShadow: '0 4px 14px rgba(15, 23, 42, 0.14)',
           },
-        }, h('span', { style: { color: DOWN } }, '¥'), h('span', { style: { color: UP } }, '$')),
-        egg ? h(MoneyEgg, { t, layout, onOpen: open, onClose: () => setEgg(false) }) : null)
+        }, h('span', { style: { color: DOWN } }, '¥'), h('span', { style: { color: UP } }, '$')))
     }
 
     const EGG_STYLE_ID = `${NS}.money-egg-style`
@@ -5893,100 +5891,106 @@ window.__ModuleLoader__.load({
     }
 
     // The ¥/$ press opens a small, story-shaped breather instead of jumping
-    // straight into the cockpit. Nobody is promised a number here; the point is
-    // to slow the hand down after a long session, then let them pick where to go.
-    function MoneyEgg({ t, layout, onOpen, onClose }) {
-      const [pieces] = useState(() => {
-        const colors = [DOWN, UP, BRAND, '#e8b23f', '#7c5cff', '#22a06b']
-        return Array.from({ length: 34 }, (_, i) => ({
-          id: i,
-          color: colors[i % colors.length],
-          left: 42 + Math.random() * 16,
-          top: 38 + Math.random() * 10,
-          dx: `${(Math.random() * 2 - 1) * 240}px`,
-          dy: `${-120 - Math.random() * 220}px`,
-          rot: `${(Math.random() * 2 - 1) * 540}deg`,
-          delay: `${Math.random() * 0.45}s`,
-          size: 5 + Math.random() * 6,
-        }))
-      })
-      useEffect(() => { ensureEggStyle() }, [])
-      const go = (view) => {
-        try {
-          writePref({ view })
-          window.dispatchEvent(new CustomEvent('d01:prefs'))
-        } catch { /* 私有模式忽略 */ }
-        onOpen?.()
-        onClose?.()
+    // straight into the cockpit. Drawn as plain DOM on document.body: the host's
+    // overlay seat renders below page content, so its buttons never took clicks.
+    function showMoneyEgg({ t, layout, onOpen }) {
+      if (typeof document === 'undefined') return
+      if (document.getElementById('d01-money-egg')) return
+      ensureEggStyle()
+      const say = (key) => sayText(t, key)
+      const el = (tag, styles, text) => {
+        const node = document.createElement(tag)
+        if (styles) Object.assign(node.style, styles)
+        if (text != null) node.textContent = text
+        return node
       }
-      const line = { fontSize: 13, color: INK, lineHeight: 1.75 }
-      const dim = { fontSize: 12, color: MUTED, lineHeight: 1.7 }
-      const pieceStyle = (p) => ({
-        position: 'absolute', left: `${p.left}%`, top: `${p.top}%`,
-        width: p.size, height: p.size * 1.6, borderRadius: 2,
-        background: p.color, opacity: 0,
-        animation: `d01-egg-piece 1.5s cubic-bezier(.2,.7,.3,1) ${p.delay} forwards`,
-        '--dx': p.dx, '--dy': p.dy, '--rot': p.rot,
-      })
-      const kicker = h('div', { style: { display: 'flex', alignItems: 'center', gap: 8 } },
-        h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 1, fontWeight: 800, fontSize: 18, color: BRAND, animation: 'd01-egg-pulse 2.4s ease-in-out infinite' } },
-          h('span', { style: { color: DOWN } }, '¥'),
-          h('span', { style: { color: UP } }, '$')),
-        h('span', { style: { fontSize: 12, color: MUTED } }, sayText(t, 'about.eggKicker')))
-      const closeButton = h('button', {
-        type: 'button', onClick: onClose, title: sayText(t, 'about.eggClose'), 'aria-label': sayText(t, 'about.eggClose'),
-        style: { appearance: 'none', border: 'none', background: 'transparent', cursor: 'pointer', fontSize: 18, lineHeight: 1, color: MUTED, padding: '2px 4px' },
-      }, '×')
-      const numbered = (num, text) => h('div', { style: { display: 'flex', gap: 8, alignItems: 'baseline' } },
-        h('span', { style: { fontSize: 11, color: BRAND, fontWeight: 700 } }, num),
-        h('span', { style: line }, text))
-      const viewKeys = ['market', 'quant', 'research']
-      const openPanel = (id) => {
-        try { layout?.selectPanel?.(id); onOpen(); onClose() } catch { /* panel may not be registered */ }
+      const root = el('div', { position: 'fixed', left: '0', top: '0', right: '0', bottom: '0', zIndex: '2147483000', background: 'rgba(12, 18, 32, 0.42)', display: 'flex', alignItems: 'center', justifyContent: 'center', fontFamily: 'inherit' })
+      root.id = 'd01-money-egg'
+      root.setAttribute('role', 'dialog')
+
+      const confetti = el('div', { position: 'absolute', left: '0', top: '0', right: '0', bottom: '0', overflow: 'hidden', pointerEvents: 'none' })
+      const palette = [DOWN, UP, BRAND, '#e8b23f', '#7c5cff', '#22a06b']
+      for (let i = 0; i < 34; i += 1) {
+        const piece = el('span', {
+          position: 'absolute', left: `${Math.random() * 100}%`, top: `${38 + Math.random() * 10}%`,
+          width: `${5 + Math.random() * 7}px`, height: `${9 + Math.random() * 11}px`, borderRadius: '2px',
+          background: palette[i % palette.length], opacity: '0',
+          animation: `d01-egg-piece 1.5s cubic-bezier(.2,.7,.3,1) ${Math.random() * 0.45}s forwards`,
+        })
+        piece.style.setProperty('--dx', `${(Math.random() - 0.5) * 720}px`)
+        piece.style.setProperty('--dy', `${-320 - Math.random() * 420}px`)
+        piece.style.setProperty('--rot', `${(Math.random() - 0.5) * 900}deg`)
+        confetti.appendChild(piece)
       }
-      const entry = (view, label, primary) => h('button', {
-        key: view,
-        type: 'button',
-        onClick: () => go(view),
-        style: {
-          appearance: 'none',
-          border: `1px solid ${primary ? BRAND : LINE}`,
-          background: primary ? BRAND : 'transparent',
-          color: primary ? '#fff' : INK,
-          borderRadius: 8, padding: '6px 12px', fontSize: 12, fontWeight: primary ? 600 : 400, cursor: 'pointer',
-        },
-      }, label)
-      const card = h('div', {
-        onClick: (event) => event.stopPropagation(),
-        style: { position: 'relative', width: 500, maxWidth: 'calc(100vw - 40px)', background: '#fff', borderRadius: 16, border: `1px solid ${LINE}`, boxShadow: '0 24px 70px rgba(9, 14, 26, 0.28)', padding: '24px 26px 20px', animation: 'd01-egg-in .28s ease-out' },
-      },
-        h('div', { style: { display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: 12 } },
-          kicker,
-          closeButton),
-        h('div', { style: { marginTop: 14, ...line, fontWeight: 650, fontSize: 15 } }, sayText(t, 'about.eggTitle')),
-        h('div', { style: { marginTop: 8, ...dim } }, sayText(t, 'about.eggBody')),
-        h('div', { style: { marginTop: 12, paddingTop: 12, borderTop: `1px dashed ${LINE}`, display: 'grid', gap: 8 } },
-          numbered('01', sayText(t, 'about.eggOne')),
-          numbered('02', sayText(t, 'about.eggTwo')),
-          numbered('03', sayText(t, 'about.eggThree'))),
-        h('div', { style: { marginTop: 12, fontSize: 11, color: MUTED, lineHeight: 1.6 } }, sayText(t, 'about.eggRisk')),
-        h('div', { style: { marginTop: 14, display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' } },
-          entry('cockpit', h('span', null, sayText(t, 'about.eggEnter')), true),
-          viewKeys.map((v) => entry(v, sayText(t, `about.eggView.${v}`), false)),
-          h('button', {
-            key: 'marketplace',
-            type: 'button',
-            title: sayText(t, 'about.eggMarket'),
-            onClick: () => openPanel('dsh-market'),
-            style: { appearance: 'none', border: 'none', background: 'transparent', color: MUTED, fontSize: 12, cursor: 'pointer', textDecoration: 'underline', textUnderlineOffset: 3, padding: '6px 2px' },
-          }, sayText(t, 'about.eggMarket'))))
-      return h('div', {
-        style: { position: 'fixed', inset: 0, zIndex: 999, background: 'rgba(12, 18, 32, 0.42)', display: 'flex', alignItems: 'center', justifyContent: 'center' },
-        onClick: onClose,
-      },
-        h('div', { style: { position: 'absolute', inset: 0, overflow: 'hidden', pointerEvents: 'none' } },
-          pieces.map((p) => h('span', { key: p.id, style: pieceStyle(p) }))),
-        card)
+      root.appendChild(confetti)
+
+      const card = el('div', { position: 'relative', width: '500px', maxWidth: 'calc(100vw - 40px)', background: '#fff', borderRadius: '16px', border: `1px solid ${LINE}`, boxShadow: '0 24px 70px rgba(9, 14, 26, 0.28)', padding: '24px 26px 20px', animation: 'd01-egg-in .28s ease-out' })
+
+      const head = el('div', { display: 'flex', alignItems: 'flex-start', justifyContent: 'space-between', gap: '12px' })
+      const kicker = el('div', { display: 'flex', alignItems: 'center', gap: '8px' })
+      const glyphs = el('span', { display: 'inline-flex', alignItems: 'center', gap: '1px', fontWeight: '800', fontSize: '18px', animation: 'd01-egg-pulse 2.4s ease-in-out infinite' })
+      glyphs.appendChild(el('span', { color: DOWN }, '\u00a5'))
+      glyphs.appendChild(el('span', { color: UP }, '$'))
+      kicker.appendChild(glyphs)
+      kicker.appendChild(el('span', { fontSize: '12px', color: MUTED }, say('about.eggKicker')))
+      head.appendChild(kicker)
+      const closeBtn = el('button', { appearance: 'none', border: 'none', background: 'transparent', cursor: 'pointer', fontSize: '18px', lineHeight: '1', color: MUTED, padding: '2px 4px' }, '\u00d7')
+      closeBtn.type = 'button'
+      closeBtn.title = say('about.eggClose')
+      head.appendChild(closeBtn)
+      card.appendChild(head)
+
+      card.appendChild(el('div', { marginTop: '14px', fontSize: '15px', fontWeight: '650', color: INK, lineHeight: '1.75' }, say('about.eggTitle')))
+      card.appendChild(el('div', { marginTop: '8px', fontSize: '12px', color: MUTED, lineHeight: '1.7' }, say('about.eggBody')))
+
+      const steps = el('div', { marginTop: '12px', paddingTop: '12px', borderTop: `1px dashed ${LINE}`, display: 'grid', gap: '8px' })
+      ;[['01', 'about.eggOne'], ['02', 'about.eggTwo'], ['03', 'about.eggThree']].forEach(([num, key]) => {
+        const row = el('div', { display: 'flex', gap: '8px', alignItems: 'baseline' })
+        row.appendChild(el('span', { fontSize: '11px', color: BRAND, fontWeight: '700' }, num))
+        row.appendChild(el('span', { fontSize: '13px', color: INK, lineHeight: '1.75' }, say(key)))
+        steps.appendChild(row)
+      })
+      card.appendChild(steps)
+      card.appendChild(el('div', { marginTop: '12px', fontSize: '11px', color: MUTED, lineHeight: '1.6' }, say('about.eggRisk')))
+
+      const close = () => {
+        document.removeEventListener('keydown', onKey, true)
+        root.remove()
+      }
+      const onKey = (event) => { if (event.key === 'Escape') { event.stopPropagation(); close() } }
+
+      const actions = el('div', { marginTop: '14px', display: 'flex', gap: '8px', flexWrap: 'wrap', alignItems: 'center' })
+      const goPanel = (view) => {
+        try { writePref({ view }) } catch { /* storage may be off */ }
+        try { window.dispatchEvent(new CustomEvent('d01:prefs')) } catch { /* no window */ }
+        try { layout?.selectPanel?.(PANEL_ID) } catch { /* panel may not be registered yet */ }
+        try { onOpen?.() } catch { /* noop */ }
+        close()
+      }
+      const primary = el('button', { appearance: 'none', border: `1px solid ${BRAND}`, background: BRAND, color: '#fff', borderRadius: '8px', padding: '6px 12px', fontSize: '12px', fontWeight: '600', cursor: 'pointer' }, say('about.eggEnter'))
+      primary.type = 'button'
+      primary.onclick = () => goPanel('cockpit')
+      actions.appendChild(primary)
+      ;[['market', 'about.eggView.market'], ['quant', 'about.eggView.quant'], ['research', 'about.eggView.research']].forEach(([view, key]) => {
+        const btn = el('button', { appearance: 'none', border: `1px solid ${LINE}`, background: 'transparent', color: INK, borderRadius: '8px', padding: '6px 12px', fontSize: '12px', cursor: 'pointer' }, say(key))
+        btn.type = 'button'
+        btn.onclick = () => goPanel(view)
+        actions.appendChild(btn)
+      })
+      const market = el('button', { appearance: 'none', border: 'none', background: 'transparent', color: MUTED, fontSize: '12px', cursor: 'pointer', textDecoration: 'underline', textUnderlineOffset: '3px', padding: '6px 2px' }, say('about.eggMarket'))
+      market.type = 'button'
+      market.onclick = () => {
+        try { layout?.selectPanel?.('dsh-market') } catch { /* market may be absent */ }
+        close()
+      }
+      actions.appendChild(market)
+      card.appendChild(actions)
+
+      root.appendChild(card)
+      root.addEventListener('click', (event) => { if (event.target === root) close() })
+      closeBtn.onclick = close
+      document.addEventListener('keydown', onKey, true)
+      document.body.appendChild(root)
     }
 
     function Cockpit({ t, locale, marketT, quantT, marketPanel, quantPanel }) {
