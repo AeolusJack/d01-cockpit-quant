@@ -258,7 +258,6 @@ window.__ModuleLoader__.load({
         links?.star ? item('star', `★ ${t('about.star')}`, null, links.star) : null,
         item('community', `☞ ${t('about.community')}`, () => setPanel(panel === 'community' ? null : 'community')),
         item('sponsor', `♥ ${t('about.sponsor')}`, () => setPanel(panel === 'sponsor' ? null : 'sponsor')),
-        links?.releases ? item('download', `↓ ${t('about.download')}`, null, links.releases) : null,
         panel === 'community'
           ? h('div', { style: panelBox },
             h('div', { style: { fontSize: 12, fontWeight: 650, color: INK, marginBottom: 2 } }, t('about.communityTitle')),
