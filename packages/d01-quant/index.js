@@ -227,6 +227,9 @@ function buildBacktest(def, config, bars, step, transformMode) {
 }
 
 export function apply(ctx) {
+  // Hand the runtime to the IM bridge; it resolves 'dshIm' lazily on every send,
+  // so the load order between D-01 and the IM plugin does not matter.
+  bindIm(ctx)
   // Single-writer guard (spec 15.1 / 16.4): exactly one instance may mutate the
   // shared state directory. A second instance stays read-only and its session
   // loop is disabled; the lock is released on dispose and on process exit.
@@ -932,6 +935,8 @@ export function apply(ctx) {
       if (typeof body.enabled === 'boolean') patch.enabled = body.enabled
       if (Array.isArray(body.on)) patch.on = body.on.filter(kind => NOTIFY_KINDS.includes(kind))
       if (Number.isFinite(Number(body.quietMs))) patch.quietMs = Number(body.quietMs)
+  if (typeof body.preferIm === 'boolean') patch.preferIm = body.preferIm
+  if (typeof body.imTargetId === 'string') patch.imTargetId = body.imTargetId.slice(0, 120) || null
       if (Array.isArray(body.channels)) {
         patch.channels = body.channels.map((channel, index) => ({
           id: String(channel.id ?? `ch-${index + 1}`),
@@ -940,6 +945,7 @@ export function apply(ctx) {
           url: typeof channel.url === 'string' ? channel.url.slice(0, 400) : null,
           key: typeof channel.key === 'string' ? channel.key.slice(0, 400) : null,
           chat: typeof channel.chat === 'string' ? channel.chat.slice(0, 60) : null,
+      targetId: typeof channel.targetId === 'string' ? channel.targetId.slice(0, 120) : null,
           enabled: channel.enabled !== false,
         }))
       }
@@ -955,7 +961,12 @@ export function apply(ctx) {
       return result
     }, 'POST')
 
-    // ---- coach: one bounded call before a run starts ------------------------
+    endpoint('notify/im', async () => {
+    const state = await imStatus()
+    return { ok: true, ...state }
+  })
+
+  // ---- coach: one bounded call before a run starts ------------------------
     endpoint('coach', async url => {
       const limit = Math.min(30, Math.max(1, Number(url.searchParams.get('limit') ?? '8')))
       return { ok: true, ready: coachReady(), history: coachHistory(limit), digest: digest() }

@@ -6544,15 +6544,11 @@ window.__ModuleLoader__.load({
             }, () => h(AboutCard, { t, strict: false })))
           })
         } catch { /* host without the plugin-card seat */ }
-        try {
-          ctx.slots.inject('plugins.detail.section', () => ctx.slots.register({
-            name: 'plugins.detail.section',
-            id: 'd01-suite-about',
-            order: 20,
-            locale: NS,
-            inject: () => ({ t }),
-          }, (props) => h(AboutCard, { t, subject: props?.subject, strict: true })))
-        } catch { /* older host */ }
+        // The card deliberately lives ONLY on the keyed settings seat
+        // (`settings.plugin.item`). The detail-page section is a single shared
+        // region that every plugin writes into, and the host does not tell a
+        // section which plugin it is drawing for, so anything mounted there
+        // leaks onto other plugins' pages. The keyed seat cannot leak.
 
         ctx.slots.inject('main', () => ctx.slots.register({
           name: 'main',

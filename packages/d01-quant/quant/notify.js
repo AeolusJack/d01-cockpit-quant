@@ -13,12 +13,14 @@
  */
 import { request } from '../net.js'
 import { loadConfig } from './config.js'
+import { describeIm, imAvailable, sendIm } from './im-channel.js'
 
-export const CHANNEL_TYPES = ['wecom', 'serverchan', 'pushplus', 'bark', 'telegram', 'webhook']
+export const CHANNEL_TYPES = ['im', 'wecom', 'serverchan', 'pushplus', 'bark', 'telegram', 'webhook']
 export const NOTIFY_KINDS = ['stop-loss', 'take-profit', 'trail', 'session-stop', 'deadline-warning']
 
 export const NOTIFY_DEFAULTS = {
   enabled: false,
+  preferIm: true,
   on: ['stop-loss', 'take-profit', 'session-stop', 'deadline-warning'],
   quietMs: 90000,
   timeoutMs: 8000,
@@ -106,6 +108,12 @@ function repliedOk(text) {
 }
 
 async function post(channel, title, body, config) {
+  if (channel.type === 'im') {
+    const out = await sendIm({ text: `${title}\n${body}`, targetId: channel.targetId ?? null, format: 'plain' })
+    return out.sent
+      ? { id: channel.id, type: 'im', ok: true, target: out.target?.label ?? null, shape: out.shape ?? null }
+      : { id: channel.id, type: 'im', ok: false, error: out.reason, failures: out.failures ?? null }
+  }
   const built = url(channel, title, body)
   if (!built) return { id: channel.id, type: channel.type, ok: false, error: '缺少 webhook 地址或密钥' }
   const headers = built.form
@@ -142,6 +150,9 @@ export async function notify({ title, body, kind = null, key = null, config = lo
     return { ok: false, skipped: `kind ${kind} not subscribed`, sent: [] }
   }
   const channels = (settings.channels ?? []).filter(channel => channel && channel.enabled !== false && CHANNEL_TYPES.includes(channel.type))
+  if (settings.preferIm !== false && imAvailable() && !channels.some(channel => channel.type === 'im')) {
+    channels.push({ id: 'im-auto', type: 'im', enabled: true, targetId: settings.imTargetId ?? null })
+  }
   if (!channels.length) return { ok: false, skipped: 'no channel', sent: [] }
   const dedupe = `${kind ?? 'note'}:${key ?? title}`
   const now = Date.now()
@@ -159,6 +170,9 @@ export async function testNotify({ channelId = null, config = loadConfig() } = {
   const settings = notifyConfig(config)
   const channels = (settings.channels ?? []).filter(channel => Boolean(channel))
     .filter(channel => (channelId ? channel.id === channelId : true))
+  if (!channelId && settings.preferIm !== false && imAvailable() && !channels.some(channel => channel.type === 'im')) {
+    channels.push({ id: 'im-auto', type: 'im', enabled: true, targetId: settings.imTargetId ?? null })
+  }
   if (!channels.length) return { ok: false, error: '还没有配置通知渠道', sent: [] }
   const at = new Date().toLocaleString('zh-CN', { hour12: false })
   const results = await Promise.all(channels.map(channel => post(channel, 'D-01 通知测试', `这是一条测试消息 · ${at}`, settings)))
@@ -196,4 +210,9 @@ export function publicNotify(config = loadConfig()) {
       url: maskUrl(channel.url),
     })),
   }
+}
+
+/** What the panel shows next to the notify settings: is the IM bot usable? */
+export async function imStatus() {
+  return describeIm()
 }
