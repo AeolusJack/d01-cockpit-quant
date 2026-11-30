@@ -6,6 +6,13 @@ import { listScenarios, scenarioDials } from './scenarios.js'
 const clamp = (value, min = -1, max = 1) => Math.max(min, Math.min(max, value))
 const avg = list => list.length ? list.reduce((a, b) => a + b, 0) / list.length : null
 let lastWorldScore = null
+/** 世界分 → 战略风险预算；只影响新开仓 sizing，不改止损止盈。 */
+export function strategicScale(score) {
+  if (score == null || !Number.isFinite(Number(score))) return { scale: 1, block: false }
+  const value = Number(score)
+  return { scale: value > 0.15 ? 1.15 : value < -0.15 ? 0.6 : 1, block: value < -0.6 }
+}
+
 export function currentWorldScore() { return lastWorldScore }
 
 function num(value) {

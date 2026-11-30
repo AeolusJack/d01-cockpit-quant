@@ -7,6 +7,7 @@ import { join } from 'node:path'
 const root = mkdtempSync(join(tmpdir(), 'd01-world-'))
 process.env.D01_STATE_DIR = root
 const { saveScenario, listScenarios, removeScenario, scenarioDials } = await import('../packages/d01-quant/quant/world/scenarios.js')
+const { strategicScale } = await import('../packages/d01-quant/quant/world/index.js')
 
 test('scenario requires a falsifiable trigger and invalidation', () => {
   assert.throws(() => saveScenario({ actor: '美联储', action: '降息', trigger: '', invalidation: '' }), /trigger/)
@@ -28,4 +29,11 @@ test('confirmed policy and actor scenarios produce signed dials', () => {
   assert.equal(dials.confirmed, 2)
   removeScenario(policy.id)
   assert.equal(listScenarios().length, 2)
+})
+
+test('world score maps to strategic risk budget', () => {
+  assert.deepEqual(strategicScale(null), { scale: 1, block: false })
+  assert.deepEqual(strategicScale(0.5), { scale: 1.15, block: false })
+  assert.deepEqual(strategicScale(-0.3), { scale: 0.6, block: false })
+  assert.deepEqual(strategicScale(-0.7), { scale: 0.6, block: true })
 })
