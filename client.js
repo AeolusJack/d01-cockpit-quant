@@ -4770,7 +4770,7 @@ function createStore(initial) {
           ref: panelRef,
           role: 'dialog', 'aria-label': title, 'data-ev-drawer': 'true',
           style: {
-            position: 'absolute', top: 8, right: 10, width: 380, maxWidth: 'calc(100% - 20px)',
+            position: 'absolute', top: 8, right: 10, width: 420, maxWidth: 'calc(100% - 20px)',
             maxHeight: '86%', zIndex: 9, borderRadius: 10, overflow: 'hidden',
             background: 'var(--dsw-alias-bg-layer-1)', border: `1px solid ${LINE}`,
             boxShadow: '0 12px 32px rgba(0,0,0,.22)', display: 'flex', flexDirection: 'column',
@@ -4792,7 +4792,7 @@ function createStore(initial) {
         }, '×'),
         ),
         h('div', {
-          style: { padding: '10px 12px 12px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 8, overscrollBehavior: 'contain' },
+          style: { padding: '10px 12px 12px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 8, overscrollBehavior: 'contain', minWidth: 0 },
         }, children),
       )
     }
@@ -5061,6 +5061,20 @@ function createStore(initial) {
       const chain = (trace.chain ?? []).filter(row => filter === 'all' || String(row.type).startsWith(filter))
       const filters = [['all', '全部'], ['decision', '决策'], ['execution.order', '委托'], ['risk.action', '风险'], ['brain.report', '大脑'], ['review', '复盘'], ['session', '会话']]
       const detailPayload = detail?.payload ?? {}
+      const evidence = Array.isArray(detailPayload.evidence) ? detailPayload.evidence : []
+      const quality = detailPayload.dataQuality ?? null
+      const inputs = detailPayload.inputs ?? null
+      const plan = detailPayload.plan ?? null
+      const reasoning = Array.isArray(detailPayload.reasoning) ? detailPayload.reasoning.slice(0, 8) : []
+      const kv = (title, rows) => {
+        const kept = rows.filter(([, value]) => value !== null && value !== undefined && value !== '')
+        if (!kept.length) return null
+        return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 3, minWidth: 0 } },
+          h('div', { style: { fontSize: 8.5, fontWeight: 650, color: MUTED, letterSpacing: 0.3 } }, title),
+          ...kept.map(([label, value]) => h('div', { key: `${title}-${label}`, style: { display: 'grid', gridTemplateColumns: 'minmax(58px, auto) minmax(0, 1fr)', gap: 8, fontSize: 9.5, minWidth: 0 } },
+            h('span', { style: { color: MUTED, whiteSpace: 'nowrap' } }, label),
+            h('span', { style: { color: INK, wordBreak: 'break-word', minWidth: 0 } }, String(value)))))
+      }
       const fields = [
         ['动作', detailPayload.action ? humanActionClient(detailPayload.action) : null],
         ['方向', detailPayload.direction ?? null],
@@ -5126,9 +5140,25 @@ function createStore(initial) {
             onClose: () => setDetail(null),
           },
           fields.length
-            ? h('div', { style: { display: 'grid', gridTemplateColumns: '72px 1fr', gap: '3px 8px', fontSize: 9.5, color: INK } },
-              fields.map(([label, value]) => [h('span', { key: `${label}-l`, style: { color: MUTED } }, label), h('span', { key: `${label}-v` }, String(value))]).flat())
+            ? h('div', { style: { display: 'grid', gridTemplateColumns: 'minmax(64px, auto) minmax(0, 1fr)', gap: '3px 8px', fontSize: 9.5, color: INK, minWidth: 0 } },
+              fields.map(([label, value]) => [h('span', { key: `${label}-l`, style: { color: MUTED, whiteSpace: 'nowrap' } }, label), h('span', { key: `${label}-v`, style: { wordBreak: 'break-word', minWidth: 0 } }, String(value))]).flat())
             : h('div', { style: { fontSize: 9.5, color: MUTED } }, '这条事件没有结构化摘要，下面是原始字段。'),
+          evidence.length
+            ? h('div', { style: { fontSize: 9, color: MUTED, wordBreak: 'break-word', lineHeight: 1.6 } }, `证据：${evidence.join(' · ')}`)
+            : null,
+          inputs
+            ? h('div', { style: { fontSize: 9, color: MUTED, lineHeight: 1.6 } }, `输入：价格 ${inputs.price ?? '—'} · 24h ${inputs.pct24 ?? '—'}% · ${inputs.regimeLabel ?? inputs.regime ?? '—'} · ${inputs.source ?? '—'} · ${inputs.latencyMs ?? '—'}ms`)
+            : null,
+          plan
+            ? h('div', { style: { fontSize: 9, color: MUTED, lineHeight: 1.6 } }, `计划：入场 ${plan.entry ?? '—'} · 止损 ${plan.stop ?? '—'} · 目标 ${plan.target1 ?? '—'} / ${plan.target2 ?? '—'}`)
+            : null,
+          quality
+            ? h('div', { style: { fontSize: 9, color: MUTED, lineHeight: 1.6 } }, `数据质量：${EV_AVAIL[quality.availability]?.label ?? quality.availability} · ${quality.stale ? '数据过期' : '新鲜'} · ${quality.source ?? '—'}`)
+            : null,
+          reasoning.length
+            ? h('div', { style: { fontSize: 9, color: MUTED, lineHeight: 1.7, wordBreak: 'break-word' } },
+              `推理：${reasoning.map(item => `${item.id ?? item.family ?? '—'} ${item.direction ?? ''} ${item.score != null ? Number(item.score).toFixed(2) : ''}`).join(' · ')}`)
+            : null,
           h('details', { style: { fontSize: 9, color: MUTED } },
             h('summary', { style: { cursor: 'pointer' } }, '原始 payload（排查用）'),
             h('pre', { style: { fontSize: 8.5, color: INK, whiteSpace: 'pre-wrap', wordBreak: 'break-all', margin: '6px 0 0', maxHeight: 220, overflowY: 'auto', background: 'var(--dsw-alias-bg-base)', padding: 8, borderRadius: 6 } },
@@ -5351,8 +5381,24 @@ function createStore(initial) {
             subtitle: `${EV_AVAIL[ev.scenario.completeness]?.label ?? ev.scenario.completeness} · ${ev.scenario.instrument ?? ''}`,
             onClose: () => evPatch({ scenario: null }),
           },
-          h('pre', { style: { fontSize: 8.5, color: INK, whiteSpace: 'pre-wrap', wordBreak: 'break-all', maxHeight: 320, overflowY: 'auto', margin: 0 } },
-            JSON.stringify(ev.scenario.metrics ?? {}, null, 2)),
+          h('div', { style: { display: 'grid', gridTemplateColumns: 'minmax(64px, auto) minmax(0, 1fr)', gap: '4px 10px', fontSize: 9.5, minWidth: 0 } },
+            ...[
+              ['权益', ev.scenario.metrics?.equity != null ? fmtMoney(ev.scenario.metrics.equity) : null],
+              ['本轮盈亏', ev.scenario.metrics?.pnl != null ? fmtMoney(ev.scenario.metrics.pnl) : null],
+              ['收益率', ev.scenario.metrics?.pnlPct != null ? `${Number(ev.scenario.metrics.pnlPct).toFixed(2)}%` : null],
+              ['成交', ev.scenario.metrics?.trades ?? null],
+              ['持仓', ev.scenario.metrics?.openPositions ?? null],
+              ['胜率', ev.scenario.metrics?.winRate != null ? `${Number(ev.scenario.metrics.winRate).toFixed(1)}%` : '—'],
+              ['数据截止', ev.scenario.dataAsOf ? evTime(ev.scenario.dataAsOf) : null],
+              ['事件', ev.scenario.eventIds?.length ?? 0],
+            ].filter(([, value]) => value !== null && value !== undefined).map(([label, value]) => [
+              h('span', { key: `${label}-l`, style: { color: MUTED, whiteSpace: 'nowrap' } }, label),
+              h('span', { key: `${label}-v`, style: { color: INK, wordBreak: 'break-word' } }, String(value)),
+            ]).flat()),
+          h('details', { style: { fontSize: 9, color: MUTED } },
+            h('summary', { style: { cursor: 'pointer' } }, '原始 metrics（排查用）'),
+            h('pre', { style: { fontSize: 8.5, color: INK, whiteSpace: 'pre-wrap', wordBreak: 'break-all', maxHeight: 260, overflowY: 'auto', margin: '6px 0 0', background: 'var(--dsw-alias-bg-base)', padding: 8, borderRadius: 6 } },
+              JSON.stringify(ev.scenario.metrics ?? {}, null, 2))),
           h('div', { style: { fontSize: 8.5, color: MUTED, lineHeight: 1.6 } }, '恢复研究场景只读证据，不会重放当时的运行或实盘状态。'),
           )
           : null,
@@ -8172,7 +8218,21 @@ function createStore(initial) {
           padding: '8px 12px', borderBottom: `1px solid ${LINE}`,
         },
       },
-        h('span', { style: { fontSize: 13, fontWeight: 650, color: INK } }, t('panel.name')),
+        // 品牌收成一个半透明图标：保留可访问名称，视觉上不再和运行状态抢一行。
+        h('span', {
+          title: t('panel.name'),
+          'aria-label': t('panel.name'),
+          style: {
+            display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
+            width: 22, height: 22, borderRadius: 7, flexShrink: 0,
+            border: `1px solid ${LINE}`, color: BRAND, opacity: 0.55,
+            background: 'transparent',
+          },
+        }, h('svg', {
+          width: 14, height: 14, viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': 'true',
+        },
+        h('path', { d: 'M3 2.5h4.1a5.5 5.5 0 0 1 0 11H3z', stroke: 'currentColor', strokeWidth: 1.3, strokeLinejoin: 'round' }),
+        h('path', { d: 'M6.1 5.4v5.2', stroke: 'currentColor', strokeWidth: 1.1, strokeLinecap: 'round' }))),
         h('span', {
           style: {
             fontSize: 9.5, fontWeight: 600, padding: '2px 8px', borderRadius: 999,

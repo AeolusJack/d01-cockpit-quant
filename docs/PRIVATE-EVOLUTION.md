@@ -154,3 +154,11 @@ npm test
 - `npm test` 210/210；`npm run check` 通过；bundle 452985 bytes。
 - 真机：2.9.2 重载成功；`memory/trace` 返回可读摘要，`memory/river` 返回当天 263 决策/101 平仓/盈亏 -812.84 与 114 条委托明细，`memory/audit` 分组为 1 组 260 条提示；用户会话保持运行。
 
+
+## 第四轮：决策证据与数据完整性（v2.9.4）
+
+- 每条新决策都带 `evidence`（如 `bars:BTCUSDT:<barTs>`）、`snapshotId`、`tickEventId`，以及 `inputs`（价格、24h、市场状态、features、K 线、来源、延迟）、`outputs`、`reasoning`、`dataQuality`。
+- 旧决策只补有据可查的字段：按同一 run、同一标的、occurred_at 之前最近一份 `market.snapshot` 回填，写 `backfilled: true`；找不到快照就保持未知，不猜。
+- 开仓本身写一条 `decision`（action `open-long`/`open-short`，status `filled`）；被核心修正层阻断时写 `blocked` 决策；委托携带 `decisionEventId`。
+- 图投影增加 `decision -> snapshot` 的 `based_on` 边，证据链可以从决策直接走到当时快照。
+- 演化轨迹抽屉展示证据、当时输入、执行计划、数据质量与推理贡献；研究快照抽屉先展示指标行，原始 JSON 折叠。

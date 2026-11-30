@@ -265,11 +265,18 @@ function insertTick(db, snapshot) {
   return tickId
 }
 
-function enrichDecision(db, snapshot, execEntry) {
+function enrichDecision(db, snapshot, execEntry, latestTick = null) {
   const items = instrumentsOf(snapshot)
   const item = items.find(entry => entry.key === execEntry.key) ?? null
-  const contribution = item?.signal?.contributions?.[0] ?? null
-  const availability = !item ? 'partial' : (!item.lastBar ? 'unavailable' : 'complete')
+  const contributions = item?.signal?.contributions ?? []
+  const contribution = contributions[0] ?? null
+  const bar = item?.lastBar ?? null
+  const age = bar?.ts ? Date.now() - Number(bar.ts) : Infinity
+  const stale = Number.isFinite(age) && age > (BAR_STALE[item?.market] ?? 4 * HOUR)
+  // 证据引用不能只是个空数组：优先指向同一次 tick 的 bars evidence，
+  // 回放时才能从“决策”跳到“当时看到的那根 K 线”。
+  const evidenceId = item ? `bars:${item.key}:${bar?.ts ?? 'none'}` : null
+  const availability = !item ? 'partial' : (!bar ? 'unavailable' : stale ? 'partial' : 'complete')
   return {
     key: execEntry.key ?? null,
     label: execEntry.label ?? item?.label ?? null,
@@ -293,8 +300,99 @@ function enrichDecision(db, snapshot, execEntry) {
       adjust: snapshot.llm.last.adjust ?? {},
       note: snapshot.llm.last.note ?? null,
     } : null,
+    // 以下字段是这一轮补全的“输入/输出/证据”，让决策不再只剩一个结论。
+    evidence: evidenceId ? [evidenceId] : [],
+    snapshotId: `scn:${snapshot.session?.runId ?? 'unknown'}`,
+    tickEventId: latestTick,
+    observedAt: Date.now(),
+    inputs: item ? {
+      key: item.key,
+      label: item.label,
+      market: item.market,
+      price: item.price,
+      pct24: item.pct24 ?? null,
+      regime: item.regime?.id ?? null,
+      regimeLabel: item.regime?.label ?? item.regime?.zh ?? null,
+      features: item.features ?? null,
+      fundingApr: item.extras?.fundingApr ?? null,
+      lastBar: bar ? { ts: bar.ts, open: bar.open, high: bar.high, low: bar.low, close: bar.close } : null,
+      sparkTail: Array.isArray(item.spark) ? item.spark.slice(-12) : null,
+      source: snapshot.dataNotes?.includes?.(item.key) ? 'cache' : 'live',
+      latencyMs: item.latency?.totalMs ?? null,
+    } : null,
+    outputs: {
+      action: execEntry.action ?? null,
+      direction: item?.signal?.direction ?? null,
+      conviction: execEntry.conviction ?? item?.signal?.conviction ?? null,
+      threshold: execEntry.threshold ?? null,
+      status: execEntry.status ?? null,
+      reason: execEntry.reason ?? null,
+    },
+    reasoning: contributions.map(entry => ({
+      id: entry.id, family: entry.family, direction: entry.direction,
+      strength: entry.strength, weight: entry.weight, score: entry.score,
+      reason: entry.reason ?? null, note: entry.note ?? null,
+    })),
+    dataQuality: {
+      availability,
+      lastBarTs: bar?.ts ?? null,
+      stale,
+      source: snapshot.dataNotes?.includes?.(item?.key) ? 'cache' : (item?.market === 'cn' ? 'ashare' : 'upstream'),
+      latencyMs: item?.latency?.totalMs ?? null,
+    },
     evidenceAvailability: availability,
   }
+}
+
+/**
+ * 旧决策只存了结论。这里用同一 run、同一标的、时间不晚于决策的最近一份快照，
+ * 回填证据引用与当时输入；只补有据可查的字段，标 backfilled=true，绝不编造。
+ */
+export function backfillDecisionEvidence(db, { limit = 800 } = {}) {
+  const rows = db.prepare(`
+    SELECT event_id, run_id, occurred_at, instrument, payload
+    FROM memory_events
+    WHERE type = 'decision'
+      AND (json_extract(payload, '$.evidence') IS NULL OR json_array_length(json_extract(payload, '$.evidence')) = 0)
+    ORDER BY occurred_at ASC LIMIT ?`).all(limit)
+  const snapStmt = db.prepare(`
+    SELECT event_id, payload FROM memory_events
+    WHERE type = 'market.snapshot' AND run_id = ? AND occurred_at <= ?
+    ORDER BY occurred_at DESC LIMIT 1`)
+  const update = db.prepare('UPDATE memory_events SET payload = ?, payload_hash = ? WHERE event_id = ?')
+  let filled = 0
+  for (const row of rows) {
+    let payload
+    try { payload = JSON.parse(row.payload || '{}') } catch { continue }
+    const snap = snapStmt.get(row.run_id, row.occurred_at)
+    if (!snap) continue
+    let snapshot
+    try { snapshot = JSON.parse(snap.payload || '{}') } catch { continue }
+    const item = (snapshot.instruments ?? []).find(entry => entry.key === (row.instrument ?? payload.key))
+    if (!item) continue
+    const bar = item.lastBar ?? null
+    payload.evidence = [`bars:${item.key}:${bar?.ts ?? 'none'}`]
+    payload.snapshotId = payload.snapshotId ?? `scn:${row.run_id}`
+    payload.tickEventId = payload.tickEventId ?? snap.event_id
+    payload.backfilled = true
+    if (!payload.inputs) {
+      payload.inputs = {
+        key: item.key, label: item.label, market: item.market, price: item.price,
+        pct24: item.pct24 ?? null, regime: item.regime?.id ?? null,
+        features: item.features ?? null, lastBar: bar,
+        source: item.source ?? 'live', latencyMs: item.latencyMs ?? null,
+      }
+    }
+    if (!payload.outputs) {
+      payload.outputs = { action: payload.action, direction: payload.direction, conviction: payload.conviction, threshold: payload.threshold, status: payload.status, reason: payload.reason }
+    }
+    if (!payload.dataQuality) {
+      payload.dataQuality = { availability: payload.evidenceAvailability ?? 'partial', lastBarTs: bar?.ts ?? null, source: item.source ?? 'upstream', latencyMs: item.latencyMs ?? null }
+    }
+    update.run(JSON.stringify(payload), sha(JSON.stringify(payload)), row.event_id)
+    filled += 1
+  }
+  return { filled, scanned: rows.length }
 }
 
 function captureExecution(db, snapshot, afterTs) {
@@ -331,9 +429,10 @@ function captureExecution(db, snapshot, afterTs) {
       const item = byKey.get(entry.key)
       regime = item?.regime?.id ?? null
       strategyId = item?.signal?.contributions?.[0]?.id ?? null
+      const linkedDecision = db.prepare("SELECT event_id FROM memory_events WHERE type = 'decision' AND run_id = ? AND instrument = ? AND occurred_at <= ? ORDER BY occurred_at DESC LIMIT 1").get(runId, entry.key, at)?.event_id ?? null
       payload = {
         ...entry,
-        market: byKey.get(entry.key)?.market ?? null,
+        market: item?.market ?? null,
         regime,
         strategyId,
         fee: entry.fee ?? null,
@@ -342,11 +441,16 @@ function captureExecution(db, snapshot, afterTs) {
         holdingMs: entry.holdingMs ?? entry.heldMs ?? null,
         plan: item?.plan ?? null,
         signal: item?.signal ?? null,
+        evidence: item ? [`bars:${item.key}:${item.lastBar?.ts ?? 'none'}`] : [],
+        snapshotId: `scn:${runId}`,
+        tickEventId: latestTick,
+        decisionEventId: linkedDecision,
       }
+      if (linkedDecision) parentIds = [...new Set([...parentIds, linkedDecision])]
       availability = entry.status === 'filled' ? 'complete' : 'partial'
     } else if (entry.kind === 'decision') {
       type = 'decision'
-      const enriched = enrichDecision(db, snapshot, entry)
+      const enriched = enrichDecision(db, snapshot, entry, latestTick)
       regime = enriched.regime
       strategyId = enriched.strategyId
       payload = enriched
@@ -430,6 +534,7 @@ function captureExecution(db, snapshot, afterTs) {
       if (regime) edge(db, eventNode, nodeId('regime', regime), 'in_regime', eventId, 1, at)
       if (snapshot.llm?.last && model) edge(db, nodeId('model', model), eventNode, 'informs', eventId, 1, at)
       if (latestTick) edge(db, latestTick, eventNode, 'supports', eventId, 1, at)
+      edge(db, eventNode, nodeId('snapshot', `scn:${runId}`), 'based_on', eventId, 1, at)
     }
     if (type === 'execution.order') {
       if (lastOpen) edge(db, lastOpen, eventNode, 'leads_to', eventId, 1, at)
@@ -487,6 +592,13 @@ function captureReview(db, snapshot) {
 export function captureTick(snapshot) {
   return guard(() => {
     if (!snapshot || !snapshot.session?.runId) return { captured: 0 }
+    const mem = memoryDb()
+    if (metaGet(mem, 'backfill.decision-evidence.v1') !== 'done') {
+      try {
+        backfillDecisionEvidence(mem)
+        metaSet(mem, 'backfill.decision-evidence.v1', 'done')
+      } catch { /* 回填失败不阻塞采集；下次 tick 再试 */ }
+    }
     const session = snapshot.session
     const stoppedAt = Number(session.stoppedAt ?? 0)
     const active = session.status === 'running' || (stoppedAt && Date.now() - stoppedAt < 10 * 60000)

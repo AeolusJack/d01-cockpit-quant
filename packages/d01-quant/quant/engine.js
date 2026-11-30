@@ -548,6 +548,19 @@ async function buildSnapshot({ tick = false } = {}) {
         quality: gate.quality,
         note: `核心修正层：${gate.reason}`,
       })
+      if (gate.action === 'block_open') {
+        const blocked = instruments.find(item => item.key === gate.key)
+        logDecision({
+          key: gate.key,
+          label: gate.label,
+          action: 'blocked',
+          direction: blocked?.signal?.direction ?? null,
+          status: 'blocked',
+          conviction: blocked?.signal?.conviction ?? null,
+          threshold: blocked?.market === 'cn' ? 0.18 : 0.24,
+          reason: `core: ${gate.reason}`,
+        })
+      }
     }
     events = result.events
     current = result.state
@@ -568,6 +581,22 @@ async function buildSnapshot({ tick = false } = {}) {
     const opened = Object.keys(current.positions).filter(key => !beforeKeys.has(key))
     for (const key of opened) {
       const position = current.positions[key]
+      const openedItem = instruments.find(item => item.key === key)
+      // 开仓本身就是一条决策：把当时的信号、阈值、计划与证据一起落下，
+      // 而不是只在成交后留下一个“结果”。
+      if (openedItem) {
+        logDecision({
+          key,
+          label: position.label,
+          action: position.side === 'long' ? 'open-long' : 'open-short',
+          direction: position.side,
+          status: 'filled',
+          conviction: openedItem.signal?.conviction ?? null,
+          threshold: openedItem.market === 'cn' ? 0.18 : 0.24,
+          price: position.entry,
+          reason: `entry · net ${openedItem.signal?.net ?? '—'} · ${position.regime ?? 'unknown'}`,
+        })
+      }
       logEvent({
         kind: 'trade',
         action: 'open',

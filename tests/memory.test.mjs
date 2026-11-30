@@ -208,3 +208,25 @@ test('prune keeps recent ticks and reports what it removed', () => {
   assert.ok(result.removedTicks >= 1)
   assert.equal(store.getEvent(db, 'ev_old_tick'), null)
 })
+
+test('legacy decisions are backfilled with evidence only when a snapshot proves it', () => {
+  const db = store.memoryDb()
+  const runId = 'run-backfill'
+  const at = Date.now() - 3600000
+  store.insertEvent(db, {
+    eventId: 'ev_backfill_tick', type: 'market.snapshot', runId, occurredAt: at,
+    instrument: 'BTCUSDT', availability: 'complete',
+    payload: { instruments: [{ key: 'BTCUSDT', label: 'BTC', market: 'crypto', price: 101, lastBar: { ts: at, open: 99, high: 102, low: 98, close: 101 } }] },
+  })
+  store.insertEvent(db, {
+    eventId: 'ev_backfill_decision', type: 'decision', runId, occurredAt: at + 1000,
+    instrument: 'BTCUSDT', payload: { action: 'watch', direction: 'long', conviction: 0.3 },
+  })
+  const result = capture.backfillDecisionEvidence(db)
+  assert.ok(result.filled >= 1)
+  const loaded = store.getEvent(db, 'ev_backfill_decision')
+  assert.equal(loaded.payload.backfilled, true)
+  assert.deepEqual(loaded.payload.evidence, [`bars:BTCUSDT:${at}`])
+  assert.equal(loaded.payload.inputs.price, 101)
+  assert.equal(loaded.payload.outputs.action, 'watch')
+})
