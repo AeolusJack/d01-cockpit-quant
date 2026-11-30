@@ -173,7 +173,15 @@ export function scanAudit(db, { limit = 4000 } = {}) {
         created += record(db, { id: auditId('decision_instrument_missing', eventId, payload), eventId, kind, severity: 'warning', rule: 'decision_instrument_missing', message: '决策没有标的，无法归属' })
       }
       if (!Array.isArray(payload.evidence) || payload.evidence.length === 0) {
-        created += record(db, { id: auditId('decision_evidence_missing', eventId, payload), eventId, instrument: row.instrument, kind, severity: 'warning', rule: 'decision_evidence_missing', message: '决策没有证据引用，回放会失去依据', patch: { evidence: [] } })
+        // 旧决策（采集上线前）没有证据是历史事实，不能反复生成待办；
+        // 只有“本应带证据却没有”的新决策才进入审计队列。
+        const legacy = payload.evidenceLegacy === true
+        if (!legacy) {
+          created += record(db, { id: auditId('decision_evidence_missing', eventId, payload), eventId, instrument: row.instrument, kind, severity: 'warning', rule: 'decision_evidence_missing', message: '决策没有证据引用，回放会失去依据', patch: { evidence: [] } })
+        } else {
+          db.prepare("UPDATE memory_audit SET status = 'ignored', note = ? WHERE event_id = ? AND rule = 'decision_evidence_missing' AND status = 'pending'")
+            .run('采集上线前的历史决策，无法回填；已标记为历史已知', eventId)
+        }
       }
     } else if (row.type === 'execution.order') {
       if (payload.price != null && !(Number(payload.price) > 0)) {

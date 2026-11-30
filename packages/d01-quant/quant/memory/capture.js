@@ -341,9 +341,18 @@ function insertTick(db, snapshot) {
   return tickId
 }
 
-function enrichDecision(db, snapshot, execEntry, latestTick = null) {
+function resolveDecisionItem(items, key) {
+  const raw = String(key ?? '').trim()
+  if (!raw) return null
+  const exact = items.find(entry => entry.key === raw) ?? null
+  if (exact) return exact
+  const base = raw.replace(/USDT$/i, '').toUpperCase()
+  return items.find(entry => String(entry.key ?? '').replace(/USDT$/i, '').toUpperCase() === base) ?? null
+}
+
+export function enrichDecision(db, snapshot, execEntry, latestTick = null) {
   const items = instrumentsOf(snapshot)
-  const item = items.find(entry => entry.key === execEntry.key) ?? null
+  const item = resolveDecisionItem(items, execEntry.key)
   const contributions = item?.signal?.contributions ?? []
   const contribution = contributions[0] ?? null
   const bar = item?.lastBar ?? null
@@ -351,7 +360,14 @@ function enrichDecision(db, snapshot, execEntry, latestTick = null) {
   const stale = Number.isFinite(age) && age > (BAR_STALE[item?.market] ?? 4 * HOUR)
   // 证据引用不能只是个空数组：优先指向同一次 tick 的 bars evidence，
   // 回放时才能从“决策”跳到“当时看到的那根 K 线”。
+  const runId = snapshot.session?.runId ?? 'unknown'
+  const snapshotRef = latestTick ?? `scn:${runId}`
   const evidenceId = item ? `bars:${item.key}:${bar?.ts ?? 'none'}` : null
+  // 一条决策至少要能回到“当时那根 K 线”和“当时那张快照”。
+  // 标的别名（SPYUSDT/SPY）先归一，避免明明看过行情却记成没证据。
+  const evidence = []
+  if (evidenceId) evidence.push(evidenceId)
+  if (snapshotRef) evidence.push(`snapshot:${snapshotRef}`)
   const availability = !item ? 'partial' : (!bar ? 'unavailable' : stale ? 'partial' : 'complete')
   return {
     key: execEntry.key ?? null,
@@ -377,8 +393,15 @@ function enrichDecision(db, snapshot, execEntry, latestTick = null) {
       note: snapshot.llm.last.note ?? null,
     } : null,
     // 以下字段是这一轮补全的“输入/输出/证据”，让决策不再只剩一个结论。
-    evidence: evidenceId ? [evidenceId] : [],
-    snapshotId: `scn:${snapshot.session?.runId ?? 'unknown'}`,
+    evidence,
+    evidenceRefs: {
+      bars: evidenceId,
+      snapshot: snapshotRef,
+      signal: item?.signal ? `signal:${item.key}:${bar?.ts ?? 'none'}` : null,
+      regime: item?.regime?.id ? `regime:${item.key}:${item.regime.id}` : null,
+      plan: item?.plan ? `plan:${item.key}:${bar?.ts ?? 'none'}` : null,
+    },
+    snapshotId: `scn:${runId}`,
     tickEventId: latestTick,
     observedAt: Date.now(),
     inputs: item ? {
@@ -457,13 +480,23 @@ export function backfillDecisionEvidence(db, { limit = 800 } = {}) {
     if (!snap) continue
     let snapshot
     try { snapshot = JSON.parse(snap.payload || '{}') } catch { continue }
-    const item = (snapshot.instruments ?? []).find(entry => entry.key === (row.instrument ?? payload.key))
-    if (!item) continue
+    const item = resolveDecisionItem(snapshot.instruments ?? [], row.instrument ?? payload.key)
+    if (!item) {
+      // 同一 run 里确实找不到标的快照，说明这是采集上线前的历史决策。
+      // 不能编造证据，也不能让它长期以“待处理”出现：标成历史已知。
+      payload.evidence = Array.isArray(payload.evidence) ? payload.evidence : []
+      payload.evidenceLegacy = true
+      payload.evidenceMissingReason = 'no-instrument-in-same-run-snapshot'
+      update.run(JSON.stringify(payload), sha(JSON.stringify(payload)), row.event_id)
+      continue
+    }
     const bar = item.lastBar ?? null
-    payload.evidence = [`bars:${item.key}:${bar?.ts ?? 'none'}`]
+    payload.evidence = [`bars:${item.key}:${bar?.ts ?? 'none'}`, `snapshot:${snap.event_id}`]
+    payload.evidenceRefs = payload.evidenceRefs ?? { bars: payload.evidence[0], snapshot: `snapshot:${snap.event_id}` }
     payload.snapshotId = payload.snapshotId ?? `scn:${row.run_id}`
     payload.tickEventId = payload.tickEventId ?? snap.event_id
     payload.backfilled = true
+    payload.evidenceLegacy = false
     if (!payload.inputs) {
       payload.inputs = {
         key: item.key, label: item.label, market: item.market, price: item.price,
