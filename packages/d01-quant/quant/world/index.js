@@ -74,13 +74,15 @@ export async function worldView() {
   const spx = find('SPX'), ndx = find('NDX'), tlt = find('TLT'), uup = find('UUP'), gld = find('GLD')
   const risk = avg([spx?.pct, ndx?.pct].filter(v => v != null))
   const liquidity = avg([tlt?.pct != null ? tlt.pct : null, uup?.pct != null ? -uup.pct : null].filter(v => v != null))
-  const breadth = snapshot?.breadth ? Number(snapshot.breadth.advancers) / Math.max(1, Number(snapshot.breadth.advancers) + Number(snapshot.breadth.decliners)) * 2 - 1 : null
+  const items = snapshot?.instruments ?? []
+  const up = items.filter(row => Number(row.pct24) > 0).length
+  const breadth = items.length >= 6 ? (up / items.length) * 2 - 1 : null
   const known = [risk, liquidity, breadth].filter(v => v != null)
   const worldScore = known.length >= 2 ? avg(known) : null
   const dials = [
     { id: 'risk', label: '风险偏好', value: risk, note: risk == null ? '缺标普/纳指报价' : `标普 ${spx?.pct ?? '—'}% · 纳指 ${ndx?.pct ?? '—'}%` },
     { id: 'liquidity', label: '流动性', value: liquidity, note: liquidity == null ? '缺长债/美元报价' : `长债 ${tlt?.pct ?? '—'}% · 美元 ${uup?.pct ?? '—'}%` },
-    { id: 'breadth', label: '市场宽度', value: breadth, note: breadth == null ? '缺 A 股涨跌家数' : `上涨占比 ${Math.round((breadth + 1) / 2 * 100)}%` },
+    { id: 'breadth', label: '市场宽度', value: breadth, note: breadth == null ? '可交易样本不足' : `样本上涨占比 ${Math.round((breadth + 1) / 2 * 100)}%（${up}/${items.length}）` },
     { id: 'policy', label: '政策', value: null, note: '待接入政策/人物剧本（人工确认）' },
     { id: 'actors', label: '人物/地缘', value: null, note: '待接入 actor 剧本（人工确认）' },
     { id: 'notes', label: '笔记', value: null, note: '待接入第一手笔记索引' },
