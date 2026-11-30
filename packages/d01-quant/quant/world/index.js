@@ -2,7 +2,7 @@
 // 数据缺失一律 unknown；所有分数都给出参与项，页面上可以逐项核对。
 import { CATALOG, loadGlobalQuotes, loadSectors } from './sources.js'
 import { listScenarios, scenarioDials, scenarioCalibration } from './scenarios.js'
-import { inboxSummary, listInbox, scanQuoteGaps } from './inbox.js'
+import { inboxSummary, listInbox, pruneQuoteGaps, scanQuoteGaps } from './inbox.js'
 
 const clamp = (value, min = -1, max = 1) => Math.max(min, Math.min(max, value))
 const avg = list => list.length ? list.reduce((a, b) => a + b, 0) / list.length : null
@@ -84,6 +84,7 @@ export async function worldView() {
   const { quotes, missing, error, providers } = await loadGlobalQuotes()
   const sectors = await loadSectors().catch(() => [])
   // 行情缺口自动生成人工确认任务，10 分钟最多一次，避免刷屏。
+  pruneQuoteGaps(CATALOG.filter(item => quotes.has(item.key)).map(item => item.key))
   if (missing.length && Date.now() - lastGapScan > 600000) { lastGapScan = Date.now(); scanQuoteGaps(missing) }
   // 延迟引入，避免 world 模块和 engine 形成循环依赖。
   const { lastGood } = await import('../engine.js')

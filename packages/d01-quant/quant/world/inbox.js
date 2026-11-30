@@ -56,6 +56,19 @@ export function resolveInboxTask(taskId, { action = 'confirm', payload = null, n
 export function removeInboxTask(taskId) { save(load().filter(item => item.id !== taskId)) }
 
 /** 为当前缺失的全球标的创建“大模型补数据”任务；已有的待办不重复创建。 */
+export function pruneQuoteGaps(availableKeys = []) {
+  const have = new Set(availableKeys)
+  const resolved = []
+  for (const task of listInbox()) {
+    if (task.category !== 'quote' || task.status !== 'pending') continue
+    const key = task.meta?.key ?? String(task.title).replace('行情缺口：', '')
+    if (!have.has(key)) continue
+    resolveInboxTask(task.id, { action: 'ignore', note: '备用行情源已补齐，任务自动关闭' })
+    resolved.push(task.id)
+  }
+  return resolved
+}
+
 export function scanQuoteGaps(missing = []) {
   const created = []
   for (const key of missing) {
