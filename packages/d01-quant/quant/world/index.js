@@ -37,7 +37,7 @@ function assetRow(meta, quote) {
     price: num(quote?.price),
     pct,
     heat: heatOf(pct, meta.weight),
-    source: 'eastmoney',
+    source: quote?.origin ?? 'unknown',
     at: Date.now(),
   }
 }
@@ -79,7 +79,7 @@ export function outlookFor(worldScore, risk, liquidity, knownCount = 0) {
 }
 
 export async function worldView() {
-  const { quotes, missing, error } = await loadGlobalQuotes()
+  const { quotes, missing, error, providers } = await loadGlobalQuotes()
   // 延迟引入，避免 world 模块和 engine 形成循环依赖。
   const { lastGood } = await import('../engine.js')
   const snapshot = lastGood()
@@ -131,7 +131,7 @@ export async function worldView() {
     totals: { assets: globals.length + locals.length, global: globals.length, local: locals.length, weight: totalWeight },
     gold: gld ? { pct: gld.pct } : null,
     missing,
-    source: { name: '东方财富 + 本地快照', error: error ?? null, at: Date.now() },
+    source: { name: '东方财富 + 腾讯 + 本地快照', providers: providers ?? null, error: error ?? null, at: Date.now() },
     explanation: '世界分只由风险偏好、流动性、市场宽度三项可观测代理合成；政策/人物/笔记尚未接入，显示为未知。点任一格子可看它的涨跌、权重和所属分组。',
   }
 }

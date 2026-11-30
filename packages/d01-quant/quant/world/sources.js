@@ -54,6 +54,18 @@ export const CATALOG = [
   { key: 'CL00Y', secid: '102.CL00Y', name: 'NYMEX原油', region: '商品', group: '商品', weight: 3 },
 ]
 
+// 腾讯行情作为第二数据源：东财单只失败时补位，仍失败则保持未知。
+const TENCENT = {
+  SPX: 'us.INX', NDX: 'us.NDX', DJIA: 'us.DJI', HSI: 'hkHSI',
+  SHCOMP: 's_sh000001', SZSE: 's_sz399001', CSI300: 's_sh000300', CSI500: 's_sh000905',
+  GC00Y: 'hf_GC', CL00Y: 'hf_CL',
+  TLT: 'usTLT', GLD: 'usGLD', UUP: 'usUUP', EEM: 'usEEM', FXI: 'usFXI',
+  EWJ: 'usEWJ', EWG: 'usEWG', INDA: 'usINDA', USO: 'usUSO', HYG: 'usHYG',
+  XLK: 'usXLK', XLF: 'usXLF', XLE: 'usXLE', XLV: 'usXLV', XLY: 'usXLY',
+  XLP: 'usXLP', XLI: 'usXLI', XLB: 'usXLB', XLU: 'usXLU', XLRE: 'usXLRE', XLC: 'usXLC',
+}
+const SINA = { FTSE: 'int_ftse', N225: 'int_nikkei', HSI: 'int_hangseng', SPX: 'int_sp500', DJIA: 'int_dji' }
+
 function chunk(list, size) { const out = []; for (let i = 0; i < list.length; i += size) out.push(list.slice(i, i + size)); return out }
 
 async function fetchOne(item) {
@@ -61,7 +73,7 @@ async function fetchOne(item) {
   const data = await emJson(url, { timeout: 7000 })
   const row = data?.data
   if (!row || !row.f57) throw new Error(`no quote for ${item.secid}`)
-  return { key: item.key, name: row.f58 ?? item.name, price: Number(row.f43), pct: Number(row.f170) }
+  return { key: item.key, name: row.f58 ?? item.name, price: Number(row.f43), pct: Number(row.f170), origin: 'eastmoney' }
 }
 
 async function mapLimit(items, limit, worker) {
@@ -77,6 +89,69 @@ async function mapLimit(items, limit, worker) {
   return out
 }
 
+
+async function fetchTencent(items) {
+  const out = new Map()
+  const pairs = items.map(item => [item, TENCENT[item.key]]).filter(([, code]) => code)
+  for (const group of chunk(pairs, 25)) {
+    try {
+      const query = group.map(([, code]) => code).join(',')
+      const response = await fetch(`https://qt.gtimg.cn/q=${query}`, { signal: AbortSignal.timeout(7000) })
+      if (!response.ok) continue
+      const text = new TextDecoder('gbk').decode(await response.arrayBuffer())
+      for (const line of text.split(';')) {
+        const match = line.match(/v_([^=]+)="([^"]*)"/)
+        if (!match) continue
+        const fields = match[2].split(',')
+        const tilde = match[2].includes('~') ? match[2].split('~') : null
+        let price = NaN
+        let pct = NaN
+        let name = ''
+        if (match[1].startsWith('hf_')) {
+          price = Number(fields[0]); pct = Number(fields[1]); name = fields[13] || ''
+        } else if (match[1].startsWith('s_')) {
+          price = Number(tilde[3]); const change = Number(tilde[4]); pct = Number(tilde[5]); name = tilde[1] || ''
+          if (!Number.isFinite(pct) && Number.isFinite(change) && price) pct = change / (price - change) * 100
+        } else {
+          price = Number(tilde[3]); const prev = Number(tilde[4]); name = tilde[1] || ''
+          pct = Number.isFinite(Number(tilde[33])) ? Number(tilde[33]) : (prev ? (price / prev - 1) * 100 : NaN)
+        }
+        if (!Number.isFinite(price) || !Number.isFinite(pct)) continue
+        const item = group.find(([, code]) => code === match[1])?.[0]
+        if (item) out.set(item.key, { key: item.key, name: name || item.name, price, pct, origin: 'tencent' })
+      }
+    } catch { /* 第二源失败就保留缺失，绝不补假值 */ }
+  }
+  return out
+}
+
+
+async function fetchSina(items) {
+  const out = new Map()
+  const pairs = items.map(item => [item, SINA[item.key]]).filter(([, code]) => code)
+  if (!pairs.length) return out
+  try {
+    const query = pairs.map(([, code]) => code).join(',')
+    const response = await fetch(`https://hq.sinajs.cn/list=${query}`, {
+      headers: { Referer: 'https://finance.sina.com.cn' },
+      signal: AbortSignal.timeout(7000),
+    })
+    if (!response.ok) return out
+    const text = new TextDecoder('gbk').decode(await response.arrayBuffer())
+    for (const line of text.split(';')) {
+      const match = line.match(/hq_str_([^=]+)="([^"]*)"/)
+      if (!match || !match[2]) continue
+      const fields = match[2].split(',')
+      const price = Number(fields[1]), change = Number(fields[2]), pct = Number(fields[3])
+      if (!Number.isFinite(price) || !Number.isFinite(pct)) continue
+      const item = pairs.find(([, code]) => code === match[1])?.[0]
+      if (item) out.set(item.key, { key: item.key, name: fields[0] || item.name, price, pct, origin: 'sina' })
+      void change
+    }
+  } catch { /* 第三源失败保留未知 */ }
+  return out
+}
+
 async function loadQuotes() {
   const out = new Map()
   const missing = []
@@ -87,7 +162,26 @@ async function loadQuotes() {
     if (row) out.set(row.key, row)
     else missing.push(item.key)
   }
-  return { quotes: out, missing }
+  const stillMissing = CATALOG.filter(item => missing.includes(item.key))
+  if (stillMissing.length) {
+    const fallback = await fetchTencent(stillMissing)
+    for (const [key, row] of fallback) {
+      out.set(key, row)
+      const index = missing.indexOf(key)
+      if (index >= 0) missing.splice(index, 1)
+    }
+  }
+  const stillAfterTencent = CATALOG.filter(item => missing.includes(item.key))
+  if (stillAfterTencent.length) {
+    const fallback = await fetchSina(stillAfterTencent)
+    for (const [key, row] of fallback) {
+      out.set(key, row)
+      const index = missing.indexOf(key)
+      if (index >= 0) missing.splice(index, 1)
+    }
+  }
+  const count = origin => [...out.values()].filter(row => row.origin === origin).length
+  return { quotes: out, missing, providers: { eastmoney: count('eastmoney'), tencent: count('tencent'), sina: count('sina') } }
 }
 
 export function loadGlobalQuotes({ force = false } = {}) {

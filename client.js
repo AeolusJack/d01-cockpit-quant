@@ -6401,7 +6401,7 @@ function createStore(initial) {
           h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(180px,1fr))', gap: 6 } },
             [data.outlook?.short, data.outlook?.long].filter(Boolean).map((item, index) => h('div', { key: index, style: { border: `1px solid ${LINE}`, borderRadius: 8, padding: '8px 10px' } },
               h('div', { style: { fontSize: 9, color: MUTED } }, item.horizon),
-              h('div', { style: { fontSize: 15, fontWeight: 700, color: item.direction === '偏空' ? DOWN : item.direction === '偏多' ? UP : TEXT } }, item.direction),
+              h('div', { style: { fontSize: 15, fontWeight: 700, color: item.direction === '偏空' ? DOWN : item.direction === '偏多' ? UP : INK } }, item.direction),
               h('div', { style: { fontSize: 8.5, color: MUTED, marginTop: 3, lineHeight: 1.5 } }, `置信度 ${Math.round(Number(item.confidence ?? 0) * 100)}% · ${item.basis}`))),
             h('div', { style: { border: `1px solid ${LINE}`, borderRadius: 8, padding: '8px 10px' } },
               h('div', { style: { fontSize: 9, color: MUTED } }, '什么时候算看错'),
@@ -6411,7 +6411,7 @@ function createStore(initial) {
         h(Section, { title: '全球热力图', hint: '面积=权重 · 颜色=涨跌强度 · 点格子看解释' },
           h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(12,minmax(0,1fr))', gridAutoRows: '48px', gap: 4 } }, cells)),
         h('div', { style: { fontSize: 8, color: MUTED } },
-          `缺失：${(data.missing ?? []).length ? data.missing.join('、') : '无'} · 数据源 ${data.source?.name ?? '—'}${data.source?.error ? ` · ${data.source.error}` : ''}`),
+          `缺失：${(data.missing ?? []).length ? data.missing.join('、') : '无'} · 数据源：东财 → 腾讯 → 新浪${data.source?.providers ? `（本次 东财 ${data.source.providers.eastmoney} / 腾讯 ${data.source.providers.tencent} / 新浪 ${data.source.providers.sina}）` : ''}${data.source?.error ? ` · ${data.source.error}` : ''}`),
         detail,
         h('div', { style: { fontSize: 8, color: MUTED, lineHeight: 1.6 } },
           '读法：先看一片红/绿还是结构性分化，再看资金从哪流向哪；政策/人物/笔记三个拨盘尚未接入，先显示未知，不参与世界分。'))
@@ -6468,6 +6468,8 @@ function createStore(initial) {
         ),
         state.view === 'world'
           ? h(WorldPanel, { t })
+          : state.view === 'events'
+          ? h(EventLens, { t })
           : state.view === 'basis'
           ? h(BasisPanel, { state, t })
           : state.view === 'tactical'
