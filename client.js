@@ -6347,6 +6347,7 @@ function createStore(initial) {
             h('span', { style: { fontWeight: 600 } }, item.title),
             h('span', { style: { color: MUTED, fontSize: 8.5 } }, `${labels[item.category] ?? item.category} · ${item.trigger}`)),
           h('pre', { style: { whiteSpace: 'pre-wrap', fontSize: 8.5, color: MUTED, background: 'var(--dsw-alias-bg-layer-2)', padding: 6, borderRadius: 5 } }, item.prompt),
+          h(Chip, { onClick: () => { void navigator.clipboard?.writeText(item.prompt); setNote('提示词已复制') }, style: { marginTop: 4 } }, '复制提示词'),
           h('textarea', { value: draft[item.id] ?? (item.payload ? JSON.stringify(item.payload, null, 2) : ''), onChange: event => setDraft(prev => ({ ...prev, [item.id]: event.target.value })), placeholder: '把模型返回的 JSON 粘贴到这里，确认后入库', rows: 3, style: { width: '100%', fontSize: 9, marginTop: 4 } }),
           h('div', { style: { display: 'flex', gap: 6, marginTop: 4 } },
             h(Chip, { onClick: () => { void resolve(item, 'confirm') } }, '确认并入库'),
