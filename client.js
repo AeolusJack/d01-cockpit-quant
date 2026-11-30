@@ -6181,6 +6181,96 @@ function createStore(initial) {
       )
     }
 
+    function WorldPanel({ t }) {
+      const [data, setData] = useState(null)
+      const [error, setError] = useState(null)
+      const [pick, setPick] = useState(null)
+      const [busy, setBusy] = useState(false)
+      const load = useCallback(async () => {
+        setBusy(true)
+        try {
+          const next = await readJson(`${API}/world`)
+          setData(next)
+          setError(null)
+        } catch (err) {
+          setError(String(err?.message ?? err))
+        } finally {
+          setBusy(false)
+        }
+      }, [])
+      useEffect(() => {
+        void load()
+        const timer = setInterval(() => { void load() }, 60000)
+        return () => clearInterval(timer)
+      }, [load])
+
+      if (!data) {
+        return h(Section, { title: '全球态势', hint: '世界 → 资金 → 产业 → 标的' },
+          h('div', { style: { fontSize: 9, color: error ? DOWN : MUTED } },
+            error ? `读取失败：${error}` : '正在读取全球指数与本地快照…'))
+      }
+
+      const dialColor = value => (value == null ? MUTED : value > 0.15 ? UP : value < -0.15 ? DOWN : WARN)
+      const heatColor = heat => {
+        const alpha = (0.18 + Math.min(0.62, Math.abs(heat) * 0.62)).toFixed(3)
+        return heat >= 0 ? `rgba(229,72,77,${alpha})` : `rgba(48,164,108,${alpha})`
+      }
+      const assets = data.assets ?? []
+      const selected = pick ? assets.find(row => row.key === pick) : null
+      const dials = (data.dials ?? []).map(dial => h('div', {
+        key: dial.id,
+        style: { border: `1px solid ${LINE}`, borderRadius: 8, padding: '6px 8px', background: 'var(--dsw-alias-bg-layer-1)' },
+      },
+      h('div', { style: { fontSize: 9, color: MUTED } }, dial.label),
+      h('div', { style: { fontSize: 14, fontWeight: 600, color: dialColor(dial.value) } }, dial.value == null ? '未知' : Number(dial.value).toFixed(2)),
+      h('div', { style: { fontSize: 8, color: MUTED, marginTop: 2, lineHeight: 1.5 } }, dial.note)))
+      const cells = assets.map(asset => {
+        const span = asset.weight >= 4 ? 3 : asset.weight >= 3 ? 2 : 1
+        return h('button', {
+          key: asset.key,
+          onClick: () => setPick(asset.key),
+          title: `${asset.name} ${asset.pct == null ? '—' : asset.pct + '%'}`,
+          style: {
+            gridColumn: `span ${span}`,
+            border: pick === asset.key ? `1px solid ${BRAND}` : '1px solid transparent',
+            borderRadius: 6, cursor: 'pointer', padding: '4px 5px', overflow: 'hidden',
+            background: asset.pct == null ? 'var(--dsw-alias-bg-layer-1)' : heatColor(asset.heat),
+            color: asset.pct == null ? MUTED : '#fff',
+            textAlign: 'left', display: 'flex', flexDirection: 'column', justifyContent: 'space-between',
+          },
+        },
+        h('span', { style: { fontSize: 9, fontWeight: 600, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } }, asset.name),
+        h('span', { style: { fontSize: 10, fontVariantNumeric: 'tabular-nums' } }, asset.pct == null ? '未知' : fmtPct(asset.pct)))
+      })
+      const detail = selected ? h(Section, { title: `${selected.name}（${selected.key}）`, hint: '这一格为什么是这个颜色' },
+        h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(160px,1fr))', gap: 6, fontSize: 9 } },
+          h('div', {}, `涨跌：${selected.pct == null ? '未知' : fmtPct(selected.pct)}`),
+          h('div', {}, `权重：${selected.weight} · 分组：${selected.group}`),
+          h('div', {}, `价格：${fmtPrice(selected.price)}`),
+          h('div', {}, `热度：${Number(selected.heat).toFixed(2)} = clamp(涨跌 ÷ ${selected.weight >= 3 ? 3 : 2.5}, -1, 1)`)),
+        h('div', { style: { fontSize: 9, color: MUTED, marginTop: 6, lineHeight: 1.7 } },
+          '红色越深代表相对上涨越强，绿色越深代表相对下跌越强；没有报价的格子保持灰色，不当作 0。这个热度只反映当日相对强弱，不单独构成买卖信号。'),
+        selected.profile ? h('div', { style: { fontSize: 9, marginTop: 6, color: MUTED } },
+          `标的性格（粗画像）：${selected.profile.vol} · ${selected.profile.style} · ATR ${selected.profile.atrPct?.toFixed?.(2) ?? '—'}% · ADX ${selected.profile.adx?.toFixed?.(1) ?? '—'} · 带宽分位 ${selected.profile.widthPctile ?? '—'}`) : null) : null
+
+      return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
+        h('div', { style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' } },
+          h('span', { style: { fontSize: 13, fontWeight: 600 } }, '全球态势'),
+          h('span', { style: { fontSize: 9, color: MUTED } }, `世界分 ${data.world?.score == null ? '未知' : Number(data.world.score).toFixed(2)} · ${data.world?.label ?? ''}`),
+          h('span', { style: { fontSize: 9, color: MUTED } }, `${data.totals?.assets ?? 0} 个资产 · 更新 ${new Date(data.at).toLocaleTimeString('zh-CN')}`),
+          h('div', { style: { marginLeft: 'auto' } }, h(Chip, { onClick: () => { void load() } }, busy ? '刷新中…' : '刷新'))),
+        h('div', { style: { fontSize: 9, color: MUTED, lineHeight: 1.7 } }, data.explanation),
+        error ? h('div', { style: { fontSize: 9, color: DOWN } }, `刷新失败，显示上次数据：${error}`) : null,
+        h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(110px,1fr))', gap: 6 } }, dials),
+        h(Section, { title: '全球热力图', hint: '面积=权重 · 颜色=涨跌强度 · 点格子看解释' },
+          h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(12,minmax(0,1fr))', gridAutoRows: '48px', gap: 4 } }, cells)),
+        h('div', { style: { fontSize: 8, color: MUTED } },
+          `缺失：${(data.missing ?? []).length ? data.missing.join('、') : '无'} · 数据源 ${data.source?.name ?? '—'}${data.source?.error ? ` · ${data.source.error}` : ''}`),
+        detail,
+        h('div', { style: { fontSize: 8, color: MUTED, lineHeight: 1.6 } },
+          '读法：先看一片红/绿还是结构性分化，再看资金从哪流向哪；政策/人物/笔记三个拨盘尚未接入，先显示未知，不参与世界分。'))
+    }
+
     function Panel({ t, locale }) {
       const state = useStore()
       const session = state.session ?? {}
@@ -6192,6 +6282,7 @@ function createStore(initial) {
           h('div', { style: { marginLeft: 'auto', display: 'flex', gap: 6, alignItems: 'center' } },
             h(Chip, { active: state.view === 'desk', onClick: () => store.patch({ view: 'desk' }) }, t('view.desk')),
             h(Chip, { active: state.view === 'basis', onClick: () => store.patch({ view: 'basis' }) }, '决策依据'),
+            h(Chip, { active: state.view === 'world', onClick: () => store.patch({ view: 'world' }) }, '全球'),
             h(Chip, {
               active: state.view === 'notes',
               onClick: () => {
@@ -6228,7 +6319,9 @@ function createStore(initial) {
             h(SuiteVersion, { t }),
             h(Chip, { onClick: () => { void loadAll({ tick: running }) } }, t('panel.refresh'))),
         ),
-        state.view === 'basis'
+        state.view === 'world'
+          ? h(WorldPanel, { t })
+          : state.view === 'basis'
           ? h(BasisPanel, { state, t })
           : state.view === 'tactical'
           ? h(TacticalPanel, { state, t })

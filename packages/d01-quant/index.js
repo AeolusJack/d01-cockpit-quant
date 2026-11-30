@@ -50,6 +50,7 @@ import { saveStrategyFile, strategyLibrary, removeStrategyFile, strategyTemplate
 import { CHANNEL_TYPES, NOTIFY_KINDS, imStatus, publicNotify, testNotify } from './quant/notify.js'
 import { bindIm } from './quant/im-channel.js'
 import { apply as coachApply, coachReady, digest, history as coachHistory, suggest as coachSuggest } from './quant/coach.js'
+import { worldView } from './quant/world/index.js'
 import { cacheKeys, proxyInfo } from './net.js'
 import { stateDir } from './quant/paths.js'
 import { acquireLock, isLockHeld, lockStatus, releaseLock } from './quant/runtime-lock.js'
@@ -468,6 +469,7 @@ export function apply(ctx) {
     endpoint('agent/reset', async () => withControl(plane => plane.reset()), 'POST')
 
     endpoint('snapshot', async (url) => quantSnapshot({ tick: url.searchParams.get('tick') === '1' }))
+    endpoint('world', async () => worldView())
 
     endpoint('config', async (url) => {
       const params = url.searchParams
