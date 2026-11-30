@@ -1366,14 +1366,14 @@ export function apply(ctx) {
     endpoint('memory/experiences/propose', async (_url, req) => {
       const body = await readJson(req)
       const result = proposeExperience(body, { db: mem(), source: 'user' })
-      if (result.ok) logEvent({ kind: 'memory', action: 'propose', status: 'ok', note: String(result.experience?.title ?? '').slice(0, 120) })
+      if (result.ok) { logEvent({ kind: 'memory', action: 'propose', status: 'ok', note: String(result.experience?.title ?? '').slice(0, 120) }); rebuildCore() }
       return result
     }, 'POST')
 
     endpoint('memory/experience/transition', async (_url, req) => {
       const body = await readJson(req)
       const result = transitionExperience(body.id, body.status, { approvedBy: body.approvedBy ?? null, note: body.note ?? null, db: mem() })
-      if (result.ok) logEvent({ kind: 'memory', action: 'transition', status: 'ok', note: `${body.id} → ${body.status}` })
+      if (result.ok) { logEvent({ kind: 'memory', action: 'transition', status: 'ok', note: `${body.id} → ${body.status}` }); rebuildCore() }
       return result
     }, 'POST')
 
@@ -1381,6 +1381,7 @@ export function apply(ctx) {
       const body = await readJson(req)
       const result = await validateExperience(body.id, { days: Number(body.days ?? 180), step: Number(body.step ?? 1), db: mem() })
       logEvent({ kind: 'memory', action: 'validate', status: result.ok ? 'ok' : 'error', note: String(body.id ?? '') })
+      if (result.ok) rebuildCore()
       return result
     }, 'POST')
 
@@ -1389,7 +1390,7 @@ export function apply(ctx) {
       const review = snap?.review
       if (!review) return { ok: false, error: '还没有复盘可提炼' }
       const result = distillReview(review, snap, { db: mem() })
-      if (result.created) logEvent({ kind: 'memory', action: 'distill', status: 'ok', note: `新增 ${result.created} 条候选经验` })
+      if (result.created) { logEvent({ kind: 'memory', action: 'distill', status: 'ok', note: `新增 ${result.created} 条候选经验` }); rebuildCore() }
       return result
     }, 'POST')
 

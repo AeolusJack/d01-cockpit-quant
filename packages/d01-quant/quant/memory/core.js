@@ -70,7 +70,8 @@ export function structuredCore(db, { from = startOfDays(30), to = Date.now(), mi
   for (const exp of experiences) {
     const scope = parse(exp.scope, {}) ?? {}
     const metrics = parse(exp.metrics, {}) ?? {}
-    const negative = Number(metrics.expectancy) < 0 || Number(metrics.netPnl) < 0
+    const expectancy = Number(metrics.expectancy ?? metrics.normal?.expectancy)
+    const negative = expectancy < 0 || Number(metrics.netPnl) < 0 || Number(metrics.pnl) < 0
     if (!negative || exp.status === 'candidate') continue
     const target = scope.key ?? scope.instrument ?? null
     if (!target) continue

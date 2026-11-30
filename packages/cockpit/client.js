@@ -725,10 +725,16 @@ window.__ModuleLoader__.load({
     function D01Launcher({ t, locale, marketT, quantT, marketPanel, quantPanel, openPanel }) {
       const [open, setOpen] = useState(false)
       const launch = () => {
-        try { if (typeof openPanel === 'function') { openPanel(PANEL_ID); return } } catch (error) {
-          console.warn('[d01] panel open failed, falling back to overlay', error)
-        }
-        setOpen(true)
+        // 徽标恢复为原来的“三句话”彩蛋；彩蛋里的“进驾驶舱”才真正打开面板。
+        showMoneyEgg({
+          t,
+          onOpen: () => {
+            try {
+              if (typeof openPanel === 'function') { openPanel(PANEL_ID); return }
+            } catch (error) { console.warn('[d01] panel open failed, falling back to overlay', error) }
+            setOpen(true)
+          },
+        })
       }
       useEffect(() => {
         if (!open) return undefined
@@ -842,8 +848,11 @@ window.__ModuleLoader__.load({
       const goPanel = (view) => {
         try { writePref({ view }) } catch { /* storage may be off */ }
         try { window.dispatchEvent(new CustomEvent('d01:prefs')) } catch { /* no window */ }
-        enterPanel(layout, PANEL_ID, { t })
-        try { onOpen?.() } catch { /* noop */ }
+        if (typeof onOpen === 'function') {
+          try { onOpen() } catch { /* noop */ }
+        } else {
+          enterPanel(layout, PANEL_ID, { t })
+        }
         close()
       }
       const primary = el('button', { appearance: 'none', border: `1px solid ${BRAND}`, background: BRAND, color: '#fff', borderRadius: '8px', padding: '6px 12px', fontSize: '12px', fontWeight: '600', cursor: 'pointer' }, say('about.eggEnter'))

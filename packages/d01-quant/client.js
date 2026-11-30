@@ -3889,6 +3889,7 @@ function createStore(initial) {
     function EvolutionAudit({ ev, t }) {
       const [busy, setBusy] = useState(false)
       const [note, setNote] = useState(null)
+      const [page, setPage] = useState(0)
       const groups = ev.audit?.groups ?? []
       const rows = ev.auditRows ?? []
       const pending = ev.audit?.summary?.pending ?? 0
@@ -3903,8 +3904,9 @@ function createStore(initial) {
       }
       const openGroup = async group => {
         evPatch({ auditGroup: group, auditRows: null, auditRow: null })
+        setPage(0)
         try {
-          const data = await readJson(`${API}/memory/audit?rule=${encodeURIComponent(group.rule)}&status=pending&limit=60`)
+          const data = await readJson(`${API}/memory/audit?rule=${encodeURIComponent(group.rule)}&status=pending&limit=200`)
           evPatch({ auditRows: data.rows ?? [] })
         } catch { evPatch({ auditRows: [] }) }
       }
@@ -3941,6 +3943,31 @@ function createStore(initial) {
           if (ev.auditGroup) await openGroup(ev.auditGroup)
         } catch (error) { setNote(String(error?.message ?? error)) }
       }
+      const pickRow = row => {
+        if (ev.auditRow && ev.auditRow.id === row.id) { evPatch({ auditRow: null, auditPatch: '' }); return }
+        evPatch({ auditRow: row, auditPatch: JSON.stringify(defaultAuditPatch(row), null, 2) })
+      }
+      const editor = row => h('div', {
+        style: { border: `1px solid ${BRAND}`, borderRadius: 8, padding: '8px 10px', margin: '4px 0 8px', display: 'flex', flexDirection: 'column', gap: 6, background: 'var(--dsw-alias-bg-layer-1)' },
+      },
+        h('div', { style: { fontSize: 9, color: MUTED, lineHeight: 1.6 } }, `事件 ${row.event_id ?? '—'} · 标的 ${row.instrument ?? '—'}`),
+        h('div', { style: { fontSize: 9, color: MUTED } }, '补丁（只允许该规则列出的字段；JSON）：'),
+        h('textarea', {
+          value: ev.auditPatch, rows: 4,
+          onChange: event => evPatch({ auditPatch: event.target.value }),
+          style: { fontSize: 9.5, fontFamily: 'ui-monospace,monospace', padding: 6, borderRadius: 6, border: `1px solid ${LINE}`, background: 'var(--dsw-alias-bg-base)', color: INK, resize: 'vertical' },
+        }),
+        h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap' } },
+          h(Chip, { active: true, onClick: () => { void applyFix() } }, '应用补丁'),
+          h(Chip, { onClick: () => evPatch({ auditRow: null, auditPatch: '' }) }, '收起'),
+        ),
+        h('div', { style: { fontSize: 8.5, color: MUTED, lineHeight: 1.6 } },
+          '提示：价格/时间类问题通常说明上游缺数据，优先确认来源，不要用假值长期掩盖。修正后核心会重新计算。'),
+      )
+      const pageSize = 12
+      const totalPages = Math.max(1, Math.ceil(rows.length / pageSize))
+      const safePage = Math.min(Math.max(page, 0), totalPages - 1)
+      const pageRows = rows.slice(safePage * pageSize, (safePage + 1) * pageSize)
       return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 8, position: 'relative' } },
         h('div', { style: { display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' } },
           evBadge(`待处理 ${pending}`, pending ? WARN : UP),
@@ -3965,14 +3992,15 @@ function createStore(initial) {
           ),
         ) : null,
         h('div', { style: { fontSize: 9, color: WARN, lineHeight: 1.7 } },
-          '这里修的是“数据格式/证据完整性”，不替你判断行情方向。每条规则先合并成一组，点开能看到：这是什么、为什么会出现、影响什么、怎么处理；修正会写回原始事件并留记录。'),
+          '这里修的是“数据格式/证据完整性”，不替你判断行情方向。每条规则先合并成一组，点开后在下方展开：这是什么、为什么会出现、影响什么、怎么处理；修正会写回原始事件并留记录。'),
         groups.length
           ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6 } },
             groups.map(group => {
               const severity = EV_SEVERITY[group.severity] ?? EV_SEVERITY.warning
+              const active = ev.auditGroup?.rule === group.rule
               return h('div', {
                 key: group.rule, onClick: () => { void openGroup(group) },
-                style: { border: `1px solid ${LINE}`, borderRadius: 8, padding: '7px 9px', cursor: 'pointer', display: 'flex', flexDirection: 'column', gap: 3, background: 'var(--dsw-alias-bg-base)' },
+                style: { border: `1px solid ${active ? BRAND : LINE}`, borderRadius: 8, padding: '7px 9px', cursor: 'pointer', display: 'flex', flexDirection: 'column', gap: 3, background: 'var(--dsw-alias-bg-base)' },
               },
               h('div', { style: { display: 'flex', gap: 7, alignItems: 'baseline', flexWrap: 'wrap' } },
                 evBadge(severity.label, severity.color),
@@ -3984,85 +4012,59 @@ function createStore(initial) {
               h('div', { style: { display: 'flex', gap: 5, flexWrap: 'wrap', fontSize: 8.5, color: MUTED } },
                 (group.instruments ?? []).slice(0, 8).map(key => h('span', { key, style: { border: `1px solid ${LINE}`, borderRadius: 999, padding: '0 6px' } }, key)),
                 (group.instruments ?? []).length > 8 ? h('span', null, `+${group.instruments.length - 8}`) : null,
-                h('span', { style: { marginLeft: 'auto', color: BRAND } }, '点开处理 →'),
+                h('span', { style: { marginLeft: 'auto', color: BRAND } }, active ? '收起 ↑' : '点开处理 ↓'),
               ))
             }),
           )
           : h('div', { style: { fontSize: 9.5, color: MUTED, padding: '22px 0', lineHeight: 1.8 } },
             '没有待处理问题。点“重新扫描”按规则检查最近事件；正常数据也会显示 0，这是好事。'),
         ev.auditGroup
-          ? h(Drawer, {
-            title: ev.auditGroup.label ?? ev.auditGroup.rule,
-            subtitle: `${EV_SEVERITY[ev.auditGroup.severity]?.label ?? ev.auditGroup.severity} · ${ev.auditGroup.count} 条 · 涉及 ${ev.auditGroup.instruments?.length ?? 0} 个标的`,
-            onClose: close, onDismiss: close,
+          ? h('div', {
+            style: { border: `1px solid ${BRAND}`, borderRadius: 10, padding: '10px 12px', display: 'flex', flexDirection: 'column', gap: 8, background: 'var(--dsw-alias-bg-layer-1)' },
           },
+          h('div', { style: { display: 'flex', gap: 7, alignItems: 'baseline', flexWrap: 'wrap' } },
+            h('span', { style: { fontSize: 11, fontWeight: 700, color: INK } }, ev.auditGroup.label ?? ev.auditGroup.rule),
+            h('span', { style: { fontSize: 9, color: MUTED } }, `${EV_SEVERITY[ev.auditGroup.severity]?.label ?? ev.auditGroup.severity} · ${ev.auditGroup.count} 条 · 涉及 ${ev.auditGroup.instruments?.length ?? 0} 个标的`),
+            h('span', { style: { marginLeft: 'auto', display: 'flex', gap: 4 } },
+              h(Chip, { onClick: close }, '收起')),
+          ),
           ev.auditGroup.explain
-            ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6, fontSize: 9, lineHeight: 1.65, color: INK } },
+            ? h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(220px,1fr))', gap: 6, fontSize: 9, lineHeight: 1.65, color: INK } },
               [['这是什么', ev.auditGroup.explain.what], ['为什么会出现', ev.auditGroup.explain.why], ['会影响什么', ev.auditGroup.explain.impact], ['怎么处理', ev.auditGroup.explain.fix]]
-                .map(([label, text]) => h('div', { key: label }, h('span', { style: { color: MUTED } }, `${label}：`), text)))
+                .map(([label, text]) => h('div', { key: label, style: { border: `1px solid ${LINE}`, borderRadius: 8, padding: '6px 8px' } }, h('span', { style: { color: MUTED } }, `${label}：`), text)))
             : h('div', { style: { fontSize: 9, color: MUTED } }, ev.auditGroup.sample?.message ?? '暂无解释'),
-          h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 8 } },
+          h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap' } },
             ev.auditGroup.severity === 'info'
               ? h('span', { style: { fontSize: 9, color: MUTED, alignSelf: 'center' } }, '提示级问题不自动改写；请逐条补证据或标记历史已知。')
               : h(Chip, { active: true, onClick: () => { void runAuto(ev.auditGroup.rule) } }, busy ? '处理中…' : '按此规则 AI 批处理'),
             h(Chip, { onClick: () => { void ignore(ev.auditGroup.rule) } }, '标记为历史已知'),
-            h(Chip, { onClick: close }, '关闭'),
           ),
-          h('div', { style: { fontSize: 9, color: MUTED, fontWeight: 600 } }, `受影响事件（可逐条修正，最多 60 条）`),
-          rows.length
+          h('div', { style: { display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', borderTop: `1px dashed ${LINE}`, paddingTop: 7 } },
+            h('span', { style: { fontSize: 9, color: MUTED, fontWeight: 600 } }, `受影响事件 ${rows.length} 条`),
+            h('span', { style: { marginLeft: 'auto', display: 'flex', gap: 4, alignItems: 'center' } },
+              h(Chip, { onClick: () => setPage(Math.max(0, safePage - 1)) }, '上一页'),
+              h('span', { style: { fontSize: 9, color: MUTED } }, `${safePage + 1} / ${totalPages}`),
+              h(Chip, { onClick: () => setPage(Math.min(totalPages - 1, safePage + 1)) }, '下一页')),
+          ),
+          pageRows.length
             ? h('div', { style: { display: 'flex', flexDirection: 'column' } },
-              rows.map(row => {
+              pageRows.map(row => {
                 const severity = EV_SEVERITY[row.severity] ?? EV_SEVERITY.warning
-                return h('div', {
-                  key: row.id, onClick: () => evPatch({ auditRow: row, auditPatch: JSON.stringify(defaultAuditPatch(row), null, 2) }),
-                  style: { display: 'flex', gap: 7, alignItems: 'baseline', fontSize: 9, borderBottom: `1px solid ${LINE}`, padding: '4px 0', cursor: 'pointer' },
-                },
-                h('span', { style: { color: severity.color, minWidth: 36 } }, severity.label),
-                h('span', { style: { color: MUTED, flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, row.instrument ?? row.event_id ?? '—'),
-                h('span', { style: { color: MUTED, fontSize: 8.5 } }, evTime(row.created_at ?? row.createdAt)),
-                h('span', { style: { color: BRAND } }, '修正'))
+                const editing = ev.auditRow?.id === row.id
+                return h(React.Fragment, { key: row.id },
+                  h('div', {
+                    onClick: () => pickRow(row),
+                    style: { display: 'flex', gap: 7, alignItems: 'baseline', fontSize: 9, borderBottom: `1px solid ${LINE}`, padding: '5px 0', cursor: 'pointer', background: editing ? 'var(--dsw-alias-bg-base)' : 'transparent' },
+                  },
+                  h('span', { style: { color: severity.color, minWidth: 36 } }, severity.label),
+                  h('span', { style: { color: MUTED, flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, row.instrument ?? row.event_id ?? '—'),
+                  h('span', { style: { color: MUTED, fontSize: 8.5 } }, evTime(row.created_at ?? row.createdAt)),
+                  h('span', { style: { color: BRAND } }, editing ? '收起' : '修正')),
+                  editing ? editor(row) : null)
               }))
             : h('div', { style: { fontSize: 9, color: MUTED } }, '正在读取受影响事件…'),
-          ev.auditRow
-            ? h(Drawer, {
-              title: ev.auditRow.rule,
-              subtitle: `${EV_SEVERITY[ev.auditRow.severity]?.label ?? ev.auditRow.severity} · ${ev.auditRow.message ?? ''}`,
-              onClose: () => evPatch({ auditRow: null, auditPatch: '' }), onDismiss: close,
-            },
-            h('div', { style: { fontSize: 9, color: MUTED, lineHeight: 1.6 } }, `事件 ${ev.auditRow.event_id ?? '—'} · 标的 ${ev.auditRow.instrument ?? '—'}`),
-            h('div', { style: { fontSize: 9, color: MUTED } }, '补丁（只允许该规则列出的字段；JSON）：'),
-            h('textarea', {
-              value: ev.auditPatch, rows: 4,
-              onChange: event => evPatch({ auditPatch: event.target.value }),
-              style: { fontSize: 9.5, fontFamily: 'ui-monospace,monospace', padding: 6, borderRadius: 6, border: `1px solid ${LINE}`, background: 'var(--dsw-alias-bg-base)', color: INK, resize: 'vertical' },
-            }),
-            h('div', { style: { display: 'flex', gap: 6 } },
-              h(Chip, { active: true, onClick: () => { void applyFix() } }, '应用补丁'),
-              h(Chip, { onClick: () => evPatch({ auditRow: null, auditPatch: '' }) }, '返回分组'),
-            ),
-            h('div', { style: { fontSize: 8.5, color: MUTED, lineHeight: 1.6 } },
-              '提示：价格/时间类问题通常说明上游缺数据，优先确认来源，不要用假值长期掩盖。修正后核心会重新计算。'),
-            )
-            : null,
           )
-          : ev.auditRow
-            ? h(Drawer, {
-              title: ev.auditRow.rule,
-              subtitle: `${EV_SEVERITY[ev.auditRow.severity]?.label ?? ev.auditRow.severity} · ${ev.auditRow.message ?? ''}`,
-              onClose: () => evPatch({ auditRow: null, auditPatch: '' }), onDismiss: close,
-            },
-            h('div', { style: { fontSize: 9, color: MUTED } }, `事件 ${ev.auditRow.event_id ?? '—'} · 标的 ${ev.auditRow.instrument ?? '—'}`),
-            h('textarea', {
-              value: ev.auditPatch, rows: 4,
-              onChange: event => evPatch({ auditPatch: event.target.value }),
-              style: { fontSize: 9.5, fontFamily: 'ui-monospace,monospace', padding: 6, borderRadius: 6, border: `1px solid ${LINE}`, background: 'var(--dsw-alias-bg-base)', color: INK, resize: 'vertical' },
-            }),
-            h('div', { style: { display: 'flex', gap: 6 } },
-              h(Chip, { active: true, onClick: () => { void applyFix() } }, '应用补丁'),
-              h(Chip, { onClick: close }, '取消'),
-            ),
-            )
-            : null,
+          : null,
       )
     }
 

@@ -23,6 +23,7 @@ import {
   memoryDb, insertEvent, insertEvidence, upsertScenario, getScenario,
   upsertNode, upsertEdge, metaGet, metaSet, sha, makeEventId,
 } from './store.js'
+import { distillReview } from './experiences.js'
 
 const HOUR = 3600000
 const BAR_STALE = { crypto: 4 * HOUR, us: 4 * HOUR, cn: 3 * 86400000 }
@@ -677,7 +678,7 @@ function captureReview(db, snapshot) {
   const review = snapshot.review
   if (!review || !session.runId) return
   const eventId = `rev:${session.runId}:${review.sessionStartedAt ?? session.startedAt ?? 0}`
-  if (db.prepare('SELECT 1 FROM memory_events WHERE event_id = ?').get(eventId)) return
+  if (db.prepare('SELECT 1 FROM memory_events WHERE event_id = ?').get(eventId)) return 0
   const at = Number(session.stoppedAt ?? Date.now())
   const trades = db.prepare("SELECT event_id FROM memory_events WHERE type = 'execution.order' AND run_id = ? AND payload LIKE '%\"action\":\"close\"%'").all(session.runId).map(row => row.event_id)
   insertEvent(db, {
@@ -703,6 +704,14 @@ function captureReview(db, snapshot) {
   for (const tradeId of trades.slice(0, 12)) edge(db, tradeId, reviewNode, 'reviewed_in', eventId, 1, at)
   if (session.reviewed) {
     /* already recorded */
+  }
+  // 复盘一旦落库就自动提炼候选经验，让“运行 → 复盘 → 规律”闭环不依赖手动点按钮。
+  // 晋级仍必须人工确认；这里只生成 candidate。
+  try {
+    const result = distillReview(review, snapshot, { db })
+    return result?.created ?? 0
+  } catch {
+    return 0
   }
 }
 
