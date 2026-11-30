@@ -1477,7 +1477,7 @@ function createStore(initial) {
         `训练中 ${Number(p.profitPct ?? 0).toFixed(1)}% / ${Number(p.targetProfitPct ?? 0).toFixed(0)}%`)
     }
 
-    function AutotrainCard({ t }) {
+    function AutotrainCard({ t, sessionRunning = true }) {
       const [train, setTrain] = useState(null)
       const [form, setForm] = useState({ targetDays: 30, targetProfitPct: 8, minTrades: 30, maxDrawdownPct: 12 })
       const [busy, setBusy] = useState(false)
@@ -1494,7 +1494,7 @@ function createStore(initial) {
       return h('div', { style: { marginTop: 8, padding: '9px 10px', border: `1px solid ${train?.enabled ? DOWN : LINE}`, borderRadius: 8, background: train?.enabled ? `${DOWN}09` : 'var(--dsw-alias-bg-layer-1)' } },
         h('div', { style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', fontSize: 9 } },
           h('span', { style: { fontWeight: 700, color: INK } }, '自动训练'),
-          h('span', { style: { color: train?.enabled ? DOWN : train?.status === 'passed' ? UP : MUTED, fontWeight: 600 } }, train?.enabled ? '● 运行中' : statusText),
+          h('span', { style: { color: train?.enabled ? (sessionRunning ? DOWN : WARN) : train?.status === 'passed' ? UP : MUTED, fontWeight: 600 } }, train?.enabled ? (sessionRunning ? '● 运行中' : '● 训练中 · 模拟盘未运行') : statusText),
           train?.enabled ? h('span', { style: { color: MUTED } }, `第 ${p.days ?? 0} 天 / 目标 ${p.targetDays ?? form.targetDays} 天`) : null,
           train?.enabled ? h(Chip, { onClick: stop, disabled: busy }, '停止训练') : h(Chip, { onClick: start, disabled: busy }, busy ? '启动中…' : '开始训练')),
         train?.enabled ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 5, marginTop: 7 } },
@@ -5013,7 +5013,7 @@ function createStore(initial) {
       const journal = [...(train?.journal ?? [])].reverse()
       const side = value => value === 'long' ? '多' : value === 'short' ? '空' : '—'
       return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
-        h(AutotrainCard, { t }),
+        h(AutotrainCard, { t, sessionRunning }),
         h('div', { style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', fontSize: 9, padding: '2px 2px' } },
           h('span', { style: { color: sessionRunning ? DOWN : WARN, fontWeight: 700 } }, sessionRunning ? '● 训练模拟盘运行中' : '● 训练模拟盘未运行'),
           !sessionRunning && train?.enabled ? h(Chip, { onClick: startSession, disabled: sessionBusy }, sessionBusy ? '启动中…' : '启动训练盘') : null,
