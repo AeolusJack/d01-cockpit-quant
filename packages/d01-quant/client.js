@@ -4999,6 +4999,9 @@ function createStore(initial) {
     function TrainingView({ state, t }) {
       const [train, setTrain] = useState(null)
       const [shown, setShown] = useState(20)
+      const [sessionBusy, setSessionBusy] = useState(false)
+      const sessionRunning = state?.session?.status === 'running'
+      const startSession = async () => { setSessionBusy(true); try { await postJson('autotrain/session/start', {}); setTrain(await readJson(`${API}/autotrain/status`)) } finally { setSessionBusy(false) } }
       useEffect(() => {
         let stop = false
         const load = async () => { try { const next = await readJson(`${API}/autotrain/status`); if (!stop) setTrain(next) } catch { /* ignore */ } }
@@ -5011,6 +5014,10 @@ function createStore(initial) {
       const side = value => value === 'long' ? '多' : value === 'short' ? '空' : '—'
       return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
         h(AutotrainCard, { t }),
+        h('div', { style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', fontSize: 9, padding: '2px 2px' } },
+          h('span', { style: { color: sessionRunning ? DOWN : WARN, fontWeight: 700 } }, sessionRunning ? '● 训练模拟盘运行中' : '● 训练模拟盘未运行'),
+          !sessionRunning && train?.enabled ? h(Chip, { onClick: startSession, disabled: sessionBusy }, sessionBusy ? '启动中…' : '启动训练盘') : null,
+          h('span', { style: { color: MUTED } }, sessionRunning ? '正在等趋势；候选出现“做多/做空”才会开仓。' : (train?.enabled ? '训练开关已开，但模拟盘停了；点左侧按钮恢复。' : '未开始训练。'))),
         h(Section, { title: '训练盘面', hint: '与运行台共用同一份快照：判定“做多/做空”才会开仓，“临近”表示在等趋势' },
           h(TacticalPanel, { state, t, compact: true })),
         h(Section, { title: '训练持仓', hint: `当前 ${positions.length} 笔；开仓价/方向/数量/时间全程可见` },
@@ -5023,7 +5030,7 @@ function createStore(initial) {
               h('span', { style: { fontVariantNumeric: 'tabular-nums' } }, fmtPrice(position.entry)),
               h('span', { style: { fontVariantNumeric: 'tabular-nums' } }, Number(position.qty ?? 0).toFixed(4)),
               h('span', { style: { color: MUTED } }, position.openedAt ? new Date(position.openedAt).toLocaleString('zh-CN', { hour12: false }) : '—'))))
-          : h('div', { style: { fontSize: 8.5, color: MUTED } }, train?.enabled ? '训练盘运行中，正在等趋势；上方候选出现“做多/做空”才会开仓。' : '训练未运行。')),
+          : h('div', { style: { fontSize: 8.5, color: MUTED } }, sessionRunning ? '训练盘运行中，正在等趋势；上方候选出现“做多/做空”才会开仓。' : '模拟盘未运行，启动训练盘后才会开始观察/开仓。')),
         h(Section, { title: '训练成交明细', hint: '训练期间每次开仓/平仓、位置与盈亏；最新在上' },
           journal.length ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 3, fontSize: 9 } },
             h('div', { style: { display: 'grid', gridTemplateColumns: '88px 1.1fr 40px 82px 82px 70px 76px 1fr', gap: 5, color: MUTED, fontSize: 8, padding: '0 4px' } },

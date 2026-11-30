@@ -532,6 +532,24 @@ export function apply(ctx) {
       }
       return { ...state, progress: progressOf(state, loadState().equity), session: getSession() }
     }, 'POST')
+    endpoint('autotrain/session/start', async () => {
+      const train = autotrainStatus()
+      if (!train.enabled) return { ok: false, error: '训练未开启' }
+      if (getSession().status === 'running') return { ok: true, session: getSession() }
+      const equity = loadState().equity
+      const result = startSession({
+        profitPct: train.targetProfitPct,
+        lossPct: train.maxDrawdownPct,
+        hours: Math.max(1, Math.round(train.targetDays * 24)),
+        maxTrades: 100000,
+        equity,
+      })
+      if (result.ok) {
+        setAutoSession(true)
+        logEvent({ kind: 'session', action: 'start', status: 'running', note: '自动训练 · 恢复训练模拟盘' })
+      }
+      return { ...result, session: getSession() }
+    }, 'POST')
     endpoint('autotrain/stop', async () => {
       const before = autotrainStatus()
       const state = stopAutotrain('manual')
