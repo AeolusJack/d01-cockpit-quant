@@ -117,14 +117,6 @@ export async function worldView() {
     { id: 'capitulation', label: '投降', value: capitulation, note: capitulation == null ? '未出现广谱下跌' : '下跌家数占优且风险偏弱' },
   ]
   const scenarioView = scenarioDials(listScenarios())
-  const dials = [
-    { id: 'risk', label: '风险偏好', value: risk, note: risk == null ? '缺标普/纳指报价' : `标普 ${spx?.pct ?? '—'}% · 纳指 ${ndx?.pct ?? '—'}%` },
-    { id: 'liquidity', label: '流动性', value: liquidity, note: liquidity == null ? '缺长债/美元报价' : `长债 ${tlt?.pct ?? '—'}% · 美元 ${uup?.pct ?? '—'}%` },
-    { id: 'breadth', label: '市场宽度', value: breadth, note: breadth == null ? '可交易样本不足' : `样本上涨占比 ${Math.round((breadth + 1) / 2 * 100)}%（${up}/${items.length}）` },
-    { id: 'policy', label: '政策', value: scenarioView.policy, note: scenarioView.policy == null ? '没有已确认政策剧本' : `${scenarioView.confirmed} 条已确认剧本合成` },
-    { id: 'actors', label: '人物/地缘', value: scenarioView.actors, note: scenarioView.actors == null ? '没有已确认人物剧本' : `${scenarioView.confirmed} 条已确认剧本合成` },
-    { id: 'notes', label: '笔记', value: noteView.score, note: noteView.total ? `${noteView.total} 条笔记 · 明确偏多 ${noteView.bull} / 偏空 ${noteView.bear}` : '还没有笔记；在交易笔记里记一条并打 #偏多/#偏空' },
-  ]
   let noteView = { score: null, bull: 0, bear: 0, total: 0, recent: [] }
   try {
     const noteRows = listNotes({ limit: 60 }).notes ?? []
@@ -135,6 +127,14 @@ export async function worldView() {
     const knownNotes = bull + bear
     noteView = { score: knownNotes ? clamp((bull - bear) / knownNotes) : null, bull, bear, total: noteRows.length, recent: noteRows.slice(0, 3).map(note => ({ id: note.id, text: String(note.text ?? '').slice(0, 80), tags: note.tags ?? [], actors: note.actors ?? [] })) }
   } catch { /* 笔记读取失败不阻断世界页 */ }
+  const dials = [
+    { id: 'risk', label: '风险偏好', value: risk, note: risk == null ? '缺标普/纳指报价' : `标普 ${spx?.pct ?? '—'}% · 纳指 ${ndx?.pct ?? '—'}%` },
+    { id: 'liquidity', label: '流动性', value: liquidity, note: liquidity == null ? '缺长债/美元报价' : `长债 ${tlt?.pct ?? '—'}% · 美元 ${uup?.pct ?? '—'}%` },
+    { id: 'breadth', label: '市场宽度', value: breadth, note: breadth == null ? '可交易样本不足' : `样本上涨占比 ${Math.round((breadth + 1) / 2 * 100)}%（${up}/${items.length}）` },
+    { id: 'policy', label: '政策', value: scenarioView.policy, note: scenarioView.policy == null ? '没有已确认政策剧本' : `${scenarioView.confirmed} 条已确认剧本合成` },
+    { id: 'actors', label: '人物/地缘', value: scenarioView.actors, note: scenarioView.actors == null ? '没有已确认人物剧本' : `${scenarioView.confirmed} 条已确认剧本合成` },
+    { id: 'notes', label: '笔记', value: noteView.score, note: noteView.total ? `${noteView.total} 条笔记 · 明确偏多 ${noteView.bull} / 偏空 ${noteView.bear}` : '还没有笔记；在交易笔记里记一条并打 #偏多/#偏空' },
+  ]
   const totalWeight = [...globals, ...locals].reduce((sum, row) => sum + (row.weight ?? 1), 0)
   return {
     at: Date.now(),
