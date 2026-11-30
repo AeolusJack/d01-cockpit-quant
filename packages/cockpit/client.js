@@ -820,6 +820,18 @@ window.__ModuleLoader__.load({
       const [pulse, setPulse] = useState(false)
       const [toast, setToast] = useState(null)
       const previous = useRef(0)
+      const bellRef = useRef(null)
+      useEffect(() => {
+        // DSH 侧栏底部有时会盖在 shell.overlay 上，按钮的 click 收不到。
+        // 在 document 捕获阶段按坐标兜底，保证铃铛一定能打开消息中心。
+        const onDown = event => {
+          const rect = bellRef.current?.getBoundingClientRect()
+          if (!rect) return
+          if (event.clientX >= rect.left && event.clientX <= rect.right && event.clientY >= rect.top && event.clientY <= rect.bottom) setOpen(true)
+        }
+        document.addEventListener('pointerdown', onDown, true)
+        return () => document.removeEventListener('pointerdown', onDown, true)
+      }, [])
       useEffect(() => {
         let live = true
         const load = async () => {
@@ -847,7 +859,7 @@ window.__ModuleLoader__.load({
         toast ? h('div', { style: { position: 'fixed', left: 138, bottom: 96, zIndex: 9999, maxWidth: 260, background: 'rgba(20,22,28,.94)', color: '#fff', borderRadius: 10, padding: '7px 11px', fontSize: 10.5, boxShadow: '0 10px 30px rgba(0,0,0,.35)', border: '1px solid rgba(255,255,255,.12)', animation: 'd01-toast-in .25s ease' } },
           h('div', { style: { fontSize: 9, color: '#9ea3b0', marginBottom: 2 } }, 'D-01 新消息'),
           h('div', { style: { fontWeight: 600 } }, toast.title)) : null,
-        h('button', { onClick: () => setOpen(true), title: '消息中心', style: { position: 'fixed', left: 78, bottom: 96, zIndex: 9998, width: 52, height: 30, borderRadius: 15, border: '1px solid rgba(255,255,255,.18)', background: 'rgba(20,22,28,.88)', color: '#fff', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 4, boxShadow: '0 6px 20px rgba(0,0,0,.28)', animation: pulse ? 'd01-msg-pulse .6s ease' : 'none' } },
+        h('button', { ref: bellRef, onClick: () => setOpen(true), title: '消息中心', style: { position: 'fixed', left: 78, bottom: 96, zIndex: 9998, width: 52, height: 30, borderRadius: 15, border: '1px solid rgba(255,255,255,.18)', background: 'rgba(20,22,28,.88)', color: '#fff', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 4, boxShadow: '0 6px 20px rgba(0,0,0,.28)', animation: pulse ? 'd01-msg-pulse .6s ease' : 'none' } },
           h('span', { style: { fontSize: 14 } }, '🔔'),
           summary.unread ? h('span', { style: { minWidth: 16, height: 16, padding: '0 4px', borderRadius: 8, background: '#e5484d', color: '#fff', fontSize: 9, fontWeight: 700, display: 'inline-flex', alignItems: 'center', justifyContent: 'center' } }, summary.unread > 99 ? '99+' : summary.unread) : null),
         open ? h(MessageCenter, { t, onClose: () => setOpen(false), openPanel }) : null)
@@ -890,10 +902,21 @@ window.__ModuleLoader__.load({
         }
       }, [])
       const open = () => { if (typeof onOpen === 'function') onOpen() }
+      const chipRef = useRef(null)
+      useEffect(() => {
+        const onDown = event => {
+          const rect = chipRef.current?.getBoundingClientRect()
+          if (!rect) return
+          if (event.clientX >= rect.left && event.clientX <= rect.right && event.clientY >= rect.top && event.clientY <= rect.bottom) open()
+        }
+        document.addEventListener('pointerdown', onDown, true)
+        return () => document.removeEventListener('pointerdown', onDown, true)
+      })
       return h('div', { style: { position: 'fixed', left: 16, bottom: 96, zIndex: 100000, pointerEvents: 'auto' } },
         h(RoundPnlChip, null),
         h(MessageBell, { t: t, openPanel: onLaunch }),
         h('button', {
+          ref: chipRef,
           type: 'button',
           title: sayText(t, 'about.moneyHint'),
           'aria-label': sayText(t, 'about.moneyHint'),
