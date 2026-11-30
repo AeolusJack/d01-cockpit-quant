@@ -114,9 +114,11 @@ async function fetchTencent(items) {
           if (!Number.isFinite(pct) && Number.isFinite(change) && price) pct = change / (price - change) * 100
         } else {
           price = Number(tilde[3]); const prev = Number(tilde[4]); name = tilde[1] || ''
-          pct = Number.isFinite(Number(tilde[33])) ? Number(tilde[33]) : (prev ? (price / prev - 1) * 100 : NaN)
+          // 腾讯美股字段：31=涨跌额、32=涨跌幅、33=最高、34=最低；用 33 会把最高价当涨幅。
+          pct = Number(tilde[32])
+          if (!Number.isFinite(pct) || Math.abs(pct) > 30) pct = prev ? (price / prev - 1) * 100 : NaN
         }
-        if (!Number.isFinite(price) || !Number.isFinite(pct)) continue
+        if (!Number.isFinite(price) || !Number.isFinite(pct) || Math.abs(pct) > 60) continue
         const item = group.find(([, code]) => code === match[1])?.[0]
         if (item) out.set(item.key, { key: item.key, name: name || item.name, price, pct, origin: 'tencent' })
       }

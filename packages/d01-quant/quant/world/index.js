@@ -92,7 +92,8 @@ export async function worldView() {
   }
   const find = key => globals.find(row => row.key === key) ?? null
   const spx = find('SPX'), ndx = find('NDX'), tlt = find('TLT'), uup = find('UUP'), gld = find('GLD')
-  const risk = avg([spx?.pct, ndx?.pct].filter(v => v != null))
+  const riskRaw = avg([spx?.pct, ndx?.pct].filter(v => v != null))
+  const risk = riskRaw == null ? null : clamp(riskRaw / 2)
   const liquidity = avg([tlt?.pct != null ? tlt.pct : null, uup?.pct != null ? -uup.pct : null].filter(v => v != null))
   const items = snapshot?.instruments ?? []
   const up = items.filter(row => Number(row.pct24) > 0).length
