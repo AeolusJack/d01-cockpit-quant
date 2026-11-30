@@ -3325,7 +3325,6 @@ function createStore(initial) {
           }, `${marketLabel[id] ?? id} · ${bucket.count} 标的 · 多 ${bucket.long} / 空 ${bucket.short} / 平 ${bucket.flat} · 均置信 ${Math.round((bucket.avgConviction ?? 0) * 100)}%`))
           : h('span', { style: { fontSize: 9, color: MUTED } }, '还没有盘面快照，启动量化后这里会自动刷新。')),
       compact ? null : h(StrategyLoop, { t }),
-      h(AutotrainCard, { t }),
       h('div', { style: { display: 'grid', gridTemplateColumns: 'minmax(0,1.25fr) 78px 66px 70px minmax(0,1fr)', gap: 6, fontSize: 8.5, color: MUTED, padding: '0 4px 3px' } },
         h('span', null, '标的 / 趋势'), h('span', null, '净分'), h('span', null, '判定'), h('span', null, '阈值'), h('span', null, '证据与计划')),
       h('div', { style: { maxHeight: 300, overflowY: 'auto', borderTop: `1px solid ${LINE}` } },
@@ -6733,6 +6732,72 @@ function createStore(initial) {
           '读法：先看一片红/绿还是结构性分化，再看资金从哪流向哪；政策/人物/笔记三个拨盘尚未接入，先显示未知，不参与世界分。'))
     }
 
+    function TrainingView({ t }) {
+      const [train, setTrain] = useState(null)
+      const [shown, setShown] = useState(20)
+      useEffect(() => {
+        let stop = false
+        const load = async () => { try { const next = await readJson(`${API}/autotrain/status`); if (!stop) setTrain(next) } catch { /* ignore */ } }
+        void load()
+        const timer = setInterval(load, 5000)
+        return () => { stop = true; clearInterval(timer) }
+      }, [])
+      const positions = train?.openPositions ?? []
+      const journal = [...(train?.journal ?? [])].reverse()
+      const side = value => value === 'long' ? '多' : value === 'short' ? '空' : '—'
+      return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
+        h(AutotrainCard, { t }),
+        h(Section, { title: '训练持仓', hint: `当前 ${positions.length} 笔；开仓价/方向/数量/时间全程可见` },
+          positions.length ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 3, fontSize: 9 } },
+            h('div', { style: { display: 'grid', gridTemplateColumns: '1.2fr 46px 90px 84px 1fr', gap: 6, color: MUTED, fontSize: 8, padding: '0 4px' } },
+              ['标的', '方向', '开仓价', '数量', '开仓时间'].map(label => h('span', { key: label }, label))),
+            positions.map(position => h('div', { key: `${position.key}-${position.openedAt}`, style: { display: 'grid', gridTemplateColumns: '1.2fr 46px 90px 84px 1fr', gap: 6, padding: '4px 4px', borderTop: `1px solid ${LINE}` } },
+              h('span', { style: { fontWeight: 600 } }, position.key ?? '—'),
+              h('span', { style: { color: position.side === 'long' ? UP : DOWN } }, side(position.side)),
+              h('span', { style: { fontVariantNumeric: 'tabular-nums' } }, fmtPrice(position.entry)),
+              h('span', { style: { fontVariantNumeric: 'tabular-nums' } }, Number(position.qty ?? 0).toFixed(4)),
+              h('span', { style: { color: MUTED } }, position.openedAt ? new Date(position.openedAt).toLocaleString('zh-CN', { hour12: false }) : '—'))))
+          : h('div', { style: { fontSize: 8.5, color: MUTED } }, train?.enabled ? '训练运行中，暂无持仓。' : '训练未运行。')),
+        h(Section, { title: '训练成交明细', hint: '训练期间每次开仓/平仓、位置与盈亏；最新在上' },
+          journal.length ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 3, fontSize: 9 } },
+            h('div', { style: { display: 'grid', gridTemplateColumns: '88px 1.1fr 40px 82px 82px 70px 76px 1fr', gap: 5, color: MUTED, fontSize: 8, padding: '0 4px' } },
+              ['平仓时间', '标的', '方向', '开仓价', '平仓价', '数量', '净盈亏', '原因'].map(label => h('span', { key: label }, label))),
+            journal.slice(0, shown).map((trade, index) => h('div', { key: `${trade.at}-${index}`, style: { display: 'grid', gridTemplateColumns: '88px 1.1fr 40px 82px 82px 70px 76px 1fr', gap: 5, padding: '4px', borderTop: `1px solid ${LINE}`, alignItems: 'baseline' } },
+              h('span', { style: { color: MUTED, fontVariantNumeric: 'tabular-nums' } }, trade.at ? new Date(trade.at).toLocaleString('zh-CN', { hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }) : '—'),
+              h('span', { style: { fontWeight: 600 } }, trade.label ?? trade.key ?? '—'),
+              h('span', { style: { color: trade.side === 'long' ? UP : DOWN } }, side(trade.side)),
+              h('span', { style: { fontVariantNumeric: 'tabular-nums' } }, fmtPrice(trade.entry)),
+              h('span', { style: { fontVariantNumeric: 'tabular-nums' } }, fmtPrice(trade.exit)),
+              h('span', { style: { fontVariantNumeric: 'tabular-nums' } }, Number(trade.qty ?? 0).toFixed(4)),
+              h('span', { style: { color: Number(trade.pnl) >= 0 ? UP : DOWN, fontWeight: 600, fontVariantNumeric: 'tabular-nums' } }, `${Number(trade.pnl) >= 0 ? '+' : ''}${Number(trade.pnl ?? 0).toFixed(2)}`),
+              h('span', { style: { color: MUTED } }, trade.reason ?? '—'))),
+            journal.length > shown ? h('div', { style: { marginTop: 4 } }, h(Chip, { onClick: () => setShown(prev => prev + 20) }, `加载更多（${journal.length - shown}）`)) : null)
+          : h('div', { style: { fontSize: 8.5, color: MUTED } }, '还没有训练成交。启动训练并让模拟盘跑出平仓后，这里会出现逐笔明细。')))
+    }
+
+    function DeskView({ state, t, running }) {
+      const [tab, setTab] = useState('desk')
+      return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
+        h('div', { style: { display: 'flex', gap: 6, alignItems: 'center', borderBottom: `1px solid ${LINE}`, paddingBottom: 6 } },
+          h(Chip, { active: tab === 'desk', onClick: () => setTab('desk') }, '运行台'),
+          h(Chip, { active: tab === 'training', onClick: () => setTab('training') }, '自动训练'),
+          h('span', { style: { marginLeft: 'auto' } }, h(AutotrainBadge, null))),
+        tab === 'training'
+          ? h(TrainingView, { t })
+          : h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
+            h(TacticalPanel, { state, t, compact: true }),
+            h(RiskStrip, { risk: state.snapshot?.risk, t }),
+            h(RunCard, { state, t }),
+            h(BrainCard, { state, t }),
+            h('div', { style: { display: 'grid', gridTemplateColumns: 'minmax(0,1fr) minmax(0,1fr)', gap: 10, alignItems: 'start' } },
+              h(AccountCard, { state, t }),
+              state.review ? h(ReviewCard, { review: state.review, t }) : h(SignalTable, { state, t })),
+            state.review ? h(SignalTable, { state, t }) : null,
+            h(SettingsCard, { state, t }),
+            h(ExecutionTable, { state, t }),
+            h(StrategyCard, { state, t })))
+    }
+
     function Panel({ t, locale }) {
       const state = useStore()
       const session = state.session ?? {}
@@ -6807,19 +6872,7 @@ function createStore(initial) {
             ? h(NotesView, { state, t })
             : state.view === 'rules'
               ? h(LibraryView, { state, t })
-              : h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
-            h(TacticalPanel, { state, t, compact: true }),
-            h(RiskStrip, { risk: state.snapshot?.risk, t }),
-            h(RunCard, { state, t }),
-            h(BrainCard, { state, t }),
-            h('div', { style: { display: 'grid', gridTemplateColumns: 'minmax(0,1fr) minmax(0,1fr)', gap: 10, alignItems: 'start' } },
-              h(AccountCard, { state, t }),
-              state.review ? h(ReviewCard, { review: state.review, t }) : h(SignalTable, { state, t }),
-            ),
-            state.review ? h(SignalTable, { state, t }) : null,
-            h(SettingsCard, { state, t }),
-            h(ExecutionTable, { state, t }),
-            h(StrategyCard, { state, t })),
+              : h(DeskView, { state, t, running }),
         h('div', { style: { fontSize: 9.5, color: MUTED, textAlign: 'center', paddingTop: 2 } }, t('panel.footer')),
         h(CoachPanel, { state, t }),
       )

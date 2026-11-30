@@ -32,6 +32,8 @@ const DEFAULTS = {
   lastNoteAt: null,
   lastDecision: null,
   history: [],
+  journal: [],
+  openPositions: [],
   updatedAt: null,
 }
 
@@ -116,13 +118,35 @@ export function progressOf(state, equity) {
 }
 
 /** 收盘后调用：按本轮结果小步调整风险；达标/超回撤时停手并留痕。 */
-export function recordAutotrain({ equity, closed = [], trades = [] } = {}) {
+export function recordAutotrain({ equity, closed = [], trades = [], openPositions = [] } = {}) {
   const state = load()
   if (!state.enabled) return { ...state, progress: progressOf(state, equity) }
+  state.openPositions = (Array.isArray(openPositions) ? openPositions : []).map(position => ({
+    key: position.key ?? null,
+    side: position.side ?? null,
+    entry: num(position.entry),
+    qty: num(position.qty),
+    openedAt: position.openedAt ?? null,
+  }))
+  for (const trade of (Array.isArray(closed) ? closed : [])) {
+    state.journal = [...(state.journal ?? []), {
+      at: trade.closedAt ?? new Date().toISOString(),
+      key: trade.key ?? null,
+      label: trade.label ?? null,
+      side: trade.side ?? null,
+      entry: num(trade.entry),
+      exit: num(trade.exit),
+      qty: num(trade.qty),
+      pnl: num(trade.costs?.netPnL ?? trade.netPnL ?? trade.pnl),
+      pnlPct: num(trade.pnlPct),
+      reason: trade.reason ?? null,
+      openedAt: trade.openedAt ?? null,
+    }].slice(-200)
+  }
   state.peakEquity = Math.max(num(state.peakEquity, equity), num(equity))
   const progress = progressOf(state, equity)
   const pnl = closed.reduce((sum, trade) => sum + num(trade.netPnL), 0)
-  if (!closed.length && !['running', 'defensive'].includes(state.status)) return { ...state, progress }
+  if (!closed.length && !['running', 'defensive'].includes(state.status)) { save(state); return { ...state, progress } }
 
   if (progress.drawdownPct >= state.maxDrawdownPct) {
     state.riskScale = clamp((state.riskScale ?? 1) * 0.7, 0.4, 1.5)
@@ -156,5 +180,6 @@ export function recordAutotrain({ equity, closed = [], trades = [] } = {}) {
       save(state)
     }
   }
+  save(state)
   return { ...state, progress: progressOf(state, equity) }
 }

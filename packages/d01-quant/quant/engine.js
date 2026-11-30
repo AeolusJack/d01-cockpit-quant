@@ -591,7 +591,7 @@ async function buildSnapshot({ tick = false } = {}) {
     events = result.events
     current = result.state
     paper.saveState(current)
-    try { recordAutotrain({ equity: current.equity, closed: result.events ?? [], trades: current.trades ?? [] }) } catch { /* 训练状态写入失败不影响交易 */ }
+    try { recordAutotrain({ equity: current.equity, closed: result.events ?? [], trades: current.trades ?? [], openPositions: Object.values(current.positions ?? {}) }) } catch { /* 训练状态写入失败不影响交易 */ }
     for (const trail of result.trails ?? []) {
       logEvent({
         kind: 'trail',
