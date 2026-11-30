@@ -8,6 +8,7 @@ const root = mkdtempSync(join(tmpdir(), 'd01-world-'))
 process.env.D01_STATE_DIR = root
 const { saveScenario, listScenarios, removeScenario, scenarioDials, recordScenarioOutcome, scenarioCalibration } = await import('../packages/d01-quant/quant/world/scenarios.js')
 const { strategicScale, outlookFor } = await import('../packages/d01-quant/quant/world/index.js')
+const { adjustRiskForWorld } = await import('../packages/d01-quant/quant/engine.js')
 
 test('scenario requires a falsifiable trigger and invalidation', () => {
   assert.throws(() => saveScenario({ actor: '美联储', action: '降息', trigger: '', invalidation: '' }), /trigger/)
@@ -57,4 +58,11 @@ test('confirmed scenario outcomes produce Brier and accuracy', () => {
   assert.equal(calibration.sample, 2)
   assert.equal(calibration.accuracy, 0.5)
   assert.ok(calibration.brier > 0.3 && calibration.brier < 0.35)
+})
+
+test('engine risk sizing follows the world score', () => {
+  assert.equal(adjustRiskForWorld(100, 0.5), 115)
+  assert.equal(adjustRiskForWorld(100, -0.3), 60)
+  assert.equal(adjustRiskForWorld(100, null), 100)
+  assert.equal(adjustRiskForWorld(100, 0), 100)
 })

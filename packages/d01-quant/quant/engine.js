@@ -33,6 +33,13 @@ import { marketOrder as okxMarketOrder, applySettings as okxApplySettings, test 
 import { cached, json } from '../net.js'
 
 /** Instruments the engine can trade or report on. */
+/** 战略闸门只缩放新开仓的单笔风险，不改已有仓位与止损止盈。 */
+export function adjustRiskForWorld(riskPerTrade, worldScore) {
+  const { scale } = strategicScale(worldScore)
+  return Number((Number(riskPerTrade) * scale).toFixed(6))
+}
+
+
 export const UNIVERSE = [
   { key: 'BTCUSDT', label: 'BTC', zh: '比特币', market: 'crypto', kind: 'perp', symbol: 'BTCUSDT' },
   { key: 'ETHUSDT', label: 'ETH', zh: '以太坊', market: 'crypto', kind: 'perp', symbol: 'ETHUSDT' },
@@ -543,7 +550,7 @@ async function buildSnapshot({ tick = false } = {}) {
     const worldScore = currentWorldScore()
     const strategic = strategicScale(worldScore)
     const worldScale = strategic.scale
-    if (worldScale !== 1) sizing.riskPerTrade = Number((sizing.riskPerTrade * worldScale).toFixed(6))
+    if (worldScale !== 1) sizing.riskPerTrade = adjustRiskForWorld(sizing.riskPerTrade, worldScore)
     const worldBlock = strategic.block
     coreSummary = { ...coreSummary, world: worldScore, worldScale, worldBlock }
     const result = paper.step(state, updates, { fees: config.fees, trail: scaleTrail(config.exitPolicy?.trail ?? null, overlay?.trailBias), sizing, blockOpen: coreGate.blockOpen || worldBlock })
