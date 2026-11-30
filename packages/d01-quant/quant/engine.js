@@ -27,6 +27,7 @@ import { kindOf as notifyKind, notify } from './notify.js'
 import { marketOrder } from './venue.js'
 import { captureTick } from './memory/capture.js'
 import { gateFor, structuredCore } from './memory/core.js'
+import { currentWorldScore } from './world/index.js'
 import { memoryDb } from './memory/store.js'
 import { marketOrder as okxMarketOrder, applySettings as okxApplySettings, test as okxTest } from './venue-okx.js'
 import { cached, json } from '../net.js'
@@ -537,7 +538,14 @@ async function buildSnapshot({ tick = false } = {}) {
       overrides: config.sizing?.overrides ?? null,
       bias: { ...(config.sizing?.bias ?? {}), ...coreGate.bias },
     }
-    const result = paper.step(state, updates, { fees: config.fees, trail: scaleTrail(config.exitPolicy?.trail ?? null, overlay?.trailBias), sizing, blockOpen: coreGate.blockOpen })
+    // 世界分只做“战略闸门”：风险偏好强时略增风险预算，偏弱时减半，
+    // 极弱时阻止新开仓；它永远不改止损/止盈，也不平已有仓位。
+    const worldScore = currentWorldScore()
+    const worldScale = worldScore == null ? 1 : worldScore > 0.15 ? 1.15 : worldScore < -0.15 ? 0.6 : 1
+    if (worldScale !== 1) sizing.riskPerTrade = Number((sizing.riskPerTrade * worldScale).toFixed(6))
+    const worldBlock = worldScore != null && worldScore < -0.6
+    coreSummary = { ...coreSummary, world: worldScore, worldScale, worldBlock }
+    const result = paper.step(state, updates, { fees: config.fees, trail: scaleTrail(config.exitPolicy?.trail ?? null, overlay?.trailBias), sizing, blockOpen: coreGate.blockOpen || worldBlock })
     for (const gate of coreGate.gates) {
       const stamp = `${gate.key}:${gate.action}`
       if (Date.now() - (coreLogged.get(stamp) ?? 0) < 10 * 60 * 1000) continue

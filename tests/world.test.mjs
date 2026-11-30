@@ -1,0 +1,31 @@
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
+const root = mkdtempSync(join(tmpdir(), 'd01-world-'))
+process.env.D01_STATE_DIR = root
+const { saveScenario, listScenarios, removeScenario, scenarioDials } = await import('../packages/d01-quant/quant/world/scenarios.js')
+
+test('scenario requires a falsifiable trigger and invalidation', () => {
+  assert.throws(() => saveScenario({ actor: '美联储', action: '降息', trigger: '', invalidation: '' }), /trigger/)
+})
+
+test('unconfirmed scenarios stay out of the dials', () => {
+  saveScenario({ actor: 'OPEC', action: '减产', trigger: '会议声明减产', invalidation: '会议无减产', probability: 0.9, impact: 'bullish', kind: 'policy', confirmed: false })
+  const dials = scenarioDials(listScenarios())
+  assert.equal(dials.confirmed, 0)
+  assert.equal(dials.policy, null)
+})
+
+test('confirmed policy and actor scenarios produce signed dials', () => {
+  const policy = saveScenario({ actor: '美联储', action: '降息', trigger: '点阵图降息两次', invalidation: '通胀反弹', probability: 0.8, impact: 'bullish', kind: 'policy', confirmed: true })
+  saveScenario({ actor: '某官员', action: '加关税', trigger: '正式签署', invalidation: '撤回', probability: 0.7, impact: 'bearish', kind: 'actor', confirmed: true })
+  const dials = scenarioDials(listScenarios())
+  assert.ok(dials.policy > 0)
+  assert.ok(dials.actors < 0)
+  assert.equal(dials.confirmed, 2)
+  removeScenario(policy.id)
+  assert.equal(listScenarios().length, 2)
+})

@@ -1,9 +1,12 @@
 // 世界模型 v1：只做“可解释的粗判断”，不假装已经能预测。
 // 数据缺失一律 unknown；所有分数都给出参与项，页面上可以逐项核对。
 import { CATALOG, loadGlobalQuotes } from './sources.js'
+import { listScenarios, scenarioDials } from './scenarios.js'
 
 const clamp = (value, min = -1, max = 1) => Math.max(min, Math.min(max, value))
 const avg = list => list.length ? list.reduce((a, b) => a + b, 0) / list.length : null
+let lastWorldScore = null
+export function currentWorldScore() { return lastWorldScore }
 
 function num(value) {
   const n = Number(value)
@@ -79,12 +82,21 @@ export async function worldView() {
   const breadth = items.length >= 6 ? (up / items.length) * 2 - 1 : null
   const known = [risk, liquidity, breadth].filter(v => v != null)
   const worldScore = known.length >= 2 ? avg(known) : null
+  lastWorldScore = worldScore
+  const capitulation = (breadth != null && risk != null && breadth < -0.35 && risk < 0.1) ? -0.8 : null
+  const bottomLights = [
+    { id: 'valuation', label: '估值', value: null, note: '指数 PE 分位待接入' },
+    { id: 'policy', label: '政策', value: null, note: '政策拨盘待接入' },
+    { id: 'liquidity', label: '流动性', value: liquidity, note: liquidity == null ? '缺长债/美元' : liquidity > 0.15 ? '宽松' : liquidity < -0.15 ? '收紧' : '中性' },
+    { id: 'capitulation', label: '投降', value: capitulation, note: capitulation == null ? '未出现广谱下跌' : '下跌家数占优且风险偏弱' },
+  ]
+  const scenarioView = scenarioDials(listScenarios())
   const dials = [
     { id: 'risk', label: '风险偏好', value: risk, note: risk == null ? '缺标普/纳指报价' : `标普 ${spx?.pct ?? '—'}% · 纳指 ${ndx?.pct ?? '—'}%` },
     { id: 'liquidity', label: '流动性', value: liquidity, note: liquidity == null ? '缺长债/美元报价' : `长债 ${tlt?.pct ?? '—'}% · 美元 ${uup?.pct ?? '—'}%` },
     { id: 'breadth', label: '市场宽度', value: breadth, note: breadth == null ? '可交易样本不足' : `样本上涨占比 ${Math.round((breadth + 1) / 2 * 100)}%（${up}/${items.length}）` },
-    { id: 'policy', label: '政策', value: null, note: '待接入政策/人物剧本（人工确认）' },
-    { id: 'actors', label: '人物/地缘', value: null, note: '待接入 actor 剧本（人工确认）' },
+    { id: 'policy', label: '政策', value: scenarioView.policy, note: scenarioView.policy == null ? '没有已确认政策剧本' : `${scenarioView.confirmed} 条已确认剧本合成` },
+    { id: 'actors', label: '人物/地缘', value: scenarioView.actors, note: scenarioView.actors == null ? '没有已确认人物剧本' : `${scenarioView.confirmed} 条已确认剧本合成` },
     { id: 'notes', label: '笔记', value: null, note: '待接入第一手笔记索引' },
   ]
   const totalWeight = [...globals, ...locals].reduce((sum, row) => sum + (row.weight ?? 1), 0)
@@ -93,6 +105,8 @@ export async function worldView() {
     version: 'world-v1',
     world: { score: worldScore, confidence: worldScore == null ? 0 : Number((known.length / 3 * 0.5).toFixed(2)), label: worldScore == null ? '未知' : worldScore > 0.15 ? '偏多' : worldScore < -0.15 ? '偏空' : '中性' },
     dials,
+    scenarios: { ...scenarioView, items: listScenarios() },
+    bottom: { lights: bottomLights, score: avg(bottomLights.map(l => l.value).filter(v => v != null)), label: bottomLights.filter(l => l.value != null && l.value > 0).length >= 2 ? '偏底部' : '未确认' },
     assets: [...globals, ...locals],
     byRegion,
     totals: { assets: globals.length + locals.length, global: globals.length, local: locals.length, weight: totalWeight },

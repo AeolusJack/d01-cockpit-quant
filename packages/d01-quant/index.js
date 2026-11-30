@@ -51,6 +51,7 @@ import { CHANNEL_TYPES, NOTIFY_KINDS, imStatus, publicNotify, testNotify } from 
 import { bindIm } from './quant/im-channel.js'
 import { apply as coachApply, coachReady, digest, history as coachHistory, suggest as coachSuggest } from './quant/coach.js'
 import { worldView } from './quant/world/index.js'
+import { listScenarios as worldScenarios, saveScenario as saveWorldScenario, removeScenario as removeWorldScenario } from './quant/world/scenarios.js'
 import { cacheKeys, proxyInfo } from './net.js'
 import { stateDir } from './quant/paths.js'
 import { acquireLock, isLockHeld, lockStatus, releaseLock } from './quant/runtime-lock.js'
@@ -470,6 +471,9 @@ export function apply(ctx) {
 
     endpoint('snapshot', async (url) => quantSnapshot({ tick: url.searchParams.get('tick') === '1' }))
     endpoint('world', async () => worldView())
+    endpoint('world/scenarios', async () => ({ ok: true, items: worldScenarios() }))
+    endpoint('world/scenarios/save', async (url, req) => saveWorldScenario(await readJson(req)), 'POST')
+    endpoint('world/scenarios/delete', async (url, req) => removeWorldScenario((await readJson(req)).id), 'POST')
 
     endpoint('config', async (url) => {
       const params = url.searchParams

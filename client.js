@@ -6181,6 +6181,59 @@ function createStore(initial) {
       )
     }
 
+    function WorldScenarios({ items, t, onChange }) {
+      const empty = { kind: 'policy', actor: '', action: '', probability: 0.5, horizon: '1-3m', impact: 'neutral', assets: '', trigger: '', invalidation: '', source: '', confirmed: false }
+      const [draft, setDraft] = useState(empty)
+      const [saving, setSaving] = useState(false)
+      const [error, setError] = useState(null)
+      const field = (label, input) => h('label', { style: { display: 'flex', flexDirection: 'column', gap: 2, fontSize: 8, color: MUTED } }, label, input)
+      const text = (key, placeholder) => h('input', {
+        value: draft[key], placeholder,
+        onChange: event => setDraft(prev => ({ ...prev, [key]: event.target.value })),
+        style: { fontSize: 9, padding: '3px 5px', border: `1px solid ${LINE}`, borderRadius: 5, background: 'transparent', color: INK },
+      })
+      const save = async (payload) => {
+        setSaving(true); setError(null)
+        try {
+          await postJson(`${API}/world/scenarios/save`, payload)
+          await onChange?.()
+        } catch (err) { setError(String(err?.message ?? err)) } finally { setSaving(false) }
+      }
+      const submit = async () => {
+        await save({ ...draft, probability: Number(draft.probability) })
+        setDraft(empty)
+      }
+      return h(Section, { title: '世界剧本', hint: '政策 / 人物 / 公司：概率、触发、失效，人工确认后才进拨盘' },
+        h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(150px,1fr))', gap: 5 } },
+          field('角色', text('actor', '如 美联储 / 特朗普 / OPEC')),
+          field('类型', h('select', { value: draft.kind, onChange: event => setDraft(prev => ({ ...prev, kind: event.target.value })), style: { fontSize: 9 } },
+            [['policy', '政策'], ['actor', '人物'], ['company', '公司'], ['macro', '宏观']].map(([value, label]) => h('option', { key: value, value }, label)))),
+          field('可能做什么', text('action', '如 降息 / 加关税 / 减产')),
+          field('概率', h('input', { type: 'number', min: 0, max: 1, step: 0.05, value: draft.probability, onChange: event => setDraft(prev => ({ ...prev, probability: event.target.value })), style: { fontSize: 9 } })),
+          field('时间', h('select', { value: draft.horizon, onChange: event => setDraft(prev => ({ ...prev, horizon: event.target.value })), style: { fontSize: 9 } },
+            [['1-3m', '1–3 个月'], ['6-12m', '6–12 个月'], ['1y+', '1 年以上']].map(([value, label]) => h('option', { key: value, value }, label)))),
+          field('方向', h('select', { value: draft.impact, onChange: event => setDraft(prev => ({ ...prev, impact: event.target.value })), style: { fontSize: 9 } },
+            [['bullish', '利多'], ['bearish', '利空'], ['neutral', '中性']].map(([value, label]) => h('option', { key: value, value }, label)))),
+          field('影响标的', text('assets', 'BTC, NVDA, SPY（逗号分隔）')),
+          field('看到什么算发生', text('trigger', '如 点阵图降息 2 次')),
+          field('什么算没发生', text('invalidation', '如 通胀反弹 >3.5%')),
+          field('来源', text('source', '笔记/公告/新闻链接或标题'))),
+        h('div', { style: { display: 'flex', gap: 6, marginTop: 5, alignItems: 'center' } },
+          h(Chip, { onClick: () => { if (!saving) void submit() } }, saving ? '保存中…' : '加入剧本'),
+          error ? h('span', { style: { fontSize: 8, color: DOWN } }, error) : null,
+          h('span', { style: { fontSize: 8, color: MUTED } }, '未确认的剧本只做草稿，不参与世界分。')),
+        (items ?? []).length ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4, marginTop: 6 } },
+          items.map(item => h('div', { key: item.id, style: { border: `1px solid ${LINE}`, borderRadius: 6, padding: '5px 7px', fontSize: 9 } },
+            h('div', { style: { display: 'flex', gap: 6, alignItems: 'center' } },
+              h('span', { style: { fontWeight: 600 } }, `${item.actor} · ${item.action}`),
+              h('span', { style: { color: item.impact === 'bullish' ? UP : item.impact === 'bearish' ? DOWN : MUTED } }, `${item.impact} ${Math.round(item.probability * 100)}%`),
+              h('span', { style: { color: MUTED } }, `${item.horizon} · ${item.kind}`),
+              h('label', { style: { marginLeft: 'auto', display: 'flex', gap: 3, alignItems: 'center', color: MUTED } },
+                h('input', { type: 'checkbox', checked: Boolean(item.confirmed), onChange: event => { void save({ ...item, confirmed: event.target.checked }) } }), '确认'),
+              h(Chip, { onClick: async () => { await postJson(`${API}/world/scenarios/delete`, { id: item.id }); await onChange?.() } }, '删除')),
+            h('div', { style: { color: MUTED, marginTop: 2 } }, `触发：${item.trigger} · 失效：${item.invalidation} · 标的：${(item.assets ?? []).join(', ') || '—'}`)))) : h('div', { style: { fontSize: 8, color: MUTED, marginTop: 5 } }, '还没有剧本。先写一条可证伪的，再用模拟盘验证。'))
+    }
+
     function WorldPanel({ t }) {
       const [data, setData] = useState(null)
       const [error, setError] = useState(null)
@@ -6262,6 +6315,15 @@ function createStore(initial) {
         h('div', { style: { fontSize: 9, color: MUTED, lineHeight: 1.7 } }, data.explanation),
         error ? h('div', { style: { fontSize: 9, color: DOWN } }, `刷新失败，显示上次数据：${error}`) : null,
         h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(110px,1fr))', gap: 6 } }, dials),
+        h(Section, { title: '底部四灯', hint: '估值 / 政策 / 流动性 / 投降：亮几盏决定观察、试仓还是加仓' },
+          h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(120px,1fr))', gap: 6 } },
+            ((data.bottom?.lights) ?? []).map(light => h('div', { key: light.id, style: { border: `1px solid ${LINE}`, borderRadius: 8, padding: '6px 8px' } },
+              h('div', { style: { fontSize: 9, color: MUTED } }, light.label),
+              h('div', { style: { fontSize: 12, fontWeight: 600, color: light.value == null ? MUTED : light.value > 0 ? UP : DOWN } }, light.value == null ? '未知' : light.value > 0 ? '亮' : '暗'),
+              h('div', { style: { fontSize: 8, color: MUTED, marginTop: 2 } }, light.note)))),
+          h('div', { style: { fontSize: 9, color: MUTED, marginTop: 6 } },
+            `确认：${data.bottom?.label ?? '未确认'} · 已知灯均值 ${data.bottom?.score == null ? '—' : Number(data.bottom.score).toFixed(2)}；估值与政策灯未接入前不冒充底部。`)),
+        h(WorldScenarios, { items: data.scenarios?.items ?? [], t, onChange: load }),
         h(Section, { title: '全球热力图', hint: '面积=权重 · 颜色=涨跌强度 · 点格子看解释' },
           h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(12,minmax(0,1fr))', gridAutoRows: '48px', gap: 4 } }, cells)),
         h('div', { style: { fontSize: 8, color: MUTED } },

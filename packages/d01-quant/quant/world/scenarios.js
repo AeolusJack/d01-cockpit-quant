@@ -1,0 +1,81 @@
+// 世界剧本：政策/人物/公司事件的人工假设。只有 confirmed 的条目进入拨盘，
+// 概率必须是 0–1，触发与失效都必须写清楚，否则就是不可证伪的故事。
+import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { stateDir } from '../paths.js'
+
+const FILE = () => join(stateDir(), 'world-scenarios.json')
+const clamp = (v, min = -1, max = 1) => Math.max(min, Math.min(max, v))
+
+function readAll() {
+  try {
+    const file = FILE()
+    if (!existsSync(file)) return []
+    const data = JSON.parse(readFileSync(file, 'utf8'))
+    return Array.isArray(data?.scenarios) ? data.scenarios : []
+  } catch { return [] }
+}
+
+function writeAll(list) {
+  const file = FILE()
+  const tmp = `${file}.tmp`
+  writeFileSync(tmp, JSON.stringify({ version: 1, updatedAt: new Date().toISOString(), scenarios: list }, null, 2))
+  renameSync(tmp, file)
+}
+
+export function listScenarios() {
+  return readAll().sort((a, b) => String(b.updatedAt ?? '').localeCompare(String(a.updatedAt ?? '')))
+}
+
+export function saveScenario(input = {}) {
+  const now = new Date().toISOString()
+  const id = String(input.id ?? `sc_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`)
+  const clean = {
+    id,
+    kind: ['policy', 'actor', 'company', 'macro'].includes(input.kind) ? input.kind : 'policy',
+    actor: String(input.actor ?? '').trim().slice(0, 80),
+    action: String(input.action ?? '').trim().slice(0, 240),
+    probability: clamp(Number(input.probability ?? 0.5), 0, 1),
+    horizon: ['1-3m', '6-12m', '1y+'].includes(input.horizon) ? input.horizon : '1-3m',
+    impact: ['bullish', 'bearish', 'neutral'].includes(input.impact) ? input.impact : 'neutral',
+    assets: Array.isArray(input.assets) ? input.assets.map(v => String(v).trim().toUpperCase()).filter(Boolean).slice(0, 20) : String(input.assets ?? '').split(/[,，\s]+/).map(v => v.trim().toUpperCase()).filter(Boolean).slice(0, 20),
+    trigger: String(input.trigger ?? '').trim().slice(0, 240),
+    invalidation: String(input.invalidation ?? '').trim().slice(0, 240),
+    source: String(input.source ?? '').trim().slice(0, 160),
+    confirmed: Boolean(input.confirmed),
+    updatedAt: now,
+  }
+  if (!clean.actor || !clean.action) throw new Error('actor 与 action 必填')
+  if (!clean.trigger || !clean.invalidation) throw new Error('trigger 与 invalidation 必填：不可证伪的剧本不进入拨盘')
+  const list = readAll().filter(item => item.id !== id)
+  list.push(clean)
+  writeAll(list)
+  return clean
+}
+
+export function removeScenario(id) {
+  const before = readAll()
+  const after = before.filter(item => item.id !== id)
+  writeAll(after)
+  return { removed: before.length - after.length }
+}
+
+export function scenarioDials(list = readAll()) {
+  const confirmed = list.filter(item => item.confirmed)
+  const scoreOf = items => {
+    if (!items.length) return null
+    const signs = items.map(item => (item.impact === 'bullish' ? 1 : item.impact === 'bearish' ? -1 : 0))
+    const weights = items.map(item => (item.horizon === '6-12m' ? 0.8 : item.horizon === '1y+' ? 0.6 : 1))
+    const total = weights.reduce((a, b) => a + b, 0)
+    return clamp(items.reduce((sum, item, index) => sum + (item.probability * 2 - 1) * signs[index] * weights[index], 0) / Math.max(1, total))
+  }
+  return {
+    policy: scoreOf(confirmed.filter(item => item.kind === 'policy' || item.kind === 'macro')),
+    actors: scoreOf(confirmed.filter(item => item.kind === 'actor' || item.kind === 'company')),
+    confirmed: confirmed.length,
+    total: list.length,
+    contributions: confirmed.map(item => ({
+      id: item.id, actor: item.actor, action: item.action, probability: item.probability, impact: item.impact, horizon: item.horizon, assets: item.assets,
+    })),
+  }
+}
