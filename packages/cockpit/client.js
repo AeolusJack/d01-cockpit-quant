@@ -874,7 +874,7 @@ window.__ModuleLoader__.load({
         }
       }, [])
       const open = () => { if (typeof onOpen === 'function') onOpen() }
-      return h('div', { style: { position: 'fixed', left: 16, bottom: 96, zIndex: 9000, pointerEvents: 'auto' } },
+      return h('div', { style: { position: 'fixed', left: 16, bottom: 96, zIndex: 100000, pointerEvents: 'auto' } },
         h(RoundPnlChip, null),
         h(MessageBell, { t: t, openPanel: onLaunch }),
         h('button', {
