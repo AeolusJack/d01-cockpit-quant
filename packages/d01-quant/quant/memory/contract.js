@@ -133,7 +133,7 @@ function present(value, path = '') {
 export function contractAudit(db, { limit = 400, since = 0 } = {}) {
   if (!since) {
     try {
-      const row = db.prepare("SELECT value FROM memory_meta WHERE key = 'contract.since'").get()
+      const row = db.prepare('SELECT value FROM memory_meta WHERE key = ?').get(`contract.since.v${CONTRACT_VERSION}`)
       since = Number(row?.value ?? 0) || 0
     } catch { since = 0 }
   }

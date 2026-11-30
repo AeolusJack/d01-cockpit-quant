@@ -711,7 +711,8 @@ function captureReview(db, snapshot) {
  */
 export function captureTick(snapshot) {
   return guard(() => {
-    if (!metaGet(memoryDb(), 'contract.since')) metaSet(memoryDb(), 'contract.since', Date.now())
+    const contractKey = 'contract.since.v2'
+    if (!metaGet(memoryDb(), contractKey)) metaSet(memoryDb(), contractKey, Date.now())
     if (!snapshot || !snapshot.session?.runId) return { captured: 0 }
     const mem = memoryDb()
     if (metaGet(mem, 'backfill.decision-evidence.v1') !== 'done') {
