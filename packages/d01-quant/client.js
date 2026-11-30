@@ -5022,7 +5022,7 @@ function createStore(initial) {
               h('span', { style: { fontVariantNumeric: 'tabular-nums' } }, fmtPrice(position.entry)),
               h('span', { style: { fontVariantNumeric: 'tabular-nums' } }, Number(position.qty ?? 0).toFixed(4)),
               h('span', { style: { color: MUTED } }, position.openedAt ? new Date(position.openedAt).toLocaleString('zh-CN', { hour12: false }) : '—'))))
-          : h('div', { style: { fontSize: 8.5, color: MUTED } }, train?.enabled ? '训练运行中，暂无持仓。' : '训练未运行。')),
+          : h('div', { style: { fontSize: 8.5, color: MUTED } }, train?.enabled ? '训练盘运行中，正在等趋势；上方候选出现“做多/做空”才会开仓。' : '训练未运行。')),
         h(Section, { title: '训练成交明细', hint: '训练期间每次开仓/平仓、位置与盈亏；最新在上' },
           journal.length ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 3, fontSize: 9 } },
             h('div', { style: { display: 'grid', gridTemplateColumns: '88px 1.1fr 40px 82px 82px 70px 76px 1fr', gap: 5, color: MUTED, fontSize: 8, padding: '0 4px' } },
