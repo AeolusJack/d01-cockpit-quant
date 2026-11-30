@@ -4701,8 +4701,12 @@ function createStore(initial) {
 
       if (!data) {
         return h(Section, { title: '全球态势', hint: '世界 → 资金 → 产业 → 标的' },
-          h('div', { style: { fontSize: 9, color: error ? DOWN : MUTED } },
-            error ? `读取失败：${error}` : '正在读取全球指数与本地快照…'))
+          h('div', { style: { display: 'flex', flexDirection: 'column', alignItems: 'center', justifyContent: 'center', gap: 8, minHeight: 240, border: `1px dashed ${LINE}`, borderRadius: 10, background: 'var(--dsw-alias-bg-layer-1)' } },
+            h('div', { style: { width: 22, height: 22, borderRadius: '50%', border: `2px solid ${LINE}`, borderTopColor: BRAND, animation: 'd01-world-spin 1s linear infinite' } }),
+            h('div', { style: { fontSize: 11, fontWeight: 600, color: error ? DOWN : INK } }, error ? `读取失败：${error}` : '正在读取全球行情与本地快照…'),
+            h('div', { style: { fontSize: 9, color: MUTED } }, '东财 → 腾讯 → 新浪，多源降级；首次约 10–20 秒，缺失保持未知，不补假值。'),
+            error ? h(Chip, { onClick: () => { void load() } }, '重试') : null,
+            h('style', null, '@keyframes d01-world-spin{to{transform:rotate(360deg)}}')))
       }
 
       const dialColor = value => (value == null ? MUTED : value > 0.15 ? UP : value < -0.15 ? DOWN : WARN)
