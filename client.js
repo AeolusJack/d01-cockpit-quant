@@ -6384,7 +6384,7 @@ function createStore(initial) {
         } catch (err) { setError(String(err?.message ?? err)) } finally { setBusy(false) }
       }
       const items = data?.items ?? []
-      return h(Section, { title: '自动剧本草稿', hint: '公开新闻 → 规则识别 → 人工确认 → 建档；未确认不参与任何计算' },
+      return h(Section, { title: '自动剧本草稿', hint: '公开新闻 → 模型/规则识别 → 人工确认 → 建档；未确认不参与任何计算' },
         h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6 } },
           h('span', { style: { fontSize: 9, color: MUTED } }, `待确认 ${data?.summary?.total ?? items.length} 条 · 政策 ${data?.summary?.policy ?? 0} · 人物 ${data?.summary?.actor ?? 0} · ${data?.summary?.llmReady ? '模型已启用' : '模型未启用（规则识别）'}`),
           h(Chip, { onClick: () => { void scan() }, disabled: busy }, busy ? '分析中…' : '立即分析新闻'),

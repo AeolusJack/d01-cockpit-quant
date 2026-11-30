@@ -347,22 +347,24 @@ export const decide = consult
 export async function completeJson({ system = '只输出严格 JSON，不要解释。', user = '', maxTokens = 1600 } = {}) {
   const config = loadConfig()
   if (!brainReady(config)) throw new Error('LLM 未启用或缺少 apiKey，请在量化设置里配置模型')
-  const response = await netRequest(`${String(config.llm.baseUrl).replace(/\/$/, '')}/chat/completions`, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${config.llm.apiKey}` },
-    body: JSON.stringify({
-      model: config.llm.model || 'deepseek-chat',
-      temperature: 0.2,
-      max_tokens: Math.max(400, Number(maxTokens) || 1600),
-      response_format: { type: 'json_object' },
-      messages: [{ role: 'system', content: system }, { role: 'user', content: user }],
-    }),
-    timeout: Math.max(60000, Number(config.llm.timeoutMs ?? 90000)),
-    useProxy: true,
-  })
-  const body = typeof response === 'string' ? JSON.parse(response) : response
-  const text = body?.choices?.[0]?.message?.content ?? ''
-  const match = String(text).match(/\{[\s\S]*\}/)
-  if (!match) throw new Error('模型没有返回 JSON')
-  return JSON.parse(match[0])
+  const base = { model: config.llm.model || 'deepseek-chat', temperature: 0.2, response_format: { type: 'json_object' }, messages: [{ role: 'system', content: system }, { role: 'user', content: user }] }
+  let lastText = ''
+  let budget = Math.max(800, Number(maxTokens) || 1600)
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const response = await netRequest(`${String(config.llm.baseUrl).replace(/\/$/, '')}/chat/completions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${config.llm.apiKey}` },
+      body: JSON.stringify({ ...base, max_tokens: budget }),
+      timeout: Math.max(60000, Number(config.llm.timeoutMs ?? 90000)),
+      useProxy: true,
+    })
+    const body = typeof response === 'string' ? JSON.parse(response) : response
+    const text = body?.choices?.[0]?.message?.content ?? ''
+    lastText = String(text)
+    const match = lastText.match(/\{[\s\S]*\}/)
+    if (match) return JSON.parse(match[0])
+    // 推理型模型可能把预算耗在 reasoning 上，内容为空；加倍预算再要一次。
+    budget = Math.min(8000, budget * 2)
+  }
+  throw new Error(`模型没有返回 JSON：${lastText.slice(0, 160) || '（空内容）'}`)
 }
