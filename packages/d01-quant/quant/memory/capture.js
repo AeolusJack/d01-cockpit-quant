@@ -378,6 +378,13 @@ function captureExecution(db, snapshot, afterTs) {
       type = entry.action === 'stop' ? 'session.stop' : 'session.event'
     } else if (entry.kind === 'order') {
       type = 'execution.order'
+    } else if (entry.kind === 'core') {
+      type = 'core.guard'
+      payload = {
+        ...entry,
+        gate: entry.action ?? null,
+        quality: entry.quality ?? null,
+      }
     } else {
       continue
     }

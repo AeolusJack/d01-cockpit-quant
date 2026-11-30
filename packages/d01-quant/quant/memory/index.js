@@ -15,7 +15,7 @@ export {
 
 export {
   decisionTrace, summarize, river, graph, neighbours, path, evidenceGaps, summary as memorySummary,
-  researchExport,
+  researchExport, conceptGraph,
 } from './query.js'
 
 export { computeMetrics, cognitiveMatrix } from './metrics.js'
@@ -29,3 +29,11 @@ export {
 export {
   configHashOf, recordRunVersion, recordStrategyVersion, recordPromptVersion, lineageView, diffVersions,
 } from './lineage.js'
+
+export {
+  scanAudit, listAudit, fixAudit, autoFixAudit, auditSummary, RULES as AUDIT_RULES,
+} from './audit.js'
+
+export { structuredCore, coreStatus, gateFor } from './core.js'
+
+export { growth } from './growth.js'

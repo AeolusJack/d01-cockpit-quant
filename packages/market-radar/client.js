@@ -841,7 +841,6 @@ window.__ModuleLoader__.load({
         h('div', { style: { display: 'flex', alignItems: 'center', gap: 10, padding: '11px 16px 9px', borderBottom: `1px solid ${LINE}`, flexWrap: 'wrap' } },
           h('div', { style: { display: 'grid', gap: 2, minWidth: 0 } },
             h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
-              h('span', { style: { fontSize: 14, fontWeight: 700, letterSpacing: 0.2 } }, t('panel')),
               tab === 'equity'
                 ? h('span', { style: { fontSize: 9.5, padding: '0 5px', borderRadius: 999, border: `1px solid ${LINE}`, color: state.equity?.session?.state === 'open' ? UP : MUTED } }, t(`equity.session.${state.equity?.session?.label ?? 'closed'}`))
                 : state.cn?.session

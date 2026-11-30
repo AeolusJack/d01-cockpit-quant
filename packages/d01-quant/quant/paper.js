@@ -193,7 +193,7 @@ export function closeAll(state, marks = {}, reason = 'session-stop', options = {
  * One engine tick.
  * updates: [{ key, label, price, high, low, atr, regime, conviction, direction }]
  */
-export function step(state, updates, { threshold = PAPER_DEFAULTS.threshold, ts = Date.now(), fees = null, fundingAware = undefined, trail = null, sizing = null } = {}) {
+export function step(state, updates, { threshold = PAPER_DEFAULTS.threshold, ts = Date.now(), fees = null, fundingAware = undefined, trail = null, sizing = null, blockOpen = null } = {}) {
   const costs = costOf({ fees })
   const useFunding = fundingAware ?? costs.fundingAware
   // Trailing stop is opt-out: once a position is up `beAtR` risk units the stop
@@ -271,6 +271,7 @@ export function step(state, updates, { threshold = PAPER_DEFAULTS.threshold, ts 
       continue
     }
     if (!update.direction || update.conviction < threshold) continue
+    if (blockOpen && blockOpen.has(update.key)) continue
     if (Object.keys(state.positions).length >= PAPER_DEFAULTS.maxPositions) continue
     if (!(update.stopDistance > 0) || !Number.isFinite(update.price) || update.price <= 0) continue
     // Risk first, then the per-symbol margin cap, then the gross cap; the tape's

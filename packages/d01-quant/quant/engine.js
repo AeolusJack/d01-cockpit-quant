@@ -26,6 +26,8 @@ import { brainDue, brainReady, consult as brainConsult } from './llm.js'
 import { kindOf as notifyKind, notify } from './notify.js'
 import { marketOrder } from './venue.js'
 import { captureTick } from './memory/capture.js'
+import { gateFor, structuredCore } from './memory/core.js'
+import { memoryDb } from './memory/store.js'
 import { marketOrder as okxMarketOrder, applySettings as okxApplySettings, test as okxTest } from './venue-okx.js'
 import { cached, json } from '../net.js'
 
@@ -294,6 +296,11 @@ export async function evaluate(def, deriv, extra = [], overlay = null, tuning = 
 }
 
 let lastSnapshot = null
+const coreLogged = new Map()
+// /snapshot 以 tick=false 重建视图时不会重新跑核心闸门；保留最近一次结果，
+// 否则页面每次轮询都会把 core 显示成 null。
+let lastCoreSummary = null
+let lastCoreBuildAt = 0
 let lastError = null
 
 /** Log label: the real venue once armed, otherwise the paper book. */
@@ -467,6 +474,7 @@ async function buildSnapshot({ tick = false } = {}) {
   const sessionBefore = getSession()
   const marks = Object.fromEntries(instruments.map(item => [item.key, item.price]))
   let risk = null
+  let coreSummary = null
 
   // The evaluate phase above can take seconds (network bars), so the run may
   // have been stopped while it ran. Re-read the session right before any
@@ -506,6 +514,16 @@ async function buildSnapshot({ tick = false } = {}) {
           fundingApr: item.extras?.fundingApr ?? null,
         }
       })
+    // Structured core: audited evidence can block new entries or halve risk.
+    // It never closes a position and never changes exits — only entries/budget.
+    const coreGate = gateFor(instruments, { config })
+    coreSummary = { enabled: coreGate.enabled, gates: coreGate.gates, notes: coreGate.notes }
+    lastCoreSummary = coreSummary
+    // 10 分钟一次把新事件折进核心资产；失败只影响展示，不阻塞 tick。
+    if (Date.now() - lastCoreBuildAt > 10 * 60 * 1000) {
+      lastCoreBuildAt = Date.now()
+      try { structuredCore(memoryDb(), { from: Date.now() - 30 * 86400000 }) } catch { /* keep previous core */ }
+    }
     const sizing = {
       perp: {
         ...PERP_DEFAULTS,
@@ -514,9 +532,23 @@ async function buildSnapshot({ tick = false } = {}) {
       },
       riskPerTrade: Number(config.sizing?.riskPerTrade ?? paper.PAPER_DEFAULTS.riskPerTrade),
       overrides: config.sizing?.overrides ?? null,
-      bias: config.sizing?.bias ?? null,
+      bias: { ...(config.sizing?.bias ?? {}), ...coreGate.bias },
     }
-    const result = paper.step(state, updates, { fees: config.fees, trail: scaleTrail(config.exitPolicy?.trail ?? null, overlay?.trailBias), sizing })
+    const result = paper.step(state, updates, { fees: config.fees, trail: scaleTrail(config.exitPolicy?.trail ?? null, overlay?.trailBias), sizing, blockOpen: coreGate.blockOpen })
+    for (const gate of coreGate.gates) {
+      const stamp = `${gate.key}:${gate.action}`
+      if (Date.now() - (coreLogged.get(stamp) ?? 0) < 10 * 60 * 1000) continue
+      coreLogged.set(stamp, Date.now())
+      logEvent({
+        kind: 'core',
+        action: gate.action,
+        key: gate.key,
+        label: gate.label,
+        status: 'applied',
+        quality: gate.quality,
+        note: `核心修正层：${gate.reason}`,
+      })
+    }
     events = result.events
     current = result.state
     paper.saveState(current)
@@ -920,6 +952,7 @@ async function buildSnapshot({ tick = false } = {}) {
     venue: venueInfo(),
     config: publicConfig(),
     risk,
+    core: coreSummary ?? lastCoreSummary,
     decision: summarizeDecision({
       instruments,
       summary,

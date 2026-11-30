@@ -1197,9 +1197,12 @@ window.__ModuleLoader__.load({
       // Top strip inside the panel body (left aligned): Star / community /
       // sponsor / download. One line at rest; sponsor and community open their
       // details on click, so nothing covers the tape while watching it.
+      // macOS 的窗口交通灯压在左上角，关于入口如果左对齐会被盖住。
+      // 右对齐后与窗口控制区解耦，窄屏也只会往右自适应，不改变原有入口顺序。
       const aboutBar = h('div', {
         style: {
-          display: 'flex', alignItems: 'center', padding: '3px 12px',
+          display: 'flex', alignItems: 'center', justifyContent: 'flex-end',
+          padding: '3px 14px 3px 88px',
           minHeight: 26, flexShrink: 0, borderBottom: `1px solid ${LINE}`,
         },
       }, h(AboutLinks, { t }))

@@ -1,6 +1,6 @@
 {
   "name": "d01-suite",
-  "version": "2.9.0",
+  "version": "2.9.1",
   "private": true,
   "type": "module",
   "icon": "./icon.svg",

@@ -221,7 +221,8 @@ export function computeMetrics(db, options = {}) {
     review: {
       expectedRuns: expectedRuns.length,
       reviewedRuns: reviewedRuns.length,
-      coveragePct: pct(reviewedRuns.length, expectedRuns.length),
+      coveragePct: expectedRuns.length ? pct(reviewedRuns.length, expectedRuns.length) : null,
+      note: expectedRuns.length ? null : '还没有结束的会话，暂时无法计算复盘覆盖率',
     },
     validation: {
       due: due.length,

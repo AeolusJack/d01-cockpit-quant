@@ -829,7 +829,6 @@ window.__ModuleLoader__.load({
         h('div', { style: { display: 'flex', alignItems: 'center', gap: 10, padding: '11px 16px 9px', borderBottom: `1px solid ${LINE}`, flexWrap: 'wrap' } },
           h('div', { style: { display: 'grid', gap: 2, minWidth: 0 } },
             h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
-              h('span', { style: { fontSize: 14, fontWeight: 700, letterSpacing: 0.2 } }, t('panel')),
               tab === 'equity'
                 ? h('span', { style: { fontSize: 9.5, padding: '0 5px', borderRadius: 999, border: `1px solid ${LINE}`, color: state.equity?.session?.state === 'open' ? UP : MUTED } }, t(`equity.session.${state.equity?.session?.label ?? 'closed'}`))
                 : state.cn?.session
@@ -1901,7 +1900,14 @@ function createStore(initial) {
       defaultsBusy: null,
       defaultsNote: null,
       evolution: {
-        tab: 'graph',
+        tab: 'overview',
+        concept: null,
+        conceptNode: null,
+        growth: null,
+        core: null,
+        audit: null,
+        auditRow: null,
+        auditPatch: '',
         graph: null,
         metrics: null,
         experiences: null,
@@ -4437,6 +4443,8 @@ function createStore(initial) {
       experiment: { label: '实验', color: '#84cc16' },
       version: { label: '版本', color: '#64748b' },
       external: { label: '外部', color: '#ec4899' },
+      core: { label: '核心资产', color: '#0891b2' },
+      audit: { label: '数据审计', color: '#be123c' },
     }
     const EV_KIND_FALLBACK = { label: '其他', color: '#8b8d98' }
     const EV_STATUS = {
@@ -4455,12 +4463,54 @@ function createStore(initial) {
       na: { label: '不适用', color: '#8b8d98' },
     }
     const EV_TABS = [
-      ['graph', '演化图谱'],
-      ['river', '时间长河'],
+      ['overview', '总览'],
+      ['graph', '概念图'],
       ['trace', '决策轨迹'],
+      ['river', '时间长河'],
       ['insights', '规律与验证'],
-      ['snapshots', '研究快照'],
+      ['audit', '数据审计'],
+      ['growth', '成长度'],
+      ['system', '第三视角'],
     ]
+    const EV_HELP = {
+      overview: {
+        what: '这一页把“机器记了什么、哪里不可靠、现在强在哪、下一步该补什么”放在一屏里。',
+        how: '先看成长度与核心质量，再看下方四个入口；红色待办优先处理，灰色是样本不足而不是 0。',
+      },
+      graph: {
+        what: '概念图不是流程图装饰，而是把真实事件按六个阶段折叠后的证据地图：市场输入→决策→执行→复盘→经验→核心。',
+        how: '从左往右读；节点里的数字是样本数，不是收益。点节点看它对应的真实样本与轨迹；聚合不会替代原始证据。',
+      },
+      trace: {
+        what: '某一轮运行当时真实看到、想到、做了什么；用于回答“这笔单为什么开/为什么没开”。',
+        how: '先选运行，再按时间从上往下看；证据徽标说明当时数据是否完整。点一行看原始载荷；决策可生成反事实镜像。',
+      },
+      river: {
+        what: '按天看决策与成交的密度，以及每轮运行的开始/结束与盈亏。',
+        how: '点一根柱子把图谱冻结到当天结束（只读历史，不重跑）；要研究“当时如果怎样”请用独立实验。',
+      },
+      insights: {
+        what: '把证据变成可检验的经验：先检索相似案例与反例，再提交候选，跑正反镜像，最后人工确认。',
+        how: '分母与样本量写在卡片上；无样本显示未知。机械检验最多到“验证中”，晋级必须你点确认。',
+      },
+      audit: {
+        what: '原始事件里不合规、缺字段、价格异常或图谱投影断链的数据，会先进入审计队列，不会直接喂给引擎。',
+        how: '点“扫描”发现问题；逐条看原始载荷后人工修正，或让 AI 给出补丁再逐条校验。只有合格且经审计的数据才进入核心。',
+      },
+      growth: {
+        what: '九级成长度衡量的是“证据积累与自我修正能力”，不是收益率排名。',
+        how: '每级要求全部满足才晋级；卡片列出还差多少。任何一级都不会因为单次盈利跳级。',
+      },
+      system: {
+        what: '第三视角：把行情、采集、记忆、审计、核心、决策、复盘、验证放在同一张系统图里。',
+        how: '顺着箭头看数据流；红色是人工闸门，虚线是只读研究通道。你可以在审计与经验晋级两处介入。',
+      },
+    }
+    const EV_SEVERITY = {
+      critical: { label: '关键', color: '#e5484d' },
+      warning: { label: '警告', color: '#d9a636' },
+      info: { label: '提示', color: '#0ea5e9' },
+    }
 
     function evTime(ts) {
       if (!ts) return '—'
@@ -4505,6 +4555,39 @@ function createStore(initial) {
       return { from: Date.now() - ev.range * 86400000, to: Date.now() }
     }
 
+    // 「?」默认只显示一行提示，点开才是完整说明；悬浮也有同样的文字，
+    // 这样第一次用的人不需要先读文档。
+    function EvHelp({ help }) {
+      const [open, setOpen] = useState(false)
+      if (!help) return null
+      return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6 } },
+        h('div', { style: { display: 'flex', alignItems: 'center', gap: 6 } },
+          h('span', {
+            title: `${help.what}\n\n怎么看：${help.how}`,
+            style: {
+              width: 15, height: 15, borderRadius: 8, border: `1px solid ${LINE}`, color: MUTED,
+              display: 'inline-flex', alignItems: 'center', justifyContent: 'center', fontSize: 9, cursor: 'help',
+            },
+          }, '?'),
+          h('span', { style: { fontSize: 9, color: MUTED, flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, help.what),
+          h('button', {
+            type: 'button', onClick: () => setOpen(value => !value),
+            style: { appearance: 'none', border: 'none', background: 'transparent', color: BRAND, cursor: 'pointer', fontSize: 9, padding: 0 },
+          }, open ? '收起' : '展开说明'),
+        ),
+        open
+          ? h('div', {
+            style: {
+              fontSize: 9.5, color: MUTED, lineHeight: 1.7, padding: '7px 9px',
+              border: `1px solid ${LINE}`, borderRadius: 8, background: 'var(--dsw-alias-bg-layer-2)',
+            },
+          },
+          h('div', null, help.what),
+          h('div', { style: { marginTop: 4, color: INK } }, `怎么看：${help.how}`))
+          : null,
+      )
+    }
+
     async function loadEvolution({ keepNode = false } = {}) {
       const ev = store.get().evolution
       const { from, to } = evRange(ev)
@@ -4520,8 +4603,18 @@ function createStore(initial) {
           readJson(`${API}/memory/gaps?limit=60`),
           readJson(`${API}/memory/snapshots?limit=40`),
         ])
+        // 概念图、成长度、核心、审计是这一轮新增的读模型；单个失败不应让
+        // 整页空白，所以单独兜底。
+        const settle = await Promise.allSettled([
+          readJson(`${API}/memory/concept?from=${from}&to=${to}`),
+          readJson(`${API}/memory/growth`),
+          readJson(`${API}/memory/core`),
+          readJson(`${API}/memory/audit?limit=80`),
+        ])
+        const [concept, growth, core, audit] = settle.map(result => (result.status === 'fulfilled' ? result.value : null))
         evPatch({
           graph, metrics, experiences, lineage, river, gaps, snapshots,
+          concept, growth, core, audit,
           busy: false,
           node: keepNode ? store.get().evolution.node : null,
           trace: store.get().evolution.trace,
@@ -4660,52 +4753,48 @@ function createStore(initial) {
 
     function EvolutionGraph({ ev, t }) {
       const [zoom, setZoom] = useState(1)
-      const graph = ev.graph ?? { nodes: [], edges: [] }
+      const concept = ev.concept
+      if (!concept) {
+        return h('div', { style: { fontSize: 10, color: MUTED, padding: '28px 0', textAlign: 'center' } },
+          ev.busy ? '正在折叠概念图…' : '还没有可展示的概念。先让引擎跑一轮，或把时间范围放宽。')
+      }
       const query = ev.query.trim().toLowerCase()
-      const nodes = useMemo(() => {
-        let list = graph.nodes ?? []
-        if (ev.instrument) list = list.filter(node => !node.instrument || node.instrument === ev.instrument)
-        if (query) list = list.filter(node => String(node.label ?? '').toLowerCase().includes(query))
-        return list
-      }, [graph.nodes, ev.instrument, query])
-      const kept = useMemo(() => new Set(nodes.map(node => node.id)), [nodes])
-      const edges = useMemo(() => (graph.edges ?? []).filter(edge => kept.has(edge.from) && kept.has(edge.to)), [graph.edges, kept])
-      const width = 760
-      const height = 430
+      const lanes = concept.lanes ?? []
+      const nodes = (concept.nodes ?? []).filter(node => {
+        if (ev.instrument && node.filter?.instrument && node.filter.instrument !== ev.instrument) return false
+        if (query && !String(node.label ?? '').toLowerCase().includes(query)) return false
+        return true
+      })
+      const kept = new Set(nodes.map(node => node.id))
+      const edges = (concept.edges ?? []).filter(edge => kept.has(edge.from) && kept.has(edge.to))
+      const width = 980
+      const height = 540
+      const top = 86
+      const bottom = height - 42
+      const maxCount = Math.max(1, ...nodes.map(node => Number(node.count ?? 1)))
+      const laneX = index => 88 + index * ((width - 176) / Math.max(1, lanes.length - 1))
       const layout = useMemo(() => {
-        const byKind = new Map()
-        for (const node of nodes) {
-          if (!byKind.has(node.kind)) byKind.set(node.kind, [])
-          byKind.get(node.kind).push(node)
-        }
-        const kinds = [...byKind.keys()]
         const result = new Map()
-        const cx = width / 2
-        const cy = height / 2
-        kinds.forEach((kind, kindIndex) => {
-          const list = byKind.get(kind).slice().sort((a, b) => Number(b.count ?? 1) - Number(a.count ?? 1))
-          const base = (kindIndex / Math.max(1, kinds.length)) * Math.PI * 2 - Math.PI / 2
+        lanes.forEach((lane, laneIndex) => {
+          const list = nodes.filter(node => node.lane === lane.id).sort((a, b) => Number(b.count ?? 1) - Number(a.count ?? 1))
+          const x = laneX(laneIndex)
+          const gap = list.length > 1 ? (bottom - top) / (list.length - 1) : 0
           list.forEach((node, index) => {
-            const spread = Math.min(1.6, 0.32 * list.length)
-            const angle = base + (list.length === 1 ? 0 : (index / Math.max(1, list.length - 1) - 0.5) * spread)
-            const radius = 92 + (index % 4) * 26
-            result.set(node.id, { x: cx + Math.cos(angle) * radius, y: cy + Math.sin(angle) * radius })
+            const y = list.length > 1 ? top + index * gap : (top + bottom) / 2
+            result.set(node.id, { x, y })
           })
         })
         return result
-      }, [nodes])
-      const selected = ev.node
-      if (!nodes.length) {
-        return h('div', { style: { fontSize: 10, color: MUTED, padding: '28px 0', textAlign: 'center', lineHeight: 1.8 } },
-          ev.busy ? '正在读取记忆投影…' : '还没有可展示的节点。启动一轮量化运行，让机器先留下证据；或把时间范围放宽。')
-      }
-      const maxCount = Math.max(1, ...nodes.map(node => Number(node.count ?? 1)))
-      return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6 } },
-        h('div', { style: { display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' } },
-          h('span', { style: { fontSize: 9.5, color: MUTED } }, `${nodes.length} 个聚合节点 · ${edges.length} 条关系`),
+      }, [nodes, lanes])
+      const maxEdge = Math.max(1, ...edges.map(edge => Number(edge.count ?? 1)))
+      const selected = ev.conceptNode ? nodes.find(node => node.id === ev.conceptNode) : null
+      const selectedSamples = selected?.samples ?? []
+      return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6, position: 'relative' } },
+        h('div', { style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' } },
+          h('span', { style: { fontSize: 9.5, color: MUTED } }, `${nodes.length} 个概念 · ${edges.length} 条关系 · 数字为样本数`),
           ev.asOf ? evBadge(`历史冻结 ${evDay(ev.asOf)}`, WARN) : null,
           h('div', { style: { marginLeft: 'auto', display: 'flex', gap: 4, alignItems: 'center' } },
-            h('button', { type: 'button', onClick: () => setZoom(value => Math.max(0.5, Number((value - 0.15).toFixed(2)))), style: { appearance: 'none', border: `1px solid ${LINE}`, background: 'transparent', color: MUTED, borderRadius: 6, cursor: 'pointer', fontSize: 10, padding: '1px 7px' } }, '−'),
+            h('button', { type: 'button', onClick: () => setZoom(value => Math.max(0.6, Number((value - 0.15).toFixed(2)))), style: { appearance: 'none', border: `1px solid ${LINE}`, background: 'transparent', color: MUTED, borderRadius: 6, cursor: 'pointer', fontSize: 10, padding: '1px 7px' } }, '−'),
             h('span', { style: { fontSize: 9, color: MUTED, minWidth: 32, textAlign: 'center' } }, `${Math.round(zoom * 100)}%`),
             h('button', { type: 'button', onClick: () => setZoom(value => Math.min(2, Number((value + 0.15).toFixed(2)))), style: { appearance: 'none', border: `1px solid ${LINE}`, background: 'transparent', color: MUTED, borderRadius: 6, cursor: 'pointer', fontSize: 10, padding: '1px 7px' } }, '+'),
           ),
@@ -4713,61 +4802,73 @@ function createStore(initial) {
         h('div', { style: { border: `1px solid ${LINE}`, borderRadius: 8, background: 'var(--dsw-alias-bg-base)', overflow: 'hidden' } },
           h('svg', { viewBox: `0 0 ${width} ${height}`, style: { width: '100%', height: 'auto', display: 'block' } },
             h('defs', null,
-              h('marker', { id: 'ev-arrow', viewBox: '0 0 8 8', refX: 7, refY: 4, markerWidth: 5, markerHeight: 5, orient: 'auto' },
+              h('marker', { id: 'ev-arrow2', viewBox: '0 0 8 8', refX: 7, refY: 4, markerWidth: 5, markerHeight: 5, orient: 'auto' },
                 h('path', { d: 'M0,0 L8,4 L0,8 Z', fill: 'var(--dsw-alias-label-tertiary)' }))),
             h('g', { transform: `translate(${width / 2} ${height / 2}) scale(${zoom}) translate(${-width / 2} ${-height / 2})` },
-              edges.map(edge => {
+              lanes.map((lane, index) => {
+                const x = laneX(index)
+                return h('g', { key: lane.id },
+                  h('rect', { x: x - 68, y: 34, width: 136, height: height - 52, rx: 10, fill: index % 2 ? 'var(--dsw-alias-bg-layer-2)' : 'transparent', stroke: LINE, strokeOpacity: 0.35 }),
+                  h('text', { x, y: 22, textAnchor: 'middle', fontSize: 11, fontWeight: 650, fill: INK }, lane.label),
+                  h('text', { x, y: 35, textAnchor: 'middle', fontSize: 7.5, fill: MUTED }, lane.note),
+                )
+              }),
+              edges.map((edge, index) => {
                 const a = layout.get(edge.from)
                 const b = layout.get(edge.to)
                 if (!a || !b) return null
-                const active = selected && (edge.from === selected || edge.to === selected)
-                return h('line', {
-                  key: edge.id,
-                  x1: a.x, y1: a.y, x2: b.x, y2: b.y,
-                  stroke: active ? BRAND : 'var(--dsw-alias-label-tertiary)',
-                  strokeWidth: active ? 1.8 : 0.7,
-                  strokeOpacity: active ? 0.9 : 0.28,
-                  markerEnd: 'url(#ev-arrow)',
-                })
+                const active = ev.conceptNode && (edge.from === ev.conceptNode || edge.to === ev.conceptNode)
+                const midX = (a.x + b.x) / 2
+                const path = `M ${a.x} ${a.y} C ${midX} ${a.y}, ${midX} ${b.y}, ${b.x} ${b.y}`
+                return h('g', { key: `${edge.from}-${edge.to}-${index}` },
+                  h('path', {
+                    d: path, fill: 'none', markerEnd: 'url(#ev-arrow2)',
+                    stroke: active ? BRAND : 'var(--dsw-alias-label-tertiary)',
+                    strokeWidth: active ? 2 : 0.7 + (Number(edge.count ?? 1) / maxEdge) * 1.6,
+                    strokeOpacity: active ? 0.9 : 0.28,
+                  }),
+                  h('text', { x: midX, y: (a.y + b.y) / 2 - 3, textAnchor: 'middle', fontSize: 6.5, fill: MUTED, opacity: 0.85 }, edge.relation),
+                )
               }),
               nodes.map(node => {
                 const point = layout.get(node.id)
+                if (!point) return null
                 const meta = EV_KINDS[node.kind] ?? EV_KIND_FALLBACK
-                const radius = 7 + Math.sqrt(Number(node.count ?? 1) / maxCount) * 12
-                const active = selected === node.id
-                return h('g', { key: node.id, transform: `translate(${point.x} ${point.y})`, style: { cursor: 'pointer' }, onClick: () => { void loadNode(active ? null : node.id) } },
-                  h('circle', { r: radius, fill: meta.color, fillOpacity: active ? 0.95 : 0.72, stroke: active ? '#fff' : 'none', strokeWidth: 1.2 }),
-                  active || radius > 12 || nodes.length < 40
-                    ? h('text', {
-                      x: radius + 4, y: 3, fontSize: 7.5, fill: INK,
-                      style: { paintOrder: 'stroke', stroke: 'var(--dsw-alias-bg-base)', strokeWidth: 2 },
-                    }, String(node.label ?? '').slice(0, 18))
-                    : null,
+                const radius = 10 + Math.sqrt(Number(node.count ?? 1) / maxCount) * 16
+                const active = ev.conceptNode === node.id
+                return h('g', {
+                  key: node.id, transform: `translate(${point.x} ${point.y})`, style: { cursor: 'pointer' },
+                  onClick: () => evPatch({ conceptNode: active ? null : node.id }),
+                },
+                h('circle', { r: radius, fill: meta.color, fillOpacity: active ? 0.95 : 0.8, stroke: active ? '#fff' : 'none', strokeWidth: 1.4 }),
+                h('text', { y: -2, textAnchor: 'middle', fontSize: 7.5, fontWeight: 650, fill: '#fff', style: { paintOrder: 'stroke', stroke: meta.color, strokeWidth: 2 } }, String(node.count ?? '')),
+                h('text', { y: radius + 10, textAnchor: 'middle', fontSize: 7.5, fill: INK, style: { paintOrder: 'stroke', stroke: 'var(--dsw-alias-bg-base)', strokeWidth: 2.4 } }, String(node.label ?? '').slice(0, 16)),
                 )
               }),
             ),
           ),
         ),
-        h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap', fontSize: 9, color: MUTED } },
-          Object.entries(EV_KINDS).filter(([kind]) => nodes.some(node => node.kind === kind)).map(([kind, meta]) =>
-            h('span', { key: kind, style: { display: 'inline-flex', gap: 3, alignItems: 'center' } },
-              h('span', { style: { width: 7, height: 7, borderRadius: 4, background: meta.color, display: 'inline-block' } }), meta.label)),
-        ),
-        ev.node && ev.neighbours
+        h('div', { style: { fontSize: 8.5, color: MUTED, lineHeight: 1.6 } },
+          concept.quality?.note ?? '', ' 点节点看样本；原始证据仍以决策轨迹为准。'),
+        selected
           ? h(Drawer, {
-            title: nodes.find(node => node.id === ev.node)?.label ?? ev.node,
-            subtitle: `${(EV_KINDS[nodes.find(node => node.id === ev.node)?.kind] ?? EV_KIND_FALLBACK).label} · 聚合 ${nodes.find(node => node.id === ev.node)?.count ?? 1} 次`,
-            onClose: () => { void loadNode(null) },
+            title: selected.label,
+            subtitle: `聚合样本 ${selected.count ?? 0} · ${(EV_KINDS[selected.kind] ?? EV_KIND_FALLBACK).label}${selected.meta?.critical ? ` · 关键审计 ${selected.meta.critical}` : ''}`,
+            onClose: () => evPatch({ conceptNode: null }),
           },
-          (ev.neighbours.edges ?? []).slice(0, 24).map(edge =>
-            h('div', { key: edge.id, style: { display: 'flex', gap: 6, alignItems: 'baseline', fontSize: 9.5, borderBottom: `1px solid ${LINE}`, paddingBottom: 4 } },
-              h('span', { style: { color: MUTED, flex: '0 0 auto' } }, edge.direction === 'out' ? '→' : '←'),
-              h('span', { style: { color: INK, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } },
-                edge.node?.label ?? edge.fromId ?? ''),
-              h('span', { style: { marginLeft: 'auto', color: MUTED, fontSize: 8.5 } }, edge.relation),
-            )),
-          (ev.neighbours.edges ?? []).length ? h('div', { style: { fontSize: 8.5, color: MUTED, lineHeight: 1.6 } },
-            '关系类型：时间引用 / uses / in_regime / produces / supports / leads_to。只展示投影，不改变量化运行。') : h('div', { style: { fontSize: 9.5, color: MUTED } }, '这个节点暂时没有邻居。'),
+          h('div', { style: { fontSize: 9, color: MUTED, lineHeight: 1.6 } }, '样本（点击跳到对应运行轨迹）：'),
+          selectedSamples.length
+            ? selectedSamples.map(sample =>
+              h('div', {
+                key: sample.id, onClick: () => { if (sample.runId) void loadTrace(sample.runId) },
+                style: { fontSize: 9, color: INK, borderBottom: `1px solid ${LINE}`, padding: '4px 0', cursor: sample.runId ? 'pointer' : 'default' },
+              },
+              h('div', { style: { color: MUTED, fontSize: 8.5 } }, `${evTime(sample.at)} · ${sample.type}`),
+              h('div', null, sample.summary)))
+            : h('div', { style: { fontSize: 9, color: MUTED } }, '这类节点是聚合概念，没有直接样本；到决策轨迹里按运行查看原始事件。'),
+          selected.filter?.audit
+            ? h('div', { style: { fontSize: 9, color: WARN } }, '到「数据审计」处理这些问题；处理后核心会在下一次构建时更新。')
+            : null,
           )
           : null,
       )
@@ -5124,6 +5225,339 @@ function createStore(initial) {
       )
     }
 
+    function EvolutionOverview({ ev, t }) {
+      const growth = ev.growth
+      const core = ev.core
+      const audit = ev.audit
+      const metrics = ev.metrics
+      const pending = audit?.summary?.pending ?? audit?.pending ?? 0
+      const critical = audit?.summary?.critical ?? 0
+      const qualities = core?.counts ?? {}
+      const cards = [
+        {
+          label: '成长度', value: growth ? `Lv.${growth.level}` : '—', sub: growth?.name ?? '读取中',
+          hint: growth ? `下一级：${growth.next?.name ?? '已到顶'}（${growth.nextProgress}%）` : '',
+          color: growth?.level >= 6 ? UP : BRAND,
+        },
+        {
+          label: '核心资产', value: core ? `${core.counts?.ok ?? 0}/${(core.cells ?? []).length}` : '—', sub: '健康 / 全部单元',
+          hint: `谨慎 ${qualities.caution ?? 0} · 阻断 ${qualities.blocked ?? 0} · 样本薄 ${qualities.thin ?? 0}`,
+          color: qualities.blocked ? DOWN : qualities.caution ? WARN : UP,
+        },
+        {
+          label: '待审计', value: String(pending), sub: critical ? `${critical} 条关键` : '无关键',
+          hint: '关键项会阻断新开仓；警告项会把风险预算减半。', color: critical ? DOWN : pending ? WARN : UP,
+        },
+        {
+          label: '复盘覆盖', value: metrics?.review?.coveragePct == null ? '暂无' : `${Number(metrics.review.coveragePct).toFixed(1)}%`,
+          sub: `${metrics?.review?.reviewedRuns ?? 0}/${metrics?.review?.expectedRuns ?? 0} 轮`, hint: metrics?.review?.note ?? '只统计运行超过 60 秒的会话。',
+        },
+        {
+          label: '证据完整率', value: metrics?.evidence?.completenessPct == null ? '—' : `${Number(metrics.evidence.completenessPct).toFixed(1)}%`,
+          sub: `${metrics?.evidence?.decisions ?? 0} 条决策`, hint: '部分/缺失单列，不用 0 代替。',
+        },
+        {
+          label: '已验证经验', value: String(metrics?.validation?.validated ?? 0), sub: '人工确认后计入',
+          hint: '机械检验最高到验证中；晋级需要人工确认。',
+        },
+      ]
+      return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
+        h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(128px,1fr))', gap: 8 } },
+          cards.map(card => h('div', {
+            key: card.label,
+            style: { border: `1px solid ${LINE}`, borderRadius: 9, padding: '8px 10px', background: 'var(--dsw-alias-bg-layer-1)', display: 'flex', flexDirection: 'column', gap: 1 },
+          },
+          h('span', { style: { fontSize: 9, color: MUTED } }, card.label),
+          h('span', { style: { fontSize: 19, fontWeight: 650, color: card.color ?? INK, fontVariantNumeric: 'tabular-nums' } }, card.value),
+          h('span', { style: { fontSize: 8.5, color: MUTED } }, card.sub),
+          h('span', { style: { fontSize: 8.5, color: MUTED, lineHeight: 1.5, marginTop: 2 } }, card.hint),
+          )),
+        ),
+        h('div', { style: { display: 'grid', gridTemplateColumns: 'minmax(0,1fr) minmax(0,1fr)', gap: 10, alignItems: 'start' } },
+          h(Section, { title: '这页怎么用', hint: '第一次看从这里开始' },
+            h('div', { style: { fontSize: 9.5, color: MUTED, lineHeight: 1.8 } },
+              h('div', null, '1. 先看“待审计”：红色关键项处理掉，决策才不会被阻断。'),
+              h('div', null, '2. 再看“概念图”：从左到右是市场→决策→执行→复盘→经验→核心。'),
+              h('div', null, '3. 经验必须跑正反检验并人工确认，才会进入核心、影响下一次开仓。'),
+              h('div', null, '4. 成长度只奖励可验证的积累，不奖励单次盈利或堆数据。'),
+            ),
+            h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 6 } },
+              h(Chip, { onClick: () => evPatch({ tab: 'audit' }) }, `处理审计 ${pending}`),
+              h(Chip, { onClick: () => evPatch({ tab: 'growth' }) }, '看成长度'),
+              h(Chip, { onClick: () => evPatch({ tab: 'system' }) }, '看系统第三视角'),
+            ),
+          ),
+          h(Section, { title: '核心修正层', hint: '决策前的最后一道本地闸门' },
+            core?.cells?.length
+              ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 3, maxHeight: 150, overflowY: 'auto' } },
+                core.cells.filter(cell => cell.quality !== 'ok').slice(0, 8).map(cell =>
+                  h('div', { key: cell.id, style: { display: 'flex', gap: 6, fontSize: 9, borderBottom: `1px solid ${LINE}`, paddingBottom: 3 } },
+                    evBadge(cell.quality === 'blocked' ? '阻断' : cell.quality === 'caution' ? '谨慎' : '样本薄', cell.quality === 'blocked' ? DOWN : cell.quality === 'caution' ? WARN : MUTED),
+                    h('span', { style: { color: INK } }, cell.instrument),
+                    h('span', { style: { color: MUTED } }, cell.regime ?? '全部'),
+                    h('span', { style: { marginLeft: 'auto', color: MUTED } }, `${cell.constraints?.[0] ?? '样本不足'}`))),
+                )
+              : h('div', { style: { fontSize: 9, color: MUTED, lineHeight: 1.6 } }, '还没有核心资产。到「数据审计」扫描并处理问题，或点“重建核心”。'),
+            h('div', { style: { display: 'flex', gap: 6, marginTop: 4 } },
+              h(Chip, {
+                onClick: () => {
+                  evPatch({ busy: true, note: null })
+                  void postJson('memory/core/rebuild?days=30', {}).then(() => loadEvolution({ keepNode: true }))
+                    .catch(error => evPatch({ busy: false, error: String(error?.message ?? error) }))
+                },
+              }, '重建核心'),
+            ),
+          ),
+        ),
+      )
+    }
+
+    function defaultAuditPatch(row) {
+      const rule = String(row?.rule ?? '')
+      if (rule === 'conviction_out_of_range') return { conviction: 0.5 }
+      if (rule === 'decision_action_invalid') return { action: 'wait' }
+      if (rule === 'direction_invalid') return { direction: 'flat' }
+      if (rule === 'order_side_invalid') return { side: 'long' }
+      if (rule === 'bar_time_missing') return { lastBarTs: Date.now() }
+      if (rule === 'instrument_price_invalid' || rule === 'order_price_invalid') return { price: 1 }
+      if (rule === 'decision_evidence_missing') return { evidence: ['manual:review'] }
+      if (rule === 'graph_orphan_edge') return { deleteEdge: true }
+      return {}
+    }
+
+    function EvolutionAudit({ ev, t }) {
+      const [busy, setBusy] = useState(false)
+      const [note, setNote] = useState(null)
+      const rows = ev.audit?.rows ?? []
+      const pending = ev.audit?.summary?.pending ?? rows.length
+      const close = () => evPatch({ auditRow: null, auditPatch: '' })
+      const scan = async () => {
+        setBusy(true); setNote(null)
+        try {
+          const result = await postJson('memory/audit/scan', {})
+          setNote(`扫描完成：新增 ${result.created ?? 0} 条`)
+          await loadEvolution({ keepNode: true })
+        } catch (error) { setNote(String(error?.message ?? error)) } finally { setBusy(false) }
+      }
+      const runAuto = async () => {
+        setBusy(true); setNote(null)
+        try {
+          const result = await postJson('memory/audit/auto', { useLlm: true })
+          setNote(`已处理 ${result.fixed ?? 0} 条${result.ai ? '（含 AI 建议）' : '（规则修复，未配置或未使用 AI）'}，跳过 ${result.skipped ?? 0} 条`)
+          await loadEvolution({ keepNode: true })
+        } catch (error) { setNote(String(error?.message ?? error)) } finally { setBusy(false) }
+      }
+      const applyFix = async () => {
+        const row = ev.auditRow
+        if (!row) return
+        let patch
+        try { patch = JSON.parse(ev.auditPatch || '{}') } catch { setNote('补丁不是合法 JSON'); return }
+        try {
+          const result = await postJson('memory/audit/fix', { id: row.id, patch, note: `界面人工修正 ${row.rule}`, actor: '我' })
+          if (!result.ok) { setNote(result.error ?? '修正失败'); return }
+          close(); setNote('已修正，重新扫描与重建核心后生效')
+          await loadEvolution({ keepNode: true })
+        } catch (error) { setNote(String(error?.message ?? error)) }
+      }
+      return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 8, position: 'relative' } },
+        h('div', { style: { display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' } },
+          evBadge(`待处理 ${pending}`, pending ? WARN : UP),
+          h('span', { style: { fontSize: 9, color: MUTED } }, `累计 ${ev.audit?.summary?.total ?? 0} 条 · 关键 ${ev.audit?.summary?.bySeverity?.critical ?? 0}`),
+          h('div', { style: { marginLeft: 'auto', display: 'flex', gap: 4 } },
+            h(Chip, { onClick: () => { void scan() } }, busy ? '处理中…' : '重新扫描'),
+            h(Chip, { onClick: () => { void runAuto() } }, '一键 AI 批量处理'),
+          ),
+        ),
+        note ? h('div', { style: { fontSize: 9, color: MUTED } }, note) : null,
+        h('div', { style: { fontSize: 9, color: WARN, lineHeight: 1.7 } },
+          '审计只处理“格式/证据完整性”，不替你判断行情方向。AI 只给补丁建议，逐条在这里应用；修正会改写原始事件的对应字段并留下记录。'),
+        rows.length
+          ? h('div', { style: { display: 'flex', flexDirection: 'column' } },
+            rows.map(row => {
+              const severity = EV_SEVERITY[row.severity] ?? EV_SEVERITY.warning
+              return h('div', {
+                key: row.id, onClick: () => evPatch({ auditRow: row, auditPatch: JSON.stringify(defaultAuditPatch(row), null, 2) }),
+                style: { display: 'flex', gap: 8, alignItems: 'baseline', fontSize: 9.5, borderBottom: `1px solid ${LINE}`, padding: '5px 2px', cursor: 'pointer' },
+              },
+              evBadge(severity.label, severity.color),
+              h('span', { style: { color: INK, minWidth: 120 } }, row.rule),
+              h('span', { style: { color: MUTED, flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, row.message),
+              h('span', { style: { color: MUTED, fontSize: 8.5 } }, row.instrument ?? '—'),
+              h('span', { style: { color: MUTED, fontSize: 8.5 } }, evTime(row.created_at ?? row.createdAt)),
+              )
+            }),
+          )
+          : h('div', { style: { fontSize: 9.5, color: MUTED, padding: '22px 0', lineHeight: 1.8 } },
+            '没有待处理问题。点“重新扫描”按规则检查最近事件；正常数据也会显示 0，这是好事。'),
+        ev.auditRow
+          ? h(Drawer, {
+            title: ev.auditRow.rule,
+            subtitle: `${EV_SEVERITY[ev.auditRow.severity]?.label ?? ev.auditRow.severity} · ${ev.auditRow.message ?? ''}`,
+            onClose: close,
+          },
+          h('div', { style: { fontSize: 9, color: MUTED, lineHeight: 1.6 } }, `事件 ${ev.auditRow.event_id ?? '—'} · 标 ${ev.auditRow.instrument ?? '—'}`),
+          h('div', { style: { fontSize: 9, color: MUTED } }, '补丁（只允许该规则明确列出的字段；JSON）：'),
+          h('textarea', {
+            value: ev.auditPatch, rows: 4,
+            onChange: event => evPatch({ auditPatch: event.target.value }),
+            style: { fontSize: 9.5, fontFamily: 'ui-monospace,monospace', padding: 6, borderRadius: 6, border: `1px solid ${LINE}`, background: 'var(--dsw-alias-bg-base)', color: INK, resize: 'vertical' },
+          }),
+          h('div', { style: { display: 'flex', gap: 6 } },
+            h(Chip, { active: true, onClick: () => { void applyFix() } }, '应用补丁'),
+            h(Chip, { onClick: close }, '取消'),
+          ),
+          h('div', { style: { fontSize: 8.5, color: MUTED, lineHeight: 1.6 } },
+            '提示：价格/时间类问题通常说明上游缺数据，优先确认来源，不要用假值长期掩盖。修正后重建核心，核心质量会重新计算。'),
+          )
+          : null,
+      )
+    }
+
+    function EvolutionGrowth({ ev, t }) {
+      const growth = ev.growth
+      if (!growth) {
+        return h('div', { style: { fontSize: 10, color: MUTED, padding: '24px 0', textAlign: 'center' } }, ev.busy ? '正在计算成长度…' : '暂无成长度数据')
+      }
+      return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
+        h('div', { style: { display: 'flex', gap: 10, alignItems: 'baseline', flexWrap: 'wrap' } },
+          h('span', { style: { fontSize: 26, fontWeight: 700, color: BRAND } }, `Lv.${growth.level}`),
+          h('span', { style: { fontSize: 14, fontWeight: 650, color: INK } }, growth.name),
+          h('span', { style: { fontSize: 9.5, color: MUTED } }, growth.motto),
+          h('span', { style: { marginLeft: 'auto', fontSize: 9, color: MUTED } }, `已积累 ${growth.spanDays} 天 · 总分 ${growth.score}%`),
+        ),
+        h('div', { style: { height: 8, borderRadius: 4, background: 'var(--dsw-alias-bg-layer-2)', overflow: 'hidden' } },
+          h('div', { style: { width: `${growth.score}%`, height: '100%', background: BRAND } }),
+        ),
+        h('div', { style: { fontSize: 9.5, color: MUTED, lineHeight: 1.7 } },
+          '判定只使用可验证的本地证据：事件量、复盘覆盖、独立实验、人工确认的经验、认知覆盖、连续天数与审计卫生。每一级要求全部满足才晋级，单次盈利不会跳级。'),
+        growth.next
+          ? h('div', { style: { fontSize: 9.5, color: INK } }, `下一级：${growth.next.name} · 已满足 ${growth.nextProgress}%`)
+          : h('div', { style: { fontSize: 9.5, color: UP } }, '已到最高级：保持长期、干净、可解释的自我修正。'),
+        h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6 } },
+          growth.levels.map(level => {
+            const current = level.level === growth.level
+            const locked = level.level > growth.level + 1
+            return h('div', {
+              key: level.level,
+              style: {
+                border: `1px solid ${current ? BRAND : LINE}`, borderRadius: 9, padding: '7px 10px',
+                background: current ? 'var(--dsw-alias-bg-layer-1)' : 'transparent', opacity: locked ? 0.6 : 1,
+              },
+            },
+            h('div', { style: { display: 'flex', gap: 8, alignItems: 'baseline', flexWrap: 'wrap' } },
+              h('span', { style: { fontSize: 10, fontWeight: 650, color: current ? BRAND : INK } }, `Lv.${level.level} ${level.name}`),
+              h('span', { style: { fontSize: 8.5, color: MUTED } }, level.motto),
+              level.passed ? h('span', { style: { marginLeft: 'auto', fontSize: 8.5, color: UP } }, '已达成') : level.level === growth.level + 1 ? h('span', { style: { marginLeft: 'auto', fontSize: 8.5, color: WARN } }, '进行中') : null,
+            ),
+            h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 3 } },
+              level.criteria.map(criterion =>
+                h('span', { key: criterion.key, style: { fontSize: 8.5, color: criterion.ok ? UP : MUTED, display: 'inline-flex', gap: 3 } },
+                  h('span', null, criterion.ok ? '✓' : '○'),
+                  h('span', null, `${criterion.label} ${criterion.have}${criterion.unit ?? ''} / 需 ${criterion.needText}${criterion.unit ?? ''}`))),
+            ),
+            )
+          }),
+        ),
+      )
+    }
+
+    function EvolutionSystem({ ev, t }) {
+      const boxes = [
+        { id: 'market', x: 14, y: 44, label: '行情与市场状态', note: 'K线·盘口·数据时效', color: '#6366f1' },
+        { id: 'engine', x: 178, y: 44, label: '量化引擎', note: '策略加权·信号·计划', color: '#0ea5e9' },
+        { id: 'capture', x: 342, y: 44, label: '采集器', note: 'tick/决策/委托/复盘', color: '#14b8a6' },
+        { id: 'memory', x: 506, y: 44, label: 'memory.db', note: '事件·证据·快照·谱系', color: '#7c66dc' },
+        { id: 'readers', x: 670, y: 44, label: '界面 / MCP', note: '只读研究·外部 Agent', color: '#64748b' },
+        { id: 'audit', x: 342, y: 140, label: '数据审计', note: '规则+人工/AI 修正', color: '#e5484d', gate: true },
+        { id: 'core', x: 506, y: 140, label: '结构化核心', note: '质量·样本·约束', color: '#d9a636' },
+        { id: 'decision', x: 670, y: 140, label: '决策修正', note: '关键=阻断 / 谨慎=减半', color: '#f97316' },
+        { id: 'paper', x: 670, y: 236, label: '纸面执行', note: '风险内开平仓·成本', color: '#30a46c' },
+        { id: 'review', x: 506, y: 236, label: '复盘与归因', note: '偏差·反例·结论', color: '#eab308' },
+        { id: 'exp', x: 342, y: 236, label: '经验验证', note: '候选→正反检验→人工确认', color: '#84cc16', gate: true },
+        { id: 'lineage', x: 178, y: 236, label: '版本与策略', note: '运行/策略/提示词谱系', color: '#8b5cf6' },
+      ]
+      const width = 812
+      const height = 46
+      const byId = new Map(boxes.map(box => [box.id, { ...box, w: 128, h: height }]))
+      const arrows = [
+        ['market', 'engine', '评估'], ['engine', 'capture', '产出'], ['capture', 'memory', '写入'],
+        ['memory', 'readers', '只读'], ['memory', 'audit', '可疑数据'], ['audit', 'core', '合格后'],
+        ['core', 'decision', '约束'], ['decision', 'paper', '放行/减半'], ['paper', 'review', '结束后'],
+        ['review', 'exp', '提炼'], ['exp', 'core', '已验证'], ['lineage', 'decision', '版本'],
+      ]
+      function link(from, to) {
+        const a = byId.get(from)
+        const b = byId.get(to)
+        if (!a || !b) return null
+        const acx = a.x + a.w / 2
+        const acy = a.y + a.h / 2
+        const bcx = b.x + b.w / 2
+        const bcy = b.y + b.h / 2
+        const dx = bcx - acx
+        const dy = bcy - acy
+        if (Math.abs(dx) >= Math.abs(dy)) {
+          const right = dx > 0
+          const x1 = right ? a.x + a.w : a.x
+          const x2 = right ? b.x : b.x + b.w
+          const mid = (x1 + x2) / 2
+          return { d: `M ${x1} ${acy} C ${mid} ${acy}, ${mid} ${bcy}, ${x2} ${bcy}`, lx: mid, ly: (acy + bcy) / 2 - 4 }
+        }
+        const down = dy > 0
+        const y1 = down ? a.y + a.h : a.y
+        const y2 = down ? b.y : b.y + b.h
+        const mid = (y1 + y2) / 2
+        return { d: `M ${acx} ${y1} C ${acx} ${mid}, ${bcx} ${mid}, ${bcx} ${y2}`, lx: (acx + bcx) / 2, ly: mid - 4 }
+      }
+      return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 8 } },
+        h('div', { style: { fontSize: 9.5, color: MUTED, lineHeight: 1.7 } },
+          '第三视角看“系统怎么配合、怎么进化”，不是当前行情。从上到下、从左到右是主链路；红框是人工闸门，虚线是只读研究通道，不会反向触发实盘。'),
+        h('div', { style: { border: `1px solid ${LINE}`, borderRadius: 9, background: 'var(--dsw-alias-bg-base)', overflow: 'hidden' } },
+          h('svg', { viewBox: '0 0 812 310', style: { width: '100%', height: 'auto', display: 'block' } },
+            h('defs', null,
+              h('marker', { id: 'sys-arrow', viewBox: '0 0 8 8', refX: 7, refY: 4, markerWidth: 6, markerHeight: 6, orient: 'auto' },
+                h('path', { d: 'M0,0 L8,4 L0,8 Z', fill: 'var(--dsw-alias-label-tertiary)' }))),
+            arrows.map(([from, to, label], index) => {
+              const path = link(from, to)
+              if (!path) return null
+              return h('g', { key: `${from}-${to}-${index}` },
+                h('path', {
+                  d: path.d, fill: 'none', stroke: 'var(--dsw-alias-label-tertiary)', strokeWidth: 1,
+                  strokeDasharray: to === 'readers' ? '4 3' : undefined, markerEnd: 'url(#sys-arrow)',
+                }),
+                h('text', { x: path.lx, y: path.ly, textAnchor: 'middle', fontSize: 8, fill: MUTED }, label),
+              )
+            }),
+            boxes.map(box =>
+              h('g', { key: box.id },
+                h('rect', {
+                  x: box.x, y: box.y, width: 128, height: 46, rx: 9,
+                  fill: 'var(--dsw-alias-bg-layer-1)', stroke: box.color, strokeWidth: box.gate ? 1.8 : 1,
+                  strokeDasharray: box.id === 'readers' ? '4 3' : undefined,
+                }),
+                h('text', { x: box.x + 10, y: box.y + 19, fontSize: 10.5, fontWeight: 650, fill: INK }, box.label),
+                h('text', { x: box.x + 10, y: box.y + 33, fontSize: 8, fill: MUTED }, box.note),
+              )),
+            h('text', { x: 14, y: 300, fontSize: 8.5, fill: WARN }, '实线红框 = 人工闸门：审计修正、经验晋级'),
+            h('text', { x: 420, y: 300, fontSize: 8.5, fill: MUTED }, '虚线 = 只读：界面/MCP 不能下单或改写风险参数'),
+          ),
+        ),
+        h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(220px,1fr))', gap: 10 } },
+          h(Section, { title: '怎么运转', hint: '数据流' },
+            h('div', { style: { fontSize: 9, color: MUTED, lineHeight: 1.8 } },
+              '行情进入引擎 → 每次 tick、决策、委托与复盘被采集进 memory.db → 审计挑出不合规数据 → 合格数据折叠成“核心资产” → 决策前读取核心：关键问题阻断新开仓，谨慎状态风险减半 → 纸面执行继续产生证据。'),
+          ),
+          h(Section, { title: '为什么会自我进化', hint: '闭环' },
+            h('div', { style: { fontSize: 9, color: MUTED, lineHeight: 1.8 } },
+              '复盘产出候选经验；候选必须独立回测与正反镜像，机械检验止于“验证中”；只有人工确认的已验证经验才写回核心。错误经验可被证伪、归档，核心随之重建。'),
+          ),
+          h(Section, { title: '边界', hint: '私用' },
+            h('div', { style: { fontSize: 9, color: MUTED, lineHeight: 1.8 } },
+              '全部在本机插件内；MCP/外部 Agent 只读或写研究草稿；不会自动改代码、密钥或实盘风险参数。审计与晋级是仅有的两处人工闸门。'),
+          ),
+        ),
+      )
+    }
+
     function EvolutionView({ state, t }) {
       const ev = state.evolution
       useEffect(() => {
@@ -5147,18 +5581,8 @@ function createStore(initial) {
           h('div', { style: { marginLeft: 'auto', display: 'flex', gap: 6, alignItems: 'center' } },
             h('select', {
               value: String(ev.range), onChange: event => {
-                const range = Number(event.target.value)
-                evPatch({ range, asOf: null })
-                void (async () => {
-                  const { from, to } = { from: Date.now() - range * 86400000, to: Date.now() }
-                  try {
-                    const [graph, river] = await Promise.all([
-                      readJson(`${API}/memory/graph?from=${from}&to=${to}&limit=260`),
-                      readJson(`${API}/memory/river?from=${from}&to=${to}`),
-                    ])
-                    evPatch({ graph, river })
-                  } catch { /* keep old */ }
-                })()
+                evPatch({ range: Number(event.target.value), asOf: null })
+                void loadEvolution({ keepNode: true })
               },
               style: { fontSize: 9, background: 'transparent', color: MUTED, border: `1px solid ${LINE}`, borderRadius: 6, padding: '2px 4px' },
             }, [[7, '近 7 天'], [30, '近 30 天'], [90, '近 90 天']].map(([value, label]) => h('option', { key: value, value }, label))),
@@ -5182,7 +5606,12 @@ function createStore(initial) {
           : null,
         ev.error ? h('div', { style: { fontSize: 9, color: DOWN } }, `读取失败：${ev.error}`) : null,
         ev.note ? h('div', { style: { fontSize: 9, color: MUTED } }, ev.note) : null,
+        h(EvHelp, { help: EV_HELP[ev.tab] ?? EV_HELP.overview }),
+        ev.tab === 'overview' ? h(EvolutionOverview, { ev, t }) : null,
         ev.tab === 'graph' ? h(EvolutionGraph, { ev, t }) : null,
+        ev.tab === 'audit' ? h(EvolutionAudit, { ev, t }) : null,
+        ev.tab === 'growth' ? h(EvolutionGrowth, { ev, t }) : null,
+        ev.tab === 'system' ? h(EvolutionSystem, { ev, t }) : null,
         ev.tab === 'river' ? h(EvolutionRiver, { ev, t }) : null,
         ev.tab === 'trace' ? h(EvolutionTrace, { ev, t }) : null,
         ev.tab === 'insights' ? h(EvolutionInsights, { ev, t }) : null,
@@ -5200,7 +5629,6 @@ function createStore(initial) {
       const running = session.status === 'running'
       return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10, padding: '10px 12px 16px', overflowY: 'auto', height: '100%' } },
         h('div', { style: { display: 'flex', alignItems: 'center', gap: 8 } },
-          h('span', { style: { fontSize: 13, fontWeight: 650, color: INK } }, t('panel.title')),
           h('span', { style: { fontSize: 9.5, color: MUTED } }, t('panel.subtitle')),
           running ? h('span', { style: { fontSize: 9.5, color: UP } }, `● ${t('status.running')}`) : null,
           h('div', { style: { marginLeft: 'auto', display: 'flex', gap: 6, alignItems: 'center' } },
@@ -7740,9 +8168,12 @@ function createStore(initial) {
       // Top strip inside the panel body (left aligned): Star / community /
       // sponsor / download. One line at rest; sponsor and community open their
       // details on click, so nothing covers the tape while watching it.
+      // macOS 的窗口交通灯压在左上角，关于入口如果左对齐会被盖住。
+      // 右对齐后与窗口控制区解耦，窄屏也只会往右自适应，不改变原有入口顺序。
       const aboutBar = h('div', {
         style: {
-          display: 'flex', alignItems: 'center', padding: '3px 12px',
+          display: 'flex', alignItems: 'center', justifyContent: 'flex-end',
+          padding: '3px 14px 3px 88px',
           minHeight: 26, flexShrink: 0, borderBottom: `1px solid ${LINE}`,
         },
       }, h(AboutLinks, { t }))

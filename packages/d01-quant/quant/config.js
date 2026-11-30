@@ -109,6 +109,11 @@ export const CONFIG_DEFAULTS = {
     apiSecret: null,
     okx: { apiKey: null, apiSecret: null, passphrase: null, simulated: true },
   },
+  memory: {
+    // Private evolution memory. Core correction is on by default: a critical
+    // pending audit blocks new entries, a caution state halves the risk budget.
+    core: { enabled: true, blockOnCritical: true, cautionBias: 0.5 },
+  },
   archive: {
     dir: null,                                      // null → quant/state/archive
     enabled: true,

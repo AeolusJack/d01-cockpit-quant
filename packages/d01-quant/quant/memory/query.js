@@ -227,3 +227,168 @@ export function researchExport(db, options = {}) {
 }
 
 export { getEvent, getScenario }
+
+/**
+ * Concept graph: a lane-based, aggregated projection for humans. The raw graph
+ * (`graph`) keeps every decision/execution node for evidence work; this view
+ * folds the same rows into "what the system does" concepts so the picture stays
+ * readable as the run grows. Node counts and samples always point back to the
+ * raw events, so aggregation never hides the underlying evidence.
+ */
+export function conceptGraph(db, { from, to } = {}) {
+  const range = { from: from ?? 0, to: to ?? Date.now() }
+  const events = db.prepare('SELECT * FROM memory_events WHERE occurred_at BETWEEN ? AND ? ORDER BY occurred_at DESC LIMIT 12000').all(range.from, range.to)
+  const parse = text => { try { return JSON.parse(text ?? '{}') ?? {} } catch { return {} } }
+  const nodes = new Map()
+  const addNode = node => {
+    if (!node.count || node.count <= 0) return
+    nodes.set(node.id, { samples: [], ...node, samples: node.samples ?? [] })
+  }
+  const decisions = []
+  const orders = []
+  const counts = { ticks: 0, decisions: 0, orders: 0, brain: 0, risk: 0, reviews: 0, complete: 0 }
+  for (const row of events) {
+    const payload = parse(row.payload)
+    if (row.type === 'market.snapshot') counts.ticks += 1
+    else if (row.type === 'decision') {
+      counts.decisions += 1
+      if (row.availability === 'complete') counts.complete += 1
+      decisions.push({ row, payload })
+    } else if (row.type === 'execution.order') { counts.orders += 1; orders.push({ row, payload }) }
+    else if (row.type === 'brain.report') counts.brain += 1
+    else if (row.type === 'risk.action') counts.risk += 1
+    else if (row.type === 'review') counts.reviews += 1
+  }
+  const sample = row => {
+    const payload = parse(row.payload)
+    return { id: row.event_id, type: row.type, at: row.occurred_at, runId: row.run_id, instrument: row.instrument, status: row.status, summary: summarize({ ...row, payload }) }
+  }
+  const byCount = (items, limit) => [...items.entries()].sort((a, b) => b[1] - a[1]).slice(0, limit)
+
+  // market lane
+  const instruments = new Map()
+  for (const row of events) {
+    if (row.type === 'market.snapshot' && row.instrument && row.instrument !== '*') instruments.set(row.instrument, (instruments.get(row.instrument) ?? 0) + 1)
+  }
+  const regimes = new Map()
+  for (const row of events) if (row.regime) regimes.set(row.regime, (regimes.get(row.regime) ?? 0) + 1)
+  for (const [key, count] of byCount(instruments, 7)) {
+    const first = events.find(row => row.type === 'market.snapshot' && row.instrument === key)
+    addNode({ id: `c:inst:${key}`, lane: 'market', kind: 'instrument', label: first ? (parse(first.payload).instruments?.find(item => item.key === key)?.label ?? key) : key, count, filter: { instrument: key }, samples: first ? [sample(first)] : [] })
+  }
+  addNode({ id: 'c:snapshot', lane: 'market', kind: 'snapshot', label: '行情快照', count: counts.ticks, filter: { type: 'market.snapshot' } })
+  for (const [id, count] of byCount(regimes, 4)) addNode({ id: `c:regime:${id}`, lane: 'market', kind: 'regime', label: REGIME_LABEL[id] ?? id, count, filter: { regime: id } })
+
+  // decision lane
+  const actions = new Map()
+  const strategies = new Map()
+  for (const item of decisions) {
+    const action = normalizeAction(item.payload.action)
+    actions.set(action, (actions.get(action) ?? 0) + 1)
+    if (item.row.strategy_id) strategies.set(item.row.strategy_id, (strategies.get(item.row.strategy_id) ?? 0) + 1)
+  }
+  const actionLabel = { long: '做多决策', short: '做空决策', wait: '观望决策', close: '平仓决策', watch: '观察' }
+  for (const [action, count] of actions) {
+    const sampleRow = decisions.find(item => normalizeAction(item.payload.action) === action)?.row
+    addNode({ id: `c:action:${action}`, lane: 'decision', kind: 'decision', label: actionLabel[action] ?? action, count, filter: { type: 'decision', action }, samples: sampleRow ? [sample(sampleRow)] : [] })
+  }
+  for (const [id, count] of byCount(strategies, 4)) addNode({ id: `c:strategy:${id}`, lane: 'decision', kind: 'strategy', label: id, count, filter: { strategy: id } })
+  addNode({ id: 'c:brain', lane: 'decision', kind: 'brain', label: '盘面大脑', count: counts.brain, filter: { type: 'brain.report' } })
+
+  // execution lane
+  const opens = orders.filter(item => String(item.payload.action) === 'open')
+  const closes = orders.filter(item => String(item.payload.action) === 'close')
+  const wins = closes.filter(item => Number(item.payload.pnl) > 0)
+  const losses = closes.filter(item => Number(item.payload.pnl) <= 0)
+  addNode({ id: 'c:open', lane: 'execution', kind: 'execution', label: '开仓成交', count: opens.length, filter: { type: 'execution.order', action: 'open' }, samples: opens.slice(0, 2).map(item => sample(item.row)) })
+  addNode({ id: 'c:close', lane: 'execution', kind: 'execution', label: '平仓成交', count: closes.length, filter: { type: 'execution.order', action: 'close' }, samples: closes.slice(0, 2).map(item => sample(item.row)) })
+  addNode({ id: 'c:win', lane: 'execution', kind: 'execution', label: '盈利退出', count: wins.length, filter: { type: 'execution.order', action: 'close', result: 'win' } })
+  addNode({ id: 'c:loss', lane: 'execution', kind: 'execution', label: '亏损退出', count: losses.length, filter: { type: 'execution.order', action: 'close', result: 'loss' } })
+  addNode({ id: 'c:risk', lane: 'execution', kind: 'risk', label: '风控动作', count: counts.risk, filter: { type: 'risk.action' } })
+
+  // review / experience / evolution lanes
+  addNode({ id: 'c:review', lane: 'review', kind: 'review', label: '运行复盘', count: counts.reviews, filter: { type: 'review' } })
+  const expRows = db.prepare('SELECT id, status FROM memory_experiences').all()
+  const expCount = { candidate: 0, validating: 0, validated: 0, falsified: 0, disputed: 0 }
+  for (const row of expRows) expCount[row.status] = (expCount[row.status] ?? 0) + 1
+  for (const [status, label] of [['candidate', '候经验'], ['validating', '验证中'], ['validated', '已验证'], ['disputed', '有争议'], ['falsified', '已证伪']]) {
+    addNode({ id: `c:exp:${status}`, lane: 'experience', kind: 'experience', label, count: expCount[status] ?? 0, filter: { experiences: status } })
+  }
+  const expCountAll = db.prepare('SELECT COUNT(*) AS n FROM memory_experiments').get()?.n ?? 0
+  addNode({ id: 'c:experiment', lane: 'experience', kind: 'experiment', label: '独立实验', count: expCountAll, filter: { experiments: true } })
+  const core = db.prepare('SELECT quality, COUNT(*) AS n FROM memory_core GROUP BY quality').all()
+  const coreCount = core.reduce((sum, row) => sum + row.n, 0)
+  const qualities = core.map(row => row.quality).join(',')
+  addNode({ id: 'c:core', lane: 'evolution', kind: 'core', label: '核心修正资产', count: coreCount, filter: { core: true }, meta: { qualities } })
+  const audit = db.prepare("SELECT severity, COUNT(*) AS n FROM memory_audit WHERE status = 'pending' GROUP BY severity").all()
+  const auditCount = audit.reduce((sum, row) => sum + row.n, 0)
+  addNode({ id: 'c:audit', lane: 'evolution', kind: 'audit', label: '待审计数据', count: auditCount, filter: { audit: 'pending' }, meta: { critical: audit.find(row => row.severity === 'critical')?.n ?? 0 } })
+  const versions = db.prepare('SELECT COUNT(*) AS n FROM memory_lineage').get()?.n ?? 0
+  addNode({ id: 'c:version', lane: 'evolution', kind: 'version', label: '版本谱系', count: versions, filter: { lineage: true } })
+
+  // edges: only between nodes that survived (count > 0)
+  const edges = []
+  const edge = (from, to, relation, count) => {
+    if (!nodes.has(from) || !nodes.has(to) || !count) return
+    edges.push({ from, to, relation, count })
+  }
+  const regimeAction = new Map()
+  const strategyAction = new Map()
+  for (const item of decisions) {
+    const action = normalizeAction(item.payload.action)
+    if (item.row.regime) regimeAction.set(`${item.row.regime}|${action}`, (regimeAction.get(`${item.row.regime}|${action}`) ?? 0) + 1)
+    if (item.row.strategy_id) strategyAction.set(`${item.row.strategy_id}|${action}`, (strategyAction.get(`${item.row.strategy_id}|${action}`) ?? 0) + 1)
+  }
+  for (const [key] of byCount(instruments, 7)) edge(`c:inst:${key}`, 'c:snapshot', '观测', instruments.get(key) ?? 0)
+  for (const [regime] of byCount(regimes, 4)) edge('c:snapshot', `c:regime:${regime}`, '判定', regimes.get(regime) ?? 0)
+  for (const [regime] of byCount(regimes, 4)) {
+    for (const [action] of actions) edge(`c:regime:${regime}`, `c:action:${action}`, '同场', regimeAction.get(`${regime}|${action}`) ?? 0)
+  }
+  for (const [id] of byCount(strategies, 4)) for (const [action] of actions) edge(`c:strategy:${id}`, `c:action:${action}`, '贡献', strategyAction.get(`${id}|${action}`) ?? 0)
+  for (const [action] of actions) edge(`c:action:${action}`, 'c:open', '触发', Math.max(1, Math.round(opens.length / Math.max(1, actions.size))))
+  edge('c:brain', 'c:action:long', '建议', counts.brain)
+  edge('c:open', 'c:close', '持仓', opens.length)
+  edge('c:close', 'c:win', '结果', wins.length)
+  edge('c:close', 'c:loss', '结果', losses.length)
+  edge('c:close', 'c:review', '进入', counts.reviews)
+  edge('c:risk', 'c:close', '干预', counts.risk)
+  edge('c:review', 'c:exp:candidate', '提炼', expCount.candidate ?? 0)
+  edge('c:exp:candidate', 'c:experiment', '检验', expCountAll)
+  edge('c:experiment', 'c:exp:validated', '通过', expCount.validated ?? 0)
+  edge('c:audit', 'c:core', '修正', auditCount)
+  edge('c:exp:validated', 'c:core', '写入', expCount.validated ?? 0)
+  edge('c:core', 'c:action:long', '约束', coreCount)
+  edge('c:version', 'c:core', '版本', versions)
+
+  const quality = {
+    completenessPct: counts.decisions ? Math.round((counts.complete / counts.decisions) * 100) : null,
+    pendingAudit: auditCount,
+    coreCells: coreCount,
+    note: '节点数字是样本数；聚合不替代原始轨迹，点开节点可看样本与证据。',
+  }
+  return {
+    range,
+    lanes: [
+      { id: 'market', label: '市场输入', note: '行情、状态、时效' },
+      { id: 'decision', label: '信号与决策', note: '策略加权后形成动作' },
+      { id: 'execution', label: '风险与执行', note: '风控闸门与纸面成交' },
+      { id: 'review', label: '复盘', note: '一次运行结束后的归因' },
+      { id: 'experience', label: '经验与验证', note: '提炼→检验→人工确认' },
+      { id: 'evolution', label: '核心与进化', note: '审计修正后的结构化资产' },
+    ],
+    nodes: [...nodes.values()],
+    edges,
+    totals: { ...counts, experiences: expRows.length, coreCells: coreCount, auditPending: auditCount, versions },
+    quality,
+  }
+}
+
+const REGIME_LABEL = { trendUp: '上升趋势', trendDown: '下降趋势', range: '震荡', squeeze: '收口', expansion: '扩张', unknown: '未知' }
+function normalizeAction(action) {
+  const value = String(action ?? '').toLowerCase()
+  if (['buy', 'long', '开多', '做多'].includes(value)) return 'long'
+  if (['sell', 'short', '开空', '做空'].includes(value)) return 'short'
+  if (['close', '平仓'].includes(value)) return 'close'
+  if (['watch', '观察'].includes(value)) return 'watch'
+  return 'wait'
+}

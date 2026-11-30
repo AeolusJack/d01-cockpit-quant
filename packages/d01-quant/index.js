@@ -36,6 +36,8 @@ import {
   transitionExperience, validateExperience, distillReview, counterfactual, metaPropose,
   simulateExternalDecision, lineageView, diffVersions, researchExport, captureSession,
   captureHealth, prune as pruneMemory, recordStrategyVersion, configFingerprint,
+  conceptGraph, scanAudit, listAudit, fixAudit, autoFixAudit, auditSummary,
+  structuredCore, coreStatus, growth as growthOf,
 } from './quant/memory/index.js'
 import { insertEvent as insertMemoryEvent } from './quant/memory/store.js'
 import { llmReady } from './quant/llm.js'
@@ -1160,6 +1162,10 @@ export function apply(ctx) {
     // Read-only history for the panel and the MCP surface. Every list is
     // bounded; the panel never asks for "everything".
     const mem = () => memoryDb()
+    // 审计一改，核心资产立即重算；失败不影响审计结果，页面下次刷新会看到旧版本号。
+    const rebuildCore = (days = 30) => {
+      try { return structuredCore(mem(), { from: Date.now() - days * 86400000 }) } catch { return null }
+    }
     const bounded = (value, fallback, max) => Math.min(max, Math.max(1, Number(value ?? fallback)))
     const rangeOf = url => {
       const to = Number(url.searchParams.get('to') ?? Date.now())
@@ -1403,6 +1409,60 @@ export function apply(ctx) {
         keepTickDays: Number(body.keepTickDays ?? 14),
       })
       logEvent({ kind: 'memory', action: 'prune', status: 'ok', note: JSON.stringify(result).slice(0, 160) })
+      return { ok: true, ...result }
+    }, 'POST')
+
+    endpoint('memory/concept', async (url) => {
+      const from = Number(url.searchParams.get('from') ?? 0) || 0
+      const to = Number(url.searchParams.get('to') ?? 0) || Date.now()
+      return { ok: true, ...conceptGraph(mem(), { from, to }) }
+    })
+
+    endpoint('memory/growth', async () => ({ ok: true, ...growthOf(mem()) }))
+
+    endpoint('memory/audit', async (url) => {
+      const result = listAudit(mem(), {
+        status: url.searchParams.get('status') ?? 'pending',
+        severity: url.searchParams.get('severity') ?? '',
+        limit: Math.min(200, Number(url.searchParams.get('limit') ?? 60) || 60),
+      })
+      return { ok: true, ...result }
+    })
+
+    endpoint('memory/audit/scan', async () => {
+      const result = scanAudit(mem())
+      const core = rebuildCore()
+      logEvent({ kind: 'memory', action: 'audit-scan', status: 'ok', note: `发现 ${result.created} 条新问题` })
+      return { ok: true, ...result, coreBuilt: core?.built ?? 0 }
+    }, 'POST')
+
+    endpoint('memory/audit/fix', async (_url, req) => {
+      const body = await readJson(req)
+      if (!body?.id) return { ok: false, error: '缺少审计 id' }
+      try {
+        const result = fixAudit(mem(), body.id, { patch: body.patch, note: body.note, actor: body.actor ?? 'human' })
+        if (result.ok) rebuildCore()
+        logEvent({ kind: 'memory', action: 'audit-fix', status: result.ok ? 'ok' : 'error', note: `${body.id} ${result.error ?? '已修正'}` })
+        return result
+      } catch (error) {
+        return { ok: false, error: String(error?.message ?? error) }
+      }
+    }, 'POST')
+
+    endpoint('memory/audit/auto', async (_url, req) => {
+      const body = await readJson(req)
+      const result = await autoFixAudit(mem(), { config: loadConfig(), limit: Number(body.limit ?? 30) || 30, useLlm: body.useLlm !== false })
+      const core = rebuildCore()
+      logEvent({ kind: 'memory', action: 'audit-auto', status: 'ok', note: `修复 ${result.fixed} 条，AI ${result.ai ? '已调用' : '未调用'}` })
+      return { ok: true, ...result, coreBuilt: core?.built ?? 0 }
+    }, 'POST')
+
+    endpoint('memory/core', async () => ({ ok: true, config: publicConfig().memory?.core ?? null, ...coreStatus(mem()) }))
+
+    endpoint('memory/core/rebuild', async (url) => {
+      const days = Math.max(1, Number(url.searchParams.get('days') ?? 30) || 30)
+      const result = structuredCore(mem(), { from: Date.now() - days * 86400000, to: Date.now() })
+      logEvent({ kind: 'memory', action: 'core-build', status: 'ok', note: `${result.built} 个核心单元` })
       return { ok: true, ...result }
     }, 'POST')
 

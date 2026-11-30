@@ -20,7 +20,7 @@ import { existsSync, mkdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import { stateDir } from '../paths.js'
 
-const SCHEMA_VERSION = 1
+const SCHEMA_VERSION = 2
 const WORKSPACE = 'd01-local'
 
 const SCHEMA = `
@@ -181,6 +181,39 @@ CREATE TABLE IF NOT EXISTS memory_graph_edges (
 );
 CREATE INDEX IF NOT EXISTS memory_graph_edges_from ON memory_graph_edges(from_id);
 CREATE INDEX IF NOT EXISTS memory_graph_edges_to ON memory_graph_edges(to_id);
+
+CREATE TABLE IF NOT EXISTS memory_audit (
+  id         TEXT PRIMARY KEY,
+  event_id   TEXT,
+  instrument TEXT,
+  kind       TEXT,
+  severity   TEXT NOT NULL,
+  rule       TEXT NOT NULL,
+  message    TEXT,
+  status     TEXT NOT NULL DEFAULT 'pending',
+  patch      TEXT,
+  actor      TEXT,
+  note       TEXT,
+  created_at INTEGER NOT NULL,
+  resolved_at INTEGER
+);
+CREATE INDEX IF NOT EXISTS memory_audit_status ON memory_audit(status, severity, created_at);
+
+CREATE TABLE IF NOT EXISTS memory_core (
+  id            TEXT PRIMARY KEY,
+  instrument    TEXT,
+  regime        TEXT,
+  quality       TEXT NOT NULL,
+  samples       INTEGER NOT NULL DEFAULT 0,
+  win_rate      REAL,
+  expectancy    REAL,
+  constraints   TEXT,
+  experience_ids TEXT,
+  audit_ids     TEXT,
+  version       INTEGER NOT NULL DEFAULT 1,
+  updated_at    INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS memory_core_quality ON memory_core(quality, updated_at);
 `
 
 let singleton = null
