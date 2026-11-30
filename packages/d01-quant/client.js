@@ -1521,6 +1521,167 @@ function createStore(initial) {
       ))
     }
 
+    function NetGauge({ net, gate }) {
+      const center = 50
+      const half = Math.max(0, Math.min(1, Math.abs(net))) * 50
+      const left = net >= 0 ? center : center - half
+      const width = half
+      return h('div', { style: { position: 'relative', height: 16, borderRadius: 8, background: 'var(--dsw-alias-bg-base)', border: `1px solid ${LINE}`, overflow: 'hidden' } },
+        h('div', { style: { position: 'absolute', left: '50%', top: 0, bottom: 0, width: 1, background: MUTED, opacity: 0.5 } }),
+        h('div', { style: { position: 'absolute', left: `${left}%`, top: 2, bottom: 2, width: `${width}%`, borderRadius: 6, background: net >= 0 ? UP : DOWN, opacity: 0.75 } }),
+        h('div', { style: { position: 'absolute', left: `${center + gate * 50}%`, top: 0, bottom: 0, width: 1, background: UP } }),
+        h('div', { style: { position: 'absolute', left: `${center - gate * 50}%`, top: 0, bottom: 0, width: 1, background: DOWN } }),
+        h('div', { style: { position: 'absolute', left: 4, top: 1, fontSize: 8, color: MUTED } }, '空'),
+        h('div', { style: { position: 'absolute', right: 4, top: 1, fontSize: 8, color: MUTED } }, '多'))
+    }
+
+    // "这一分怎么来的"：把策略合成、阶段判定、闸门与仓位公式摊开。
+    // 每个数字都来自本轮快照，读到什么就能和决策日志逐项对上。
+    function BasisPanel({ state, t }) {
+      const snapshot = state.snapshot ?? {}
+      const config = state.config ?? {}
+      const stats = snapshot.stats ?? {}
+      const equity = Number(stats.equity ?? 0)
+      const items = [...(snapshot.instruments ?? [])]
+        .filter(item => item.kind !== 'index')
+        .sort((a, b) => Math.abs(b.signal?.net ?? 0) - Math.abs(a.signal?.net ?? 0))
+      const [focus, setFocus] = useState(null)
+      if (!items.length) {
+        return h(Section, { title: '决策依据', hint: '盘面 → 阶段 → 策略 → 净分 → 闸门 → 仓位' },
+          h('div', { style: { fontSize: 10, color: MUTED, padding: '18px 2px' } }, '还没有盘面快照。启动量化后，这里会按本轮真实数据展开公式。'))
+      }
+      const active = items.find(item => item.key === focus) ?? items[0]
+      const signal = active.signal ?? {}
+      const regime = active.regime ?? {}
+      const f = regime.features ?? {}
+      const gate = Number(signal.threshold ?? (active.market === 'cn' ? 0.18 : 0.24))
+      const net = Number(signal.net ?? 0)
+      const contribs = Array.isArray(signal.contributions) ? signal.contributions : []
+      const sumScore = contribs.reduce((sum, c) => sum + Number(c.score ?? 0), 0)
+      const sumWeight = contribs.reduce((sum, c) => sum + Number(c.weight ?? 0), 0)
+      const weighted = Number(signal.weightedTotal ?? sumScore)
+      const weightTotal = Number(signal.weightTotal ?? sumWeight)
+      const derived = weightTotal > 0 ? weighted / weightTotal : 0
+      const maxAbs = Math.max(0.01, ...contribs.map(c => Math.abs(Number(c.score ?? 0))))
+      const plan = active.plan ?? active.reference
+      const coreGate = (snapshot.core?.gates ?? []).find(g => g.key === active.key) ?? null
+      const bias = coreGate?.action === 'block_open' ? 0 : coreGate?.action === 'reduce_risk' ? 0.5 : 1
+      const riskPct = Number(config.sizing?.riskPerTrade ?? 0.01)
+      const stopPct = Number(plan?.stopDistancePct ?? 0)
+      const budget = equity > 0 && stopPct > 0 ? (equity * riskPct * bias) / (stopPct / 100) : null
+      const position = (snapshot.stats?.book?.positions ?? []).find(p => p.key === active.key)
+      const side = net >= gate ? '做多' : net <= -gate ? '做空' : '观望'
+      const sideColor = net >= gate ? UP : net <= -gate ? DOWN : MUTED
+      const gap = Math.abs(net) - gate
+      const check = (ok, text) => h('div', { key: text, style: { display: 'flex', gap: 6, alignItems: 'baseline', fontSize: 9, lineHeight: 1.55 } },
+        h('span', { style: { color: ok ? UP : MUTED, width: 10 } }, ok ? '●' : '○'),
+        h('span', { style: { color: ok ? INK : MUTED } }, text))
+      return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 9 } },
+        h(Section, { title: '决策依据', hint: '同一份快照：盘面 → 阶段 → 策略贡献 → 净分 → 阈值 → 仓位' },
+          h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(240px,1fr))', gap: 8 } },
+            h('div', { style: { border: `1px solid ${LINE}`, borderRadius: 9, padding: '8px 10px', background: 'var(--dsw-alias-bg-layer-1)' } },
+              h('div', { style: { fontSize: 9, color: MUTED, marginBottom: 4 } }, '合成公式（策略层）'),
+              h('div', { style: { fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: 10.5, lineHeight: 1.8, color: INK } },
+                'net = Σ(方向 × 强度 × 阶段亲和 × 调权)',
+                h('br'), '      ÷ Σ(阶段亲和 × 调权)'),
+              h('div', { style: { fontSize: 8.8, color: MUTED, marginTop: 4, lineHeight: 1.55 } },
+                '阶段亲和来自当前 market regime；调权来自策略开关与权重。净分落在 [-1, 1]，越接近 ±1 越一致。')),
+            h('div', { style: { border: `1px solid ${LINE}`, borderRadius: 9, padding: '8px 10px', background: 'var(--dsw-alias-bg-layer-1)' } },
+              h('div', { style: { fontSize: 9, color: MUTED, marginBottom: 4 } }, '闸门公式（是否开仓）'),
+              h('div', { style: { fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: 10.5, lineHeight: 1.8, color: INK } },
+                `做多  net ≥ +${gate.toFixed(2)}`,
+                h('br'), `做空  net ≤ -${gate.toFixed(2)}`,
+                h('br'), '其余  观望（不下单）'),
+              h('div', { style: { fontSize: 8.8, color: MUTED, marginTop: 4, lineHeight: 1.55 } },
+                `A股阈值 0.18，美股/币 0.24，再由 AI 覆盖层微调；当前 ${active.market === 'cn' ? 'A股' : active.market === 'crypto' ? '币圈' : '美股'}阈值 ${gate.toFixed(3)}。`)),
+          )),
+        h(Section, { title: '选中标的的算账过程', hint: '点标的切换；所有数字来自本轮快照', right: h('div', { style: { display: 'flex', gap: 4, flexWrap: 'wrap', justifyContent: 'flex-end' } },
+          items.slice(0, 10).map(item => h(Chip, {
+            key: item.key, active: item.key === active.key,
+            onClick: () => setFocus(item.key),
+          }, item.label))) },
+          h('div', { style: { display: 'grid', gridTemplateColumns: 'minmax(0,1.15fr) minmax(0,1fr)', gap: 8, alignItems: 'start' } },
+            h('div', { style: { display: 'flex', flexDirection: 'column', gap: 7 } },
+              h('div', { style: { display: 'flex', gap: 10, alignItems: 'baseline', flexWrap: 'wrap' } },
+                h('span', { style: { fontSize: 15, fontWeight: 700 } }, `${active.zh ?? active.label} · ${active.label}`),
+                h('span', { style: { fontSize: 10, color: MUTED } }, `${active.market === 'crypto' ? '币圈' : active.market === 'cn' ? 'A股' : '美股'} · ${active.source ?? '—'} · ${active.latency?.totalMs ?? '—'}ms`),
+                h('span', { style: { marginLeft: 'auto', fontSize: 12, fontWeight: 700, color: sideColor } }, `${side} · net ${net.toFixed(3)}`)),
+              h('div', { style: { border: `1px solid ${LINE}`, borderRadius: 8, padding: '7px 9px', display: 'flex', flexDirection: 'column', gap: 5 } },
+                h('div', { style: { fontSize: 9, color: MUTED } }, '净分从 −1 到 +1；绿区为做多阈值，红区为做空阈值'),
+                h(NetGauge, { net, gate }),
+                h('div', { style: { display: 'flex', gap: 10, flexWrap: 'wrap', fontSize: 9, color: MUTED } },
+                  h('span', null, `多空分歧度 |net| = ${Math.abs(net).toFixed(3)}`),
+                  h('span', null, `阈值 = ${gate.toFixed(3)}`),
+                  h('span', { style: { color: gap >= 0 ? UP : WARN } }, gap >= 0 ? `已越过阈值 ${gap.toFixed(3)}` : `距阈值还差 ${Math.abs(gap).toFixed(3)}`))),
+              h('div', { style: { border: `1px solid ${LINE}`, borderRadius: 8, padding: '7px 9px', display: 'flex', flexDirection: 'column', gap: 3 } },
+                h('div', { style: { fontSize: 9, color: MUTED } }, '本标的的代入'),
+                h('div', { style: { fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: 10, lineHeight: 1.8 } },
+                  `net = ${weighted.toFixed(3)} ÷ ${weightTotal.toFixed(3)} = ${derived.toFixed(3)}`,
+                  h('br'), `${derived.toFixed(3)} ${Math.abs(derived) >= gate ? (derived > 0 ? '≥' : '≤') : '<'} ${Math.abs(derived) >= gate ? (derived > 0 ? '+' : '−') : ''}${gate.toFixed(3)} → ${side}`),
+                h('div', { style: { fontSize: 8.8, color: MUTED } },
+                  signal.vetoed ? 'AI 覆盖层已否决该标的，净分被强制归零。'
+                    : signal.llmAdjust ? `AI 覆盖层微调 ${signal.llmAdjust > 0 ? '+' : ''}${signal.llmAdjust}；基础净分 ${Number(signal.baseNet ?? 0).toFixed(3)}。`
+                      : '本标的没有 AI 覆盖层修正。')),
+              h('div', { style: { border: `1px solid ${LINE}`, borderRadius: 8, padding: '7px 9px' } },
+                h('div', { style: { fontSize: 9, color: MUTED, marginBottom: 4 } }, '策略贡献（按 |贡献| 排序）'),
+                contribs.length ? contribs.map(c => h('div', { key: c.id, style: { display: 'grid', gridTemplateColumns: '92px 40px 46px 52px 1fr', gap: 5, alignItems: 'center', fontSize: 8.8, padding: '2px 0' } },
+                  h('span', { style: { color: INK } }, c.id),
+                  h('span', { style: { color: c.direction > 0 ? UP : c.direction < 0 ? DOWN : MUTED } }, c.direction > 0 ? '偏多' : c.direction < 0 ? '偏空' : '中性'),
+                  h('span', { style: { color: MUTED, fontVariantNumeric: 'tabular-nums' } }, Number(c.strength ?? 0).toFixed(2)),
+                  h('span', { style: { color: MUTED, fontVariantNumeric: 'tabular-nums' } }, `×${Number(c.weight ?? 0).toFixed(2)}`),
+                  h('div', { style: { display: 'flex', alignItems: 'center', gap: 4 } },
+                    h('div', { style: { flex: 1, height: 5, background: 'var(--dsw-alias-bg-base)', borderRadius: 3, overflow: 'hidden' } },
+                      h('div', { style: { width: `${Math.min(100, Math.abs(Number(c.score ?? 0)) / maxAbs * 100)}%`, height: '100%', background: Number(c.score ?? 0) >= 0 ? UP : DOWN } })),
+                    h('span', { style: { width: 44, textAlign: 'right', fontVariantNumeric: 'tabular-nums', color: Number(c.score ?? 0) >= 0 ? UP : DOWN } }, `${Number(c.score ?? 0) >= 0 ? '+' : ''}${Number(c.score ?? 0).toFixed(2)}`)))) : h('div', { style: { fontSize: 9, color: MUTED } }, '本轮没有策略给出有效分数。'),
+                h('div', { style: { marginTop: 4, paddingTop: 4, borderTop: `1px dashed ${LINE}`, fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: 8.5, color: MUTED } },
+                  `Σ贡献 = ${weighted.toFixed(3)} · Σ权重 = ${weightTotal.toFixed(3)}`)),
+              h('div', { style: { border: `1px solid ${LINE}`, borderRadius: 8, padding: '7px 9px', display: 'flex', flexDirection: 'column', gap: 3 } },
+                h('div', { style: { fontSize: 9, color: MUTED } }, '仓位与风控（同一套数字）'),
+                budget
+                  ? h('div', { style: { fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: 9.5, lineHeight: 1.8 } },
+                    `名义上限 = 权益 ${fmtMoney(equity)} × 单笔风险 ${(riskPct * 100).toFixed(1)}% × 核心 ${bias.toFixed(2)} ÷ 止损 ${stopPct.toFixed(2)}%`,
+                    h('br'), `≈ ${fmtMoney(budget)} · ${position ? `已有仓位 ${fmtMoney(position.notional)}` : '当前未开仓'}`)
+                  : h('div', { style: { fontSize: 9, color: MUTED, lineHeight: 1.7 } }, '没有止损距离或权益数据，暂不推算名义仓位。'),
+                coreGate
+                  ? h('div', { style: { fontSize: 8.8, color: coreGate.action === 'block_open' ? DOWN : WARN } }, `核心修正层：${coreGate.reason}（系数 ${bias.toFixed(2)}）`)
+                  : h('div', { style: { fontSize: 8.8, color: MUTED } }, '核心修正层：无闸门，系数 1.00。'),
+                h('div', { style: { fontSize: 8.5, color: MUTED, lineHeight: 1.55 } },
+                  '止损距离 = max(1.35 × ATR14, 0.25% × 价格)；目标1 = 2.1R，目标2 = 3.57R。这里只展示口径，不构成建议。'))),
+            h('div', { style: { display: 'flex', flexDirection: 'column', gap: 7 } },
+              h('div', { style: { border: `1px solid ${LINE}`, borderRadius: 8, padding: '7px 9px', display: 'flex', flexDirection: 'column', gap: 3 } },
+                h('div', { style: { display: 'flex', gap: 6, alignItems: 'baseline' } },
+                  h('span', { style: { fontSize: 10, fontWeight: 650 } }, `阶段判定 · ${regime.zh ?? regime.id ?? '—'}`),
+                  h('span', { style: { marginLeft: 'auto', fontSize: 8.5, color: MUTED } }, `置信 ${Math.round((regime.confidence ?? 0) * 100)}%`)),
+                check((regime.id === 'shock'), `冲击：|ret24| ${Number(f.ret24 ?? 0).toFixed(2)}% ≥5% 且 ATR分位 ${Math.round(f.atrPctile ?? 0)} ≥80，或 |ret6| ${Number(f.ret6 ?? 0).toFixed(2)}% ≥6%`),
+                check((regime.id === 'squeeze'), `压缩：布林带宽分位 ${Math.round(f.bbWidthPctile ?? 0)} ≤18 且 ADX ${Number(f.adx ?? 0).toFixed(1)} <18`),
+                check((regime.id === 'trendUp' || regime.id === 'trendDown'), `趋势：ADX ${Number(f.adx ?? 0).toFixed(1)} ≥20 且 |EMA20−EMA60| ${Number(f.emaGapPct ?? 0).toFixed(2)}% ≥0.04%`),
+                check(regime.id === 'range', `其余归入区间震荡；两条时钟不一致时只降置信，不阻止快切。`),
+                h('div', { style: { fontSize: 8.5, color: MUTED, lineHeight: 1.55, borderTop: `1px dashed ${LINE}`, paddingTop: 4 } },
+                  `实际：ADX ${Number(f.adx ?? 0).toFixed(1)} · EMA差 ${Number(f.emaGapPct ?? 0).toFixed(2)}% · ATR分位 ${Math.round(f.atrPctile ?? 0)} · 带宽分位 ${Math.round(f.bbWidthPctile ?? 0)} · ret6 ${Number(f.ret6 ?? 0).toFixed(2)}% · ret24 ${Number(f.ret24 ?? 0).toFixed(2)}%`)),
+              h('div', { style: { border: `1px solid ${LINE}`, borderRadius: 8, padding: '7px 9px', display: 'flex', flexDirection: 'column', gap: 3 } },
+                h('div', { style: { fontSize: 9, color: MUTED } }, '为什么现在开/不开'),
+                h('div', { style: { fontSize: 9.5, lineHeight: 1.65, color: side === '观望' ? WARN : sideColor } },
+                  side === '观望'
+                    ? `净分 ${net.toFixed(3)} 没有越过 ±${gate.toFixed(3)}，量化不会下单；本轮记录为观察。`
+                    : `净分 ${net.toFixed(3)} 已越过 ±${gate.toFixed(3)}，方向 ${side}；随后由仓位公式与核心闸门决定是否真正开仓。`),
+                signal.vetoed ? h('div', { style: { fontSize: 9, color: DOWN } }, 'AI 覆盖层否决：即使净分够，也不会开仓。') : null,
+                active.market === 'cn' ? h('div', { style: { fontSize: 9, color: MUTED } }, 'A股仅用于分析选股，不参与执行。') : null),
+              h('div', { style: { border: `1px solid ${LINE}`, borderRadius: 8, padding: '7px 9px' } },
+                h('div', { style: { fontSize: 9, color: MUTED, marginBottom: 3 } }, '同一时刻的其他标的（按 |net|）'),
+                items.slice(0, 8).map(item => {
+                  const n = Number(item.signal?.net ?? 0)
+                  const g = Number(item.signal?.threshold ?? (item.market === 'cn' ? 0.18 : 0.24))
+                  return h('div', { key: item.key, style: { display: 'grid', gridTemplateColumns: '74px 52px 48px 1fr', gap: 4, fontSize: 8.8, padding: '2px 0', color: item.key === active.key ? INK : MUTED } },
+                    h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, item.label),
+                    h('span', { style: { textAlign: 'right', color: n >= g ? UP : n <= -g ? DOWN : MUTED } }, n.toFixed(3)),
+                    h('span', { style: { textAlign: 'right' } }, `±${g.toFixed(2)}`),
+                    h('span', { style: { color: n >= g || n <= -g ? (n > 0 ? UP : DOWN) : MUTED } }, n >= g ? '越过做多' : n <= -g ? '越过做空' : `差 ${(g - Math.abs(n)).toFixed(3)}`))
+                })),
+              h('div', { style: { fontSize: 8.5, color: MUTED, lineHeight: 1.6 } },
+                '公式与阈值来自 strategies.js / regime.js / paper.js 的当前实现；改策略权重后下一轮快照生效。')))
+      ))
+    }
+
     function ExecutionTable({ state, t }) {
       const execution = state.execution ?? {}
       const events = execution.events ?? []
@@ -4293,6 +4454,7 @@ function createStore(initial) {
           running ? h('span', { style: { fontSize: 9.5, color: UP } }, `● ${t('status.running')}`) : null,
           h('div', { style: { marginLeft: 'auto', display: 'flex', gap: 6, alignItems: 'center' } },
             h(Chip, { active: state.view === 'desk', onClick: () => store.patch({ view: 'desk' }) }, t('view.desk')),
+            h(Chip, { active: state.view === 'basis', onClick: () => store.patch({ view: 'basis' }) }, '决策依据'),
             h(Chip, {
               active: state.view === 'notes',
               onClick: () => {
@@ -4329,7 +4491,9 @@ function createStore(initial) {
             h(SuiteVersion, { t }),
             h(Chip, { onClick: () => { void loadAll({ tick: running }) } }, t('panel.refresh'))),
         ),
-        state.view === 'tactical'
+        state.view === 'basis'
+          ? h(BasisPanel, { state, t })
+          : state.view === 'tactical'
           ? h(TacticalPanel, { state, t })
           : state.view === 'evolution'
           ? h(EvolutionView, { state, t })

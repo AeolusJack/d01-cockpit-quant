@@ -722,44 +722,26 @@ window.__ModuleLoader__.load({
         }, h('span', { style: { color: DOWN } }, '¥'), h('span', { style: { color: UP } }, '$')))
     }
 
-    function D01Launcher({ t, locale, marketT, quantT, marketPanel, quantPanel, openPanel }) {
-      const [open, setOpen] = useState(false)
+    function D01Launcher({ t, openPanel }) {
       const launch = () => {
-        // 徽标恢复为原来的“三句话”彩蛋；彩蛋里的“进驾驶舱”才真正打开面板。
+        // 徽标只负责弹“三句话”彩蛋；彩蛋里的“进驾驶舱”跳到侧栏同一个主面板，
+        // 不再另开全屏应用，也不叠加第二个 D-01 窗口。
         showMoneyEgg({
           t,
           onOpen: () => {
             try {
               if (typeof openPanel === 'function') { openPanel(PANEL_ID); return }
-            } catch (error) { console.warn('[d01] panel open failed, falling back to overlay', error) }
-            setOpen(true)
+            } catch (error) { console.warn('[d01] panel open failed', error) }
+            // 兜底：找侧栏里的 D-01 入口并点击，仍然是主面板内跳转。
+            try {
+              const row = Array.from(document.querySelectorAll('[role="button"], button, a'))
+                .find(el => /D-01\s*Cockpit|D-01\s*驾驶舱/.test(el.textContent || ''))
+              if (row) { row.click(); return }
+            } catch { /* ignore */ }
           },
         })
       }
-      useEffect(() => {
-        if (!open) return undefined
-        const onKey = (event) => { if (event.key === 'Escape') setOpen(false) }
-        window.addEventListener('keydown', onKey)
-        return () => window.removeEventListener('keydown', onKey)
-      }, [open])
-      return h(React.Fragment, null,
-        h(ShellShortcut, { t, onOpen: launch }),
-        open ? h('div', {
-          style: {
-            position: 'fixed', inset: 0, zIndex: 9999, display: 'flex', flexDirection: 'column',
-            background: 'var(--dsw-alias-bg-base, #fff)', color: INK,
-          },
-        },
-          h('div', { style: { display: 'flex', alignItems: 'center', gap: 12, padding: '8px 14px', borderBottom: `1px solid ${LINE}` } },
-            h('strong', { style: { fontSize: 14 } }, sayText(t, 'panel.name')),
-            h('span', { style: { flex: 1 } }),
-            h('button', {
-              type: 'button', onClick: () => setOpen(false),
-              style: { appearance: 'none', border: `1px solid ${LINE}`, borderRadius: 8, background: 'transparent', color: INK, padding: '4px 12px', cursor: 'pointer' },
-            }, '关闭')),
-          h('div', { style: { flex: 1, minHeight: 0, overflow: 'auto' } },
-            h(Cockpit, { t, locale, marketT, quantT, marketPanel, quantPanel })))
-        : null)
+      return h(ShellShortcut, { t, onOpen: launch })
     }
 
     const EGG_STYLE_ID = `${NS}.money-egg-style`
@@ -1356,9 +1338,11 @@ window.__ModuleLoader__.load({
           // accessor needs no ctx.inject() wrapper. Bind the method at setup.
           let openPanel
           try {
-            const service = typeof ctx.get === 'function' ? ctx.get('layout') : null
-            const selectPanel = service && service.selectPanel
-            if (typeof selectPanel === 'function') openPanel = (id) => selectPanel.call(service, id)
+            // 可选注入 layout；回调首参是子 ctx，硬依赖会拖垮整个插件挂载。
+            ctx.inject(['layout'], (injected) => {
+              const service = injected?.layout
+              if (service?.selectPanel) openPanel = (id) => service.selectPanel(id)
+            })
           } catch (error) { console.warn('[d01] layout unavailable', error) }
           // Overlay content is passive by default; the chip re-enables pointer
           // events on itself so it stays clickable above the sidebar foot.
@@ -1366,15 +1350,7 @@ window.__ModuleLoader__.load({
             name: 'shell.overlay',
             id: `${NS}.money`,
             order: 5,
-            inject: () => ({
-              t,
-              locale: initialLocale,
-              marketT,
-              quantT,
-              marketPanel: markets.panel,
-              quantPanel: quant.panel,
-              openPanel,
-            }),
+            inject: () => ({ t, openPanel }),
           }, D01Launcher))
         } catch { /* host without the overlay seat */ }
 

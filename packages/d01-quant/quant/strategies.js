@@ -364,6 +364,8 @@ export function combine(ctx, options = {}) {
     direction: net >= threshold ? 'long' : net <= -threshold ? 'short' : 'flat',
     conviction: Number(conviction.toFixed(3)),
     contributions,
+    weightedTotal: Number(weighted.toFixed(4)),
+    weightTotal: Number(totalWeight.toFixed(4)),
     affinity,
   }
 }
