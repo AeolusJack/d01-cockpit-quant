@@ -6355,6 +6355,54 @@ function createStore(initial) {
         h('div', { style: { fontSize: 8, color: MUTED, marginTop: 4 } }, '触发：行情缺失自动扫描；事件/政策可定时或手动生成。确认前不改动任何行情与策略。'))
     }
 
+    function AutoDrafts({ t, onChange }) {
+      const [data, setData] = useState(null)
+      const [busy, setBusy] = useState(false)
+      const [error, setError] = useState(null)
+      const load = async () => {
+        try {
+          const response = await fetch(`${QUANT_API}/world/actors`, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(15000) })
+          if (!response.ok) throw new Error(`${response.status}`)
+          setData(await response.json()); setError(null)
+        } catch (err) { setError(String(err?.message ?? err)) }
+      }
+      useEffect(() => { void load() }, [])
+      const post = async (path, body) => {
+        setBusy(true)
+        try {
+          const response = await fetch(`${QUANT_API}${path}`, { method: 'POST', headers: { 'content-type': 'text/plain;charset=UTF-8' }, body: JSON.stringify(body), signal: AbortSignal.timeout(20000) })
+          if (!response.ok) throw new Error(`${response.status}`)
+          await load(); onChange?.()
+        } catch (err) { setError(String(err?.message ?? err)) } finally { setBusy(false) }
+      }
+      const scan = async () => {
+        setBusy(true)
+        try {
+          const response = await fetch(`${QUANT_API}/world/actors/scan`, { method: 'POST', headers: { 'content-type': 'text/plain;charset=UTF-8' }, body: '{}', signal: AbortSignal.timeout(30000) })
+          if (!response.ok) throw new Error(`${response.status}`)
+          await load(); onChange?.()
+        } catch (err) { setError(String(err?.message ?? err)) } finally { setBusy(false) }
+      }
+      const items = data?.items ?? []
+      return h(Section, { title: '自动剧本草稿', hint: '公开新闻 → 规则识别 → 人工确认 → 建档；未确认不参与任何计算' },
+        h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6 } },
+          h('span', { style: { fontSize: 9, color: MUTED } }, `待确认 ${data?.summary?.total ?? items.length} 条 · 政策 ${data?.summary?.policy ?? 0} · 人物 ${data?.summary?.actor ?? 0}`),
+          h(Chip, { onClick: () => { void scan() }, disabled: busy }, busy ? '分析中…' : '立即分析新闻'),
+          error ? h('span', { style: { fontSize: 9, color: DOWN } }, error) : null),
+        items.length ? h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fill,minmax(320px,1fr))', gap: 6 } },
+          items.map(item => h('div', { key: item.id, style: { border: `1px solid ${LINE}`, borderRadius: 7, padding: '7px 9px', background: 'var(--dsw-alias-bg-layer-2)' } },
+            h('div', { style: { display: 'flex', alignItems: 'baseline', gap: 6 } },
+              h('span', { style: { fontSize: 8.5, padding: '1px 4px', borderRadius: 3, background: item.kind === 'policy' ? '#7c5cff22' : '#2f81f722', color: item.kind === 'policy' ? '#8b6cff' : '#4c9aff' } }, item.kind === 'policy' ? '政策' : '人物'),
+              h('span', { style: { fontSize: 11, fontWeight: 600 } }, item.actor),
+              h('span', { style: { fontSize: 8.5, color: MUTED, marginLeft: 'auto' } }, `${Math.round((item.probability ?? 0) * 100)}% · ${item.horizon}`)),
+            h('div', { style: { fontSize: 10, marginTop: 2 } }, `${item.action} · ${item.impact === 'bullish' ? '偏多' : item.impact === 'bearish' ? '偏空' : '中性'}`),
+            h('div', { style: { fontSize: 9, color: MUTED, marginTop: 3, lineHeight: 1.45 } }, `${item.trigger}；失效：${item.invalidation}`),
+            h('div', { style: { fontSize: 8.5, color: MUTED, marginTop: 3, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } }, `${item.source} · ${item.headline ?? ''}`),
+            h('div', { style: { display: 'flex', gap: 6, marginTop: 5 } },
+              h(Chip, { disabled: busy, onClick: () => { void post('/world/actors/confirm', { id: item.id }) } }, '确认建档'),
+              h(Chip, { disabled: busy, onClick: () => { void post('/world/actors/discard', { id: item.id }) } }, '忽略'))))) : h('div', { style: { fontSize: 9.5, color: MUTED } }, '暂无草稿；点“立即分析新闻”拉取公开新闻做一次识别。'))
+    }
+
     function WorldPanel({ t }) {
       const [data, setData] = useState(null)
       const [error, setError] = useState(null)
@@ -6458,6 +6506,7 @@ function createStore(initial) {
                 (data.outlook?.invalidation ?? []).map((line, index) => h('li', { key: index }, line)))))) ,
         h(WorldInbox, { t, inbox: data.inbox, onChange: load }),
         h(WorldScenarios, { items: data.scenarios?.items ?? [], calibration: data.scenarios?.calibration, t, onChange: load }),
+        h(AutoDrafts, { t, onChange: load }),
         h(Section, { title: '全球热力图', hint: '面积=权重 · 颜色=涨跌强度 · 点格子看解释' },
           h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(12,minmax(0,1fr))', gridAutoRows: '48px', gap: 4 } }, cells)),
         h(Section, { title: '行业板块热力图', hint: '东财约 100 个行业板块；颜色=当日涨跌幅，点开看资金流' },

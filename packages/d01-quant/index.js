@@ -53,6 +53,7 @@ import { apply as coachApply, coachReady, digest, history as coachHistory, sugge
 import { worldView } from './quant/world/index.js'
 import { listInbox, inboxSummary, scanQuoteGaps, resolveInboxTask } from './quant/world/inbox.js'
 import { listMessages, messagesSummary, markAllRead, markRead, pushMessage } from './quant/messages.js'
+import { actorDraftSummary, confirmActorDraft, discardActorDraft, listActorDrafts, scanActorDrafts } from './quant/world/actors.js'
 import { saveManualQuotes } from './quant/world/sources.js'
 import { saveEvent, removeEvent, eventView } from './quant/world/events.js'
 import { recordScenarioOutcome } from './quant/world/scenarios.js'
@@ -267,6 +268,30 @@ export function apply(ctx) {
     process.once('exit', () => releaseLock())
     return () => releaseLock()
   }, 'd01-quant: runtime lock')
+
+  // 人物 / 政策剧本的自动分析：启动后先扫一次，此后每 30 分钟。
+  // 只生成待确认草稿并发消息，绝不自动确认、绝不自动改权重。
+  ctx.effect(() => {
+    let timer = null
+    const run = async () => {
+      try {
+        const result = await scanActorDrafts()
+        for (const item of result.created ?? []) {
+          pushMessage({
+            category: item.kind === 'policy' ? 'policy' : 'actor',
+            title: `新${item.kind === 'policy' ? '政策' : '人物'}剧本待确认 · ${item.actor}`,
+            body: `${item.action} · ${item.impact === 'bullish' ? '偏多' : item.impact === 'bearish' ? '偏空' : '中性'} · ${item.headline ?? ''}`,
+            meta: { draftId: item.id },
+            action: { type: 'open-panel', view: 'world' },
+            dedupeKey: `draft:${item.id}`,
+          })
+        }
+      } catch { /* 新闻失败不阻断插件 */ }
+    }
+    void run()
+    timer = setInterval(() => { void run() }, 30 * 60 * 1000)
+    return () => { if (timer) clearInterval(timer) }
+  }, 'd01-quant: actor draft scan')
 
   ctx.effect(() => {
     const disposers = []
@@ -494,6 +519,19 @@ export function apply(ctx) {
       }
       return { ok: true, task }
     }, 'POST')
+    endpoint('world/actors', async () => ({ ok: true, items: listActorDrafts(), summary: actorDraftSummary() }))
+    endpoint('world/actors/scan', async () => {
+      const result = await scanActorDrafts({ force: true })
+      for (const item of result.created ?? []) pushMessage({ category: item.kind === 'policy' ? 'policy' : 'actor', title: `新${item.kind === 'policy' ? '政策' : '人物'}剧本待确认 · ${item.actor}`, body: `${item.action} · ${item.headline ?? ''}`, meta: { draftId: item.id }, action: { type: 'open-panel', view: 'world' }, dedupeKey: `draft:${item.id}` })
+      return { ok: true, ...result, summary: actorDraftSummary() }
+    }, 'POST')
+    endpoint('world/actors/confirm', async (url, req) => {
+      const body = await readJson(req)
+      const scenario = confirmActorDraft(body.id)
+      pushMessage({ category: scenario.kind === 'policy' || scenario.kind === 'macro' ? 'policy' : 'actor', title: `剧本已建档 · ${scenario.actor}`, body: `${scenario.action} · ${Math.round((scenario.probability ?? 0) * 100)}% · ${scenario.horizon}`, meta: { id: scenario.id }, action: { type: 'open-panel', view: 'world' }, dedupeKey: `confirmed:${scenario.id}` })
+      return { ok: true, scenario }
+    }, 'POST')
+    endpoint('world/actors/discard', async (url, req) => { const body = await readJson(req); discardActorDraft(body.id); return { ok: true } }, 'POST')
     endpoint('messages', async () => ({ ok: true, items: listMessages(), summary: messagesSummary() }))
     endpoint('messages/read', async (url, req) => { const body = await readJson(req); return { ok: true, summary: body.id ? markRead(body.id) : markAllRead() } }, 'POST')
     endpoint('world/scenarios', async () => ({ ok: true, items: worldScenarios() }))
