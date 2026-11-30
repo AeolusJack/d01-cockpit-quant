@@ -1,3 +1,7 @@
+## 2.9.57
+
+- 执行流水明细中的 open-long/open-short/entry/net/trendUp/trendDown/near-threshold 等英文标记转换为中文，动作与明细统一中文显示。
+
 ## 2.9.56
 
 - 执行流水的动作/状态补齐中文兜底（策略模式、禁止开仓、已拦截、审计、核心重建等），normal/reverse/shadow 在明细中显示为正常/反向/影子。

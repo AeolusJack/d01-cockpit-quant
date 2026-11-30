@@ -1827,7 +1827,14 @@ function createStore(initial) {
         'audit-scan': '审计扫描', 'core-build': '核心重建', 'resume': '恢复',
       }
       const statusZh = { ok: '正常', running: '运行中', stopped: '已停止', applied: '已应用', blocked: '已拦截', rejected: '已拒绝', pending: '待处理', ignored: '已忽略', passed: '通过', failed: '失败' }
-      const translateMode = value => String(value).replace(/normal/gi, '正常').replace(/reverse/gi, '反向').replace(/shadow/gi, '影子')
+      const translateMode = value => String(value)
+        .replace(/\bopen-long\b/gi, '开多').replace(/\bopen-short\b/gi, '开空')
+        .replace(/\bclose-long\b/gi, '平多').replace(/\bclose-short\b/gi, '平空')
+        .replace(/\bentry\b/gi, '开仓').replace(/\bexit\b/gi, '平仓')
+        .replace(/\bnet\b/gi, '净分').replace(/\bnear-threshold\b/gi, '接近阈值')
+        .replace(/\btrendUp\b/g, '趋势上行').replace(/\btrendDown\b/g, '趋势下行').replace(/\btrendRange\b/g, '趋势震荡')
+        .replace(/\bneutral\b/gi, '中性').replace(/\blong\b/gi, '多').replace(/\bshort\b/gi, '空').replace(/\bflat\b/gi, '观望')
+        .replace(/normal/gi, '正常').replace(/reverse/gi, '反向').replace(/shadow/gi, '影子')
       const actionText = event => {
         const key = `action.${event.action}`
         const text = t(key)
