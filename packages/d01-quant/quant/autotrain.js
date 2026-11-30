@@ -138,9 +138,18 @@ export function recordAutotrain({ equity, closed = [], trades = [], openPosition
   if (!state.enabled) return { ...state, progress: progressOf(state, equity) }
   state.openPositions = (Array.isArray(openPositions) ? openPositions : []).map(position => ({
     key: position.key ?? null,
+    label: position.label ?? null,
     side: position.side ?? null,
     entry: num(position.entry),
+    price: num(position.price),
     qty: num(position.qty),
+    notional: num(position.notional),
+    unrealised: num(position.unrealised),
+    unrealisedPct: num(position.unrealisedPct),
+    stop: num(position.stop),
+    takeProfit: num(position.takeProfit),
+    liquidation: num(position.liquidation),
+    leverage: num(position.leverage),
     openedAt: position.openedAt ?? null,
   }))
   for (const trade of (Array.isArray(closed) ? closed : [])) {
