@@ -2577,6 +2577,32 @@ function createStore(initial) {
       )
     }
 
+    function CollapseSection({ title, hint, defaultOpen = true, right, children }) {
+      const [open, setOpen] = useState(defaultOpen)
+      return h('section', {
+        style: {
+          border: `1px solid ${LINE}`,
+          borderRadius: 10,
+          padding: '8px 12px',
+          background: 'var(--dsw-alias-bg-layer-1)',
+          display: 'flex',
+          flexDirection: 'column',
+          gap: open ? 8 : 0,
+        },
+      },
+      h('div', { style: { display: 'flex', alignItems: 'baseline', gap: 8 } },
+        h('button', {
+          type: 'button',
+          'aria-expanded': open,
+          onClick: () => setOpen(prev => !prev),
+          style: { appearance: 'none', border: 'none', background: 'transparent', padding: 0, cursor: 'pointer', color: INK, fontSize: 11.5, fontWeight: 600 },
+        }, `${open ? '▾' : '▸'} ${title}`),
+        hint ? h('span', { style: { fontSize: 9.5, color: MUTED } }, hint) : null,
+        right ? h('div', { style: { marginLeft: 'auto' } }, right) : null,
+      ),
+      open ? children : null)
+    }
+
     function Chip({ children, active, onClick, title, tone }) {
       return h('button', {
         type: 'button',
@@ -6239,6 +6265,7 @@ function createStore(initial) {
       const [draft, setDraft] = useState(empty)
       const [saving, setSaving] = useState(false)
       const [error, setError] = useState(null)
+      const [seen, setSeen] = useState(8)
       const field = (label, input) => h('label', { style: { display: 'flex', flexDirection: 'column', gap: 2, fontSize: 8, color: MUTED } }, label, input)
       const text = (key, placeholder) => h('input', {
         value: draft[key], placeholder,
@@ -6256,7 +6283,8 @@ function createStore(initial) {
         await save({ ...draft, probability: Number(draft.probability) })
         setDraft(empty)
       }
-      return h(Section, { title: '世界剧本', hint: '政策 / 人物 / 公司：概率、触发、失效，人工确认后才进拨盘' },
+      const rows = items ?? []
+      return h(CollapseSection, { title: '世界剧本', hint: '政策 / 人物 / 公司：概率、触发、失效，人工确认后才进拨盘' },
         h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(150px,1fr))', gap: 5 } },
           field('角色', text('actor', '如 美联储 / 特朗普 / OPEC')),
           field('类型', h('select', { value: draft.kind, onChange: event => setDraft(prev => ({ ...prev, kind: event.target.value })), style: { fontSize: 9 } },
@@ -6275,8 +6303,8 @@ function createStore(initial) {
           h(Chip, { onClick: () => { if (!saving) void submit() } }, saving ? '保存中…' : '加入剧本'),
           error ? h('span', { style: { fontSize: 8, color: DOWN } }, error) : null,
           h('span', { style: { fontSize: 8, color: MUTED } }, '未确认的剧本只做草稿，不参与世界分。')),
-        (items ?? []).length ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4, marginTop: 6 } },
-          items.map(item => h('div', { key: item.id, style: { border: `1px solid ${LINE}`, borderRadius: 6, padding: '5px 7px', fontSize: 9 } },
+        rows.length ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4, marginTop: 6 } },
+          rows.slice(0, seen).map(item => h('div', { key: item.id, style: { border: `1px solid ${LINE}`, borderRadius: 6, padding: '5px 7px', fontSize: 9 } },
             h('div', { style: { display: 'flex', gap: 6, alignItems: 'center' } },
               h('span', { style: { fontWeight: 600 } }, `${item.actor} · ${item.action}`),
               h('span', { style: { color: item.impact === 'bullish' ? UP : item.impact === 'bearish' ? DOWN : MUTED } }, `${item.impact} ${Math.round(item.probability * 100)}%`),
@@ -6289,7 +6317,8 @@ function createStore(initial) {
               h('label', { style: { marginLeft: 'auto', display: 'flex', gap: 3, alignItems: 'center', color: MUTED } },
                 h('input', { type: 'checkbox', checked: Boolean(item.confirmed), onChange: event => { void save({ ...item, confirmed: event.target.checked }) } }), '确认'),
               h(Chip, { onClick: async () => { await postJson('world/scenarios/delete', { id: item.id }); await onChange?.() } }, '删除')),
-            h('div', { style: { color: MUTED, marginTop: 2 } }, `触发：${item.trigger} · 失效：${item.invalidation} · 标的：${(item.assets ?? []).join(', ') || '—'}`)))) : h('div', { style: { fontSize: 8, color: MUTED, marginTop: 5 } }, '还没有剧本。先写一条可证伪的，再用模拟盘验证。'))
+            h('div', { style: { color: MUTED, marginTop: 2 } }, `触发：${item.trigger} · 失效：${item.invalidation} · 标的：${(item.assets ?? []).join(', ') || '—'}`))),
+          rows.length > seen ? h('div', { style: { marginTop: 5 } }, h(Chip, { onClick: () => setSeen(prev => prev + 8) }, `加载更多（${rows.length - seen}）`)) : null) : h('div', { style: { fontSize: 8, color: MUTED, marginTop: 5 } }, '还没有剧本。先写一条可证伪的，再用模拟盘验证。'))
     }
 
     function EventLens({ t }) {
@@ -6346,7 +6375,7 @@ function createStore(initial) {
           h('div', { style: { display: 'flex', gap: 6, alignItems: 'center', marginTop: 5 } },
             h(Chip, { onClick: () => { void submit() } }, '加入事件'),
             error ? h('span', { style: { fontSize: 8, color: DOWN } }, error) : null)),
-        h(Section, { title: '事件清单' },
+        h(CollapseSection, { title: '事件清单', defaultOpen: false },
           (data.events ?? []).length ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4 } },
             data.events.map(item => h('div', { key: item.id, style: { border: `1px solid ${LINE}`, borderRadius: 6, padding: '5px 7px', fontSize: 9 } },
               h('div', { style: { display: 'flex', gap: 6, alignItems: 'center' } },
@@ -6373,6 +6402,7 @@ function createStore(initial) {
     function WorldInbox({ t, inbox, onChange }) {
       const [draft, setDraft] = useState({})
       const [note, setNote] = useState(null)
+      const [seen, setSeen] = useState(8)
       const summary = inbox?.summary ?? { total: 0, byCategory: {} }
       const items = (inbox?.items ?? []).filter(item => item.status === 'pending')
       const scan = async () => {
@@ -6388,22 +6418,25 @@ function createStore(initial) {
         } catch (err) { setNote(String(err?.message ?? err)) }
       }
       const labels = { quote: '行情缺口', industry: '行业板块', event: '事件/政策', scenario: '情景剧本', other: '其他' }
-      return h(Section, { title: '待人工确认', hint: '大模型/人工补的数据先进入收件箱，确认后才写进行情或事件' },
+      const rows = items.slice(0, seen).map(item => h('details', { key: item.id, style: { border: `1px solid ${LINE}`, borderRadius: 7, padding: '6px 8px' } },
+        h('summary', { style: { display: 'flex', gap: 6, alignItems: 'center', cursor: 'pointer', fontSize: 9.5 } },
+          h('span', { style: { fontWeight: 600 } }, item.title),
+          h('span', { style: { color: MUTED, fontSize: 8.5 } }, `${labels[item.category] ?? item.category} · ${item.trigger}`)),
+        h('pre', { style: { whiteSpace: 'pre-wrap', fontSize: 8.5, color: MUTED, background: 'var(--dsw-alias-bg-layer-2)', padding: 6, borderRadius: 5 } }, item.prompt),
+        h(Chip, { onClick: () => { void navigator.clipboard?.writeText(item.prompt); setNote('提示词已复制') }, style: { marginTop: 4 } }, '复制提示词'),
+        h('textarea', { value: draft[item.id] ?? (item.payload ? JSON.stringify(item.payload, null, 2) : ''), onChange: event => setDraft(prev => ({ ...prev, [item.id]: event.target.value })), placeholder: '把模型返回的 JSON 粘贴到这里，确认后入库', rows: 3, style: { width: '100%', fontSize: 9, marginTop: 4 } }),
+        h('div', { style: { display: 'flex', gap: 6, marginTop: 4 } },
+          h(Chip, { onClick: () => { void resolve(item, 'confirm') } }, '确认并入库'),
+          h(Chip, { onClick: () => { void resolve(item, 'reject') } }, '忽略'))))
+      return h(CollapseSection, { title: '待人工确认', hint: '大模型/人工补的数据先进入收件箱，确认后才写进行情或事件' },
         h('div', { style: { display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', fontSize: 9 } },
           h('span', { style: { fontWeight: 600 } }, `待确认 ${summary.total}`),
           Object.entries(summary.byCategory ?? {}).filter(([, count]) => count).map(([id, count]) => h('span', { key: id, style: { border: `1px solid ${LINE}`, borderRadius: 999, padding: '1px 7px', color: MUTED } }, `${labels[id] ?? id} ${count}`)),
           h(Chip, { onClick: () => { void scan() } }, '扫描行情缺口'),
           note ? h('span', { style: { color: DOWN } }, note) : null),
-        items.length ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6, marginTop: 6 } }, items.slice(0, 8).map(item => h('details', { key: item.id, style: { border: `1px solid ${LINE}`, borderRadius: 7, padding: '6px 8px' } },
-          h('summary', { style: { display: 'flex', gap: 6, alignItems: 'center', cursor: 'pointer', fontSize: 9.5 } },
-            h('span', { style: { fontWeight: 600 } }, item.title),
-            h('span', { style: { color: MUTED, fontSize: 8.5 } }, `${labels[item.category] ?? item.category} · ${item.trigger}`)),
-          h('pre', { style: { whiteSpace: 'pre-wrap', fontSize: 8.5, color: MUTED, background: 'var(--dsw-alias-bg-layer-2)', padding: 6, borderRadius: 5 } }, item.prompt),
-          h(Chip, { onClick: () => { void navigator.clipboard?.writeText(item.prompt); setNote('提示词已复制') }, style: { marginTop: 4 } }, '复制提示词'),
-          h('textarea', { value: draft[item.id] ?? (item.payload ? JSON.stringify(item.payload, null, 2) : ''), onChange: event => setDraft(prev => ({ ...prev, [item.id]: event.target.value })), placeholder: '把模型返回的 JSON 粘贴到这里，确认后入库', rows: 3, style: { width: '100%', fontSize: 9, marginTop: 4 } }),
-          h('div', { style: { display: 'flex', gap: 6, marginTop: 4 } },
-            h(Chip, { onClick: () => { void resolve(item, 'confirm') } }, '确认并入库'),
-            h(Chip, { onClick: () => { void resolve(item, 'reject') } }, '忽略'))))) : h('div', { style: { fontSize: 8.5, color: MUTED, marginTop: 4 } }, '暂无待确认项。'),
+        items.length ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6, marginTop: 6 } },
+          rows,
+          items.length > seen ? h('div', { style: { marginTop: 2 } }, h(Chip, { onClick: () => setSeen(prev => prev + 8) }, `加载更多（${items.length - seen}）`)) : null) : h('div', { style: { fontSize: 8.5, color: MUTED, marginTop: 4 } }, '暂无待确认项。'),
         h('div', { style: { fontSize: 8, color: MUTED, marginTop: 4 } }, '触发：行情缺失自动扫描；事件/政策可定时或手动生成。确认前不改动任何行情与策略。'))
     }
 
@@ -6411,6 +6444,7 @@ function createStore(initial) {
       const [data, setData] = useState(null)
       const [busy, setBusy] = useState(false)
       const [error, setError] = useState(null)
+      const [seen, setSeen] = useState(6)
       const load = async () => {
         try {
           const response = await fetch(`${API}/world/actors`, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(15000) })
@@ -6436,13 +6470,13 @@ function createStore(initial) {
         } catch (err) { setError(String(err?.message ?? err)) } finally { setBusy(false) }
       }
       const items = data?.items ?? []
-      return h(Section, { title: '自动剧本草稿', hint: '公开新闻 → 模型/规则识别 → 人工确认 → 建档；未确认不参与任何计算' },
+      return h(CollapseSection, { title: '自动剧本草稿', hint: '公开新闻 → 模型/规则识别 → 人工确认 → 建档；未确认不参与任何计算' },
         h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6 } },
           h('span', { style: { fontSize: 9, color: MUTED } }, `待确认 ${data?.summary?.total ?? items.length} 条 · 政策 ${data?.summary?.policy ?? 0} · 人物 ${data?.summary?.actor ?? 0} · ${data?.summary?.llmReady ? '模型已启用' : '模型未启用（规则识别）'}`),
           h(Chip, { onClick: () => { void scan() }, disabled: busy }, busy ? '分析中…' : '立即分析新闻'),
           error ? h('span', { style: { fontSize: 9, color: DOWN } }, error) : null),
         items.length ? h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fill,minmax(320px,1fr))', gap: 6 } },
-          items.map(item => h('div', { key: item.id, style: { border: `1px solid ${LINE}`, borderRadius: 7, padding: '7px 9px', background: 'var(--dsw-alias-bg-layer-2)' } },
+          items.slice(0, seen).map(item => h('div', { key: item.id, style: { border: `1px solid ${LINE}`, borderRadius: 7, padding: '7px 9px', background: 'var(--dsw-alias-bg-layer-2)' } },
             h('div', { style: { display: 'flex', alignItems: 'baseline', gap: 6 } },
               h('span', { style: { fontSize: 8.5, padding: '1px 4px', borderRadius: 3, background: item.kind === 'policy' ? '#7c5cff22' : '#2f81f722', color: item.kind === 'policy' ? '#8b6cff' : '#4c9aff' } }, item.kind === 'policy' ? '政策' : '人物'),
               h('span', { style: { fontSize: 11, fontWeight: 600 } }, item.actor),
@@ -6452,7 +6486,8 @@ function createStore(initial) {
             h('div', { style: { fontSize: 8.5, color: MUTED, marginTop: 3, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } }, `${item.source} · ${item.headline ?? ''}`),
             h('div', { style: { display: 'flex', gap: 6, marginTop: 5 } },
               h(Chip, { disabled: busy, onClick: () => { void post('/world/actors/confirm', { id: item.id }) } }, '确认建档'),
-              h(Chip, { disabled: busy, onClick: () => { void post('/world/actors/discard', { id: item.id }) } }, '忽略'))))) : h('div', { style: { fontSize: 9.5, color: MUTED } }, '暂无草稿；点“立即分析新闻”拉取公开新闻做一次识别。'))
+              h(Chip, { disabled: busy, onClick: () => { void post('/world/actors/discard', { id: item.id }) } }, '忽略')))),
+          items.length > seen ? h('div', { style: { marginTop: 6 } }, h(Chip, { onClick: () => setSeen(prev => prev + 6) }, `加载更多（${items.length - seen}）`)) : null) : h('div', { style: { fontSize: 9.5, color: MUTED } }, '暂无草稿；点“立即分析新闻”拉取公开新闻做一次识别。'))
     }
 
     function InterventionPanel({ t, profile, onChange }) {
@@ -6489,6 +6524,7 @@ function createStore(initial) {
       const [error, setError] = useState(null)
       const [pick, setPick] = useState(null)
       const [busy, setBusy] = useState(false)
+      const [sectorSeen, setSectorSeen] = useState(36)
       const load = useCallback(async () => {
         setBusy(true)
         try {
@@ -6604,11 +6640,12 @@ function createStore(initial) {
         h('div', { id: 'd01-world-drafts' }, h(AutoDrafts, { t, onChange: load })),
         h(Section, { title: '全球热力图', hint: '面积=权重 · 颜色=涨跌强度 · 点格子看解释' },
           h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(12,minmax(0,1fr))', gridAutoRows: '48px', gap: 4 } }, cells)),
-        h(Section, { title: '行业板块热力图', hint: '东财约 100 个行业板块；颜色=当日涨跌幅，点开看资金流' },
+        h(CollapseSection, { title: '行业板块热力图', hint: '东财约 100 个行业板块；颜色=当日涨跌幅，点开看资金流', defaultOpen: false },
           (data.sectors ?? []).length ? h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fill,minmax(92px,1fr))', gap: 3 } },
-            (data.sectors ?? []).map(row => h('div', { key: row.code, title: `${row.name} ${fmtPct(row.pct)} · 净流入 ${fmtMoney(row.netFlow)}`, style: { padding: '4px 5px', borderRadius: 5, background: row.pct == null ? 'var(--dsw-alias-bg-layer-2)' : row.pct > 0 ? 'rgba(229,72,77,.18)' : row.pct < 0 ? 'rgba(48,164,108,.18)' : 'var(--dsw-alias-bg-layer-2)', border: `1px solid ${LINE}`, minWidth: 0 } },
+            (data.sectors ?? []).slice(0, sectorSeen).map(row => h('div', { key: row.code, title: `${row.name} ${fmtPct(row.pct)} · 净流入 ${fmtMoney(row.netFlow)}`, style: { padding: '4px 5px', borderRadius: 5, background: row.pct == null ? 'var(--dsw-alias-bg-layer-2)' : row.pct > 0 ? 'rgba(229,72,77,.18)' : row.pct < 0 ? 'rgba(48,164,108,.18)' : 'var(--dsw-alias-bg-layer-2)', border: `1px solid ${LINE}`, minWidth: 0 } },
               h('div', { style: { fontSize: 8.5, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, row.name),
-              h('div', { style: { fontSize: 10, fontWeight: 700, color: pctColor(row.pct), fontVariantNumeric: 'tabular-nums' } }, fmtPct(row.pct))))) : h('div', { style: { fontSize: 9, color: MUTED } }, '板块数据加载中或暂不可用。')),
+              h('div', { style: { fontSize: 10, fontWeight: 700, color: pctColor(row.pct), fontVariantNumeric: 'tabular-nums' } }, fmtPct(row.pct)))),
+            (data.sectors ?? []).length > sectorSeen ? h('div', { style: { gridColumn: '1 / -1', marginTop: 5 } }, h(Chip, { onClick: () => setSectorSeen(prev => prev + 36) }, `加载更多板块（${(data.sectors ?? []).length - sectorSeen}）`)) : null) : h('div', { style: { fontSize: 9, color: MUTED } }, '板块数据加载中或暂不可用。')),
         h('div', { style: { fontSize: 8, color: MUTED } },
           `缺失：${(data.missing ?? []).length ? data.missing.join('、') : '无'} · 数据源：东财 → 腾讯 → 新浪${data.source?.providers ? `（本次 东财 ${data.source.providers.eastmoney} / 腾讯 ${data.source.providers.tencent} / 新浪 ${data.source.providers.sina} / 新浪b ${data.source.providers.sina_b ?? 0}）` : ''}${data.source?.error ? ` · ${data.source.error}` : ''}`),
         detail,
