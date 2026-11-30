@@ -84,6 +84,13 @@ export async function worldView() {
   const worldScore = known.length >= 2 ? avg(known) : null
   lastWorldScore = worldScore
   const capitulation = (breadth != null && risk != null && breadth < -0.35 && risk < 0.1) ? -0.8 : null
+  const directionOf = (value, positive = '偏多', negative = '偏空') => value == null ? '未知' : value > 0.15 ? positive : value < -0.15 ? negative : '震荡'
+  const longBias = risk != null && liquidity != null ? (risk + liquidity) / 2 : null
+  const outlook = {
+    short: { horizon: '1–3 个月', direction: directionOf(worldScore), confidence: Math.round((known.length / 6) * 100) / 100, basis: '风险偏好 + 流动性 + 市场宽度' },
+    long: { horizon: '6–12 个月', direction: longBias == null ? '未知' : longBias > 0.15 ? '偏多' : longBias < -0.15 ? '偏空' : '区间', confidence: risk != null || liquidity != null ? 0.5 : 0, basis: '风险偏好 + 流动性；估值/政策灯未接入前只给区间' },
+    invalidation: ['世界分回到 0 附近', '市场宽度由正转负', '流动性由松转紧'],
+  }
   const bottomLights = [
     { id: 'valuation', label: '估值', value: null, note: '指数 PE 分位待接入' },
     { id: 'policy', label: '政策', value: null, note: '政策拨盘待接入' },
