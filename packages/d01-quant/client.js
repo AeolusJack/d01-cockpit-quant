@@ -3781,7 +3781,9 @@ function createStore(initial) {
                 .map(([label, text]) => h('div', { key: label }, h('span', { style: { color: MUTED } }, `${label}：`), text)))
             : h('div', { style: { fontSize: 9, color: MUTED } }, ev.auditGroup.sample?.message ?? '暂无解释'),
           h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 8 } },
-            h(Chip, { active: true, onClick: () => { void runAuto(ev.auditGroup.rule) } }, busy ? '处理中…' : '按此规则 AI 批处理'),
+            ev.auditGroup.severity === 'info'
+              ? h('span', { style: { fontSize: 9, color: MUTED, alignSelf: 'center' } }, '提示级问题不自动改写；请逐条补证据或标记历史已知。')
+              : h(Chip, { active: true, onClick: () => { void runAuto(ev.auditGroup.rule) } }, busy ? '处理中…' : '按此规则 AI 批处理'),
             h(Chip, { onClick: () => { void ignore(ev.auditGroup.rule) } }, '标记为历史已知'),
             h(Chip, { onClick: close }, '关闭'),
           ),
