@@ -217,7 +217,7 @@ function createStore(initial) {
     async function postJson(path, payload) {
       const response = await fetch(`${API}/${path}`, {
         method: 'POST',
-        headers: { 'content-type': 'application/json', accept: 'application/json' },
+        headers: { 'content-type': 'text/plain;charset=UTF-8', accept: 'application/json' },
         body: JSON.stringify(payload ?? {}),
       })
       const text = await response.text()

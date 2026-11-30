@@ -272,7 +272,9 @@ export function apply(ctx) {
         auth: 'anonymous',
         handler: async (req, res) => {
           try {
-            if (req.method && req.method !== method && req.method !== 'HEAD') {
+            const requestMethod = String(req.method ?? 'GET').toUpperCase()
+            if (requestMethod === 'OPTIONS') { res.statusCode = 204; res.end(); return }
+            if (req.method && requestMethod !== String(method).toUpperCase() && requestMethod !== 'HEAD') {
               res.statusCode = 405
               res.end(JSON.stringify({ ok: false, error: 'method not allowed' }))
               return
