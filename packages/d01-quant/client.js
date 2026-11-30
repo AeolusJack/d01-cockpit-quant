@@ -2996,24 +2996,67 @@ function createStore(initial) {
       }
     }
 
-    function Drawer({ title, subtitle, onClose, children }) {
+    function Drawer({ title, subtitle, onClose, onDismiss, children }) {
+      const dismiss = onDismiss ?? onClose
+      const closeRef = useRef(null)
+      const panelRef = useRef(null)
+      // 用 ref 保存最新的关闭函数，effect 只挂载一次；否则每敲一个字符都会重挂
+      // 监听并把焦点抢回关闭按钮，审计补丁输入框会没法连续输入。
+      const dismissRef = useRef(dismiss)
+      dismissRef.current = dismiss
+      useEffect(() => {
+        // 打开后把焦点放到关闭按钮，Esc 与外部点击都能退出；
+        // preventScroll 避免在滚动的证据列表里把面板顶飞。
+        const timer = setTimeout(() => {
+          try { closeRef.current?.focus({ preventScroll: true }) } catch { /* ignore */ }
+        }, 30)
+        const onKey = event => {
+          if (event.key === 'Escape') {
+            event.stopPropagation()
+            dismissRef.current()
+          }
+        }
+        // 捕获阶段监听 mousedown：点页签、点别的节点、点空白都先收起当前抽屉，
+        // 但点击仍会传给底层控件，所以“关掉旧抽屉 + 打开新抽屉”是一步完成的。
+        const onDown = event => {
+          if (panelRef.current && !panelRef.current.contains(event.target)) dismissRef.current()
+        }
+        window.addEventListener('keydown', onKey)
+        document.addEventListener('mousedown', onDown, true)
+        return () => {
+          clearTimeout(timer)
+          window.removeEventListener('keydown', onKey)
+          document.removeEventListener('mousedown', onDown, true)
+        }
+      }, [])
       return h('div', {
-        style: {
-          position: 'absolute', top: 8, right: 10, width: 340, maxHeight: '86%',
-          overflowY: 'auto', zIndex: 9, borderRadius: 10, padding: '10px 12px 12px',
-          background: 'var(--dsw-alias-bg-layer-1)', border: `1px solid ${LINE}`,
-          boxShadow: '0 10px 28px rgba(0,0,0,.18)', display: 'flex', flexDirection: 'column', gap: 8,
+          ref: panelRef,
+          role: 'dialog', 'aria-label': title, 'data-ev-drawer': 'true',
+          style: {
+            position: 'absolute', top: 8, right: 10, width: 380, maxWidth: 'calc(100% - 20px)',
+            maxHeight: '86%', zIndex: 9, borderRadius: 10, overflow: 'hidden',
+            background: 'var(--dsw-alias-bg-layer-1)', border: `1px solid ${LINE}`,
+            boxShadow: '0 12px 32px rgba(0,0,0,.22)', display: 'flex', flexDirection: 'column',
+          },
         },
-      },
-      h('div', { style: { display: 'flex', alignItems: 'baseline', gap: 8 } },
-        h('span', { style: { fontSize: 12, fontWeight: 650, color: INK, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, title),
+        h('div', {
+          style: {
+            display: 'flex', alignItems: 'flex-start', gap: 8, padding: '10px 12px 8px',
+            borderBottom: `1px solid ${LINE}`, background: 'var(--dsw-alias-bg-layer-1)',
+          },
+        },
+        h('div', { style: { minWidth: 0, flex: 1 } },
+          h('div', { style: { fontSize: 12, fontWeight: 650, color: INK, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, title),
+          subtitle ? h('div', { style: { fontSize: 9.5, color: MUTED, lineHeight: 1.5, marginTop: 2 } }, subtitle) : null,
+        ),
         h('button', {
-          type: 'button', onClick: onClose,
-          style: { marginLeft: 'auto', appearance: 'none', border: 'none', background: 'transparent', color: MUTED, cursor: 'pointer', fontSize: 13 },
+          ref: closeRef, type: 'button', onClick: onClose, 'aria-label': '关闭', title: '关闭（Esc）',
+          style: { flex: '0 0 auto', appearance: 'none', border: 'none', background: 'transparent', color: MUTED, cursor: 'pointer', fontSize: 15, lineHeight: 1, padding: '1px 2px' },
         }, '×'),
-      ),
-      subtitle ? h('div', { style: { fontSize: 9.5, color: MUTED, lineHeight: 1.5 } }, subtitle) : null,
-      children,
+        ),
+        h('div', {
+          style: { padding: '10px 12px 12px', overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 8, overscrollBehavior: 'contain' },
+        }, children),
       )
     }
 
@@ -3773,7 +3816,7 @@ function createStore(initial) {
           ? h(Drawer, {
             title: ev.auditGroup.label ?? ev.auditGroup.rule,
             subtitle: `${EV_SEVERITY[ev.auditGroup.severity]?.label ?? ev.auditGroup.severity} · ${ev.auditGroup.count} 条 · 涉及 ${ev.auditGroup.instruments?.length ?? 0} 个标的`,
-            onClose: close,
+            onClose: close, onDismiss: close,
           },
           ev.auditGroup.explain
             ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6, fontSize: 9, lineHeight: 1.65, color: INK } },
@@ -3806,7 +3849,7 @@ function createStore(initial) {
             ? h(Drawer, {
               title: ev.auditRow.rule,
               subtitle: `${EV_SEVERITY[ev.auditRow.severity]?.label ?? ev.auditRow.severity} · ${ev.auditRow.message ?? ''}`,
-              onClose: () => evPatch({ auditRow: null, auditPatch: '' }),
+              onClose: () => evPatch({ auditRow: null, auditPatch: '' }), onDismiss: close,
             },
             h('div', { style: { fontSize: 9, color: MUTED, lineHeight: 1.6 } }, `事件 ${ev.auditRow.event_id ?? '—'} · 标的 ${ev.auditRow.instrument ?? '—'}`),
             h('div', { style: { fontSize: 9, color: MUTED } }, '补丁（只允许该规则列出的字段；JSON）：'),
@@ -3828,7 +3871,7 @@ function createStore(initial) {
             ? h(Drawer, {
               title: ev.auditRow.rule,
               subtitle: `${EV_SEVERITY[ev.auditRow.severity]?.label ?? ev.auditRow.severity} · ${ev.auditRow.message ?? ''}`,
-              onClose: () => evPatch({ auditRow: null, auditPatch: '' }),
+              onClose: () => evPatch({ auditRow: null, auditPatch: '' }), onDismiss: close,
             },
             h('div', { style: { fontSize: 9, color: MUTED } }, `事件 ${ev.auditRow.event_id ?? '—'} · 标的 ${ev.auditRow.instrument ?? '—'}`),
             h('textarea', {
@@ -3995,6 +4038,11 @@ function createStore(initial) {
       useEffect(() => {
         if (!ev.graph && !ev.busy) void loadEvolution()
       }, [ev.graph, ev.busy])
+      // 切换页签/范围时收起所有抽屉，避免旧快照的证据盖在新页面上。
+      const closeDrawers = {
+        conceptNode: null, node: null, experience: null, scenario: null,
+        auditGroup: null, auditRow: null, auditRows: null, auditPatch: '',
+      }
       const current = state.snapshot?.instruments ?? []
       const instruments = useMemo(() => {
         const keys = new Set(current.map(item => item.key))
@@ -4004,22 +4052,22 @@ function createStore(initial) {
       return h('div', { style: { position: 'relative', display: 'flex', flexDirection: 'column', gap: 10 } },
         h('div', { style: { display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' } },
           EV_TABS.map(([id, label]) => h(Chip, {
-            key: id, active: ev.tab === id,
+            key: id, active: ev.tab === id, 'data-ev': id,
             onClick: () => {
-              evPatch({ tab: id, note: null })
+              evPatch({ ...closeDrawers, tab: id, note: null })
               if (id === 'trace' && !store.get().evolution.trace) void loadTrace(null)
             },
           }, label)),
           h('div', { style: { marginLeft: 'auto', display: 'flex', gap: 6, alignItems: 'center' } },
             h('select', {
               value: String(ev.range), onChange: event => {
-                evPatch({ range: Number(event.target.value), asOf: null })
+                evPatch({ ...closeDrawers, range: Number(event.target.value), asOf: null })
                 void loadEvolution({ keepNode: true })
               },
               style: { fontSize: 9, background: 'transparent', color: MUTED, border: `1px solid ${LINE}`, borderRadius: 6, padding: '2px 4px' },
             }, [[7, '近 7 天'], [30, '近 30 天'], [90, '近 90 天']].map(([value, label]) => h('option', { key: value, value }, label))),
             h('select', {
-              value: ev.instrument, onChange: event => evPatch({ instrument: event.target.value }),
+              value: ev.instrument, onChange: event => evPatch({ ...closeDrawers, instrument: event.target.value }),
               style: { fontSize: 9, background: 'transparent', color: MUTED, border: `1px solid ${LINE}`, borderRadius: 6, padding: '2px 4px', maxWidth: 110 },
             }, h('option', { value: '' }, '全部标的'), instruments.map(key => h('option', { key, value: key }, key))),
             h('input', {
