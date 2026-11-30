@@ -4784,12 +4784,40 @@ function createStore(initial) {
           (profile.rationale ?? []).map((line, index) => h('li', { key: index }, line))))
     }
 
+    function treemapLayout(rows, width = 1000, height = 560) {
+      const value = row => Math.sqrt(Math.max(0, Math.abs(Number(row.netFlow) || 0))) + 2
+      const sorted = [...rows].sort((a, b) => value(b) - value(a))
+      const out = []
+      const walk = (items, x, y, w, h) => {
+        if (!items.length) return
+        if (items.length === 1) { out.push({ row: items[0], x, y, w, h }); return }
+        const total = items.reduce((sum, row) => sum + value(row), 0)
+        let acc = 0
+        let split = 1
+        for (let i = 0; i < items.length - 1; i += 1) {
+          acc += value(items[i])
+          if (acc >= total / 2) { split = i + 1; break }
+        }
+        const first = items.slice(0, split)
+        const second = items.slice(split)
+        const ratio = first.reduce((sum, row) => sum + value(row), 0) / total
+        if (w >= h) {
+          walk(first, x, y, w * ratio, h)
+          walk(second, x + w * ratio, y, w * (1 - ratio), h)
+        } else {
+          walk(first, x, y, w, h * ratio)
+          walk(second, x, y + h * ratio, w, h * (1 - ratio))
+        }
+      }
+      walk(sorted, 0, 0, width, height)
+      return out
+    }
+
     function WorldPanel({ t }) {
       const [data, setData] = useState(null)
       const [error, setError] = useState(null)
       const [pick, setPick] = useState(null)
       const [busy, setBusy] = useState(false)
-      const [sectorSeen, setSectorSeen] = useState(36)
       const load = useCallback(async () => {
         setBusy(true)
         try {
@@ -4905,12 +4933,20 @@ function createStore(initial) {
         h('div', { id: 'd01-world-drafts' }, h(AutoDrafts, { t, onChange: load })),
         h(Section, { title: '全球热力图', hint: '面积=权重 · 颜色=涨跌强度 · 点格子看解释' },
           h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(12,minmax(0,1fr))', gridAutoRows: '48px', gap: 4 } }, cells)),
-        h(CollapseSection, { title: '行业板块热力图', hint: '东财约 100 个行业板块；颜色=当日涨跌幅，点开看资金流', defaultOpen: false },
-          (data.sectors ?? []).length ? h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fill,minmax(92px,1fr))', gap: 3 } },
-            (data.sectors ?? []).slice(0, sectorSeen).map(row => h('div', { key: row.code, title: `${row.name} ${fmtPct(row.pct)} · 净流入 ${fmtMoney(row.netFlow)}`, style: { padding: '4px 5px', borderRadius: 5, background: row.pct == null ? 'var(--dsw-alias-bg-layer-2)' : row.pct > 0 ? 'rgba(229,72,77,.18)' : row.pct < 0 ? 'rgba(48,164,108,.18)' : 'var(--dsw-alias-bg-layer-2)', border: `1px solid ${LINE}`, minWidth: 0 } },
-              h('div', { style: { fontSize: 8.5, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, row.name),
-              h('div', { style: { fontSize: 10, fontWeight: 700, color: pctColor(row.pct), fontVariantNumeric: 'tabular-nums' } }, fmtPct(row.pct)))),
-            (data.sectors ?? []).length > sectorSeen ? h('div', { style: { gridColumn: '1 / -1', marginTop: 5 } }, h(Chip, { onClick: () => setSectorSeen(prev => prev + 36) }, `加载更多板块（${(data.sectors ?? []).length - sectorSeen}）`)) : null) : h('div', { style: { fontSize: 9, color: MUTED } }, '板块数据加载中或暂不可用。')),
+        h(CollapseSection, { title: '行业板块热力图', hint: '面积=资金净流入强度 · 颜色=当日涨跌幅；全部行业一次铺开，点格子看名称/涨跌/净流入', defaultOpen: true },
+          (data.sectors ?? []).length ? h('div', { style: { position: 'relative', width: '100%', height: 560, background: 'var(--dsw-alias-bg-layer-2)', borderRadius: 8, overflow: 'hidden' } },
+            treemapLayout(data.sectors).map(({ row, x, y, w, h }) => h('div', {
+              key: row.code,
+              title: `${row.name} ${fmtPct(row.pct)} · 净流入 ${fmtMoney(row.netFlow)}`,
+              style: {
+                position: 'absolute', left: `${(x / 10).toFixed(3)}%`, top: `${(y / 5.6).toFixed(3)}%`, width: `${(w / 10).toFixed(3)}%`, height: `${(h / 5.6).toFixed(3)}%`,
+                padding: 3, boxSizing: 'border-box', border: '1px solid var(--dsw-alias-bg-layer-1)', borderRadius: 4, overflow: 'hidden',
+                background: row.pct == null ? 'var(--dsw-alias-bg-layer-2)' : row.pct > 0 ? 'rgba(229,72,77,.20)' : row.pct < 0 ? 'rgba(48,164,108,.20)' : 'var(--dsw-alias-bg-layer-2)',
+              },
+            },
+            h('div', { style: { fontSize: 9, lineHeight: 1.15, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, row.name),
+            h('div', { style: { fontSize: 10, fontWeight: 700, color: pctColor(row.pct), fontVariantNumeric: 'tabular-nums' } }, fmtPct(row.pct)),
+            h('div', { style: { fontSize: 8, color: MUTED, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, fmtMoney(row.netFlow))))) : h('div', { style: { fontSize: 9, color: MUTED } }, '板块数据加载中或暂不可用。')),
         h('div', { style: { fontSize: 8, color: MUTED } },
           `缺失：${(data.missing ?? []).length ? data.missing.join('、') : '无'} · 数据源：东财 → 腾讯 → 新浪${data.source?.providers ? `（本次 东财 ${data.source.providers.eastmoney} / 腾讯 ${data.source.providers.tencent} / 新浪 ${data.source.providers.sina} / 新浪b ${data.source.providers.sina_b ?? 0}）` : ''}${data.source?.error ? ` · ${data.source.error}` : ''}`),
         detail,
