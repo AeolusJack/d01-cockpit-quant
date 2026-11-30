@@ -6181,7 +6181,7 @@ function createStore(initial) {
       )
     }
 
-    function WorldScenarios({ items, t, onChange }) {
+    function WorldScenarios({ items, calibration, t, onChange }) {
       const empty = { kind: 'policy', actor: '', action: '', probability: 0.5, horizon: '1-3m', impact: 'neutral', assets: '', trigger: '', invalidation: '', source: '', confirmed: false }
       const [draft, setDraft] = useState(empty)
       const [saving, setSaving] = useState(false)
@@ -6228,6 +6228,11 @@ function createStore(initial) {
               h('span', { style: { fontWeight: 600 } }, `${item.actor} · ${item.action}`),
               h('span', { style: { color: item.impact === 'bullish' ? UP : item.impact === 'bearish' ? DOWN : MUTED } }, `${item.impact} ${Math.round(item.probability * 100)}%`),
               h('span', { style: { color: MUTED } }, `${item.horizon} · ${item.kind}`),
+              item.confirmed ? ['hit', 'miss', 'flat'].map(result => h(Chip, {
+                key: result,
+                active: item.outcome?.result === result,
+                onClick: async () => { await postJson(`${API}/world/scenarios/outcome`, { id: item.id, result }); await onChange?.() },
+              }, result === 'hit' ? '命中' : result === 'miss' ? '未中' : '无效')) : null,
               h('label', { style: { marginLeft: 'auto', display: 'flex', gap: 3, alignItems: 'center', color: MUTED } },
                 h('input', { type: 'checkbox', checked: Boolean(item.confirmed), onChange: event => { void save({ ...item, confirmed: event.target.checked }) } }), '确认'),
               h(Chip, { onClick: async () => { await postJson(`${API}/world/scenarios/delete`, { id: item.id }); await onChange?.() } }, '删除')),
@@ -6323,6 +6328,8 @@ function createStore(initial) {
               h('div', { style: { fontSize: 8, color: MUTED, marginTop: 2 } }, light.note)))),
           h('div', { style: { fontSize: 9, color: MUTED, marginTop: 6 } },
             `确认：${data.bottom?.label ?? '未确认'} · 已知灯均值 ${data.bottom?.score == null ? '—' : Number(data.bottom.score).toFixed(2)}；估值与政策灯未接入前不冒充底部。`)),
+        data.scenarios?.calibration?.sample ? h('div', { style: { fontSize: 8.5, color: MUTED, marginTop: -2 } },
+          `已对账 ${data.scenarios.calibration.sample} 条 · Brier ${data.scenarios.calibration.brier}（越低越好）· 命中率 ${Math.round((data.scenarios.calibration.accuracy ?? 0) * 100)}%`) : null,
         h(Section, { title: '中长线展望', hint: '先定战略方向，再用短线风险触发；没有估值/政策证据时只给区间' },
           h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(180px,1fr))', gap: 6 } },
             [data.outlook?.short, data.outlook?.long].filter(Boolean).map((item, index) => h('div', { key: index, style: { border: `1px solid ${LINE}`, borderRadius: 8, padding: '8px 10px' } },
@@ -6333,7 +6340,7 @@ function createStore(initial) {
               h('div', { style: { fontSize: 9, color: MUTED } }, '什么时候算看错'),
               h('ul', { style: { margin: '3px 0 0', paddingLeft: 14, fontSize: 8.5, color: MUTED, lineHeight: 1.6 } },
                 (data.outlook?.invalidation ?? []).map((line, index) => h('li', { key: index }, line)))))) ,
-        h(WorldScenarios, { items: data.scenarios?.items ?? [], t, onChange: load }),
+        h(WorldScenarios, { items: data.scenarios?.items ?? [], calibration: data.scenarios?.calibration, t, onChange: load }),
         h(Section, { title: '全球热力图', hint: '面积=权重 · 颜色=涨跌强度 · 点格子看解释' },
           h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(12,minmax(0,1fr))', gridAutoRows: '48px', gap: 4 } }, cells)),
         h('div', { style: { fontSize: 8, color: MUTED } },

@@ -43,6 +43,7 @@ export function saveScenario(input = {}) {
     invalidation: String(input.invalidation ?? '').trim().slice(0, 240),
     source: String(input.source ?? '').trim().slice(0, 160),
     confirmed: Boolean(input.confirmed),
+    outcome: input.outcome && typeof input.outcome === 'object' ? input.outcome : null,
     updatedAt: now,
   }
   if (!clean.actor || !clean.action) throw new Error('actor 与 action 必填')
@@ -78,4 +79,38 @@ export function scenarioDials(list = readAll()) {
       id: item.id, actor: item.actor, action: item.action, probability: item.probability, impact: item.impact, horizon: item.horizon, assets: item.assets,
     })),
   }
+}
+
+export function recordScenarioOutcome(id, result) {
+  const verdict = ['hit', 'miss', 'flat'].includes(result) ? result : null
+  if (!verdict) throw new Error('result 必须是 hit / miss / flat')
+  const list = readAll()
+  const item = list.find(row => row.id === id)
+  if (!item) throw new Error('剧本不存在')
+  item.outcome = { result: verdict, at: new Date().toISOString() }
+  item.updatedAt = item.outcome.at
+  writeAll(list)
+  return item
+}
+
+export function scenarioCalibration(list = readAll()) {
+  const scored = list.filter(item => item.confirmed && item.outcome && item.outcome.result !== 'flat')
+  const rows = scored.map(item => {
+    const y = item.outcome.result === 'hit' ? 1 : 0
+    return { id: item.id, kind: item.kind, actor: item.actor, probability: item.probability, y, brier: (item.probability - y) ** 2 }
+  })
+  const brier = rows.length ? rows.reduce((sum, row) => sum + row.brier, 0) / rows.length : null
+  const accuracy = rows.length ? rows.filter(row => row.y === 1).length / rows.length : null
+  const byKind = {}
+  for (const row of rows) {
+    byKind[row.kind] ??= { sample: 0, brier: 0, hit: 0 }
+    byKind[row.kind].sample += 1
+    byKind[row.kind].brier += row.brier
+    byKind[row.kind].hit += row.y
+  }
+  for (const value of Object.values(byKind)) {
+    value.brier = Number((value.brier / value.sample).toFixed(4))
+    value.accuracy = Number((value.hit / value.sample).toFixed(4))
+  }
+  return { sample: rows.length, brier: brier == null ? null : Number(brier.toFixed(4)), accuracy: accuracy == null ? null : Number(accuracy.toFixed(4)), byKind }
 }

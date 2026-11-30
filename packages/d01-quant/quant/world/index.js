@@ -1,7 +1,7 @@
 // 世界模型 v1：只做“可解释的粗判断”，不假装已经能预测。
 // 数据缺失一律 unknown；所有分数都给出参与项，页面上可以逐项核对。
 import { CATALOG, loadGlobalQuotes } from './sources.js'
-import { listScenarios, scenarioDials } from './scenarios.js'
+import { listScenarios, scenarioDials, scenarioCalibration } from './scenarios.js'
 
 const clamp = (value, min = -1, max = 1) => Math.max(min, Math.min(max, value))
 const avg = list => list.length ? list.reduce((a, b) => a + b, 0) / list.length : null
@@ -124,7 +124,7 @@ export async function worldView() {
     world: { score: worldScore, confidence: worldScore == null ? 0 : Number((known.length / 3 * 0.5).toFixed(2)), label: worldScore == null ? '未知' : worldScore > 0.15 ? '偏多' : worldScore < -0.15 ? '偏空' : '中性' },
     dials,
     outlook,
-    scenarios: { ...scenarioView, items: listScenarios() },
+    scenarios: { ...scenarioView, items: listScenarios(), calibration: scenarioCalibration() },
     bottom: { lights: bottomLights, score: avg(bottomLights.map(l => l.value).filter(v => v != null)), label: bottomLights.filter(l => l.value != null && l.value > 0).length >= 2 ? '偏底部' : '未确认' },
     assets: [...globals, ...locals],
     byRegion,

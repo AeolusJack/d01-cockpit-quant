@@ -6,7 +6,7 @@ import { join } from 'node:path'
 
 const root = mkdtempSync(join(tmpdir(), 'd01-world-'))
 process.env.D01_STATE_DIR = root
-const { saveScenario, listScenarios, removeScenario, scenarioDials } = await import('../packages/d01-quant/quant/world/scenarios.js')
+const { saveScenario, listScenarios, removeScenario, scenarioDials, recordScenarioOutcome, scenarioCalibration } = await import('../packages/d01-quant/quant/world/scenarios.js')
 const { strategicScale, outlookFor } = await import('../packages/d01-quant/quant/world/index.js')
 
 test('scenario requires a falsifiable trigger and invalidation', () => {
@@ -46,4 +46,15 @@ test('outlook turns dials into horizons and invalidation', () => {
   assert.ok(bullish.invalidation.length >= 2)
   assert.equal(outlookFor(null, null, null, 0).short.direction, '未知')
   assert.equal(outlookFor(-0.4, -0.3, -0.2, 2).long.direction, '偏空')
+})
+
+test('confirmed scenario outcomes produce Brier and accuracy', () => {
+  const a = saveScenario({ actor: '美联储', action: '降息', trigger: '点阵图', invalidation: '通胀反弹', probability: 0.8, impact: 'bullish', confirmed: true })
+  const b = saveScenario({ actor: 'OPEC', action: '减产', trigger: '会议', invalidation: '无减产', probability: 0.8, impact: 'bullish', confirmed: true })
+  recordScenarioOutcome(a.id, 'hit')
+  recordScenarioOutcome(b.id, 'miss')
+  const calibration = scenarioCalibration(listScenarios())
+  assert.equal(calibration.sample, 2)
+  assert.equal(calibration.accuracy, 0.5)
+  assert.ok(calibration.brier > 0.3 && calibration.brier < 0.35)
 })

@@ -1,3 +1,8 @@
+## 2.9.16
+- 世界剧本支持结果对账（命中/未中/无效），并按已确认样本计算 Brier 与方向命中率，按 kind 分组。
+- 新增 `/d01/api/world/scenarios/outcome`；世界页显示“已对账 N 条 · Brier · 命中率”。
+- 测试 220/220。
+
 ## 2.9.15
 - 修复 `/d01/api/world` 未返回 `outlook`，中长线展望此前只显示空卡片；返回体现在包含 outlook。
 - 抽出 `outlookFor(score,risk,liquidity,knownCount)` 并加测试：方向、置信度、失效条件。
