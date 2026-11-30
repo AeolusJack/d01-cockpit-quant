@@ -3172,6 +3172,54 @@ function createStore(initial) {
     // The cockpit's "what is the board doing, and why" surface. Every row is
     // derived from the same snapshot the engine acted on, so the displayed
     // regime, contributions and gate can be checked against the decision log.
+    function AutotrainCard({ t }) {
+      const [train, setTrain] = useState(null)
+      const [form, setForm] = useState({ targetDays: 30, targetProfitPct: 8, minTrades: 30, maxDrawdownPct: 12 })
+      const [busy, setBusy] = useState(false)
+      const load = useCallback(async () => { try { setTrain(await readJson(`${API}/autotrain/status`)) } catch { /* keep previous */ } }, [])
+      useEffect(() => { void load(); const timer = setInterval(() => { void load() }, 15000); return () => clearInterval(timer) }, [load])
+      const start = async () => { setBusy(true); try { setTrain(await postJson('autotrain/start', form)) } finally { setBusy(false) } }
+      const stop = async () => { setBusy(true); try { setTrain(await postJson('autotrain/stop', {})) } finally { setBusy(false) } }
+      const p = train?.progress ?? {}
+      const statusText = { running: '训练中', passed: '已达标', review: '到期待复盘', defensive: '回撤保护', stopped: '已停止', idle: '未开始' }[train?.status] ?? '未开始'
+      return h('div', { style: { marginTop: 8, padding: '8px 9px', border: `1px solid ${LINE}`, borderRadius: 8, background: 'var(--dsw-alias-bg-layer-1)' } },
+        h('div', { style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', fontSize: 9 } },
+          h('span', { style: { fontWeight: 700, color: INK } }, '自动训练'),
+          h('span', { style: { color: train?.status === 'passed' ? UP : train?.status === 'defensive' ? DOWN : MUTED } }, statusText),
+          train?.enabled ? h('span', { style: { color: MUTED } }, `第 ${p.days ?? 0} 天 · 盈利 ${p.profitPct ?? 0}% / 目标 ${p.targetProfitPct ?? form.targetProfitPct}% · 回撤 ${p.drawdownPct ?? 0}% · 风险 ×${Number(p.riskScale ?? train.riskScale ?? 1).toFixed(2)}`) : h('span', { style: { color: MUTED } }, '启动后用模拟盘持续跑，按盈利/回撤自动小步调风险，达标或超回撤自动留笔记和消息。'),
+          train?.enabled ? h(Chip, { onClick: stop, disabled: busy }, '停止训练') : h(Chip, { onClick: start, disabled: busy }, busy ? '启动中…' : '开始训练')),
+        train?.enabled ? h('div', { style: { height: 6, borderRadius: 4, background: 'var(--dsw-alias-bg-layer-2)', marginTop: 6, overflow: 'hidden' } },
+          h('div', { style: { height: '100%', width: `${Math.max(0, Math.min(100, (p.profitPct ?? 0) / Math.max(1, p.targetProfitPct ?? 8) * 100))}%`, background: UP, transition: 'width .4s' } })) : null,
+        train?.enabled ? null : h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(95px,1fr))', gap: 5, marginTop: 6 } },
+          [['targetDays', '目标天数'], ['targetProfitPct', '目标盈利%'], ['minTrades', '最少笔数'], ['maxDrawdownPct', '最大回撤%']].map(([key, label]) =>
+            h('label', { key, style: { display: 'flex', flexDirection: 'column', gap: 2, fontSize: 8, color: MUTED } }, label,
+              h('input', { type: 'number', value: form[key], min: 1, step: 1, onChange: event => setForm(prev => ({ ...prev, [key]: Number(event.target.value) })), style: { width: '100%', fontSize: 9, padding: '2px 4px', border: `1px solid ${LINE}`, borderRadius: 4, background: 'transparent', color: INK } })))),
+        train?.lastDecision ? h('div', { style: { fontSize: 8, color: MUTED, marginTop: 5 } }, `最近调整：${train.lastDecision.action} · ${train.lastDecision.reason}`) : null,
+        h('div', { style: { fontSize: 8, color: MUTED, marginTop: 4, lineHeight: 1.6 } }, '边界：只调风险倍率/训练状态，不改止损止盈、不自动平仓；人工可随时停止。自动审批只处理系统训练通知，交易与剧本确认仍由你点。'))
+    }
+
+    function StrategyLoop({ t }) {
+      const rows = [
+        ['第 1 层 · 直接决定下单', '运行台：信号净分 → 阈值 → 仓位 → 纸面/实盘。只有这一层直接产生交易。'],
+        ['第 2 层 · 世界画像', '世界分/政策/人物/笔记/剧本校准 → 方向倾斜、风险倍率、阈值偏移、策略权重；它改的是第 1 层的参数，不直接下单。'],
+        ['第 3 层 · 证据与经验', '核心资产/经验验证/审计 → 单标的 bias 或禁止开仓；只在第 1 层生效。'],
+        ['第 4 层 · 消息与人工', '消息中心/干预面板 → 人给方向扰动、风险倍率、阈值、禁开仓；训练器按盈利/回撤调风险。'],
+      ]
+      return h('div', { style: { marginTop: 8, padding: '8px 9px', border: `1px solid ${BRAND}`, borderRadius: 8, background: 'var(--dsw-alias-bg-layer-1)' } },
+        h('div', { style: { fontSize: 10, fontWeight: 700, color: INK } }, '最直接影响运行台赚钱能力的一层'),
+        h('div', { style: { fontSize: 8.5, color: MUTED, marginTop: 2, lineHeight: 1.7 } }, '下面四层从上到下穿透；只有“第 1 层”直接下单，其他层都是改它的参数。'),
+        h('div', { style: { display: 'grid', gap: 3, marginTop: 5 } }, rows.map(([title, body]) => h('div', { key: title, style: { display: 'grid', gridTemplateColumns: '150px 1fr', gap: 6, fontSize: 8.5 } },
+          h('span', { style: { color: title.startsWith('第 1') ? UP : INK, fontWeight: 600 } }, title),
+          h('span', { style: { color: MUTED } }, body)))),
+        h('div', { style: { fontSize: 8.5, color: MUTED, marginTop: 6, lineHeight: 1.8, borderTop: `1px dashed ${LINE}`, paddingTop: 5 } },
+          h('div', null, '净分 = Σ(方向 × 强度 × 阶段亲和 × 调权) ÷ Σ(阶段亲和 × 调权)'),
+          h('div', null, '阈值 = 0.24 + 世界/人工阈值偏移（A股 0.18）'),
+          h('div', null, '单笔风险 = 权益 × risk% × 核心系数 × 世界倍率 × 训练倍率'),
+          h('div', null, '仓位 = 单笔风险 ÷ 止损距离；世界/训练/人工只改预算，不改止损止盈')),
+        h('div', { style: { fontSize: 8.5, color: MUTED, marginTop: 5, lineHeight: 1.7 } },
+          '正常：按净分方向开仓；反向：只把开仓方向反过来，止损/止盈/持仓管理不变；影子：不新开仓、不下单，只观察信号与计划（已持仓照常管理）。'))
+    }
+
     function TacticalPanel({ state, t, compact = false }) {
       const snapshot = state.snapshot ?? {}
       const config = state.config ?? {}
@@ -3208,6 +3256,8 @@ function createStore(initial) {
             style: { fontSize: 9, color: MUTED, border: `1px solid ${LINE}`, borderRadius: 6, padding: '2px 6px' },
           }, `${marketLabel[id] ?? id} · ${bucket.count} 标的 · 多 ${bucket.long} / 空 ${bucket.short} / 平 ${bucket.flat} · 均置信 ${Math.round((bucket.avgConviction ?? 0) * 100)}%`))
           : h('span', { style: { fontSize: 9, color: MUTED } }, '还没有盘面快照，启动量化后这里会自动刷新。')),
+      compact ? null : h(StrategyLoop, { t }),
+      compact ? null : h(AutotrainCard, { t }),
       h('div', { style: { display: 'grid', gridTemplateColumns: 'minmax(0,1.25fr) 78px 66px 70px minmax(0,1fr)', gap: 6, fontSize: 8.5, color: MUTED, padding: '0 4px 3px' } },
         h('span', null, '标的 / 趋势'), h('span', null, '净分'), h('span', null, '判定'), h('span', null, '阈值'), h('span', null, '证据与计划')),
       h('div', { style: { maxHeight: 300, overflowY: 'auto', borderTop: `1px solid ${LINE}` } },
@@ -8658,14 +8708,16 @@ function createStore(initial) {
       const [data, setData] = useState(null)
       const [tab, setTab] = useState('all')
       const [error, setError] = useState(null)
+      const [hasMore, setHasMore] = useState(false)
+      const [moreBusy, setMoreBusy] = useState(false)
       useEffect(() => {
         let live = true
         const load = async () => {
           try {
-            const response = await fetch(`${QUANT_API}/messages`, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(15000) })
+            const response = await fetch(`${QUANT_API}/messages?limit=20&offset=0`, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(15000) })
             if (!response.ok) throw new Error(`${response.status} ${response.statusText}`)
             const body = await response.json()
-            if (live) { setData(body); setError(null) }
+            if (live) { setData(body); setHasMore(Boolean(body.hasMore)); setError(null) }
           } catch (err) { if (live) setError(String(err?.message ?? err)) }
         }
         void load(); return () => { live = false }
@@ -8675,6 +8727,15 @@ function createStore(initial) {
         window.addEventListener('keydown', onKey)
         return () => window.removeEventListener('keydown', onKey)
       }, [onClose])
+      const more = async () => {
+        setMoreBusy(true)
+        try {
+          const response = await fetch(`${QUANT_API}/messages?limit=20&offset=${data?.items?.length ?? 0}`, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(15000) })
+          const body = await response.json()
+          setData(prev => prev ? { ...prev, items: [...prev.items, ...(body.items ?? [])], summary: body.summary ?? prev.summary } : prev)
+          setHasMore(Boolean(body.hasMore))
+        } catch { /* keep current */ } finally { setMoreBusy(false) }
+      }
       const read = async id => {
         try {
           await fetch(`${QUANT_API}/messages/read`, { method: 'POST', headers: { 'content-type': 'text/plain;charset=UTF-8' }, body: JSON.stringify({ id }), signal: AbortSignal.timeout(8000) })
@@ -8734,7 +8795,8 @@ function createStore(initial) {
         h('div', { style: { display: 'flex', gap: 6, marginTop: 12, flexWrap: 'wrap' } }, tabs),
         error ? h('div', { style: { color: DOWN, fontSize: 10, marginTop: 10 } }, error) : null,
         h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6, marginTop: 12 } },
-          cards.length ? cards : h('div', { style: { fontSize: 11, color: MUTED, padding: 20, textAlign: 'center' } }, '这一类还没有消息。')))
+          cards.length ? cards : h('div', { style: { fontSize: 11, color: MUTED, padding: 20, textAlign: 'center' } }, '这一类还没有消息。'),
+          hasMore ? h('button', { onClick: more, disabled: moreBusy, style: { marginTop: 4, border: `1px solid ${LINE}`, background: 'transparent', color: MUTED, borderRadius: 6, padding: '5px 12px', fontSize: 10, cursor: 'pointer' } }, moreBusy ? '加载中…' : '加载更多') : null))
       return h('div', {
         style: { position: 'fixed', inset: 0, zIndex: 10000, background: 'rgba(12,14,18,.45)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 24 },
         onClick: onClose,

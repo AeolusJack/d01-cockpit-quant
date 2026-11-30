@@ -29,6 +29,7 @@ import { captureTick } from './memory/capture.js'
 import { gateFor, structuredCore } from './memory/core.js'
 import { currentWorldProfile, currentWorldScore, strategicScale } from './world/index.js'
 import { strategyProfileFromState } from './world/profile.js'
+import { autotrainRisk, recordAutotrain } from './autotrain.js'
 import { memoryDb } from './memory/store.js'
 import { marketOrder as okxMarketOrder, applySettings as okxApplySettings, test as okxTest } from './venue-okx.js'
 import { cached, json } from '../net.js'
@@ -507,7 +508,7 @@ async function buildSnapshot({ tick = false } = {}) {
         const raw = item.signal.direction
         // `flat` is not an entry, so it stays out of the book either way; a
         // reversed run only flips actual entries (long ↔ short).
-        const direction = raw === 'flat' ? null : (transformMode === 'reverse' ? reverseDirection(raw) : raw)
+        const direction = raw === 'flat' || transformMode === 'shadow' ? null : (transformMode === 'reverse' ? reverseDirection(raw) : raw)
         return {
           key: item.key,
           label: item.label,
@@ -552,7 +553,9 @@ async function buildSnapshot({ tick = false } = {}) {
     const worldScore = currentWorldScore()
     const profile = currentWorldProfile() ?? strategyProfileFromState()
     const worldScale = profile?.riskScale ?? strategicScale(worldScore).scale
-    sizing.riskPerTrade = Number((sizing.riskPerTrade * worldScale).toFixed(6))
+    const training = autotrainRisk(state.equity)
+    const trainingScale = training.enabled ? Number(training.riskScale ?? 1) : 1
+    sizing.riskPerTrade = Number((sizing.riskPerTrade * worldScale * trainingScale).toFixed(6))
     for (const [key, value] of Object.entries(profile?.symbolBias ?? {})) sizing.bias[key] = Number(((sizing.bias[key] ?? 1) * value).toFixed(6))
     const worldBlock = Boolean(profile?.blockOpen) || strategicScale(worldScore).block
     const entryThreshold = Number(profile?.threshold ?? 0.24)
@@ -588,6 +591,7 @@ async function buildSnapshot({ tick = false } = {}) {
     events = result.events
     current = result.state
     paper.saveState(current)
+    try { recordAutotrain({ equity: current.equity, closed: result.events ?? [], trades: current.trades ?? [] }) } catch { /* 训练状态写入失败不影响交易 */ }
     for (const trail of result.trails ?? []) {
       logEvent({
         kind: 'trail',

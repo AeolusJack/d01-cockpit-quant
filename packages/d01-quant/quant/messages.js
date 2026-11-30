@@ -26,8 +26,8 @@ function save(items) {
 }
 function id() { return `msg_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}` }
 
-export function listMessages(limit = 100) {
-  return load().filter(item => !item.archived).sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt))).slice(0, limit)
+export function listMessages(limit = 100, offset = 0) {
+  return load().filter(item => !item.archived).sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt))).slice(Math.max(0, offset), Math.max(0, offset) + Math.max(1, limit))
 }
 export function messagesSummary() {
   const items = load()

@@ -719,14 +719,16 @@ window.__ModuleLoader__.load({
       const [data, setData] = useState(null)
       const [tab, setTab] = useState('all')
       const [error, setError] = useState(null)
+      const [hasMore, setHasMore] = useState(false)
+      const [moreBusy, setMoreBusy] = useState(false)
       useEffect(() => {
         let live = true
         const load = async () => {
           try {
-            const response = await fetch(`${QUANT_API}/messages`, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(15000) })
+            const response = await fetch(`${QUANT_API}/messages?limit=20&offset=0`, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(15000) })
             if (!response.ok) throw new Error(`${response.status} ${response.statusText}`)
             const body = await response.json()
-            if (live) { setData(body); setError(null) }
+            if (live) { setData(body); setHasMore(Boolean(body.hasMore)); setError(null) }
           } catch (err) { if (live) setError(String(err?.message ?? err)) }
         }
         void load(); return () => { live = false }
@@ -736,6 +738,15 @@ window.__ModuleLoader__.load({
         window.addEventListener('keydown', onKey)
         return () => window.removeEventListener('keydown', onKey)
       }, [onClose])
+      const more = async () => {
+        setMoreBusy(true)
+        try {
+          const response = await fetch(`${QUANT_API}/messages?limit=20&offset=${data?.items?.length ?? 0}`, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(15000) })
+          const body = await response.json()
+          setData(prev => prev ? { ...prev, items: [...prev.items, ...(body.items ?? [])], summary: body.summary ?? prev.summary } : prev)
+          setHasMore(Boolean(body.hasMore))
+        } catch { /* keep current */ } finally { setMoreBusy(false) }
+      }
       const read = async id => {
         try {
           await fetch(`${QUANT_API}/messages/read`, { method: 'POST', headers: { 'content-type': 'text/plain;charset=UTF-8' }, body: JSON.stringify({ id }), signal: AbortSignal.timeout(8000) })
@@ -795,7 +806,8 @@ window.__ModuleLoader__.load({
         h('div', { style: { display: 'flex', gap: 6, marginTop: 12, flexWrap: 'wrap' } }, tabs),
         error ? h('div', { style: { color: DOWN, fontSize: 10, marginTop: 10 } }, error) : null,
         h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6, marginTop: 12 } },
-          cards.length ? cards : h('div', { style: { fontSize: 11, color: MUTED, padding: 20, textAlign: 'center' } }, '这一类还没有消息。')))
+          cards.length ? cards : h('div', { style: { fontSize: 11, color: MUTED, padding: 20, textAlign: 'center' } }, '这一类还没有消息。'),
+          hasMore ? h('button', { onClick: more, disabled: moreBusy, style: { marginTop: 4, border: `1px solid ${LINE}`, background: 'transparent', color: MUTED, borderRadius: 6, padding: '5px 12px', fontSize: 10, cursor: 'pointer' } }, moreBusy ? '加载中…' : '加载更多') : null))
       return h('div', {
         style: { position: 'fixed', inset: 0, zIndex: 10000, background: 'rgba(12,14,18,.45)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 24 },
         onClick: onClose,

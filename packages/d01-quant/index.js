@@ -53,6 +53,7 @@ import { apply as coachApply, coachReady, digest, history as coachHistory, sugge
 import { worldView } from './quant/world/index.js'
 import { loadSectors } from './quant/world/sources.js'
 import { loadWorldOverride, saveWorldOverride } from './quant/world/profile.js'
+import { autotrainStatus, progressOf, startAutotrain, stopAutotrain } from './quant/autotrain.js'
 import { listInbox, inboxSummary, scanQuoteGaps, resolveInboxTask } from './quant/world/inbox.js'
 import { listMessages, messagesSummary, markAllRead, markRead, pushMessage } from './quant/messages.js'
 import { actorDraftSummary, confirmActorDraft, discardActorDraft, listActorDrafts, scanActorDrafts } from './quant/world/actors.js'
@@ -507,6 +508,9 @@ export function apply(ctx) {
     endpoint('world', async () => worldView({ includeSectors: false }))
     endpoint('world/sectors', async () => ({ sectors: await loadSectors().catch(() => []) }))
     endpoint('world/override', async () => loadWorldOverride())
+    endpoint('autotrain/status', async () => { const state = autotrainStatus(); return { ...state, progress: progressOf(state, loadState().equity) } })
+    endpoint('autotrain/start', async (url, req) => { const body = await readJson(req); const state = startAutotrain(body, loadState().equity); return { ...state, progress: progressOf(state, loadState().equity) } }, 'POST')
+    endpoint('autotrain/stop', async () => { const state = stopAutotrain('manual'); return { ...state, progress: progressOf(state, loadState().equity) } }, 'POST')
     endpoint('world/override/save', async (url, req) => saveWorldOverride(await readJson(req)), 'POST')
     endpoint('world/inbox', async () => ({ ok: true, items: listInbox(), summary: inboxSummary() }))
     endpoint('world/inbox/scan', async () => {
@@ -537,7 +541,7 @@ export function apply(ctx) {
       return { ok: true, scenario }
     }, 'POST')
     endpoint('world/actors/discard', async (url, req) => { const body = await readJson(req); discardActorDraft(body.id); return { ok: true } }, 'POST')
-    endpoint('messages', async () => ({ ok: true, items: listMessages(), summary: messagesSummary() }))
+    endpoint('messages', async url => { const limit = Math.min(100, Math.max(1, Number(url.searchParams.get('limit') ?? 20))); const offset = Math.max(0, Number(url.searchParams.get('offset') ?? 0)); return { ok: true, items: listMessages(limit, offset), summary: messagesSummary(), limit, offset, hasMore: listMessages(limit + 1, offset).length > limit } })
     endpoint('messages/read', async (url, req) => { const body = await readJson(req); return { ok: true, summary: body.id ? markRead(body.id) : markAllRead() } }, 'POST')
     endpoint('messages/archive', async (url, req) => archiveMessage((await readJson(req)).id), 'POST')
     endpoint('world/scenarios', async () => ({ ok: true, items: worldScenarios() }))

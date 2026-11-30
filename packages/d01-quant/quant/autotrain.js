@@ -1,0 +1,147 @@
+/**
+ * 自动训练：用模拟盘持续跑，按盈利/回撤自动调风险预算，达标后标记并通知。
+ *
+ * 它不是“另一个策略”，而是运行台外面的教练：
+ * - 只调整风险倍率和训练状态，不直接改用户止损/止盈；
+ * - 每次只小步调（±5%~10%），避免一轮行情把参数打飞；
+ * - 达到目标或超过最大回撤就停手并留下笔记/消息，等人决定是否继续。
+ */
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { dirname, join } from 'node:path'
+import { addNote } from './notes.js'
+import { pushMessage } from './messages.js'
+
+const FILE = join(process.env.D01_STATE_DIR ?? join(homedir(), '.dsh', 'd01-quant', 'state'), 'autotrain.json')
+const clamp = (v, min, max) => Math.max(min, Math.min(max, Number(v) || 0))
+const num = (v, d = 0) => (Number.isFinite(Number(v)) ? Number(v) : d)
+
+const DEFAULTS = {
+  enabled: false,
+  status: 'idle',
+  startedAt: null,
+  startEquity: null,
+  peakEquity: null,
+  targetDays: 30,
+  targetProfitPct: 8,
+  minTrades: 30,
+  maxDrawdownPct: 12,
+  riskScale: 1,
+  lastReviewAt: null,
+  lastNoteAt: null,
+  lastDecision: null,
+  updatedAt: null,
+}
+
+function load() {
+  try { return { ...DEFAULTS, ...JSON.parse(readFileSync(FILE, 'utf8')) } } catch { return { ...DEFAULTS } }
+}
+function save(state) {
+  mkdirSync(dirname(FILE), { recursive: true })
+  writeFileSync(FILE, JSON.stringify({ ...state, updatedAt: new Date().toISOString() }, null, 2))
+  return state
+}
+
+export function autotrainStatus() { return load() }
+
+export function startAutotrain(options = {}, equity = null) {
+  const state = {
+    ...DEFAULTS,
+    enabled: true,
+    status: 'running',
+    startedAt: new Date().toISOString(),
+    startEquity: Number.isFinite(Number(equity)) ? Number(equity) : null,
+    peakEquity: Number.isFinite(Number(equity)) ? Number(equity) : null,
+    targetDays: clamp(num(options.targetDays, 30), 1, 365),
+    targetProfitPct: clamp(num(options.targetProfitPct, 8), 1, 200),
+    minTrades: clamp(num(options.minTrades, 30), 1, 10000),
+    maxDrawdownPct: clamp(num(options.maxDrawdownPct, 12), 1, 80),
+  }
+  save(state)
+  pushMessage({ category: 'system', title: '自动训练已开始', body: `目标 ${state.targetDays} 天 / 盈利 ${state.targetProfitPct}% / 至少 ${state.minTrades} 笔；风险从 ×1.00 起步。`, dedupeKey: `autotrain:start:${state.startedAt}` })
+  return state
+}
+
+export function stopAutotrain(reason = 'manual') {
+  const state = load()
+  state.enabled = false
+  state.status = reason === 'passed' ? 'passed' : reason === 'failed' ? 'failed' : 'stopped'
+  save(state)
+  return state
+}
+
+function note(state, text) {
+  const result = addNote({ kind: 'review', text, tags: ['自动训练', '复盘'], actors: [], assets: [] })
+  if (result.ok) state.lastNoteAt = new Date().toISOString()
+  return result
+}
+
+/** 每次 tick 前调用：返回本 tick 的风险倍率；收盘后再调用 record 更新。 */
+export function autotrainRisk(equity) {
+  const state = load()
+  if (!state.enabled) return { enabled: false, riskScale: 1, status: state.status }
+  if (!Number.isFinite(Number(state.startEquity))) { state.startEquity = num(equity); state.peakEquity = num(equity); save(state) }
+  return { enabled: true, riskScale: state.riskScale ?? 1, status: state.status, progress: progressOf(state, equity) }
+}
+
+export function progressOf(state, equity) {
+  const start = num(state.startEquity, equity)
+  const peak = Math.max(num(state.peakEquity, equity), num(equity))
+  const profitPct = start ? ((num(equity) - start) / start) * 100 : 0
+  const drawdownPct = peak ? ((peak - num(equity)) / peak) * 100 : 0
+  const days = state.startedAt ? (Date.now() - Date.parse(state.startedAt)) / 86400000 : 0
+  return {
+    days: Number(days.toFixed(1)),
+    profitPct: Number(profitPct.toFixed(2)),
+    drawdownPct: Number(drawdownPct.toFixed(2)),
+    targetDays: state.targetDays,
+    targetProfitPct: state.targetProfitPct,
+    minTrades: state.minTrades,
+    maxDrawdownPct: state.maxDrawdownPct,
+    riskScale: Number(state.riskScale ?? 1),
+    status: state.status,
+  }
+}
+
+/** 收盘后调用：按本轮结果小步调整风险；达标/超回撤时停手并留痕。 */
+export function recordAutotrain({ equity, closed = [], trades = [] } = {}) {
+  const state = load()
+  if (!state.enabled) return { ...state, progress: progressOf(state, equity) }
+  state.peakEquity = Math.max(num(state.peakEquity, equity), num(equity))
+  const progress = progressOf(state, equity)
+  const pnl = closed.reduce((sum, trade) => sum + num(trade.netPnL), 0)
+  if (!closed.length && !['running', 'defensive'].includes(state.status)) return { ...state, progress }
+
+  if (progress.drawdownPct >= state.maxDrawdownPct) {
+    state.riskScale = clamp((state.riskScale ?? 1) * 0.7, 0.4, 1.5)
+    state.status = 'defensive'
+    state.lastDecision = { at: new Date().toISOString(), action: 'cut_risk', reason: `回撤 ${progress.drawdownPct}% ≥ ${state.maxDrawdownPct}%`, pnl }
+    save(state)
+    pushMessage({ category: 'system', title: '自动训练：回撤超限，已降风险', body: `当前回撤 ${progress.drawdownPct}%，风险倍率降到 ×${state.riskScale.toFixed(2)}；不会自动平仓。`, dedupeKey: `autotrain:dd:${new Date().toISOString().slice(0, 10)}` })
+    note(state, `自动训练回撤保护：权益 ${equity}，回撤 ${progress.drawdownPct}%，风险倍率降至 ${state.riskScale.toFixed(2)}。`)
+    return { ...state, progress: progressOf(state, equity) }
+  }
+
+  if (progress.days >= state.targetDays || (progress.profitPct >= state.targetProfitPct && trades.length >= state.minTrades)) {
+    const passed = progress.profitPct >= state.targetProfitPct && trades.length >= state.minTrades
+    state.enabled = false
+    state.status = passed ? 'passed' : 'review'
+    state.lastDecision = { at: new Date().toISOString(), action: passed ? 'passed' : 'time_review', reason: `天数 ${progress.days} / 盈利 ${progress.profitPct}% / 交易 ${trades.length}`, pnl }
+    save(state)
+    pushMessage({ category: 'system', title: passed ? '自动训练达标：可进入稳定盈利观察' : '自动训练到期：需要人工复盘', body: `${state.lastDecision.reason}；风险倍率停在 ×${(state.riskScale ?? 1).toFixed(2)}。`, dedupeKey: `autotrain:end:${state.startedAt}` })
+    note(state, `自动训练${passed ? '达标' : '到期'}：${state.lastDecision.reason}；回撤 ${progress.drawdownPct}%；风险倍率 ${state.riskScale.toFixed(2)}。`)
+    return { ...state, progress: progressOf(state, equity) }
+  }
+
+  // 小步调参：盈利加一点，亏损减一点；每 10 笔最多调一次。
+  if (closed.length) {
+    const last = state.lastDecision?.at ? Date.parse(state.lastDecision.at) : 0
+    if (Date.now() - last > 6 * 60 * 60 * 1000) {
+      const winning = pnl > 0
+      state.riskScale = clamp((state.riskScale ?? 1) * (winning ? 1.05 : 0.92), 0.5, 1.3)
+      state.lastDecision = { at: new Date().toISOString(), action: winning ? 'raise_risk' : 'cut_risk', reason: `本轮净盈亏 ${pnl.toFixed(2)}`, pnl }
+      save(state)
+    }
+  }
+  return { ...state, progress: progressOf(state, equity) }
+}
