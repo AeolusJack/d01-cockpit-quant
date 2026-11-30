@@ -2314,7 +2314,7 @@ function createStore(initial) {
     async function askBrain() {
       store.patch({ busy: 'brain' })
       try {
-        const data = await postJson(`${API}/brain/ask`, {})
+        const data = await postJson('brain/ask', {})
         store.patch({ busy: null, brainNote: data?.ok ? 'brain.done' : 'brain.failed' })
         await loadAll({ tick: false })
       } catch (error) {
@@ -2349,7 +2349,7 @@ function createStore(initial) {
       try {
         const text = await file.text()
         const parsed = JSON.parse(text)
-        const data = await postJson(`${API}/plan/import`, { plans: parsed?.plans ?? [] })
+        const data = await postJson('plan/import', { plans: parsed?.plans ?? [] })
         store.patch({ busy: null, planNote: `plan.imported:${data?.added ?? 0}/${data?.skipped ?? 0}` })
         await loadAll({ tick: false })
       } catch (error) {
@@ -6198,7 +6198,7 @@ function createStore(initial) {
       const save = async (payload) => {
         setSaving(true); setError(null)
         try {
-          await postJson(`${API}/world/scenarios/save`, payload)
+          await postJson('world/scenarios/save', payload)
           await onChange?.()
         } catch (err) { setError(String(err?.message ?? err)) } finally { setSaving(false) }
       }
@@ -6234,11 +6234,11 @@ function createStore(initial) {
               item.confirmed ? ['hit', 'miss', 'flat'].map(result => h(Chip, {
                 key: result,
                 active: item.outcome?.result === result,
-                onClick: async () => { await postJson(`${API}/world/scenarios/outcome`, { id: item.id, result }); await onChange?.() },
+                onClick: async () => { await postJson('world/scenarios/outcome', { id: item.id, result }); await onChange?.() },
               }, result === 'hit' ? '命中' : result === 'miss' ? '未中' : '无效')) : null,
               h('label', { style: { marginLeft: 'auto', display: 'flex', gap: 3, alignItems: 'center', color: MUTED } },
                 h('input', { type: 'checkbox', checked: Boolean(item.confirmed), onChange: event => { void save({ ...item, confirmed: event.target.checked }) } }), '确认'),
-              h(Chip, { onClick: async () => { await postJson(`${API}/world/scenarios/delete`, { id: item.id }); await onChange?.() } }, '删除')),
+              h(Chip, { onClick: async () => { await postJson('world/scenarios/delete', { id: item.id }); await onChange?.() } }, '删除')),
             h('div', { style: { color: MUTED, marginTop: 2 } }, `触发：${item.trigger} · 失效：${item.invalidation} · 标的：${(item.assets ?? []).join(', ') || '—'}`)))) : h('div', { style: { fontSize: 8, color: MUTED, marginTop: 5 } }, '还没有剧本。先写一条可证伪的，再用模拟盘验证。'))
     }
 
@@ -6256,7 +6256,7 @@ function createStore(initial) {
       const field = (label, control) => h('label', { style: { display: 'flex', flexDirection: 'column', gap: 2, fontSize: 8.5, color: MUTED } }, label, control)
       const submit = async () => {
         try {
-          await postJson(`${API}/world/events/save`, { ...draft, assets: draft.assets, probability: Number(draft.probability) })
+          await postJson('world/events/save', { ...draft, assets: draft.assets, probability: Number(draft.probability) })
           setDraft(prev => ({ ...prev, actor: '', action: '', assets: '', note: '' }))
           await load()
         } catch (err) { setError(String(err?.message ?? err)) }
@@ -6304,8 +6304,8 @@ function createStore(initial) {
                 h('span', { style: { color: item.direction === 'bullish' ? UP : item.direction === 'bearish' ? DOWN : MUTED } }, `${item.direction} ${Math.round(item.probability * 100)}%`),
                 h('span', { style: { color: MUTED } }, `${item.layer} · ${item.horizon} · ${item.visibility} · ${item.stage}`),
                 h('label', { style: { marginLeft: 'auto', display: 'flex', gap: 3, alignItems: 'center', color: MUTED } },
-                  h('input', { type: 'checkbox', checked: Boolean(item.confirmed), onChange: async event => { await postJson(`${API}/world/events/save`, { ...item, confirmed: event.target.checked }); await load() } }), '确认'),
-                h(Chip, { onClick: async () => { await postJson(`${API}/world/events/delete`, { id: item.id }); await load() } }, '删除')),
+                  h('input', { type: 'checkbox', checked: Boolean(item.confirmed), onChange: async event => { await postJson('world/events/save', { ...item, confirmed: event.target.checked }); await load() } }), '确认'),
+                h(Chip, { onClick: async () => { await postJson('world/events/delete', { id: item.id }); await load() } }, '删除')),
               h('div', { style: { color: MUTED, marginTop: 2 } }, `标的：${(item.assets ?? []).join(', ')}${item.note ? ` · ${item.note}` : ''}`)))) : h('div', { style: { fontSize: 8.5, color: MUTED } }, '还没有事件。')))
     }
 
