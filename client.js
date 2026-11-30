@@ -3048,7 +3048,7 @@ function createStore(initial) {
             h('span', { style: { textAlign: 'right' } }, t('account.takeProfit')),
             h('span', { style: { textAlign: 'right' } }, t('account.liquidation')),
             h('span', { style: { textAlign: 'right' } }, t('account.unrealised')),
-            h('span', null, '')),
+            h('span', null, '操作')),
             open.map(position => {
               const long = position.side === 'long'
               const liqNear = position.liquidationPct != null && position.liquidationPct < 8
@@ -6787,6 +6787,10 @@ function createStore(initial) {
         return () => { stop = true; clearInterval(timer) }
       }, [])
       const positions = train?.openPositions ?? []
+      const livePositions = state?.snapshot?.stats?.book?.positions ?? state?.snapshot?.openPositions ?? []
+      const liveFor = position => livePositions.find(item => item.key === position.key)
+        ?? livePositions.find(item => String(item.key).replace(/USDT$/, '') === String(position.key).replace(/USDT$/, ''))
+        ?? {}
       const journal = [...(train?.journal ?? [])].reverse()
       const side = value => value === 'long' ? '多' : value === 'short' ? '空' : '—'
       return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
@@ -6802,17 +6806,22 @@ function createStore(initial) {
           positions.length ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 3, fontSize: 9 } },
             h('div', { style: { display: 'grid', gridTemplateColumns: '1.1fr 34px 78px 66px 80px 80px 78px 92px 1.2fr', gap: 6, color: MUTED, fontSize: 8, padding: '0 4px' } },
               ['标的', '方向', '开仓价', '数量', '止损', '止盈', '现价', '浮动盈亏', '开仓时间'].map(label => h('span', { key: label }, label))),
-            positions.map(position => h('div', { key: `${position.key}-${position.openedAt}`, style: { display: 'grid', gridTemplateColumns: '1.1fr 34px 78px 66px 80px 80px 78px 92px 1.2fr', gap: 6, padding: '4px 4px', borderTop: `1px solid ${LINE}`, alignItems: 'center' } },
-              h('span', { style: { fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, position.label ?? position.key ?? '—'),
-              h('span', { style: { color: position.side === 'long' ? UP : DOWN } }, side(position.side)),
-              h('span', { style: { fontVariantNumeric: 'tabular-nums', textAlign: 'right' } }, fmtPrice(position.entry)),
-              h('span', { style: { fontVariantNumeric: 'tabular-nums', textAlign: 'right' } }, Number(position.qty ?? 0).toLocaleString('en-US', { maximumFractionDigits: 4 })),
-              h('span', { style: { fontVariantNumeric: 'tabular-nums', textAlign: 'right' } }, position.stop == null ? '—' : fmtPrice(position.stop)),
-              h('span', { style: { fontVariantNumeric: 'tabular-nums', textAlign: 'right' } }, position.takeProfit == null ? '—' : fmtPrice(position.takeProfit)),
-              h('span', { style: { fontVariantNumeric: 'tabular-nums', textAlign: 'right' } }, fmtPrice(position.price ?? position.entry)),
-              h('span', { style: { fontVariantNumeric: 'tabular-nums', textAlign: 'right', color: pctColor(position.unrealised), fontWeight: 600 } },
-                `${Number(position.unrealised ?? 0) >= 0 ? '+' : ''}${fmtMoney(position.unrealised ?? 0)}${position.unrealisedPct != null ? ` (${Number(position.unrealisedPct) >= 0 ? '+' : ''}${position.unrealisedPct}%)` : ''}`),
-              h('span', { style: { color: MUTED } }, position.openedAt ? new Date(position.openedAt).toLocaleString('zh-CN', { hour12: false }) : '—'))))
+            positions.map(position => {
+              const live = liveFor(position)
+              const pnl = live.unrealised ?? position.unrealised
+              const pnlPct = live.unrealisedPct ?? position.unrealisedPct
+              return h('div', { key: `${position.key}-${position.openedAt}`, style: { display: 'grid', gridTemplateColumns: '1.1fr 34px 78px 66px 80px 80px 78px 92px 1.2fr', gap: 6, padding: '4px 4px', borderTop: `1px solid ${LINE}`, alignItems: 'center' } },
+                h('span', { style: { fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, position.label ?? position.key ?? '—'),
+                h('span', { style: { color: position.side === 'long' ? UP : DOWN } }, side(position.side)),
+                h('span', { style: { fontVariantNumeric: 'tabular-nums', textAlign: 'right' } }, fmtPrice(position.entry)),
+                h('span', { style: { fontVariantNumeric: 'tabular-nums', textAlign: 'right' } }, Number(position.qty ?? 0).toLocaleString('en-US', { maximumFractionDigits: 4 })),
+                h('span', { style: { fontVariantNumeric: 'tabular-nums', textAlign: 'right' } }, (live.stop ?? position.stop) == null ? '—' : fmtPrice(live.stop ?? position.stop)),
+                h('span', { style: { fontVariantNumeric: 'tabular-nums', textAlign: 'right' } }, (live.takeProfit ?? position.takeProfit) == null ? '—' : fmtPrice(live.takeProfit ?? position.takeProfit)),
+                h('span', { style: { fontVariantNumeric: 'tabular-nums', textAlign: 'right' } }, fmtPrice(live.price ?? position.price ?? position.entry)),
+                h('span', { style: { fontVariantNumeric: 'tabular-nums', textAlign: 'right', color: pctColor(pnl), fontWeight: 600 } },
+                  `${Number(pnl ?? 0) >= 0 ? '+' : ''}${fmtMoney(pnl ?? 0)}${pnlPct != null ? ` (${Number(pnlPct) >= 0 ? '+' : ''}${pnlPct}%)` : ''}`),
+                h('span', { style: { color: MUTED } }, position.openedAt ? new Date(position.openedAt).toLocaleString('zh-CN', { hour12: false }) : '—'))
+            }))
           : h('div', { style: { fontSize: 8.5, color: MUTED } }, sessionRunning ? '训练盘运行中，正在等趋势；上方候选出现“做多/做空”才会开仓。' : '模拟盘未运行，启动训练盘后才会开始观察/开仓。')),
         h(Section, { title: '训练成交明细', hint: '训练期间每次开仓/平仓、位置与盈亏；最新在上' },
           journal.length ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 3, fontSize: 9 } },
