@@ -6405,6 +6405,35 @@ function createStore(initial) {
               h(Chip, { disabled: busy, onClick: () => { void post('/world/actors/discard', { id: item.id }) } }, '忽略'))))) : h('div', { style: { fontSize: 9.5, color: MUTED } }, '暂无草稿；点“立即分析新闻”拉取公开新闻做一次识别。'))
     }
 
+    function InterventionPanel({ t, profile, onChange }) {
+      const [draft, setDraft] = useState(profile?.override ?? { enabled: false, direction: 0, riskScale: 1, thresholdDelta: 0, blockOpen: false })
+      const [busy, setBusy] = useState(false)
+      useEffect(() => { setDraft(profile?.override ?? { enabled: false, direction: 0, riskScale: 1, thresholdDelta: 0, blockOpen: false }) }, [profile?.at])
+      if (!profile) return null
+      const save = async () => {
+        setBusy(true)
+        try { await postJson('world/override/save', draft); await onChange?.() } finally { setBusy(false) }
+      }
+      const field = (label, key, min, max, step, hint) => h('label', { style: { display: 'flex', flexDirection: 'column', gap: 3, fontSize: 9, color: MUTED } },
+        h('span', null, `${label}：${Number(draft[key] ?? 0).toFixed(2)}`),
+        h('input', { type: 'range', min, max, step, value: draft[key] ?? 0, onChange: event => setDraft(prev => ({ ...prev, [key]: Number(event.target.value) })), style: { width: '100%' } }),
+        h('span', { style: { fontSize: 8 } }, hint))
+      return h(Section, { title: '运行台干预', hint: '自动为主，人可随时加方向扰动/风险倍率；保存后下一 tick 生效' },
+        h('div', { style: { display: 'flex', gap: 12, flexWrap: 'wrap', alignItems: 'center', fontSize: 9 } },
+          h('label', { style: { display: 'flex', gap: 4, alignItems: 'center' } }, h('input', { type: 'checkbox', checked: Boolean(draft.enabled), onChange: event => setDraft(prev => ({ ...prev, enabled: event.target.checked })) }), '启用人工扰动'),
+          h('label', { style: { display: 'flex', gap: 4, alignItems: 'center' } }, h('input', { type: 'checkbox', checked: Boolean(draft.blockOpen), onChange: event => setDraft(prev => ({ ...prev, blockOpen: event.target.checked })) }), '禁止新开仓'),
+          h('span', { style: { color: MUTED } }, `当前模式 ${profile.mode === 'manual' ? '人工扰动' : '自动'} · 自动分 ${Number(profile.autoScore).toFixed(2)} · 可靠度 ${Number(profile.reliability).toFixed(2)}`)),
+        h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(180px,1fr))', gap: 8, marginTop: 6 } },
+          field('方向扰动', 'direction', -1, 1, 0.05, '负=偏空，正=偏多'),
+          field('风险倍率', 'riskScale', 0.5, 1.5, 0.05, '乘在单笔风险预算上'),
+          field('阈值偏移', 'thresholdDelta', -0.08, 0.08, 0.01, '负=更容易开仓')),
+        h('div', { style: { display: 'flex', gap: 8, alignItems: 'center', marginTop: 6 } },
+          h(Chip, { onClick: save, disabled: busy }, busy ? '保存中…' : '保存干预'),
+          h('span', { style: { fontSize: 8.5, color: MUTED } }, `生效：风险 ×${Number(profile.riskScale).toFixed(2)} · 阈值 ${Number(profile.threshold).toFixed(3)} · 趋势权重 ${Number(profile.weights?.trend ?? 1).toFixed(2)}`)),
+        h('ul', { style: { margin: '6px 0 0', paddingLeft: 14, fontSize: 8.5, color: MUTED, lineHeight: 1.7 } },
+          (profile.rationale ?? []).map((line, index) => h('li', { key: index }, line))))
+    }
+
     function WorldPanel({ t }) {
       const [data, setData] = useState(null)
       const [error, setError] = useState(null)
@@ -6416,6 +6445,7 @@ function createStore(initial) {
           const next = await readJson(`${API}/world`)
           setData(next)
           setError(null)
+          readJson(`${API}/world/sectors`).then(part => setData(prev => prev ? { ...prev, sectors: part.sectors ?? [] } : prev)).catch(() => {})
         } catch (err) {
           setError(String(err?.message ?? err))
         } finally {
@@ -6506,6 +6536,7 @@ function createStore(initial) {
               h('div', { style: { fontSize: 8, color: MUTED, marginTop: 2 } }, light.note)))),
           h('div', { style: { fontSize: 9, color: MUTED, marginTop: 6 } },
             `确认：${data.bottom?.label ?? '未确认'} · 已知灯均值 ${data.bottom?.score == null ? '—' : Number(data.bottom.score).toFixed(2)}；估值与政策灯未接入前不冒充底部。`)),
+        h(InterventionPanel, { t, profile: data.profile, onChange: load }),
         data.scenarios?.calibration?.sample ? h('div', { style: { fontSize: 8.5, color: MUTED, marginTop: -2 } },
           `已对账 ${data.scenarios.calibration.sample} 条 · Brier ${data.scenarios.calibration.brier}（越低越好）· 命中率 ${Math.round((data.scenarios.calibration.accuracy ?? 0) * 100)}%`) : null,
         h(Section, { title: '中长线展望', hint: '先定战略方向，再用短线风险触发；没有估值/政策证据时只给区间' },
@@ -8652,6 +8683,8 @@ function createStore(initial) {
       }
       const act = async item => {
         await read(item.id)
+        try { await fetch(`${QUANT_API}/messages/archive`, { method: 'POST', headers: { 'content-type': 'text/plain;charset=UTF-8' }, body: JSON.stringify({ id: item.id }), signal: AbortSignal.timeout(8000) }) } catch { /* 归档失败不阻断跳转 */ }
+        setData(prev => prev ? { ...prev, items: prev.items.filter(entry => entry.id !== item.id), summary: { ...prev.summary, unread: Math.max(0, (prev.summary?.unread ?? 1) - (item.read ? 0 : 1)) } } : prev)
         onClose()
         try { openPanel?.(PANEL_ID) } catch { /* layout may be unavailable */ }
         const view = item.action?.view || (item.category === 'position' ? 'desk' : 'world')

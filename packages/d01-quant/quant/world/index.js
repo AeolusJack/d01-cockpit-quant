@@ -4,10 +4,12 @@ import { CATALOG, loadGlobalQuotes, loadSectors } from './sources.js'
 import { listScenarios, scenarioDials, scenarioCalibration } from './scenarios.js'
 import { inboxSummary, listInbox, pruneQuoteGaps, scanQuoteGaps } from './inbox.js'
 import { listNotes } from '../notes.js'
+import { buildStrategyProfile, loadWorldOverride } from './profile.js'
 
 const clamp = (value, min = -1, max = 1) => Math.max(min, Math.min(max, value))
 const avg = list => list.length ? list.reduce((a, b) => a + b, 0) / list.length : null
 let lastWorldScore = null
+let lastProfile = null
 let lastGapScan = 0
 /** 世界分 → 战略风险预算；只影响新开仓 sizing，不改止损止盈。 */
 export function strategicScale(score) {
@@ -17,6 +19,7 @@ export function strategicScale(score) {
 }
 
 export function currentWorldScore() { return lastWorldScore }
+export function currentWorldProfile() { return lastProfile }
 
 function num(value) {
   const n = Number(value)
@@ -81,7 +84,7 @@ export function outlookFor(worldScore, risk, liquidity, knownCount = 0) {
   }
 }
 
-export async function worldView() {
+export async function worldView({ includeSectors = true } = {}) {
   const { quotes, missing, error, providers } = await loadGlobalQuotes()
   const sectors = await loadSectors().catch(() => [])
   // 行情缺口自动生成人工确认任务，10 分钟最多一次，避免刷屏。
@@ -135,6 +138,8 @@ export async function worldView() {
     { id: 'actors', label: '人物/地缘', value: scenarioView.actors, note: scenarioView.actors == null ? '没有已确认人物剧本' : `${scenarioView.confirmed} 条已确认剧本合成` },
     { id: 'notes', label: '笔记', value: noteView.score, note: noteView.total ? `${noteView.total} 条笔记 · 明确偏多 ${noteView.bull} / 偏空 ${noteView.bear}` : '还没有笔记；在交易笔记里记一条并打 #偏多/#偏空' },
   ]
+  const profile = buildStrategyProfile({ worldScore, dials, calibration: scenarioCalibration(), notes: noteView, override: loadWorldOverride() })
+  lastProfile = profile
   const totalWeight = [...globals, ...locals].reduce((sum, row) => sum + (row.weight ?? 1), 0)
   return {
     at: Date.now(),
@@ -144,6 +149,7 @@ export async function worldView() {
     outlook,
     scenarios: { ...scenarioView, items: listScenarios(), calibration: scenarioCalibration() },
     notes: noteView,
+    profile,
     bottom: { lights: bottomLights, score: avg(bottomLights.map(l => l.value).filter(v => v != null)), label: bottomLights.filter(l => l.value != null && l.value > 0).length >= 2 ? '偏底部' : '未确认' },
     assets: [...globals, ...locals],
     sectors,

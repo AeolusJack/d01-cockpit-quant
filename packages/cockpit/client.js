@@ -744,6 +744,8 @@ window.__ModuleLoader__.load({
       }
       const act = async item => {
         await read(item.id)
+        try { await fetch(`${QUANT_API}/messages/archive`, { method: 'POST', headers: { 'content-type': 'text/plain;charset=UTF-8' }, body: JSON.stringify({ id: item.id }), signal: AbortSignal.timeout(8000) }) } catch { /* 归档失败不阻断跳转 */ }
+        setData(prev => prev ? { ...prev, items: prev.items.filter(entry => entry.id !== item.id), summary: { ...prev.summary, unread: Math.max(0, (prev.summary?.unread ?? 1) - (item.read ? 0 : 1)) } } : prev)
         onClose()
         try { openPanel?.(PANEL_ID) } catch { /* layout may be unavailable */ }
         const view = item.action?.view || (item.category === 'position' ? 'desk' : 'world')

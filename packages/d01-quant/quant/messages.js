@@ -27,7 +27,7 @@ function save(items) {
 function id() { return `msg_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}` }
 
 export function listMessages(limit = 100) {
-  return load().sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt))).slice(0, limit)
+  return load().filter(item => !item.archived).sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt))).slice(0, limit)
 }
 export function messagesSummary() {
   const items = load()
@@ -50,4 +50,11 @@ export function markRead(messageId = null) {
   save(items); return messagesSummary()
 }
 export function markAllRead() { return markRead(null) }
+/** 处理完成的消息移出列表（保留在 JSON 里，便于审计）。 */
+export function archiveMessage(messageId) {
+  const items = load()
+  const item = items.find(entry => entry.id === messageId)
+  if (item) { item.archived = true; item.read = true; item.archivedAt = new Date().toISOString(); save(items) }
+  return { ok: Boolean(item), summary: messagesSummary() }
+}
 export function removeMessage(messageId) { save(load().filter(item => item.id !== messageId)) }

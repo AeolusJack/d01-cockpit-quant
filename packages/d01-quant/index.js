@@ -51,6 +51,8 @@ import { CHANNEL_TYPES, NOTIFY_KINDS, imStatus, publicNotify, testNotify } from 
 import { bindIm } from './quant/im-channel.js'
 import { apply as coachApply, coachReady, digest, history as coachHistory, suggest as coachSuggest } from './quant/coach.js'
 import { worldView } from './quant/world/index.js'
+import { loadSectors } from './quant/world/sources.js'
+import { loadWorldOverride, saveWorldOverride } from './quant/world/profile.js'
 import { listInbox, inboxSummary, scanQuoteGaps, resolveInboxTask } from './quant/world/inbox.js'
 import { listMessages, messagesSummary, markAllRead, markRead, pushMessage } from './quant/messages.js'
 import { actorDraftSummary, confirmActorDraft, discardActorDraft, listActorDrafts, scanActorDrafts } from './quant/world/actors.js'
@@ -502,7 +504,10 @@ export function apply(ctx) {
     endpoint('agent/reset', async () => withControl(plane => plane.reset()), 'POST')
 
     endpoint('snapshot', async (url) => quantSnapshot({ tick: url.searchParams.get('tick') === '1' }))
-    endpoint('world', async () => worldView())
+    endpoint('world', async () => worldView({ includeSectors: false }))
+    endpoint('world/sectors', async () => ({ sectors: await loadSectors().catch(() => []) }))
+    endpoint('world/override', async () => loadWorldOverride())
+    endpoint('world/override/save', async (url, req) => saveWorldOverride(await readJson(req)), 'POST')
     endpoint('world/inbox', async () => ({ ok: true, items: listInbox(), summary: inboxSummary() }))
     endpoint('world/inbox/scan', async () => {
       const view = await worldView()
@@ -534,6 +539,7 @@ export function apply(ctx) {
     endpoint('world/actors/discard', async (url, req) => { const body = await readJson(req); discardActorDraft(body.id); return { ok: true } }, 'POST')
     endpoint('messages', async () => ({ ok: true, items: listMessages(), summary: messagesSummary() }))
     endpoint('messages/read', async (url, req) => { const body = await readJson(req); return { ok: true, summary: body.id ? markRead(body.id) : markAllRead() } }, 'POST')
+    endpoint('messages/archive', async (url, req) => archiveMessage((await readJson(req)).id), 'POST')
     endpoint('world/scenarios', async () => ({ ok: true, items: worldScenarios() }))
     endpoint('world/scenarios/save', async (url, req) => {
       const scenario = saveWorldScenario(await readJson(req))

@@ -27,7 +27,8 @@ import { kindOf as notifyKind, notify } from './notify.js'
 import { marketOrder } from './venue.js'
 import { captureTick } from './memory/capture.js'
 import { gateFor, structuredCore } from './memory/core.js'
-import { currentWorldScore, strategicScale } from './world/index.js'
+import { currentWorldProfile, currentWorldScore, strategicScale } from './world/index.js'
+import { strategyProfileFromState } from './world/profile.js'
 import { memoryDb } from './memory/store.js'
 import { marketOrder as okxMarketOrder, applySettings as okxApplySettings, test as okxTest } from './venue-okx.js'
 import { cached, json } from '../net.js'
@@ -549,12 +550,14 @@ async function buildSnapshot({ tick = false } = {}) {
     // 世界分只做“战略闸门”：风险偏好强时略增风险预算，偏弱时减半，
     // 极弱时阻止新开仓；它永远不改止损/止盈，也不平已有仓位。
     const worldScore = currentWorldScore()
-    const strategic = strategicScale(worldScore)
-    const worldScale = strategic.scale
-    if (worldScale !== 1) sizing.riskPerTrade = adjustRiskForWorld(sizing.riskPerTrade, worldScore)
-    const worldBlock = strategic.block
-    coreSummary = { ...coreSummary, world: worldScore, worldScale, worldBlock }
-    const result = paper.step(state, updates, { fees: config.fees, trail: scaleTrail(config.exitPolicy?.trail ?? null, overlay?.trailBias), sizing, blockOpen: coreGate.blockOpen || worldBlock })
+    const profile = currentWorldProfile() ?? strategyProfileFromState()
+    const worldScale = profile?.riskScale ?? strategicScale(worldScore).scale
+    sizing.riskPerTrade = Number((sizing.riskPerTrade * worldScale).toFixed(6))
+    for (const [key, value] of Object.entries(profile?.symbolBias ?? {})) sizing.bias[key] = Number(((sizing.bias[key] ?? 1) * value).toFixed(6))
+    const worldBlock = Boolean(profile?.blockOpen) || strategicScale(worldScore).block
+    const entryThreshold = Number(profile?.threshold ?? 0.24)
+    coreSummary = { ...coreSummary, world: worldScore, worldScale, worldBlock, profile: profile ? { mode: profile.mode, direction: profile.direction, threshold: profile.threshold, weights: profile.weights, reliability: profile.reliability } : null }
+    const result = paper.step(state, updates, { threshold: entryThreshold, fees: config.fees, trail: scaleTrail(config.exitPolicy?.trail ?? null, overlay?.trailBias), sizing, blockOpen: coreGate.blockOpen || worldBlock })
     for (const gate of coreGate.gates) {
       const stamp = `${gate.key}:${gate.action}`
       if (Date.now() - (coreLogged.get(stamp) ?? 0) < 10 * 60 * 1000) continue
