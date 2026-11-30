@@ -1280,7 +1280,7 @@ window.__ModuleLoader__.load({
     }
 
     return {
-      inject: ['slots', 'locale', 'layout'],
+      inject: ['slots', 'locale'],
       apply(ctx) {
         try {
           ctx.locale.register(NS, { zh: flattenKeys(ZH), en: flattenKeys(EN) })

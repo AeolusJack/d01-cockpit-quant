@@ -8653,7 +8653,7 @@ function createStore(initial) {
     }
 
     return {
-      inject: ['slots', 'locale', 'layout'],
+      inject: ['slots', 'locale'],
       apply(ctx) {
         try {
           ctx.locale.register(NS, { zh: flattenKeys(ZH), en: flattenKeys(EN) })
