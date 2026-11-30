@@ -67,7 +67,7 @@ window.__ModuleLoader__.load({
     }
 
     async function readJson(url) {
-      const response = await fetch(url, { headers: { accept: 'application/json' } })
+      const response = await fetch(url, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(25000) })
       if (!response.ok) throw new Error(`${response.status} ${response.statusText}`)
       return response.json()
     }
@@ -219,6 +219,7 @@ function createStore(initial) {
         method: 'POST',
         headers: { 'content-type': 'text/plain;charset=UTF-8', accept: 'application/json' },
         body: JSON.stringify(payload ?? {}),
+        signal: AbortSignal.timeout(25000),
       })
       const text = await response.text()
       let data = null
