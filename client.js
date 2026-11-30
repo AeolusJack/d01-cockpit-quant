@@ -6363,7 +6363,7 @@ function createStore(initial) {
       const [error, setError] = useState(null)
       const load = async () => {
         try {
-          const response = await fetch(`${QUANT_API}/world/actors`, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(15000) })
+          const response = await fetch(`${API}/world/actors`, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(15000) })
           if (!response.ok) throw new Error(`${response.status}`)
           setData(await response.json()); setError(null)
         } catch (err) { setError(String(err?.message ?? err)) }
@@ -6372,7 +6372,7 @@ function createStore(initial) {
       const post = async (path, body) => {
         setBusy(true)
         try {
-          const response = await fetch(`${QUANT_API}${path}`, { method: 'POST', headers: { 'content-type': 'text/plain;charset=UTF-8' }, body: JSON.stringify(body), signal: AbortSignal.timeout(20000) })
+          const response = await fetch(`${API}${path}`, { method: 'POST', headers: { 'content-type': 'text/plain;charset=UTF-8' }, body: JSON.stringify(body), signal: AbortSignal.timeout(20000) })
           if (!response.ok) throw new Error(`${response.status}`)
           await load(); onChange?.()
         } catch (err) { setError(String(err?.message ?? err)) } finally { setBusy(false) }
@@ -6380,7 +6380,7 @@ function createStore(initial) {
       const scan = async () => {
         setBusy(true)
         try {
-          const response = await fetch(`${QUANT_API}/world/actors/scan`, { method: 'POST', headers: { 'content-type': 'text/plain;charset=UTF-8' }, body: '{}', signal: AbortSignal.timeout(110000) })
+          const response = await fetch(`${API}/world/actors/scan`, { method: 'POST', headers: { 'content-type': 'text/plain;charset=UTF-8' }, body: '{}', signal: AbortSignal.timeout(110000) })
           if (!response.ok) throw new Error(`${response.status}`)
           await load(); onChange?.()
         } catch (err) { setError(String(err?.message ?? err)) } finally { setBusy(false) }
