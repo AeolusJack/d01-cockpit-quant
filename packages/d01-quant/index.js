@@ -1062,6 +1062,8 @@ export function apply(ctx) {
           tag: params.get('tag') ?? '',
           kind: params.get('kind') ?? '',
           symbol: params.get('symbol') ?? '',
+          actor: params.get('actor') ?? '',
+          asset: params.get('asset') ?? '',
           limit: Number(params.get('limit') ?? 200),
         }),
         summary: notesSummary(),

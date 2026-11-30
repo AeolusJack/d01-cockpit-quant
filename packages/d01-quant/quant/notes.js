@@ -55,6 +55,11 @@ function shapeTags(input) {
   return tags
 }
 
+function extractActors(text) {
+  const found = String(text ?? '').match(/@[\p{L}\p{N}_-]{1,24}/gu) ?? []
+  return shapeTags(found.map(item => item.slice(1)))
+}
+
 function shapeNote(input, previous = null) {
   const text = String(input?.text ?? previous?.text ?? '').trim().slice(0, MAX_TEXT)
   const kind = KINDS.includes(input?.kind) ? input.kind : previous?.kind ?? 'insight'
@@ -67,6 +72,8 @@ function shapeNote(input, previous = null) {
     kind,
     text,
     tags: input?.tags !== undefined ? shapeTags(input.tags) : previous?.tags ?? [],
+    actors: input?.actors !== undefined ? shapeTags(input.actors) : previous?.actors ?? extractActors(text),
+    assets: input?.assets !== undefined ? shapeTags(input.assets) : previous?.assets ?? (symbol ? [symbol] : []),
     symbol,
     mood,
     sessionStartedAt: previous?.sessionStartedAt ?? input?.sessionStartedAt ?? null,
@@ -116,18 +123,22 @@ function allNotes() {
 }
 
 /** Notes, newest first, with the tag cloud and a few counters for the panel. */
-export function listNotes({ q = '', tag = '', kind = '', symbol = '', limit = 200 } = {}) {
+export function listNotes({ q = '', tag = '', kind = '', symbol = '', actor = '', asset = '', limit = 200 } = {}) {
   const needle = String(q).trim().toLowerCase()
   const wantTag = String(tag).trim().replace(/^#/, '')
   const wantKind = KINDS.includes(kind) ? kind : ''
   const wantSymbol = String(symbol).trim().toUpperCase()
+  const wantActor = String(actor).trim()
+  const wantAsset = String(asset).trim().toUpperCase()
   const every = allNotes()
   const filtered = every.filter(note => {
     if (wantKind && note.kind !== wantKind) return false
     if (wantSymbol && note.symbol !== wantSymbol) return false
+    if (wantActor && !(note.actors ?? []).includes(wantActor)) return false
+    if (wantAsset && !(note.assets ?? []).includes(wantAsset)) return false
     if (wantTag && !(note.tags ?? []).includes(wantTag)) return false
     if (!needle) return true
-    const haystack = [note.text, note.symbol ?? '', (note.tags ?? []).join(' ')].join(' ').toLowerCase()
+    const haystack = [note.text, note.symbol ?? '', (note.tags ?? []).join(' '), (note.actors ?? []).join(' '), (note.assets ?? []).join(' ')].join(' ').toLowerCase()
     return haystack.includes(needle)
   })
   const tagCount = new Map()

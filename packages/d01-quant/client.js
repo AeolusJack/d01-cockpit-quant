@@ -127,7 +127,7 @@ function createStore(initial) {
       notesQuery: '',
       notesTag: null,
       notesKind: null,
-      notesDraft: { text: '', kind: 'insight', tags: '', symbol: '' },
+      notesDraft: { text: '', kind: 'insight', tags: '', symbol: '', actors: '' },
       notesBusy: null,
       notesEditing: null,
       notesConfirm: null,
@@ -239,8 +239,9 @@ function createStore(initial) {
       store.patch({ notesBusy: 'add' })
       try {
         const tags = String(draft.tags ?? '').split(/[,，\s]+/).map(tag => tag.trim()).filter(Boolean)
-        await postJson('notes/add', { text, kind: draft.kind, tags, symbol: draft.symbol || null })
-        store.patch({ notesDraft: { text: '', kind: draft.kind, tags: '', symbol: '' }, notesBusy: null })
+        const actors = String(draft.actors ?? '').split(/[,，\s]+/).map(actor => actor.trim()).filter(Boolean)
+        await postJson('notes/add', { text, kind: draft.kind, tags, actors, symbol: draft.symbol || null })
+        store.patch({ notesDraft: { text: '', kind: draft.kind, tags: '', symbol: '', actors: '' }, notesBusy: null })
         await loadNotes()
       } catch (error) {
         store.patch({ notesBusy: null, notesError: String(error?.message ?? error) })
@@ -2478,6 +2479,7 @@ function createStore(initial) {
 
       const metaRow = h('div', { style: { display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' } },
         h(TextInput, { value: draft.tags, placeholder: t('notes.tagsPlaceholder'), width: 200, onChange: value => store.patch({ notesDraft: { ...draft, tags: value } }) }),
+        h(TextInput, { value: draft.actors, placeholder: '@美联储/英伟达', width: 140, onChange: value => store.patch({ notesDraft: { ...draft, actors: value } }) }),
         h(TextInput, { value: draft.symbol, placeholder: 'ETHUSDT', width: 110, onChange: value => store.patch({ notesDraft: { ...draft, symbol: value } }) }),
         h(Chip, { onClick: busy === 'add' || !String(draft.text).trim() ? undefined : () => { void addNote() } }, busy === 'add' ? t('notes.saving') : t('notes.save')),
         h('span', { style: { fontSize: 9, color: MUTED } }, t('notes.enterHint')))

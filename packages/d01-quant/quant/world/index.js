@@ -3,6 +3,7 @@
 import { CATALOG, loadGlobalQuotes, loadSectors } from './sources.js'
 import { listScenarios, scenarioDials, scenarioCalibration } from './scenarios.js'
 import { inboxSummary, listInbox, pruneQuoteGaps, scanQuoteGaps } from './inbox.js'
+import { listNotes } from '../notes.js'
 
 const clamp = (value, min = -1, max = 1) => Math.max(min, Math.min(max, value))
 const avg = list => list.length ? list.reduce((a, b) => a + b, 0) / list.length : null
@@ -122,8 +123,18 @@ export async function worldView() {
     { id: 'breadth', label: '市场宽度', value: breadth, note: breadth == null ? '可交易样本不足' : `样本上涨占比 ${Math.round((breadth + 1) / 2 * 100)}%（${up}/${items.length}）` },
     { id: 'policy', label: '政策', value: scenarioView.policy, note: scenarioView.policy == null ? '没有已确认政策剧本' : `${scenarioView.confirmed} 条已确认剧本合成` },
     { id: 'actors', label: '人物/地缘', value: scenarioView.actors, note: scenarioView.actors == null ? '没有已确认人物剧本' : `${scenarioView.confirmed} 条已确认剧本合成` },
-    { id: 'notes', label: '笔记', value: null, note: '待接入第一手笔记索引' },
+    { id: 'notes', label: '笔记', value: noteView.score, note: noteView.total ? `${noteView.total} 条笔记 · 明确偏多 ${noteView.bull} / 偏空 ${noteView.bear}` : '还没有笔记；在交易笔记里记一条并打 #偏多/#偏空' },
   ]
+  let noteView = { score: null, bull: 0, bear: 0, total: 0, recent: [] }
+  try {
+    const noteRows = listNotes({ limit: 60 }).notes ?? []
+    const bullTags = new Set(['偏多', '看多', '做多', '多头'])
+    const bearTags = new Set(['偏空', '看空', '做空', '空头'])
+    const bull = noteRows.filter(note => (note.tags ?? []).some(tag => bullTags.has(tag))).length
+    const bear = noteRows.filter(note => (note.tags ?? []).some(tag => bearTags.has(tag))).length
+    const knownNotes = bull + bear
+    noteView = { score: knownNotes ? clamp((bull - bear) / knownNotes) : null, bull, bear, total: noteRows.length, recent: noteRows.slice(0, 3).map(note => ({ id: note.id, text: String(note.text ?? '').slice(0, 80), tags: note.tags ?? [], actors: note.actors ?? [] })) }
+  } catch { /* 笔记读取失败不阻断世界页 */ }
   const totalWeight = [...globals, ...locals].reduce((sum, row) => sum + (row.weight ?? 1), 0)
   return {
     at: Date.now(),
@@ -132,6 +143,7 @@ export async function worldView() {
     dials,
     outlook,
     scenarios: { ...scenarioView, items: listScenarios(), calibration: scenarioCalibration() },
+    notes: noteView,
     bottom: { lights: bottomLights, score: avg(bottomLights.map(l => l.value).filter(v => v != null)), label: bottomLights.filter(l => l.value != null && l.value > 0).length >= 2 ? '偏底部' : '未确认' },
     assets: [...globals, ...locals],
     sectors,
@@ -141,6 +153,6 @@ export async function worldView() {
     gold: gld ? { pct: gld.pct } : null,
     missing,
     source: { name: '东方财富 + 腾讯 + 本地快照', providers: providers ?? null, error: error ?? null, at: Date.now() },
-    explanation: '世界分只由风险偏好、流动性、市场宽度三项可观测代理合成；政策/人物/笔记尚未接入，显示为未知。点任一格子可看它的涨跌、权重和所属分组。',
+    explanation: '世界分只由风险偏好、流动性、市场宽度三项可观测代理合成；政策/人物来自已确认剧本，笔记按 #偏多/#偏空 标签参与，未标注则显示未知。点任一格子可看它的涨跌、权重和所属分组。',
   }
 }
