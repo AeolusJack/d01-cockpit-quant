@@ -100,16 +100,30 @@ function runVersion(def, config, candles, transformMode) {
   })
 }
 
+function summaryOf(result) {
+  return {
+    trades: result.trades ?? 0,
+    wins: result.wins ?? 0,
+    losses: result.losses ?? 0,
+    winRate: result.winRate ?? null,
+    profitFactor: result.profitFactor ?? null,
+    expectancy: result.expectancy ?? null,
+    totalPnlPct: result.totalPnlPct ?? null,
+    maxDrawdownPct: result.maxDrawdownPct ?? null,
+    byRegime: result.byRegime ?? {},
+  }
+}
+
 function compareVersions(normal, reverse, minTrades = 8) {
-  const sample = Math.min(normal.stats?.trades ?? 0, reverse.stats?.trades ?? 0)
+  const sample = Math.min(normal.trades ?? 0, reverse.trades ?? 0)
   const enough = sample >= minTrades
-  const delta = (normal.stats?.expectancy ?? 0) - (reverse.stats?.expectancy ?? 0)
+  const delta = (normal.expectancy ?? 0) - (reverse.expectancy ?? 0)
   const verdict = !enough
     ? { label: '样本不足', reason: `有效交易 ${sample} < ${minTrades}，按未知处理而不是 0` }
     : delta > 0.05
-      ? { label: '方向一致', reason: `正向期望 ${normal.stats.expectancy} 高于反向 ${reverse.stats.expectancy}` }
+      ? { label: '方向一致', reason: `正向期望 ${normal.expectancy} 高于反向 ${reverse.expectancy}` }
       : delta < -0.05
-        ? { label: '反向更强', reason: `反向期望 ${reverse.stats.expectancy} 高于正向 ${normal.stats.expectancy}` }
+        ? { label: '反向更强', reason: `反向期望 ${reverse.expectancy} 高于正向 ${normal.expectancy}` }
         : { label: '无差异', reason: '正反期望差在噪声范围内' }
   return { sample, enough, delta: Number(delta.toFixed(3)), verdict }
 }
@@ -134,8 +148,8 @@ export async function validateExperience(id, { days = 180, step = 1, db = memory
   const reverse = runVersion(def, config, candles, 'reverse')
   const comparison = compareVersions(normal, reverse)
   const metrics = {
-    normal: normal.stats,
-    reverse: reverse.stats,
+    normal: summaryOf(normal),
+    reverse: summaryOf(reverse),
     sample: comparison.sample,
     verdict: comparison.verdict,
     applied: normal.applied,
@@ -254,7 +268,7 @@ export async function counterfactual(eventId, { db = memoryDb(), days = 30 } = {
     baseline: { hypothesis: `反事实：${event.payload?.direction ?? '—'} ${event.instrument} 若反向执行，结果是否更好？` },
     status: 'completed',
     dataset: { key: def.key, market: def.market, candles: candles.length, from: normal.from, to: normal.to, asOf: Date.now(), days, eventId },
-    metrics: { normal: normal.stats, reverse: reverse.stats, sample: comparison.sample, verdict: comparison.verdict },
+    metrics: { normal: summaryOf(normal), reverse: summaryOf(reverse), sample: comparison.sample, verdict: comparison.verdict },
     note: comparison.verdict.reason,
     config: { eventId },
   })

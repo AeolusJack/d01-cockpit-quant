@@ -72,3 +72,33 @@ npm test
 - Meta Brain 需要在原有设置里启用模型并填好 API key；未配置时按钮会返回离线原因，不会伪造结果。
 - 旧历史（2.9.0 之前）没有事件级证据，只能标记 `legacy/partial`，不会被补造成“完整”。
 - 图谱布局是确定性的轻量 SVG，没有引入图形库；节点很多时依赖聚合与筛选。
+
+## 本机验证记录（2026-11-30）
+
+验证环境：本机 DeepSeek Harness（Web GUI 127.0.0.1:61749），profile 内以本地目录方式安装 2.9.0，状态目录沿用 `~/.dsh/d01-quant/state`（升级前已全量备份）。
+
+| 项目 | 结果 | 证据 |
+| --- | --- | --- |
+| 插件加载 | PASS | `/d01/api/about` 返回 2.9.0；插件重载后原纸面会话自动 resume，runId/持仓/计数保留 |
+| 引擎采集 | PASS | 真实 tick 持续写入 `memory.db`：events 204+、evidence、scenarios、nodes/edges 均增长，`capture.ok=true` |
+| 决策轨迹 | PASS | `memory/trace?runId=...` 返回 ticks/decisions/orders/brain/risk/reviews 计数、场景、首末 tick 与事件链 |
+| 图谱/度量/证据缺口 | PASS | graph、metrics（证据完整率 100%、复盘覆盖 0%、认知覆盖 44.4% 且未知单列）、gaps、river 均按契约返回 |
+| K 线标注 | PASS（接口） | `memory/markers?key=BTCUSDT` 返回真实 `execution.order`，含价格/原因/traceable |
+| 经验生命周期 | PASS | candidate 直接 validated 被拒；validated 缺 approvedBy 被拒；“正反镜像”校验写入独立 experiment（sample 27，normal -0.36 vs reverse -0.09） |
+| 研究导出 | PASS | `memory/export` manifest `d01.memory.package.v1`，事件/经验/图/场景齐全 |
+| 自动测试 | PASS | `node --test tests/memory.test.mjs` 9/9；`npm test` 200/200 |
+| 页面视觉/点击 | NOT_RUN | 本机浏览器需 Host 配对登录，自动化未获授权；需登录后刷新页面做人工验收（约 5 分钟） |
+
+### 人工验收步骤
+
+1. 打开 DSH，刷新页面；进入「量化」面板，应看到新增「演化」Chip，切换不打断正在运行的纸面会话。
+2. 星图点一个节点 → 右侧抽屉出现邻居与证据；拖动冻结到历史时刻再“回到实时”。
+3. 切「决策轨迹」，选最近 run → 能看到行情输入、信号、风控、委托、大脑、复盘；点 decision 事件可生成反事实实验。
+4. 「规律与验证」新建候选 → 点“正反镜像检验” → 进度到 validating；再点“人工确认晋级”才变 validated。
+5. 「行情」页 K 线底部应出现“▲ N 个可回溯信号”，点击跳回量化演化轨迹。
+6. 若不满意，回滚方式见下文。
+
+### 回滚
+
+- 停用插件：`plugin_manager` remove `d01-suite`，或恢复备份目录 `~/Documents/d01-suite-backup-20261130/`（state 全量 + profile 依赖清单）。
+- 用户数据不回滚：`memory.db` 是新增文件，删除即可重置记忆库；`config.json/session.json/execution.json` 未被迁移或改写。
