@@ -75,7 +75,8 @@ export async function worldView() {
   const risk = avg([spx?.pct, ndx?.pct].filter(v => v != null))
   const liquidity = avg([tlt?.pct != null ? tlt.pct : null, uup?.pct != null ? -uup.pct : null].filter(v => v != null))
   const breadth = snapshot?.breadth ? Number(snapshot.breadth.advancers) / Math.max(1, Number(snapshot.breadth.advancers) + Number(snapshot.breadth.decliners)) * 2 - 1 : null
-  const worldScore = avg([risk, liquidity, breadth].filter(v => v != null))
+  const known = [risk, liquidity, breadth].filter(v => v != null)
+  const worldScore = known.length >= 2 ? avg(known) : null
   const dials = [
     { id: 'risk', label: '风险偏好', value: risk, note: risk == null ? '缺标普/纳指报价' : `标普 ${spx?.pct ?? '—'}% · 纳指 ${ndx?.pct ?? '—'}%` },
     { id: 'liquidity', label: '流动性', value: liquidity, note: liquidity == null ? '缺长债/美元报价' : `长债 ${tlt?.pct ?? '—'}% · 美元 ${uup?.pct ?? '—'}%` },
@@ -88,7 +89,7 @@ export async function worldView() {
   return {
     at: Date.now(),
     version: 'world-v1',
-    world: { score: worldScore, confidence: worldScore == null ? 0 : 0.3, label: worldScore == null ? '未知' : worldScore > 0.15 ? '偏多' : worldScore < -0.15 ? '偏空' : '中性' },
+    world: { score: worldScore, confidence: worldScore == null ? 0 : Number((known.length / 3 * 0.5).toFixed(2)), label: worldScore == null ? '未知' : worldScore > 0.15 ? '偏多' : worldScore < -0.15 ? '偏空' : '中性' },
     dials,
     assets: [...globals, ...locals],
     byRegion,

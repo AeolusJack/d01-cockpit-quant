@@ -56,37 +56,37 @@ export const CATALOG = [
 
 function chunk(list, size) { const out = []; for (let i = 0; i < list.length; i += size) out.push(list.slice(i, i + size)); return out }
 
-async function fetchBatch(items) {
-  const url = `https://push2.eastmoney.com/api/qt/ulist.np/get?fltt=2&secids=${items.map(item => item.secid).join(',')}&fields=f12,f14,f2,f3`
-  const data = await emJson(url, { timeout: 8000 })
-  const rows = data?.data?.diff ?? []
-  return rows.map(row => ({
-    key: String(row.f12 ?? '').toUpperCase(),
-    name: row.f14 ?? null,
-    price: Number(row.f2),
-    pct: Number(row.f3),
-  }))
+async function fetchOne(item) {
+  const url = `https://push2.eastmoney.com/api/qt/stock/get?fltt=2&secid=${item.secid}&fields=f57,f58,f43,f170`
+  const data = await emJson(url, { timeout: 7000 })
+  const row = data?.data
+  if (!row || !row.f57) throw new Error(`no quote for ${item.secid}`)
+  return { key: item.key, name: row.f58 ?? item.name, price: Number(row.f43), pct: Number(row.f170) }
+}
+
+async function mapLimit(items, limit, worker) {
+  const out = []
+  let cursor = 0
+  async function run() {
+    while (cursor < items.length) {
+      const index = cursor++
+      out[index] = await worker(items[index])
+    }
+  }
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, run))
+  return out
 }
 
 async function loadQuotes() {
   const out = new Map()
   const missing = []
-  for (const batch of chunk(CATALOG, 12)) {
-    try {
-      const rows = await fetchBatch(batch)
-      for (const row of rows) out.set(row.key, row)
-    } catch {
-      // 单只重试一次：批量接口偶发空回包，整批失败时按只补齐。
-      for (const item of batch) {
-        try {
-          const url = `https://push2.eastmoney.com/api/qt/stock/get?fltt=2&secid=${item.secid}&fields=f57,f58,f43,f170`
-          const data = await emJson(url, { timeout: 6000 })
-          if (data?.data?.f57) out.set(String(data.data.f57).toUpperCase(), { key: String(data.data.f57).toUpperCase(), name: data.data.f58 ?? null, price: Number(data.data.f43), pct: Number(data.data.f170) })
-        } catch { /* one missing */ }
-      }
-    }
+  const settled = await mapLimit(CATALOG, 5, async item => {
+    try { return { item, row: await fetchOne(item) } } catch { return { item, row: null } }
+  })
+  for (const { item, row } of settled) {
+    if (row) out.set(row.key, row)
+    else missing.push(item.key)
   }
-  for (const item of CATALOG) if (!out.has(item.key)) missing.push(item.key)
   return { quotes: out, missing }
 }
 
