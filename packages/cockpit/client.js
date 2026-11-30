@@ -864,15 +864,20 @@ window.__ModuleLoader__.load({
     }
 
     class PanelBoundary extends React.Component {
-      constructor(props) { super(props); this.state = { error: null } }
+      constructor(props) { super(props); this.state = { error: null, retries: 0 } }
       static getDerivedStateFromError(error) { return { error } }
-      componentDidCatch(error, info) { console.error('[d01] panel render failed', error, info) }
+      componentDidCatch(error, info) {
+        console.error('[d01] panel render failed', error, info)
+        if (this.state.retries < 2) {
+          setTimeout(() => this.setState(prev => ({ error: null, retries: prev.retries + 1 })), 1200)
+        }
+      }
       render() {
         if (!this.state.error) return this.props.children
         return h('div', { style: { padding: 20, display: 'flex', flexDirection: 'column', gap: 8, fontSize: 12 } },
           h('div', { style: { fontWeight: 700, color: '#b3261e' } }, 'D-01 面板渲染出错，已拦截，不再白屏'),
           h('div', { style: { color: MUTED, lineHeight: 1.7 } }, String(this.state.error?.message ?? this.state.error)),
-          h('button', { onClick: () => this.setState({ error: null }), style: { alignSelf: 'flex-start', padding: '4px 10px', cursor: 'pointer' } }, '重试渲染'))
+          h('button', { onClick: () => this.setState({ error: null, retries: 0 }), style: { alignSelf: 'flex-start', padding: '4px 10px', cursor: 'pointer' } }, '重试渲染'))
       }
     }
 
