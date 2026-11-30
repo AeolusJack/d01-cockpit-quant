@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 process.env.D01_STATE_DIR = mkdtempSync(join(tmpdir(), 'd01-autotrain-'))
-const { startAutotrain, recordAutotrain, autotrainStatus, stopAutotrain } = await import('../packages/d01-quant/quant/autotrain.js?journal')
+const { startAutotrain, recordAutotrain, autotrainStatus, setAutoSession, stopAutotrain } = await import('../packages/d01-quant/quant/autotrain.js?journal')
 
 const now = new Date().toISOString()
 startAutotrain({ targetDays: 2, targetProfitPct: 5, minTrades: 10, maxDrawdownPct: 8 }, 1000)
@@ -27,6 +27,10 @@ assert.equal(next.openPositions[0].key, 'ETHUSDT')
 assert.equal(next.openPositions[0].entry, 3000)
 assert.equal(autotrainStatus().journal.length, 1)
 assert.equal(autotrainStatus().openPositions.length, 1)
+setAutoSession(true)
+assert.equal(autotrainStatus().autoSession, true)
+setAutoSession(false)
+assert.equal(autotrainStatus().autoSession, false)
 stopAutotrain('test')
 assert.equal(autotrainStatus().status, 'stopped')
 console.log('autotrain journal ok')

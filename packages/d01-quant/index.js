@@ -53,7 +53,7 @@ import { apply as coachApply, coachReady, digest, history as coachHistory, sugge
 import { worldView } from './quant/world/index.js'
 import { loadSectors } from './quant/world/sources.js'
 import { loadWorldOverride, saveWorldOverride } from './quant/world/profile.js'
-import { autotrainStatus, progressOf, startAutotrain, stopAutotrain } from './quant/autotrain.js'
+import { autotrainStatus, progressOf, setAutoSession, startAutotrain, stopAutotrain } from './quant/autotrain.js'
 import { listInbox, inboxSummary, scanQuoteGaps, resolveInboxTask } from './quant/world/inbox.js'
 import { listMessages, messagesSummary, markAllRead, markRead, pushMessage } from './quant/messages.js'
 import { actorDraftSummary, confirmActorDraft, discardActorDraft, listActorDrafts, scanActorDrafts } from './quant/world/actors.js'
@@ -509,8 +509,43 @@ export function apply(ctx) {
     endpoint('world/sectors', async () => ({ sectors: await loadSectors().catch(() => []) }))
     endpoint('world/override', async () => loadWorldOverride())
     endpoint('autotrain/status', async () => { const state = autotrainStatus(); return { ...state, progress: progressOf(state, loadState().equity) } })
-    endpoint('autotrain/start', async (url, req) => { const body = await readJson(req); const state = startAutotrain(body, loadState().equity); return { ...state, progress: progressOf(state, loadState().equity) } }, 'POST')
-    endpoint('autotrain/stop', async () => { const state = stopAutotrain('manual'); return { ...state, progress: progressOf(state, loadState().equity) } }, 'POST')
+    endpoint('autotrain/start', async (url, req) => {
+      const body = await readJson(req)
+      const equity = loadState().equity
+      let state = startAutotrain(body, equity)
+      const live = getSession()
+      if (live.status === 'running') {
+        // Adopt the run the user already started; training only governs its risk.
+        state = setAutoSession(false)
+      } else {
+        const result = startSession({
+          profitPct: state.targetProfitPct,
+          lossPct: state.maxDrawdownPct,
+          hours: Math.max(1, Math.round(state.targetDays * 24)),
+          maxTrades: 100000,
+          equity,
+        })
+        if (result.ok) {
+          state = setAutoSession(true)
+          logEvent({ kind: 'session', action: 'start', status: 'running', note: `自动训练 · 目标 ${state.targetDays} 天 / 盈利 ${state.targetProfitPct}% / 回撤 ${state.maxDrawdownPct}%` })
+        }
+      }
+      return { ...state, progress: progressOf(state, loadState().equity), session: getSession() }
+    }, 'POST')
+    endpoint('autotrain/stop', async () => {
+      const before = autotrainStatus()
+      const state = stopAutotrain('manual')
+      if (before.autoSession && getSession().status === 'running') {
+        const { equity } = equityNow()
+        const result = stopSession('autotrain-stop', equity)
+        if (result.stopped) {
+          const config = loadConfig()
+          if (config.exitPolicy?.onStop === 'close') await closePaper(['all'], 'autotrain-stop')
+          logEvent({ kind: 'session', action: 'stop', status: 'autotrain-stop', note: '自动训练停止，训练会话一并停止' })
+        }
+      }
+      return { ...state, progress: progressOf(state, loadState().equity) }
+    }, 'POST')
     endpoint('world/override/save', async (url, req) => saveWorldOverride(await readJson(req)), 'POST')
     endpoint('world/inbox', async () => ({ ok: true, items: listInbox(), summary: inboxSummary() }))
     endpoint('world/inbox/scan', async () => {

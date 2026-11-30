@@ -6732,7 +6732,7 @@ function createStore(initial) {
           '读法：先看一片红/绿还是结构性分化，再看资金从哪流向哪；政策/人物/笔记三个拨盘尚未接入，先显示未知，不参与世界分。'))
     }
 
-    function TrainingView({ t }) {
+    function TrainingView({ state, t }) {
       const [train, setTrain] = useState(null)
       const [shown, setShown] = useState(20)
       useEffect(() => {
@@ -6747,6 +6747,8 @@ function createStore(initial) {
       const side = value => value === 'long' ? '多' : value === 'short' ? '空' : '—'
       return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
         h(AutotrainCard, { t }),
+        h(Section, { title: '训练盘面', hint: '与运行台共用同一份快照：判定“做多/做空”才会开仓，“临近”表示在等趋势' },
+          h(TacticalPanel, { state, t, compact: true })),
         h(Section, { title: '训练持仓', hint: `当前 ${positions.length} 笔；开仓价/方向/数量/时间全程可见` },
           positions.length ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 3, fontSize: 9 } },
             h('div', { style: { display: 'grid', gridTemplateColumns: '1.2fr 46px 90px 84px 1fr', gap: 6, color: MUTED, fontSize: 8, padding: '0 4px' } },
@@ -6772,7 +6774,9 @@ function createStore(initial) {
               h('span', { style: { color: Number(trade.pnl) >= 0 ? UP : DOWN, fontWeight: 600, fontVariantNumeric: 'tabular-nums' } }, `${Number(trade.pnl) >= 0 ? '+' : ''}${Number(trade.pnl ?? 0).toFixed(2)}`),
               h('span', { style: { color: MUTED } }, trade.reason ?? '—'))),
             journal.length > shown ? h('div', { style: { marginTop: 4 } }, h(Chip, { onClick: () => setShown(prev => prev + 20) }, `加载更多（${journal.length - shown}）`)) : null)
-          : h('div', { style: { fontSize: 8.5, color: MUTED } }, '还没有训练成交。启动训练并让模拟盘跑出平仓后，这里会出现逐笔明细。')))
+          : h('div', { style: { fontSize: 8.5, color: MUTED } }, '还没有训练成交。启动训练并让模拟盘跑出平仓后，这里会出现逐笔明细。')),
+        h(Section, { title: '训练执行流水', hint: '与运行台共用执行事件；观察、开仓、平仓都在这里' },
+          h(ExecutionTable, { state, t })))
     }
 
     function DeskView({ state, t, running }) {
@@ -6783,7 +6787,7 @@ function createStore(initial) {
           h(Chip, { active: tab === 'training', onClick: () => setTab('training') }, '自动训练'),
           h('span', { style: { marginLeft: 'auto' } }, h(AutotrainBadge, null))),
         tab === 'training'
-          ? h(TrainingView, { t })
+          ? h(TrainingView, { state, t })
           : h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
             h(TacticalPanel, { state, t, compact: true }),
             h(RiskStrip, { risk: state.snapshot?.risk, t }),

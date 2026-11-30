@@ -34,6 +34,7 @@ const DEFAULTS = {
   history: [],
   journal: [],
   openPositions: [],
+  autoSession: false,
   updatedAt: null,
 }
 
@@ -55,6 +56,14 @@ function log(state, action, reason, extra = {}) {
 }
 
 export function autotrainStatus() { return load() }
+
+/** Remember whether the running paper session was started by training itself. */
+export function setAutoSession(flag) {
+  const state = load()
+  state.autoSession = Boolean(flag)
+  save(state)
+  return state
+}
 
 export function startAutotrain(options = {}, equity = null) {
   const state = {
