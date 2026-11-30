@@ -51,6 +51,7 @@ import { CHANNEL_TYPES, NOTIFY_KINDS, imStatus, publicNotify, testNotify } from 
 import { bindIm } from './quant/im-channel.js'
 import { apply as coachApply, coachReady, digest, history as coachHistory, suggest as coachSuggest } from './quant/coach.js'
 import { worldView } from './quant/world/index.js'
+import { saveEvent, removeEvent, eventView } from './quant/world/events.js'
 import { recordScenarioOutcome } from './quant/world/scenarios.js'
 import { listScenarios as worldScenarios, saveScenario as saveWorldScenario, removeScenario as removeWorldScenario } from './quant/world/scenarios.js'
 import { cacheKeys, proxyInfo } from './net.js'
@@ -478,6 +479,9 @@ export function apply(ctx) {
     endpoint('world/scenarios/save', async (url, req) => saveWorldScenario(await readJson(req)), 'POST')
     endpoint('world/scenarios/delete', async (url, req) => removeWorldScenario((await readJson(req)).id), 'POST')
     endpoint('world/scenarios/outcome', async (url, req) => { const body = await readJson(req); return recordScenarioOutcome(body.id, body.result) }, 'POST')
+    endpoint('world/events', async () => eventView())
+    endpoint('world/events/save', async (url, req) => saveEvent(await readJson(req)), 'POST')
+    endpoint('world/events/delete', async (url, req) => removeEvent((await readJson(req)).id), 'POST')
 
     endpoint('config', async (url) => {
       const params = url.searchParams

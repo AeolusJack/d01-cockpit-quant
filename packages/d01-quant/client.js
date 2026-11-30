@@ -4502,6 +4502,73 @@ function createStore(initial) {
             h('div', { style: { color: MUTED, marginTop: 2 } }, `触发：${item.trigger} · 失效：${item.invalidation} · 标的：${(item.assets ?? []).join(', ') || '—'}`)))) : h('div', { style: { fontSize: 8, color: MUTED, marginTop: 5 } }, '还没有剧本。先写一条可证伪的，再用模拟盘验证。'))
     }
 
+    function EventLens({ t }) {
+      const [data, setData] = useState(null)
+      const [error, setError] = useState(null)
+      const [draft, setDraft] = useState({ layer: 'policy', horizon: '1-3m', actor: '', action: '', assets: '', direction: 'neutral', probability: 0.5, visibility: 'public', stage: 'setup', note: '' })
+      const load = useCallback(async () => {
+        try { setData(await readJson(`${API}/world/events`)); setError(null) } catch (err) { setError(String(err?.message ?? err)) }
+      }, [])
+      useEffect(() => { void load(); const timer = setInterval(() => { void load() }, 60000); return () => clearInterval(timer) }, [load])
+      const text = (key, placeholder) => h('input', { value: draft[key], placeholder, onChange: event => setDraft(prev => ({ ...prev, [key]: event.target.value })), style: { fontSize: 9 } })
+      const pick = (key, options) => h('select', { value: draft[key], onChange: event => setDraft(prev => ({ ...prev, [key]: event.target.value })), style: { fontSize: 9 } },
+        options.map(([value, label]) => h('option', { key: value, value }, label)))
+      const field = (label, control) => h('label', { style: { display: 'flex', flexDirection: 'column', gap: 2, fontSize: 8.5, color: MUTED } }, label, control)
+      const submit = async () => {
+        try {
+          await postJson(`${API}/world/events/save`, { ...draft, assets: draft.assets, probability: Number(draft.probability) })
+          setDraft(prev => ({ ...prev, actor: '', action: '', assets: '', note: '' }))
+          await load()
+        } catch (err) { setError(String(err?.message ?? err)) }
+      }
+      if (!data) return h(Section, { title: '事件透镜' }, h('div', { style: { fontSize: 9, color: MUTED } }, error || '正在读取事件…'))
+      const tensions = data.tensions ?? []
+      return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
+        h(Section, { title: '事件透镜', hint: '价格是目标，事件、政策、人物与指标是手段；按层级 × 时间范围看张力' },
+          h('div', { style: { fontSize: 9, color: MUTED, lineHeight: 1.7 } }, data.explanation),
+          h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(220px,1fr))', gap: 6, marginTop: 6 } },
+            tensions.length ? tensions.map(row => h('div', { key: row.asset, style: { border: `1px solid ${LINE}`, borderRadius: 8, padding: '7px 9px' } },
+              h('div', { style: { display: 'flex', gap: 6, alignItems: 'baseline' } },
+                h('span', { style: { fontSize: 11, fontWeight: 700 } }, row.asset),
+                row.divergence ? h('span', { style: { fontSize: 8.5, color: WARN } }, row.divergence) : null),
+              ['intraday', '1-3m', '6-12m'].map(horizon => {
+                const value = row.horizons[horizon]
+                const width = value == null ? 0 : Math.round(Math.abs(value) * 50)
+                return h('div', { key: horizon, style: { display: 'flex', alignItems: 'center', gap: 5, marginTop: 4, fontSize: 8.5, color: MUTED } },
+                  h('span', { style: { width: 42 } }, horizon === 'intraday' ? '日内' : horizon),
+                  h('div', { style: { position: 'relative', flex: 1, height: 6, background: 'var(--dsw-alias-bg-layer-2)', borderRadius: 3 } },
+                    h('div', { style: { position: 'absolute', left: value == null ? '50%' : value >= 0 ? '50%' : `${50 - width}%`, width: value == null ? 1 : `${width}%`, height: '100%', background: value == null ? MUTED : value >= 0 ? UP : DOWN, borderRadius: 3 } })),
+                  h('span', { style: { width: 34, textAlign: 'right', fontVariantNumeric: 'tabular-nums' } }, value == null ? '—' : Number(value).toFixed(2)))
+              }))) : h('div', { style: { fontSize: 9, color: MUTED } }, '还没有已确认事件。')),
+          h('div', { style: { fontSize: 8.5, color: MUTED, marginTop: 6 } }, `已确认 ${data.confirmed} / ${data.total} 条；未确认只做草稿，不进入张力。`)),
+        h(Section, { title: '录入事件', hint: '先写谁、想达到什么价格、用什么事件、影响哪个时间范围' },
+          h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(150px,1fr))', gap: 6 } },
+            field('层级', pick('layer', [['liquidity', '流动性'], ['policy', '政策'], ['geopolitics', '地缘'], ['industry', '行业'], ['company', '公司']])),
+            field('时间范围', pick('horizon', [['intraday', '日内/数日'], ['1-3m', '1-3 个月'], ['6-12m', '6-12 个月']])),
+            field('角色', text('actor', '美联储 / OPEC / 某公司')),
+            field('动作', text('action', '降息 / 减产 / 回购')),
+            field('影响标的', text('assets', 'BTC, NVDA, SPY')),
+            field('意图方向', pick('direction', [['bullish', '做多'], ['bearish', '做空'], ['neutral', '中性']])),
+            field('概率', h('input', { type: 'number', min: 0, max: 1, step: 0.05, value: draft.probability, onChange: event => setDraft(prev => ({ ...prev, probability: event.target.value })), style: { fontSize: 9 } })),
+            field('可见性', pick('visibility', [['public', '公开'] , ['stealth', '隐蔽']])),
+            field('阶段', pick('stage', [['setup', '布局'], ['shock', '冲击'], ['absorption', '消化']])),
+            field('备注', text('note', '为什么这样做、失效条件'))),
+          h('div', { style: { display: 'flex', gap: 6, alignItems: 'center', marginTop: 5 } },
+            h(Chip, { onClick: () => { void submit() } }, '加入事件'),
+            error ? h('span', { style: { fontSize: 8, color: DOWN } }, error) : null)),
+        h(Section, { title: '事件清单' },
+          (data.events ?? []).length ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4 } },
+            data.events.map(item => h('div', { key: item.id, style: { border: `1px solid ${LINE}`, borderRadius: 6, padding: '5px 7px', fontSize: 9 } },
+              h('div', { style: { display: 'flex', gap: 6, alignItems: 'center' } },
+                h('span', { style: { fontWeight: 600 } }, `${item.actor} · ${item.action}`),
+                h('span', { style: { color: item.direction === 'bullish' ? UP : item.direction === 'bearish' ? DOWN : MUTED } }, `${item.direction} ${Math.round(item.probability * 100)}%`),
+                h('span', { style: { color: MUTED } }, `${item.layer} · ${item.horizon} · ${item.visibility} · ${item.stage}`),
+                h('label', { style: { marginLeft: 'auto', display: 'flex', gap: 3, alignItems: 'center', color: MUTED } },
+                  h('input', { type: 'checkbox', checked: Boolean(item.confirmed), onChange: async event => { await postJson(`${API}/world/events/save`, { ...item, confirmed: event.target.checked }); await load() } }), '确认'),
+                h(Chip, { onClick: async () => { await postJson(`${API}/world/events/delete`, { id: item.id }); await load() } }, '删除')),
+              h('div', { style: { color: MUTED, marginTop: 2 } }, `标的：${(item.assets ?? []).join(', ')}${item.note ? ` · ${item.note}` : ''}`)))) : h('div', { style: { fontSize: 8.5, color: MUTED } }, '还没有事件。')))
+    }
+
     function WorldPanel({ t }) {
       const [data, setData] = useState(null)
       const [error, setError] = useState(null)
@@ -4625,6 +4692,7 @@ function createStore(initial) {
             h(Chip, { active: state.view === 'desk', onClick: () => store.patch({ view: 'desk' }) }, t('view.desk')),
             h(Chip, { active: state.view === 'basis', onClick: () => store.patch({ view: 'basis' }) }, '决策依据'),
             h(Chip, { active: state.view === 'world', onClick: () => store.patch({ view: 'world' }) }, '全球'),
+            h(Chip, { active: state.view === 'events', onClick: () => store.patch({ view: 'events' }) }, '事件'),
             h(Chip, {
               active: state.view === 'notes',
               onClick: () => {

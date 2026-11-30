@@ -863,6 +863,19 @@ window.__ModuleLoader__.load({
       document.body.appendChild(root)
     }
 
+    class PanelBoundary extends React.Component {
+      constructor(props) { super(props); this.state = { error: null } }
+      static getDerivedStateFromError(error) { return { error } }
+      componentDidCatch(error, info) { console.error('[d01] panel render failed', error, info) }
+      render() {
+        if (!this.state.error) return this.props.children
+        return h('div', { style: { padding: 20, display: 'flex', flexDirection: 'column', gap: 8, fontSize: 12 } },
+          h('div', { style: { fontWeight: 700, color: '#b3261e' } }, 'D-01 面板渲染出错，已拦截，不再白屏'),
+          h('div', { style: { color: MUTED, lineHeight: 1.7 } }, String(this.state.error?.message ?? this.state.error)),
+          h('button', { onClick: () => this.setState({ error: null }), style: { alignSelf: 'flex-start', padding: '4px 10px', cursor: 'pointer' } }, '重试渲染'))
+      }
+    }
+
     function Cockpit({ t, locale, marketT, quantT, marketPanel, quantPanel }) {
       const [view, setViewState] = useState(() => {
         const v = readPref().view
@@ -1260,14 +1273,14 @@ window.__ModuleLoader__.load({
         },
       }, h(AboutLinks, { t }))
 
-      return h('div', {
+      return h(PanelBoundary, null, h('div', {
         ref: shellRef,
         style: { display: 'flex', flexDirection: 'column', height: '100%', overflow: 'hidden' },
       },
         aboutBar,
         header,
         signalStrip,
-        body)
+        body))
     }
 
     return {
