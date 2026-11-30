@@ -4587,6 +4587,7 @@ function createStore(initial) {
     function EventLens({ t }) {
       const [data, setData] = useState(null)
       const [error, setError] = useState(null)
+      const [eventSeen, setEventSeen] = useState(10)
       const [draft, setDraft] = useState({ layer: 'policy', horizon: '1-3m', actor: '', action: '', assets: '', direction: 'neutral', probability: 0.5, visibility: 'public', stage: 'setup', note: '' })
       const load = useCallback(async () => {
         try { setData(await readJson(`${API}/world/events`)); setError(null) } catch (err) { setError(String(err?.message ?? err)) }
@@ -4640,7 +4641,7 @@ function createStore(initial) {
             error ? h('span', { style: { fontSize: 8, color: DOWN } }, error) : null)),
         h(CollapseSection, { title: '事件清单', defaultOpen: false },
           (data.events ?? []).length ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4 } },
-            data.events.map(item => h('div', { key: item.id, style: { border: `1px solid ${LINE}`, borderRadius: 6, padding: '5px 7px', fontSize: 9 } },
+            (data.events ?? []).slice(0, eventSeen).map(item => h('div', { key: item.id, style: { border: `1px solid ${LINE}`, borderRadius: 6, padding: '5px 7px', fontSize: 9 } },
               h('div', { style: { display: 'flex', gap: 6, alignItems: 'center' } },
                 h('span', { style: { fontWeight: 600 } }, `${item.actor} · ${item.action}`),
                 h('span', { style: { color: item.direction === 'bullish' ? UP : item.direction === 'bearish' ? DOWN : MUTED } }, `${item.direction} ${Math.round(item.probability * 100)}%`),
@@ -4648,7 +4649,8 @@ function createStore(initial) {
                 h('label', { style: { marginLeft: 'auto', display: 'flex', gap: 3, alignItems: 'center', color: MUTED } },
                   h('input', { type: 'checkbox', checked: Boolean(item.confirmed), onChange: async event => { await postJson('world/events/save', { ...item, confirmed: event.target.checked }); await load() } }), '确认'),
                 h(Chip, { onClick: async () => { await postJson('world/events/delete', { id: item.id }); await load() } }, '删除')),
-              h('div', { style: { color: MUTED, marginTop: 2 } }, `标的：${(item.assets ?? []).join(', ')}${item.note ? ` · ${item.note}` : ''}`)))) : h('div', { style: { fontSize: 8.5, color: MUTED } }, '还没有事件。')))
+              h('div', { style: { color: MUTED, marginTop: 2 } }, `标的：${(item.assets ?? []).join(', ')}${item.note ? ` · ${item.note}` : ''}`))),
+            (data.events ?? []).length > eventSeen ? h('div', { style: { marginTop: 4 } }, h(Chip, { onClick: () => setEventSeen(prev => prev + 10) }, `加载更多（${(data.events ?? []).length - eventSeen}）`)) : null) : h('div', { style: { fontSize: 8.5, color: MUTED } }, '还没有事件。')))
     }
 
     function InboxButton({ t }) {
