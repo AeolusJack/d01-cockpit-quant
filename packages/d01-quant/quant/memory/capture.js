@@ -140,13 +140,29 @@ function ensureScenario(db, snapshot) {
   const existing = getScenario(db, `scn:${runId}`)
   const instruments = instrumentsOf(snapshot)
   const latestBar = instruments.reduce((max, item) => Math.max(max, Number(item.lastBar?.ts ?? 0)), 0)
+  const stats = snapshot.stats ?? {}
   const metrics = {
-    equity: snapshot.stats?.equity ?? null,
-    pnl: snapshot.stats?.pnl ?? null,
-    pnlPct: snapshot.stats?.pnlPct ?? null,
-    trades: snapshot.review?.trades ?? session.trades ?? 0,
-    openPositions: snapshot.stats?.openPositions?.length ?? 0,
-    winRate: snapshot.review?.winRate ?? null,
+    equity: stats.equity ?? null,
+    cash: stats.cash ?? null,
+    startEquity: stats.startEquity ?? null,
+    pnl: stats.pnl ?? null,
+    pnlPct: stats.pnlPct ?? null,
+    openPnl: stats.openPnl ?? null,
+    trades: stats.trades ?? snapshot.review?.trades ?? session.trades ?? 0,
+    wins: stats.wins ?? null,
+    losses: stats.losses ?? null,
+    openPositions: stats.openPositions?.length ?? 0,
+    winRate: stats.winRate ?? snapshot.review?.winRate ?? null,
+    avgWin: stats.avgWin ?? null,
+    avgLoss: stats.avgLoss ?? null,
+    profitFactor: stats.profitFactor ?? null,
+    expectancy: stats.expectancy ?? null,
+    maxDrawdownPct: stats.maxDrawdownPct ?? null,
+    sharpe: stats.sharpe ?? null,
+    fees: stats.costs?.totalFees ?? null,
+    funding: stats.costs?.totalFunding ?? null,
+    slippage: stats.costs?.totalSlippage ?? null,
+    netPnL: stats.costs?.netPnL ?? null,
   }
   const tickIds = db.prepare("SELECT event_id FROM memory_events WHERE type = 'market.snapshot' AND run_id = ? ORDER BY occurred_at DESC LIMIT 200").all(runId).map(row => row.event_id)
   const scenario = {
@@ -182,18 +198,77 @@ function insertTick(db, snapshot) {
     rows.push(compactInstrument(snapshot, item, evidence.evidenceId))
   }
   const tickId = makeEventId('market.snapshot', session.runId, at, { ts: at, runId: session.runId })
+  const regimeCounts = {}
+  for (const row of rows) {
+    if (!row.regime) continue
+    regimeCounts[row.regime] = (regimeCounts[row.regime] ?? 0) + 1
+  }
+  const positions = (snapshot.stats?.openPositions ?? []).map(position => ({
+    key: position.key,
+    label: position.label,
+    side: position.side,
+    qty: position.qty,
+    entry: position.entry,
+    lastPrice: position.lastPrice ?? null,
+    unrealised: position.unrealised ?? null,
+    margin: position.margin ?? null,
+    leverage: position.leverage ?? null,
+    notional: position.notional ?? null,
+    stop: position.stop ?? null,
+    target1: position.target1 ?? null,
+    target2: position.target2 ?? null,
+    openedAt: position.openedAt ?? null,
+    holdingMs: position.holdingMs ?? null,
+  }))
   const payload = {
     ts: at,
+    session: {
+      runId: session.runId ?? null,
+      status: session.status ?? null,
+      startedAt: session.startedAt ?? null,
+      goals: session.goals ?? null,
+      extreme: session.extreme === true,
+    },
     equity: snapshot.stats?.equity ?? null,
     pnl: snapshot.stats?.pnl ?? null,
     pnlPct: snapshot.stats?.pnlPct ?? null,
-    openPositions: (snapshot.stats?.openPositions ?? []).length,
+    openPositions: positions,
     exposure: snapshot.stats?.exposure ?? null,
+    stats: snapshot.stats ? {
+      equity: snapshot.stats.equity ?? null,
+      cash: snapshot.stats.cash ?? null,
+      startEquity: snapshot.stats.startEquity ?? null,
+      pnl: snapshot.stats.pnl ?? null,
+      pnlPct: snapshot.stats.pnlPct ?? null,
+      openPnl: snapshot.stats.openPnl ?? null,
+      trades: snapshot.stats.trades ?? null,
+      wins: snapshot.stats.wins ?? null,
+      losses: snapshot.stats.losses ?? null,
+      winRate: snapshot.stats.winRate ?? null,
+      avgWin: snapshot.stats.avgWin ?? null,
+      avgLoss: snapshot.stats.avgLoss ?? null,
+      profitFactor: snapshot.stats.profitFactor ?? null,
+      expectancy: snapshot.stats.expectancy ?? null,
+      maxDrawdownPct: snapshot.stats.maxDrawdownPct ?? null,
+      sharpe: snapshot.stats.sharpe ?? null,
+      openPositions: positions,
+      costs: snapshot.stats.costs ?? null,
+    } : null,
     instruments: rows,
     failures: snapshot.failures ?? [],
     dataNotes: snapshot.dataNotes ?? [],
     timing: snapshot.timing ?? null,
-    risk: snapshot.risk ? { level: snapshot.risk.level, group: snapshot.risk.group, summary: snapshot.risk.summary } : null,
+    risk: snapshot.risk ? { level: snapshot.risk.level, group: snapshot.risk.group, summary: snapshot.risk.summary, triggers: snapshot.risk.triggers ?? [] } : null,
+    market: snapshot.byMarket ?? null,
+    regimeCounts,
+    strategies: snapshot.strategies ? {
+      weights: snapshot.strategies.weights ?? {},
+      disabled: snapshot.strategies.disabled ?? [],
+      custom: (snapshot.strategies.custom ?? []).length,
+    } : null,
+    core: snapshot.core ?? null,
+    configHash: configFingerprint(snapshot.config),
+    extensions: snapshot.memory?.extensions ?? null,
     frozen: snapshot.frozen === true,
   }
   const availability = availabilityOf(snapshot)
@@ -340,6 +415,19 @@ function enrichDecision(db, snapshot, execEntry, latestTick = null) {
       source: snapshot.dataNotes?.includes?.(item?.key) ? 'cache' : (item?.market === 'cn' ? 'ashare' : 'upstream'),
       latencyMs: item?.latency?.totalMs ?? null,
     },
+    portfolio: {
+      equity: snapshot.stats?.equity ?? null,
+      pnlPct: snapshot.stats?.pnlPct ?? null,
+      openPositions: (snapshot.stats?.openPositions ?? []).length,
+      exposure: snapshot.stats?.exposure ?? null,
+    },
+    risk: snapshot.risk ? {
+      level: snapshot.risk.level ?? null,
+      group: snapshot.risk.group ?? null,
+      summary: snapshot.risk.summary ?? null,
+      triggers: (snapshot.risk.triggers ?? []).slice(0, 8),
+    } : null,
+    configHash: configFingerprint(snapshot.config),
     evidenceAvailability: availability,
   }
 }
@@ -430,6 +518,14 @@ function captureExecution(db, snapshot, afterTs) {
       regime = item?.regime?.id ?? null
       strategyId = item?.signal?.contributions?.[0]?.id ?? null
       const linkedDecision = db.prepare("SELECT event_id FROM memory_events WHERE type = 'decision' AND run_id = ? AND instrument = ? AND occurred_at <= ? ORDER BY occurred_at DESC LIMIT 1").get(runId, entry.key, at)?.event_id ?? null
+      const plan = entry.plan ?? item?.plan ?? null
+      const notional = Number(entry.price ?? 0) && Number(entry.qty ?? 0) ? Math.abs(Number(entry.price) * Number(entry.qty)) : null
+      const leverage = snapshot.config?.margin?.leverage ?? item?.plan?.leverage ?? null
+      const margin = notional && leverage ? notional / Number(leverage) : (entry.margin ?? null)
+      const intended = Number(plan?.entry ?? 0) || null
+      const fill = Number(entry.price ?? 0) || null
+      const slippageBps = intended && fill ? Number((((fill - intended) / intended) * 10000).toFixed(2)) : null
+      const holdingMs = entry.holdingMs ?? entry.heldMs ?? null
       payload = {
         ...entry,
         market: item?.market ?? null,
@@ -437,9 +533,20 @@ function captureExecution(db, snapshot, afterTs) {
         strategyId,
         fee: entry.fee ?? null,
         funding: entry.funding ?? null,
+        fees: {
+          commission: entry.fee ?? null,
+          funding: entry.funding ?? null,
+          slippage: entry.slippage ?? null,
+          total: Number(entry.fee ?? 0) - Number(entry.funding ?? 0),
+        },
         pnl: entry.pnl ?? null,
-        holdingMs: entry.holdingMs ?? entry.heldMs ?? null,
-        plan: item?.plan ?? null,
+        notional,
+        margin,
+        leverage,
+        slippageBps,
+        holdingMs,
+        exitReason: entry.reason ?? null,
+        plan,
         signal: item?.signal ?? null,
         evidence: item ? [`bars:${item.key}:${item.lastBar?.ts ?? 'none'}`] : [],
         snapshotId: `scn:${runId}`,
@@ -459,16 +566,29 @@ function captureExecution(db, snapshot, afterTs) {
     } else if (entry.kind === 'risk') {
       type = 'risk.action'
       regime = snapshot.risk?.group ?? null
-      payload = { ...entry, risk: snapshot.risk ?? null }
+      payload = {
+        ...entry,
+        risk: snapshot.risk ?? null,
+        portfolio: {
+          equity: snapshot.stats?.equity ?? null,
+          pnlPct: snapshot.stats?.pnlPct ?? null,
+          openPositions: (snapshot.stats?.openPositions ?? []).length,
+          exposure: snapshot.stats?.exposure ?? null,
+        },
+        configHash: configFingerprint(snapshot.config),
+      }
     } else if (entry.kind === 'llm') {
       type = 'brain.report'
       model = snapshot.llm?.last?.model ?? null
+      const last = snapshot.llm?.last ?? null
       payload = {
         ...entry,
-        report: snapshot.llm?.last ?? null,
+        report: last,
         model,
-        promptVersion: null,
-        structured: Boolean(snapshot.llm?.last),
+        promptVersion: configFingerprint({ model: snapshot.config?.llm?.model, style: snapshot.config?.llm?.style, allowGate: snapshot.config?.llm?.allowGate, gateRange: snapshot.config?.llm?.gateRange }),
+        latencyMs: entry.latencyMs ?? last?.latencyMs ?? null,
+        usage: last?.usage ?? null,
+        structured: Boolean(last),
       }
       availability = entry.status === 'ok' && snapshot.llm?.last ? 'complete' : 'partial'
       if (model) {
@@ -591,6 +711,7 @@ function captureReview(db, snapshot) {
  */
 export function captureTick(snapshot) {
   return guard(() => {
+    if (!metaGet(memoryDb(), 'contract.since')) metaSet(memoryDb(), 'contract.since', Date.now())
     if (!snapshot || !snapshot.session?.runId) return { captured: 0 }
     const mem = memoryDb()
     if (metaGet(mem, 'backfill.decision-evidence.v1') !== 'done') {
@@ -644,7 +765,8 @@ export function captureSession(action, session, extra = {}) {
         extreme: session.extreme === true,
         reason: extra.reason ?? null,
         equity: extra.equity ?? null,
-        configHash: extra.configHash ?? null,
+        configHash: extra.configHash ?? configFingerprint(loadConfig()),
+        config: publicConfig(),
         transform: extra.transform ?? null,
         venue: extra.venue ?? null,
       },

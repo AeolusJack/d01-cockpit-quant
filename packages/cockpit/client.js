@@ -984,21 +984,33 @@ window.__ModuleLoader__.load({
           padding: '8px 12px', borderBottom: `1px solid ${LINE}`,
         },
       },
-        // 品牌收成一个半透明图标：保留可访问名称，视觉上不再和运行状态抢一行。
+        // 品牌做成一个整体胸牌：图形 + 名称 + 量化，整体偏淡，不跟运行状态抢视线。
         h('span', {
           title: t('panel.name'),
           'aria-label': t('panel.name'),
           style: {
-            display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
-            width: 22, height: 22, borderRadius: 7, flexShrink: 0,
-            border: `1px solid ${LINE}`, color: BRAND, opacity: 0.55,
-            background: 'transparent',
+            display: 'inline-flex', alignItems: 'center', gap: 6,
+            padding: '3px 9px 3px 6px', borderRadius: 8, flexShrink: 0,
+            border: `1px solid ${LINE}`, background: 'var(--dsw-alias-bg-layer-2)',
+            opacity: 0.66, userSelect: 'none',
           },
-        }, h('svg', {
-          width: 14, height: 14, viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': 'true',
         },
-        h('path', { d: 'M3 2.5h4.1a5.5 5.5 0 0 1 0 11H3z', stroke: 'currentColor', strokeWidth: 1.3, strokeLinejoin: 'round' }),
-        h('path', { d: 'M6.1 5.4v5.2', stroke: 'currentColor', strokeWidth: 1.1, strokeLinecap: 'round' }))),
+          h('span', {
+            style: {
+              display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
+              width: 18, height: 18, borderRadius: 5, flexShrink: 0,
+              color: BRAND, background: 'rgba(59,130,246,0.10)',
+            },
+          }, h('svg', {
+            width: 12, height: 12, viewBox: '0 0 16 16', fill: 'none', 'aria-hidden': 'true',
+          },
+          h('path', { d: 'M3 2.5h4.1a5.5 5.5 0 0 1 0 11H3z', stroke: 'currentColor', strokeWidth: 1.3, strokeLinejoin: 'round' }),
+          h('path', { d: 'M6.1 5.4v5.2', stroke: 'currentColor', strokeWidth: 1.1, strokeLinecap: 'round' }))),
+          h('span', { style: { display: 'flex', flexDirection: 'column', lineHeight: 1.05 } },
+            h('span', { style: { fontSize: 10, fontWeight: 650, letterSpacing: '0.02em', color: INK } }, 'D-01 Cockpit'),
+            h('span', { style: { fontSize: 7.5, color: MUTED, letterSpacing: '0.10em' } }, '量化 · QUANT'),
+          ),
+        ),
         h('span', {
           style: {
             fontSize: 9.5, fontWeight: 600, padding: '2px 8px', borderRadius: 999,

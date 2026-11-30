@@ -37,3 +37,5 @@ export {
 export { structuredCore, coreStatus, gateFor } from './core.js'
 
 export { growth } from './growth.js'
+
+export { CONTRACT_VERSION, CONTRACT, contractAudit } from './contract.js'

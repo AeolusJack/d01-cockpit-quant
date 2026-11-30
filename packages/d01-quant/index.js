@@ -37,7 +37,7 @@ import {
   simulateExternalDecision, lineageView, diffVersions, researchExport, captureSession,
   captureHealth, prune as pruneMemory, recordStrategyVersion, configFingerprint,
   conceptGraph, scanAudit, listAudit, fixAudit, autoFixAudit, auditSummary, ignoreAudit,
-  structuredCore, coreStatus, growth as growthOf,
+  structuredCore, coreStatus, growth as growthOf, contractAudit, CONTRACT_VERSION,
 } from './quant/memory/index.js'
 import { insertEvent as insertMemoryEvent } from './quant/memory/store.js'
 import { llmReady } from './quant/llm.js'
@@ -1419,6 +1419,11 @@ export function apply(ctx) {
     })
 
     endpoint('memory/growth', async () => ({ ok: true, ...growthOf(mem()) }))
+
+    endpoint('memory/contract', async (url) => {
+      const result = contractAudit(mem(), { limit: Math.min(2000, Number(url.searchParams.get('limit') ?? 400) || 400), since: Number(url.searchParams.get('since') ?? 0) || 0 })
+      return { ok: true, ...result }
+    })
 
     endpoint('memory/audit', async (url) => {
       const result = listAudit(mem(), {

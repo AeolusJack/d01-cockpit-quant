@@ -1,3 +1,9 @@
+## v2.9.5 — 演化数据契约与整体品牌
+
+- 新增演化数据契约 v2（`quant/memory/contract.js`）：把每个事件族必须携带的字段冻结成清单，缺字段直接计入覆盖率和缺口，不再用空面板冒充“没有数据”。
+- 采集端向前对齐：行情快照补 `session` / `stats`（权益、成本、持仓明细、回撤、Sharpe）/ `market` 市场宽度 / `regimeCounts` / `strategies` / `configHash` / 可扩展 `extensions`；决策补 `portfolio` / `risk` / `configHash`；委托补 `notional` / `margin` / `leverage` / `slippageBps` / `fees` / `exitReason`；风险动作补组合与配置；大脑补用量、耗时与提示词版本；研究快照补费用、资金费、期望、回撤等；会话启动落脱敏配置快照。
+- 新增 `GET /d01/api/memory/contract` 与演化总览“数据契约”卡片、审计页缺口明细。
+- 顶栏品牌改成整体胸牌（图形 + D-01 Cockpit + 量化 · QUANT），整体 66% 透明度，不再是单薄小图标。
 ## v2.9.4 — 决策证据与数据完整性
 
 - 决策事件补齐 `evidence` / `snapshotId` / `tickEventId` / `inputs` / `outputs` / `reasoning` / `dataQuality`，回放时能回答“当时看到什么、为什么做这个决定”。

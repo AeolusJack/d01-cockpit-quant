@@ -162,3 +162,28 @@ npm test
 - 开仓本身写一条 `decision`（action `open-long`/`open-short`，status `filled`）；被核心修正层阻断时写 `blocked` 决策；委托携带 `decisionEventId`。
 - 图投影增加 `decision -> snapshot` 的 `based_on` 边，证据链可以从决策直接走到当时快照。
 - 演化轨迹抽屉展示证据、当时输入、执行计划、数据质量与推理贡献；研究快照抽屉先展示指标行，原始 JSON 折叠。
+
+## 数据契约 v2（v2.9.5）
+
+演化页读取的每个字段都必须先在量化运行的采集端落盘，避免“页面要、源头没有”。
+`quant/memory/contract.js` 是这份契约的唯一清单：
+
+- `CONTRACT_VERSION` 与 `CONTRACT`：按事件族列出必填路径与中文名，新字段只增不改。
+- `contractAudit(db,{limit,since})`：按字段统计覆盖率；默认从 `contract.since`（首次升级后的采集时刻）开始，
+  旧事件不回写，也不拖低新数据的分母。
+- `GET /d01/api/memory/contract`：给演化总览与审计页提供同一份缺口数据。
+- 采集端预留 `payload.extensions`，后续模块可在不改事件表结构的前提下追加自描述字段。
+
+上游补齐的关键字段：
+
+| 事件 | 新增 |
+| --- | --- |
+| market.snapshot | session、stats（权益/成本/持仓明细/回撤/Sharpe）、market 市场宽度、regimeCounts、strategies、configHash、extensions |
+| decision | portfolio、risk、configHash |
+| execution.order | notional、margin、leverage、slippageBps、fees、exitReason |
+| risk.action | portfolio、configHash |
+| brain.report | latencyMs、usage、promptVersion（配置指纹） |
+| scenario | fees、funding、expectancy、maxDrawdownPct、sharpe 等 |
+| session.start | 脱敏配置快照 |
+
+新增字段时：先加 `CONTRACT` 行，再在 `capture.js` 写入，最后补 `tests/memory-contract.test.mjs`。

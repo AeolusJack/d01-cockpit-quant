@@ -2876,11 +2876,12 @@ function createStore(initial) {
           readJson(`${API}/memory/growth`),
           readJson(`${API}/memory/core`),
           readJson(`${API}/memory/audit?limit=80`),
+          readJson(`${API}/memory/contract?limit=400`),
         ])
-        const [concept, growth, core, audit] = settle.map(result => (result.status === 'fulfilled' ? result.value : null))
+        const [concept, growth, core, audit, contract] = settle.map(result => (result.status === 'fulfilled' ? result.value : null))
         evPatch({
           graph, metrics, experiences, lineage, river, gaps, snapshots,
-          concept, growth, core, audit,
+          concept, growth, core, audit, contract,
           busy: false,
           node: keepNode ? store.get().evolution.node : null,
           trace: store.get().evolution.trace,
@@ -3673,6 +3674,8 @@ function createStore(initial) {
       const core = ev.core
       const audit = ev.audit
       const metrics = ev.metrics
+      const contract = ev.contract
+      const contractMissing = (contract?.types ?? []).reduce((sum, type) => sum + type.fields.reduce((n, field) => n + (field.missing ? 1 : 0), 0), 0)
       const pending = audit?.summary?.pending ?? audit?.pending ?? 0
       const critical = audit?.summary?.bySeverity?.critical ?? 0
       const qualities = core?.counts ?? {}
@@ -3702,6 +3705,12 @@ function createStore(initial) {
         {
           label: '已验证经验', value: String(metrics?.validation?.validated ?? 0), sub: '人工确认后计入',
           hint: '机械检验最高到验证中；晋级需要人工确认。',
+        },
+        {
+          label: '数据契约', value: contract?.overallPct == null ? '—' : `${Number(contract.overallPct).toFixed(1)}%`,
+          sub: contract ? `v${contract.version} · ${contract.scanned} 个事件` : '读取中',
+          hint: contractMissing ? `${contractMissing} 个字段覆盖不足，到「数据审计」看明细` : '演化所需字段已对齐采集端',
+          color: contract?.overallPct >= 90 ? UP : WARN,
         },
       ]
       return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
@@ -3832,6 +3841,20 @@ function createStore(initial) {
           ),
         ),
         note ? h('div', { style: { fontSize: 9, color: MUTED } }, note) : null,
+        ev.contract ? h('div', { style: { border: `1px solid ${LINE}`, borderRadius: 8, padding: '7px 9px', display: 'flex', flexDirection: 'column', gap: 3 } },
+          h('div', { style: { display: 'flex', gap: 7, alignItems: 'baseline', flexWrap: 'wrap' } },
+            h('span', { style: { fontSize: 9.5, fontWeight: 600, color: INK } }, `数据契约 v${ev.contract.version}`),
+            h('span', { style: { fontSize: 9, color: MUTED } }, `采集端字段覆盖 ${ev.contract.overallPct ?? '—'}% · 扫描最近 ${ev.contract.scanned ?? 0} 个事件`),
+            h('span', { style: { marginLeft: 'auto', fontSize: 8.5, color: MUTED } }, '旧事件不回写，缺口会随时间自然收敛'),
+          ),
+          h('div', { style: { fontSize: 8.8, color: MUTED, lineHeight: 1.6 } },
+            (ev.contract.types ?? []).map(type => {
+              const miss = type.fields.filter(field => field.missing)
+              if (!miss.length) return null
+              return h('div', { key: type.type }, `${type.label}：${miss.slice(0, 4).map(field => `${field.label} ${field.missing}`).join(' · ')}`)
+            }).filter(Boolean),
+          ),
+        ) : null,
         h('div', { style: { fontSize: 9, color: WARN, lineHeight: 1.7 } },
           '这里修的是“数据格式/证据完整性”，不替你判断行情方向。每条规则先合并成一组，点开能看到：这是什么、为什么会出现、影响什么、怎么处理；修正会写回原始事件并留记录。'),
         groups.length
