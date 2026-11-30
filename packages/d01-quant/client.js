@@ -1461,30 +1461,71 @@ function createStore(initial) {
     // The cockpit's "what is the board doing, and why" surface. Every row is
     // derived from the same snapshot the engine acted on, so the displayed
     // regime, contributions and gate can be checked against the decision log.
+    function AutotrainBadge() {
+      const [train, setTrain] = useState(null)
+      useEffect(() => {
+        let stop = false
+        const load = async () => { try { const next = await readJson(`${API}/autotrain/status`); if (!stop) setTrain(next) } catch { /* ignore */ } }
+        void load()
+        const timer = setInterval(load, 8000)
+        return () => { stop = true; clearInterval(timer) }
+      }, [])
+      if (!train?.enabled) return null
+      const p = train.progress ?? {}
+      return h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 9, fontWeight: 700, color: DOWN, border: `1px solid ${DOWN}66`, background: `${DOWN}18`, borderRadius: 999, padding: '2px 8px' } },
+        h('span', { style: { width: 6, height: 6, borderRadius: 999, background: DOWN, boxShadow: `0 0 0 3px ${DOWN}22` } }),
+        `训练中 ${Number(p.profitPct ?? 0).toFixed(1)}% / ${Number(p.targetProfitPct ?? 0).toFixed(0)}%`)
+    }
+
     function AutotrainCard({ t }) {
       const [train, setTrain] = useState(null)
       const [form, setForm] = useState({ targetDays: 30, targetProfitPct: 8, minTrades: 30, maxDrawdownPct: 12 })
       const [busy, setBusy] = useState(false)
+      const [historyShown, setHistoryShown] = useState(6)
       const load = useCallback(async () => { try { setTrain(await readJson(`${API}/autotrain/status`)) } catch { /* keep previous */ } }, [])
-      useEffect(() => { void load(); const timer = setInterval(() => { void load() }, 15000); return () => clearInterval(timer) }, [load])
+      useEffect(() => { void load(); const timer = setInterval(() => { void load() }, train?.enabled ? 5000 : 15000); return () => clearInterval(timer) }, [load, train?.enabled])
       const start = async () => { setBusy(true); try { setTrain(await postJson('autotrain/start', form)) } finally { setBusy(false) } }
       const stop = async () => { setBusy(true); try { setTrain(await postJson('autotrain/stop', {})) } finally { setBusy(false) } }
       const p = train?.progress ?? {}
+      const history = [...(train?.history ?? [])].reverse()
+      const actionText = { start: '启动', raise_risk: '提高风险', cut_risk: '降低风险', passed: '达标', time_review: '到期复盘', stop: '停止', defensive: '回撤保护' }
       const statusText = { running: '训练中', passed: '已达标', review: '到期待复盘', defensive: '回撤保护', stopped: '已停止', idle: '未开始' }[train?.status] ?? '未开始'
-      return h('div', { style: { marginTop: 8, padding: '8px 9px', border: `1px solid ${LINE}`, borderRadius: 8, background: 'var(--dsw-alias-bg-layer-1)' } },
+      const pct = value => `${Math.max(0, Math.min(100, Number(value) || 0)).toFixed(1)}%`
+      return h('div', { style: { marginTop: 8, padding: '9px 10px', border: `1px solid ${train?.enabled ? DOWN : LINE}`, borderRadius: 8, background: train?.enabled ? `${DOWN}09` : 'var(--dsw-alias-bg-layer-1)' } },
         h('div', { style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', fontSize: 9 } },
           h('span', { style: { fontWeight: 700, color: INK } }, '自动训练'),
-          h('span', { style: { color: train?.status === 'passed' ? UP : train?.status === 'defensive' ? DOWN : MUTED } }, statusText),
-          train?.enabled ? h('span', { style: { color: MUTED } }, `第 ${p.days ?? 0} 天 · 盈利 ${p.profitPct ?? 0}% / 目标 ${p.targetProfitPct ?? form.targetProfitPct}% · 回撤 ${p.drawdownPct ?? 0}% · 风险 ×${Number(p.riskScale ?? train.riskScale ?? 1).toFixed(2)}`) : h('span', { style: { color: MUTED } }, '启动后用模拟盘持续跑，按盈利/回撤自动小步调风险，达标或超回撤自动留笔记和消息。'),
+          h('span', { style: { color: train?.enabled ? DOWN : train?.status === 'passed' ? UP : MUTED, fontWeight: 600 } }, train?.enabled ? '● 运行中' : statusText),
+          train?.enabled ? h('span', { style: { color: MUTED } }, `第 ${p.days ?? 0} 天 / 目标 ${p.targetDays ?? form.targetDays} 天`) : null,
           train?.enabled ? h(Chip, { onClick: stop, disabled: busy }, '停止训练') : h(Chip, { onClick: start, disabled: busy }, busy ? '启动中…' : '开始训练')),
-        train?.enabled ? h('div', { style: { height: 6, borderRadius: 4, background: 'var(--dsw-alias-bg-layer-2)', marginTop: 6, overflow: 'hidden' } },
-          h('div', { style: { height: '100%', width: `${Math.max(0, Math.min(100, (p.profitPct ?? 0) / Math.max(1, p.targetProfitPct ?? 8) * 100))}%`, background: UP, transition: 'width .4s' } })) : null,
-        train?.enabled ? null : h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(95px,1fr))', gap: 5, marginTop: 6 } },
+        train?.enabled ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 5, marginTop: 7 } },
+          h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, fontSize: 8.5, color: MUTED } },
+            h('span', { style: { width: 74 } }, '盈利进度'),
+            h('div', { style: { flex: 1, height: 7, borderRadius: 4, background: 'var(--dsw-alias-bg-layer-2)', overflow: 'hidden' } },
+              h('div', { style: { height: '100%', width: pct((p.profitPct ?? 0) / Math.max(1, p.targetProfitPct ?? 8) * 100), background: (p.profitPct ?? 0) >= 0 ? UP : DOWN, transition: 'width .4s' } })),
+            h('span', { style: { width: 118, textAlign: 'right', fontVariantNumeric: 'tabular-nums' } }, `${Number(p.profitPct ?? 0).toFixed(2)}% / ${Number(p.targetProfitPct ?? 8).toFixed(0)}%`)),
+          h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, fontSize: 8.5, color: MUTED } },
+            h('span', { style: { width: 74 } }, '回撤'),
+            h('div', { style: { flex: 1, height: 7, borderRadius: 4, background: 'var(--dsw-alias-bg-layer-2)', overflow: 'hidden' } },
+              h('div', { style: { height: '100%', width: pct((p.drawdownPct ?? 0) / Math.max(1, p.maxDrawdownPct ?? 12) * 100), background: (p.drawdownPct ?? 0) >= (p.maxDrawdownPct ?? 12) * 0.8 ? DOWN : WARN, transition: 'width .4s' } })),
+            h('span', { style: { width: 118, textAlign: 'right', fontVariantNumeric: 'tabular-nums' } }, `${Number(p.drawdownPct ?? 0).toFixed(2)}% / ${Number(p.maxDrawdownPct ?? 12).toFixed(0)}%`)),
+          h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(100px,1fr))', gap: 4, marginTop: 2, fontSize: 8.5, color: MUTED } },
+            h('span', null, `风险倍率 ×${Number(p.riskScale ?? 1).toFixed(2)}`),
+            h('span', null, `最少 ${p.minTrades ?? form.minTrades} 笔`),
+            h('span', null, `状态 ${statusText}`),
+            h('span', null, `最近 ${train?.lastDecision ? new Date(train.lastDecision.at).toLocaleTimeString('zh-CN', { hour12: false }) : '—'}`))) : h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(95px,1fr))', gap: 5, marginTop: 6 } },
           [['targetDays', '目标天数'], ['targetProfitPct', '目标盈利%'], ['minTrades', '最少笔数'], ['maxDrawdownPct', '最大回撤%']].map(([key, label]) =>
             h('label', { key, style: { display: 'flex', flexDirection: 'column', gap: 2, fontSize: 8, color: MUTED } }, label,
               h('input', { type: 'number', value: form[key], min: 1, step: 1, onChange: event => setForm(prev => ({ ...prev, [key]: Number(event.target.value) })), style: { width: '100%', fontSize: 9, padding: '2px 4px', border: `1px solid ${LINE}`, borderRadius: 4, background: 'transparent', color: INK } })))),
-        train?.lastDecision ? h('div', { style: { fontSize: 8, color: MUTED, marginTop: 5 } }, `最近调整：${train.lastDecision.action} · ${train.lastDecision.reason}`) : null,
-        h('div', { style: { fontSize: 8, color: MUTED, marginTop: 4, lineHeight: 1.6 } }, '边界：只调风险倍率/训练状态，不改止损止盈、不自动平仓；人工可随时停止。自动审批只处理系统训练通知，交易与剧本确认仍由你点。'))
+        history.length ? h('div', { style: { marginTop: 8, borderTop: `1px dashed ${LINE}`, paddingTop: 6 } },
+          h('div', { style: { fontSize: 8.5, color: MUTED, marginBottom: 4 } }, `反馈调整记录（${history.length}）· 人可全程看到训练器每次为什么改风险`),
+          h('div', { style: { display: 'flex', flexDirection: 'column', gap: 3 } },
+            history.slice(0, historyShown).map((entry, index) => h('div', { key: `${entry.at}-${index}`, style: { display: 'flex', gap: 6, alignItems: 'baseline', fontSize: 8.5, padding: '3px 0', borderBottom: `1px solid ${LINE}` } },
+              h('span', { style: { width: 64, color: MUTED, fontVariantNumeric: 'tabular-nums' } }, new Date(entry.at).toLocaleTimeString('zh-CN', { hour12: false })),
+              h('span', { style: { width: 68, color: entry.action === 'cut_risk' ? DOWN : entry.action === 'raise_risk' ? UP : INK, fontWeight: 600 } }, actionText[entry.action] ?? entry.action),
+              h('span', { style: { flex: 1, color: MUTED } }, entry.reason),
+              h('span', { style: { width: 50, textAlign: 'right', color: MUTED } }, `×${Number(entry.riskScale ?? 1).toFixed(2)}`))),
+            history.length > historyShown ? h('div', { style: { marginTop: 3 } }, h(Chip, { onClick: () => setHistoryShown(prev => prev + 8) }, `加载更多（${history.length - historyShown}）`)) : null)) : null,
+        h('div', { style: { fontSize: 8, color: MUTED, marginTop: 5, lineHeight: 1.6 } }, '边界：只调风险倍率/训练状态，不改止损止盈、不自动平仓；人工可随时停止。自动审批只处理系统训练通知，交易与剧本确认仍由你点。'))
     }
 
     function StrategyLoop({ t }) {
@@ -1531,6 +1572,7 @@ function createStore(initial) {
         title: '盘面与策略判定',
         hint: '同一份快照 · 盘面 → 策略贡献 → 净分 → 闸门',
         right: h('div', { style: { display: 'flex', gap: 4, alignItems: 'center' } },
+          h(AutotrainBadge, null),
           compact
             ? h(Chip, { onClick: () => store.patch({ view: 'tactical' }) }, '展开盘面策略')
             : [h('span', { key: 'label', style: { fontSize: 8.5, color: MUTED } }, '执行'),

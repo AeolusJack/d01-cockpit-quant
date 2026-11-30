@@ -28,8 +28,10 @@ const DEFAULTS = {
   maxDrawdownPct: 12,
   riskScale: 1,
   lastReviewAt: null,
+  lastAdjustAt: null,
   lastNoteAt: null,
   lastDecision: null,
+  history: [],
   updatedAt: null,
 }
 
@@ -38,8 +40,16 @@ function load() {
 }
 function save(state) {
   mkdirSync(dirname(FILE), { recursive: true })
+  state.history = (state.history ?? []).slice(-60)
   writeFileSync(FILE, JSON.stringify({ ...state, updatedAt: new Date().toISOString() }, null, 2))
   return state
+}
+
+function log(state, action, reason, extra = {}) {
+  const entry = { at: new Date().toISOString(), action, reason, riskScale: state.riskScale ?? 1, status: state.status, ...extra }
+  state.lastDecision = entry
+  state.history = [...(state.history ?? []), entry].slice(-60)
+  return entry
 }
 
 export function autotrainStatus() { return load() }
@@ -57,6 +67,7 @@ export function startAutotrain(options = {}, equity = null) {
     minTrades: clamp(num(options.minTrades, 30), 1, 10000),
     maxDrawdownPct: clamp(num(options.maxDrawdownPct, 12), 1, 80),
   }
+  log(state, 'start', `目标 ${state.targetDays} 天 / 盈利 ${state.targetProfitPct}% / 至少 ${state.minTrades} 笔`, { startEquity: state.startEquity })
   save(state)
   pushMessage({ category: 'system', title: '自动训练已开始', body: `目标 ${state.targetDays} 天 / 盈利 ${state.targetProfitPct}% / 至少 ${state.minTrades} 笔；风险从 ×1.00 起步。`, dedupeKey: `autotrain:start:${state.startedAt}` })
   return state
@@ -66,6 +77,7 @@ export function stopAutotrain(reason = 'manual') {
   const state = load()
   state.enabled = false
   state.status = reason === 'passed' ? 'passed' : reason === 'failed' ? 'failed' : 'stopped'
+  log(state, 'stop', reason === 'passed' ? '人工确认达标' : reason === 'failed' ? '人工判定失败' : '人工停止训练')
   save(state)
   return state
 }
@@ -115,7 +127,7 @@ export function recordAutotrain({ equity, closed = [], trades = [] } = {}) {
   if (progress.drawdownPct >= state.maxDrawdownPct) {
     state.riskScale = clamp((state.riskScale ?? 1) * 0.7, 0.4, 1.5)
     state.status = 'defensive'
-    state.lastDecision = { at: new Date().toISOString(), action: 'cut_risk', reason: `回撤 ${progress.drawdownPct}% ≥ ${state.maxDrawdownPct}%`, pnl }
+    log(state, 'cut_risk', `回撤 ${progress.drawdownPct}% ≥ ${state.maxDrawdownPct}%`, { pnl, drawdownPct: progress.drawdownPct })
     save(state)
     pushMessage({ category: 'system', title: '自动训练：回撤超限，已降风险', body: `当前回撤 ${progress.drawdownPct}%，风险倍率降到 ×${state.riskScale.toFixed(2)}；不会自动平仓。`, dedupeKey: `autotrain:dd:${new Date().toISOString().slice(0, 10)}` })
     note(state, `自动训练回撤保护：权益 ${equity}，回撤 ${progress.drawdownPct}%，风险倍率降至 ${state.riskScale.toFixed(2)}。`)
@@ -126,7 +138,7 @@ export function recordAutotrain({ equity, closed = [], trades = [] } = {}) {
     const passed = progress.profitPct >= state.targetProfitPct && trades.length >= state.minTrades
     state.enabled = false
     state.status = passed ? 'passed' : 'review'
-    state.lastDecision = { at: new Date().toISOString(), action: passed ? 'passed' : 'time_review', reason: `天数 ${progress.days} / 盈利 ${progress.profitPct}% / 交易 ${trades.length}`, pnl }
+    log(state, passed ? 'passed' : 'time_review', `天数 ${progress.days} / 盈利 ${progress.profitPct}% / 交易 ${trades.length}`, { pnl, trades: trades.length })
     save(state)
     pushMessage({ category: 'system', title: passed ? '自动训练达标：可进入稳定盈利观察' : '自动训练到期：需要人工复盘', body: `${state.lastDecision.reason}；风险倍率停在 ×${(state.riskScale ?? 1).toFixed(2)}。`, dedupeKey: `autotrain:end:${state.startedAt}` })
     note(state, `自动训练${passed ? '达标' : '到期'}：${state.lastDecision.reason}；回撤 ${progress.drawdownPct}%；风险倍率 ${state.riskScale.toFixed(2)}。`)
@@ -135,11 +147,12 @@ export function recordAutotrain({ equity, closed = [], trades = [] } = {}) {
 
   // 小步调参：盈利加一点，亏损减一点；每 10 笔最多调一次。
   if (closed.length) {
-    const last = state.lastDecision?.at ? Date.parse(state.lastDecision.at) : 0
+    const last = state.lastAdjustAt ? Date.parse(state.lastAdjustAt) : 0
     if (Date.now() - last > 6 * 60 * 60 * 1000) {
       const winning = pnl > 0
       state.riskScale = clamp((state.riskScale ?? 1) * (winning ? 1.05 : 0.92), 0.5, 1.3)
-      state.lastDecision = { at: new Date().toISOString(), action: winning ? 'raise_risk' : 'cut_risk', reason: `本轮净盈亏 ${pnl.toFixed(2)}`, pnl }
+      state.lastAdjustAt = new Date().toISOString()
+      log(state, winning ? 'raise_risk' : 'cut_risk', `本轮净盈亏 ${pnl.toFixed(2)}`, { pnl, trades: closed.length })
       save(state)
     }
   }
