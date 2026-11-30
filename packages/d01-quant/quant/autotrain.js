@@ -58,6 +58,12 @@ function log(state, action, reason, extra = {}) {
 export function autotrainStatus() { return load() }
 
 /** Remember whether the running paper session was started by training itself. */
+export function checkpointAutotrain() {
+  const state = load()
+  if (state.enabled) save(state)
+  return state
+}
+
 export function setAutoSession(flag) {
   const state = load()
   state.autoSession = Boolean(flag)

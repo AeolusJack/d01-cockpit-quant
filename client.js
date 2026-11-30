@@ -3249,7 +3249,8 @@ function createStore(initial) {
             h('span', null, `风险倍率 ×${Number(p.riskScale ?? 1).toFixed(2)}`),
             h('span', null, `最少 ${p.minTrades ?? form.minTrades} 笔`),
             h('span', null, `状态 ${statusText}`),
-            h('span', null, `最近 ${train?.lastDecision ? new Date(train.lastDecision.at).toLocaleTimeString('zh-CN', { hour12: false }) : '—'}`))) : h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(95px,1fr))', gap: 5, marginTop: 6 } },
+            h('span', null, `最近 ${train?.lastDecision ? new Date(train.lastDecision.at).toLocaleTimeString('zh-CN', { hour12: false }) : '—'}`),
+            h('span', null, `已保存 ${train?.updatedAt ? new Date(train.updatedAt).toLocaleTimeString('zh-CN', { hour12: false }) : '—'}`))) : h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(95px,1fr))', gap: 5, marginTop: 6 } },
           [['targetDays', '目标天数'], ['targetProfitPct', '目标盈利%'], ['minTrades', '最少笔数'], ['maxDrawdownPct', '最大回撤%']].map(([key, label]) =>
             h('label', { key, style: { display: 'flex', flexDirection: 'column', gap: 2, fontSize: 8, color: MUTED } }, label,
               h('input', { type: 'number', value: form[key], min: 1, step: 1, onChange: event => setForm(prev => ({ ...prev, [key]: Number(event.target.value) })), style: { width: '100%', fontSize: 9, padding: '2px 4px', border: `1px solid ${LINE}`, borderRadius: 4, background: 'transparent', color: INK } })))),

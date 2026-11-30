@@ -53,7 +53,7 @@ import { apply as coachApply, coachReady, digest, history as coachHistory, sugge
 import { worldView } from './quant/world/index.js'
 import { loadSectors } from './quant/world/sources.js'
 import { loadWorldOverride, saveWorldOverride } from './quant/world/profile.js'
-import { autotrainStatus, progressOf, setAutoSession, startAutotrain, stopAutotrain } from './quant/autotrain.js'
+import { autotrainStatus, checkpointAutotrain, progressOf, setAutoSession, startAutotrain, stopAutotrain } from './quant/autotrain.js'
 import { listInbox, inboxSummary, scanQuoteGaps, resolveInboxTask } from './quant/world/inbox.js'
 import { listMessages, messagesSummary, markAllRead, markRead, pushMessage } from './quant/messages.js'
 import { actorDraftSummary, confirmActorDraft, discardActorDraft, listActorDrafts, scanActorDrafts } from './quant/world/actors.js'
@@ -1676,6 +1676,8 @@ export function apply(ctx) {
     }
     loop.timer = setInterval(() => { void tick() }, 60000)
     loop.timer.unref?.()
-    return () => { if (loop.timer) clearInterval(loop.timer) }
+    loop.checkpoint = setInterval(() => { try { checkpointAutotrain() } catch { /* never block the loop */ } }, 30000)
+    loop.checkpoint.unref?.()
+    return () => { if (loop.timer) clearInterval(loop.timer); if (loop.checkpoint) clearInterval(loop.checkpoint) }
   }, 'd01-quant: session loop')
 }
