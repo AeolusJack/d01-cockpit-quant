@@ -837,6 +837,30 @@ window.__ModuleLoader__.load({
         open ? h(MessageCenter, { t, onClose: () => setOpen(false), openPanel }) : null)
     }
 
+    function RoundPnlChip() {
+      const [value, setValue] = useState(null)
+      useEffect(() => {
+        let live = true
+        const load = async () => {
+          try {
+            const response = await fetch('/d01/api/snapshot', { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(12000) })
+            if (!response.ok) return
+            const data = await response.json()
+            const paper = data?.paper ?? data?.run?.paper ?? null
+            if (live && paper && Number.isFinite(Number(paper.pnl))) setValue({ pnl: Number(paper.pnl), pct: Number(paper.pnlPct) || 0, live: Boolean(data?.run?.active) })
+          } catch { /* 状态读取失败不打扰 */ }
+        }
+        void load(); const timer = setInterval(() => { void load() }, 20000)
+        return () => { live = false; clearInterval(timer) }
+      }, [])
+      if (!value) return null
+      const up = value.pnl >= 0
+      return h('div', { title: '本轮累计盈亏（纸面）', style: { position: 'fixed', left: 16, bottom: 64, zIndex: 40, height: 22, padding: '0 8px', borderRadius: 11, background: 'rgba(20,22,28,.82)', border: '1px solid rgba(255,255,255,.12)', color: up ? '#e5484d' : '#30a46c', fontSize: 10, fontWeight: 700, display: 'flex', alignItems: 'center', gap: 4, pointerEvents: 'none' } },
+        h('span', { style: { opacity: .62, fontWeight: 500 } }, value.live ? '本轮' : '上轮'),
+        h('span', null, `${up ? '+' : ''}${value.pnl.toFixed(0)}`),
+        h('span', { style: { opacity: .75 } }, `(${up ? '+' : ''}${value.pct.toFixed(1)}%)`))
+    }
+
     function ShellShortcut({ t, onOpen, onLaunch }) {
       const [on, setOn] = useState(() => { try { return readPref().money !== false } catch { return true } })
       ensureChipStyle()
@@ -851,6 +875,7 @@ window.__ModuleLoader__.load({
       }, [])
       const open = () => { if (typeof onOpen === 'function') onOpen() }
       return h('div', { style: { position: 'fixed', left: 16, bottom: 96, zIndex: 41, pointerEvents: 'auto' } },
+        h(RoundPnlChip, null),
         h(MessageBell, { t: t, openPanel: onLaunch }),
         h('button', {
           type: 'button',
