@@ -317,7 +317,7 @@ export function apply(ctx) {
     product: 'd01-suite',
     name: 'D-01 Cockpit · 量化',
     edition: 'community',
-    version: PKG.version ?? '0.0.0',
+    version: (() => { try { return JSON.parse(readFileSync(join(import.meta.dirname, '../../package.json'), 'utf8')).version } catch { return PKG.version ?? '0.0.0' } })(),
     schema: 'd01.about.v1',
     links: LINKS,
   }))
