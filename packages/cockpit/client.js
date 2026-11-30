@@ -748,10 +748,12 @@ window.__ModuleLoader__.load({
         try { openPanel?.(PANEL_ID) } catch { /* layout may be unavailable */ }
         const view = item.action?.view || (item.category === 'position' ? 'desk' : 'world')
         const focus = item.category === 'data' ? 'inbox' : item.category === 'actor' || item.category === 'policy' || item.category === 'review' ? 'drafts' : null
-        setTimeout(() => {
-          window.dispatchEvent(new CustomEvent('d01:view', { detail: { view } }))
-          if (focus) setTimeout(() => window.dispatchEvent(new CustomEvent('d01:focus', { detail: { focus } })), 250)
-        }, 350)
+        for (const delay of [300, 900, 1600]) {
+          setTimeout(() => {
+            window.dispatchEvent(new CustomEvent('d01:view', { detail: { view } }))
+            if (focus) setTimeout(() => window.dispatchEvent(new CustomEvent('d01:focus', { detail: { focus } })), 300)
+          }, delay)
+        }
       }
       const items = (data?.items ?? []).filter(item => tab === 'all' || item.category === tab)
       const latest = (data?.items ?? []).find(item => item.category === 'position')
