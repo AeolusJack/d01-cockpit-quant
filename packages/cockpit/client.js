@@ -704,7 +704,6 @@ window.__ModuleLoader__.load({
           window.removeEventListener('storage', sync)
         }
       }, [])
-      if (!on) return null
       const open = () => { if (typeof onOpen === 'function') onOpen() }
       return h('div', { style: { position: 'fixed', left: 16, bottom: 96, zIndex: 41, pointerEvents: 'auto' } },
         h('button', {
