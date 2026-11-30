@@ -6466,7 +6466,7 @@ function createStore(initial) {
               h('div', { style: { fontSize: 8.5, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, row.name),
               h('div', { style: { fontSize: 10, fontWeight: 700, color: pctColor(row.pct), fontVariantNumeric: 'tabular-nums' } }, fmtPct(row.pct))))) : h('div', { style: { fontSize: 9, color: MUTED } }, '板块数据加载中或暂不可用。')),
         h('div', { style: { fontSize: 8, color: MUTED } },
-          `缺失：${(data.missing ?? []).length ? data.missing.join('、') : '无'} · 数据源：东财 → 腾讯 → 新浪${data.source?.providers ? `（本次 东财 ${data.source.providers.eastmoney} / 腾讯 ${data.source.providers.tencent} / 新浪 ${data.source.providers.sina}）` : ''}${data.source?.error ? ` · ${data.source.error}` : ''}`),
+          `缺失：${(data.missing ?? []).length ? data.missing.join('、') : '无'} · 数据源：东财 → 腾讯 → 新浪${data.source?.providers ? `（本次 东财 ${data.source.providers.eastmoney} / 腾讯 ${data.source.providers.tencent} / 新浪 ${data.source.providers.sina} / 新浪b ${data.source.providers.sina_b ?? 0}）` : ''}${data.source?.error ? ` · ${data.source.error}` : ''}`),
         detail,
         h('div', { style: { fontSize: 8, color: MUTED, lineHeight: 1.6 } },
           '读法：先看一片红/绿还是结构性分化，再看资金从哪流向哪；政策/人物/笔记三个拨盘尚未接入，先显示未知，不参与世界分。'))

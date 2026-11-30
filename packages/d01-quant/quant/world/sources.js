@@ -69,6 +69,11 @@ const TENCENT = {
 }
 const SINA = { FTSE: 'int_ftse', N225: 'int_nikkei', HSI: 'int_hangseng', SPX: 'int_sp500', DJIA: 'int_dji' }
 
+const SINA_B = {
+  TSX: 'b_SPTSX', GDAXI: 'b_DAX', SX5E: 'b_SX5E',
+  KS11: 'b_KOSPI', AS51: 'b_ASX', FTSE: 'b_FTSE',
+}
+
 function chunk(list, size) { const out = []; for (let i = 0; i < list.length; i += size) out.push(list.slice(i, i + size)); return out }
 
 async function fetchOne(item) {
@@ -157,6 +162,31 @@ async function fetchSina(items) {
   return out
 }
 
+async function fetchSinaB(items) {
+  const out = new Map()
+  const pairs = items.map(item => [item, SINA_B[item.key]]).filter(([, code]) => code)
+  if (!pairs.length) return out
+  try {
+    const query = pairs.map(([, code]) => code).join(',')
+    const response = await fetch(`https://hq.sinajs.cn/list=${query}`, {
+      headers: { referer: 'https://finance.sina.com.cn', 'user-agent': 'Mozilla/5.0' },
+      signal: AbortSignal.timeout(8000),
+    })
+    if (!response.ok) return out
+    const text = new TextDecoder('gbk').decode(await response.arrayBuffer())
+    for (const line of text.split('\n')) {
+      const match = line.match(/hq_str_([^=]+)="([^"]*)"/)
+      if (!match) continue
+      const fields = match[2].split(',')
+      const price = Number(fields[1]), pct = Number(fields[3])
+      if (!Number.isFinite(price) || !Number.isFinite(pct)) continue
+      const item = pairs.find(([, code]) => code === match[1])?.[0]
+      if (item) out.set(item.key, { key: item.key, name: fields[0] || item.name, price, pct, origin: 'sina_b' })
+    }
+  } catch { /* 第四源失败保留未知 */ }
+  return out
+}
+
 async function loadQuotes() {
   const out = new Map()
   const missing = []
@@ -185,13 +215,22 @@ async function loadQuotes() {
       if (index >= 0) missing.splice(index, 1)
     }
   }
+  const stillAfterSina = CATALOG.filter(item => missing.includes(item.key))
+  if (stillAfterSina.length) {
+    const fallback = await fetchSinaB(stillAfterSina)
+    for (const [key, row] of fallback) {
+      out.set(key, row)
+      const index = missing.indexOf(key)
+      if (index >= 0) missing.splice(index, 1)
+    }
+  }
   const manual = manualQuoteMap()
   for (const key of [...missing]) {
     const row = manual.get(key)
     if (row) { out.set(key, row); missing.splice(missing.indexOf(key), 1) }
   }
   const count = origin => [...out.values()].filter(row => row.origin === origin).length
-  return { quotes: out, missing, providers: { eastmoney: count('eastmoney'), tencent: count('tencent'), sina: count('sina'), manual: count('manual') } }
+  return { quotes: out, missing, providers: { eastmoney: count('eastmoney'), tencent: count('tencent'), sina: count('sina'), sina_b: count('sina_b'), manual: count('manual') } }
 }
 
 export function loadGlobalQuotes({ force = false } = {}) {
