@@ -1,6 +1,9 @@
 // 全球资产目录与行情抓取。东财公网接口，无需 Key；失败时返回空值，
 // 由上层标成“未知”，绝不补假价格。
 import { emJson } from '../../net.js'
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
+import { dirname, join } from 'node:path'
 
 const TTL = 60_000
 const state = { at: 0, value: null, pending: null }
@@ -182,8 +185,13 @@ async function loadQuotes() {
       if (index >= 0) missing.splice(index, 1)
     }
   }
+  const manual = manualQuoteMap()
+  for (const key of [...missing]) {
+    const row = manual.get(key)
+    if (row) { out.set(key, row); missing.splice(missing.indexOf(key), 1) }
+  }
   const count = origin => [...out.values()].filter(row => row.origin === origin).length
-  return { quotes: out, missing, providers: { eastmoney: count('eastmoney'), tencent: count('tencent'), sina: count('sina') } }
+  return { quotes: out, missing, providers: { eastmoney: count('eastmoney'), tencent: count('tencent'), sina: count('sina'), manual: count('manual') } }
 }
 
 export function loadGlobalQuotes({ force = false } = {}) {
@@ -204,4 +212,54 @@ export function loadGlobalQuotes({ force = false } = {}) {
     }
   })()
   return state.pending
+}
+
+
+// —— 行业板块（东财 BK 板块，约 100 个）——
+const sectorState = { at: 0, value: null, pending: null }
+export function loadSectors({ force = false } = {}) {
+  if (!force && sectorState.value && Date.now() - sectorState.at < TTL) return Promise.resolve(sectorState.value)
+  if (sectorState.pending) return sectorState.pending
+  sectorState.pending = (async () => {
+    try {
+      const url = 'https://push2.eastmoney.com/api/qt/clist/get?pn=1&pz=120&po=1&np=1&fltt=2&invt=2&fid=f3&fs=m:90+t:2&fields=f12,f14,f3,f62,f104,f105'
+      const data = await emJson(url, { timeout: 8000 })
+      const rows = (data?.data?.diff ?? []).map(row => ({
+        code: row.f12, name: row.f14,
+        pct: Number.isFinite(Number(row.f3)) ? Number(row.f3) : null,
+        netFlow: Number.isFinite(Number(row.f62)) ? Number(row.f62) : null,
+        up: Number(row.f104) || 0, down: Number(row.f105) || 0,
+      })).filter(row => row.name)
+      sectorState.value = rows; sectorState.at = Date.now(); return rows
+    } catch {
+      return sectorState.value ?? []
+    } finally { sectorState.pending = null }
+  })()
+  return sectorState.pending
+}
+
+// —— 人工确认后的行情覆盖（仅补 missing，7 天过期）——
+const MANUAL = join(process.env.D01_STATE_DIR ?? join(homedir(), '.dsh', 'd01-quant', 'state'), 'manual-quotes.json')
+export function manualQuoteMap() {
+  try {
+    const data = JSON.parse(readFileSync(MANUAL, 'utf8'))
+    const out = new Map()
+    for (const [key, row] of Object.entries(data?.quotes ?? {})) {
+      const at = Date.parse(row?.asOf ?? '')
+      if (Number.isFinite(at) && Date.now() - at > 7 * 864e5) continue
+      if (Number.isFinite(Number(row?.price)) && Number.isFinite(Number(row?.pct))) out.set(key, { key, name: row.name || key, price: Number(row.price), pct: Number(row.pct), origin: 'manual', at })
+    }
+    return out
+  } catch { return new Map() }
+}
+export function saveManualQuotes(rows = []) {
+  let data = { version: 1, quotes: {} }
+  try { data = JSON.parse(readFileSync(MANUAL, 'utf8')) } catch { /* first write */ }
+  for (const row of rows) {
+    if (!row?.key || !Number.isFinite(Number(row.price)) || !Number.isFinite(Number(row.pct))) continue
+    data.quotes[row.key] = { key: row.key, name: row.name ?? row.key, price: Number(row.price), pct: Number(row.pct), asOf: row.asOf ?? new Date().toISOString(), source: row.source ?? 'manual' }
+  }
+  mkdirSync(dirname(MANUAL), { recursive: true })
+  writeFileSync(MANUAL, JSON.stringify(data, null, 2))
+  return data
 }

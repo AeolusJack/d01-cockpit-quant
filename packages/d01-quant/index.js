@@ -51,6 +51,8 @@ import { CHANNEL_TYPES, NOTIFY_KINDS, imStatus, publicNotify, testNotify } from 
 import { bindIm } from './quant/im-channel.js'
 import { apply as coachApply, coachReady, digest, history as coachHistory, suggest as coachSuggest } from './quant/coach.js'
 import { worldView } from './quant/world/index.js'
+import { listInbox, inboxSummary, scanQuoteGaps, resolveInboxTask } from './quant/world/inbox.js'
+import { saveManualQuotes } from './quant/world/sources.js'
 import { saveEvent, removeEvent, eventView } from './quant/world/events.js'
 import { recordScenarioOutcome } from './quant/world/scenarios.js'
 import { listScenarios as worldScenarios, saveScenario as saveWorldScenario, removeScenario as removeWorldScenario } from './quant/world/scenarios.js'
@@ -475,6 +477,17 @@ export function apply(ctx) {
 
     endpoint('snapshot', async (url) => quantSnapshot({ tick: url.searchParams.get('tick') === '1' }))
     endpoint('world', async () => worldView())
+    endpoint('world/inbox', async () => ({ ok: true, items: listInbox(), summary: inboxSummary() }))
+    endpoint('world/inbox/scan', async () => { const view = await worldView(); return { ok: true, created: scanQuoteGaps(view.missing) } }, 'POST')
+    endpoint('world/inbox/resolve', async (url, req) => {
+      const body = await readJson(req)
+      const task = resolveInboxTask(body.id, { action: body.action, payload: body.payload, note: body.note })
+      if (task.category === 'quote' && task.status === 'confirmed') {
+        const rows = Array.isArray(task.result) ? task.result : [task.result].filter(Boolean)
+        saveManualQuotes(rows)
+      }
+      return { ok: true, task }
+    }, 'POST')
     endpoint('world/scenarios', async () => ({ ok: true, items: worldScenarios() }))
     endpoint('world/scenarios/save', async (url, req) => saveWorldScenario(await readJson(req)), 'POST')
     endpoint('world/scenarios/delete', async (url, req) => removeWorldScenario((await readJson(req)).id), 'POST')

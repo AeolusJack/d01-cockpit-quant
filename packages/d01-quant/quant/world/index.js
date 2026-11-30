@@ -1,11 +1,13 @@
 // 世界模型 v1：只做“可解释的粗判断”，不假装已经能预测。
 // 数据缺失一律 unknown；所有分数都给出参与项，页面上可以逐项核对。
-import { CATALOG, loadGlobalQuotes } from './sources.js'
+import { CATALOG, loadGlobalQuotes, loadSectors } from './sources.js'
 import { listScenarios, scenarioDials, scenarioCalibration } from './scenarios.js'
+import { inboxSummary, listInbox, scanQuoteGaps } from './inbox.js'
 
 const clamp = (value, min = -1, max = 1) => Math.max(min, Math.min(max, value))
 const avg = list => list.length ? list.reduce((a, b) => a + b, 0) / list.length : null
 let lastWorldScore = null
+let lastGapScan = 0
 /** 世界分 → 战略风险预算；只影响新开仓 sizing，不改止损止盈。 */
 export function strategicScale(score) {
   if (score == null || !Number.isFinite(Number(score))) return { scale: 1, block: false }
@@ -80,6 +82,9 @@ export function outlookFor(worldScore, risk, liquidity, knownCount = 0) {
 
 export async function worldView() {
   const { quotes, missing, error, providers } = await loadGlobalQuotes()
+  const sectors = await loadSectors().catch(() => [])
+  // 行情缺口自动生成人工确认任务，10 分钟最多一次，避免刷屏。
+  if (missing.length && Date.now() - lastGapScan > 600000) { lastGapScan = Date.now(); scanQuoteGaps(missing) }
   // 延迟引入，避免 world 模块和 engine 形成循环依赖。
   const { lastGood } = await import('../engine.js')
   const snapshot = lastGood()
@@ -128,6 +133,8 @@ export async function worldView() {
     scenarios: { ...scenarioView, items: listScenarios(), calibration: scenarioCalibration() },
     bottom: { lights: bottomLights, score: avg(bottomLights.map(l => l.value).filter(v => v != null)), label: bottomLights.filter(l => l.value != null && l.value > 0).length >= 2 ? '偏底部' : '未确认' },
     assets: [...globals, ...locals],
+    sectors,
+    inbox: { summary: inboxSummary(), items: listInbox() },
     byRegion,
     totals: { assets: globals.length + locals.length, global: globals.length, local: locals.length, weight: totalWeight },
     gold: gld ? { pct: gld.pct } : null,

@@ -4570,6 +4570,53 @@ function createStore(initial) {
               h('div', { style: { color: MUTED, marginTop: 2 } }, `标的：${(item.assets ?? []).join(', ')}${item.note ? ` · ${item.note}` : ''}`)))) : h('div', { style: { fontSize: 8.5, color: MUTED } }, '还没有事件。')))
     }
 
+    function InboxButton({ t }) {
+      const [count, setCount] = useState(0)
+      useEffect(() => {
+        let live = true
+        const load = async () => { try { const data = await readJson(`${API}/world/inbox`); if (live) setCount(Number(data?.summary?.total) || 0) } catch { /* 通知失败不影响面板 */ } }
+        void load(); const timer = setInterval(() => { void load() }, 60000)
+        return () => { live = false; clearInterval(timer) }
+      }, [])
+      return count ? h(Chip, { onClick: () => store.patch({ view: 'world' }), title: '有待人工确认的数据' }, `待确认 ${count}`) : null
+    }
+
+    function WorldInbox({ t, inbox, onChange }) {
+      const [draft, setDraft] = useState({})
+      const [note, setNote] = useState(null)
+      const summary = inbox?.summary ?? { total: 0, byCategory: {} }
+      const items = (inbox?.items ?? []).filter(item => item.status === 'pending')
+      const scan = async () => {
+        try { await postJson('world/inbox/scan', {}); await onChange() } catch (err) { setNote(String(err?.message ?? err)) }
+      }
+      const resolve = async (item, action) => {
+        try {
+          let payload = item.payload
+          const raw = draft[item.id]
+          if (raw) { try { payload = JSON.parse(raw) } catch { throw new Error('JSON 格式不对') } }
+          await postJson('world/inbox/resolve', { id: item.id, action, payload })
+          await onChange()
+        } catch (err) { setNote(String(err?.message ?? err)) }
+      }
+      const labels = { quote: '行情缺口', industry: '行业板块', event: '事件/政策', scenario: '情景剧本', other: '其他' }
+      return h(Section, { title: '待人工确认', hint: '大模型/人工补的数据先进入收件箱，确认后才写进行情或事件' },
+        h('div', { style: { display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', fontSize: 9 } },
+          h('span', { style: { fontWeight: 600 } }, `待确认 ${summary.total}`),
+          Object.entries(summary.byCategory ?? {}).filter(([, count]) => count).map(([id, count]) => h('span', { key: id, style: { border: `1px solid ${LINE}`, borderRadius: 999, padding: '1px 7px', color: MUTED } }, `${labels[id] ?? id} ${count}`)),
+          h(Chip, { onClick: () => { void scan() } }, '扫描行情缺口'),
+          note ? h('span', { style: { color: DOWN } }, note) : null),
+        items.length ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6, marginTop: 6 } }, items.slice(0, 8).map(item => h('details', { key: item.id, style: { border: `1px solid ${LINE}`, borderRadius: 7, padding: '6px 8px' } },
+          h('summary', { style: { display: 'flex', gap: 6, alignItems: 'center', cursor: 'pointer', fontSize: 9.5 } },
+            h('span', { style: { fontWeight: 600 } }, item.title),
+            h('span', { style: { color: MUTED, fontSize: 8.5 } }, `${labels[item.category] ?? item.category} · ${item.trigger}`)),
+          h('pre', { style: { whiteSpace: 'pre-wrap', fontSize: 8.5, color: MUTED, background: 'var(--dsw-alias-bg-layer-2)', padding: 6, borderRadius: 5 } }, item.prompt),
+          h('textarea', { value: draft[item.id] ?? (item.payload ? JSON.stringify(item.payload, null, 2) : ''), onChange: event => setDraft(prev => ({ ...prev, [item.id]: event.target.value })), placeholder: '把模型返回的 JSON 粘贴到这里，确认后入库', rows: 3, style: { width: '100%', fontSize: 9, marginTop: 4 } }),
+          h('div', { style: { display: 'flex', gap: 6, marginTop: 4 } },
+            h(Chip, { onClick: () => { void resolve(item, 'confirm') } }, '确认并入库'),
+            h(Chip, { onClick: () => { void resolve(item, 'reject') } }, '忽略'))))) : h('div', { style: { fontSize: 8.5, color: MUTED, marginTop: 4 } }, '暂无待确认项。'),
+        h('div', { style: { fontSize: 8, color: MUTED, marginTop: 4 } }, '触发：行情缺失自动扫描；事件/政策可定时或手动生成。确认前不改动任何行情与策略。'))
+    }
+
     function WorldPanel({ t }) {
       const [data, setData] = useState(null)
       const [error, setError] = useState(null)
@@ -4671,9 +4718,15 @@ function createStore(initial) {
               h('div', { style: { fontSize: 9, color: MUTED } }, '什么时候算看错'),
               h('ul', { style: { margin: '3px 0 0', paddingLeft: 14, fontSize: 8.5, color: MUTED, lineHeight: 1.6 } },
                 (data.outlook?.invalidation ?? []).map((line, index) => h('li', { key: index }, line)))))) ,
+        h(WorldInbox, { t, inbox: data.inbox, onChange: load }),
         h(WorldScenarios, { items: data.scenarios?.items ?? [], calibration: data.scenarios?.calibration, t, onChange: load }),
         h(Section, { title: '全球热力图', hint: '面积=权重 · 颜色=涨跌强度 · 点格子看解释' },
           h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(12,minmax(0,1fr))', gridAutoRows: '48px', gap: 4 } }, cells)),
+        h(Section, { title: '行业板块热力图', hint: '东财约 100 个行业板块；颜色=当日涨跌幅，点开看资金流' },
+          (data.sectors ?? []).length ? h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fill,minmax(92px,1fr))', gap: 3 } },
+            (data.sectors ?? []).map(row => h('div', { key: row.code, title: `${row.name} ${fmtPct(row.pct)} · 净流入 ${fmtMoney(row.netFlow)}`, style: { padding: '4px 5px', borderRadius: 5, background: row.pct == null ? 'var(--dsw-alias-bg-layer-2)' : row.pct > 0 ? 'rgba(229,72,77,.18)' : row.pct < 0 ? 'rgba(48,164,108,.18)' : 'var(--dsw-alias-bg-layer-2)', border: `1px solid ${LINE}`, minWidth: 0 } },
+              h('div', { style: { fontSize: 8.5, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, row.name),
+              h('div', { style: { fontSize: 10, fontWeight: 700, color: pctColor(row.pct), fontVariantNumeric: 'tabular-nums' } }, fmtPct(row.pct))))) : h('div', { style: { fontSize: 9, color: MUTED } }, '板块数据加载中或暂不可用。')),
         h('div', { style: { fontSize: 8, color: MUTED } },
           `缺失：${(data.missing ?? []).length ? data.missing.join('、') : '无'} · 数据源：东财 → 腾讯 → 新浪${data.source?.providers ? `（本次 东财 ${data.source.providers.eastmoney} / 腾讯 ${data.source.providers.tencent} / 新浪 ${data.source.providers.sina}）` : ''}${data.source?.error ? ` · ${data.source.error}` : ''}`),
         detail,
@@ -4727,6 +4780,7 @@ function createStore(initial) {
               },
             }, t('view.evolution')),
             state.error ? h('span', { style: { fontSize: 9.5, color: DOWN, maxWidth: 260, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, state.error) : null,
+            h(InboxButton, { t }),
             h(SuiteVersion, { t }),
             h(Chip, { onClick: () => { void loadAll({ tick: running }) } }, t('panel.refresh'))),
         ),
