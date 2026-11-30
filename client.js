@@ -5231,7 +5231,7 @@ function createStore(initial) {
       const audit = ev.audit
       const metrics = ev.metrics
       const pending = audit?.summary?.pending ?? audit?.pending ?? 0
-      const critical = audit?.summary?.critical ?? 0
+      const critical = audit?.summary?.bySeverity?.critical ?? 0
       const qualities = core?.counts ?? {}
       const cards = [
         {
