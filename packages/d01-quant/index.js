@@ -581,6 +581,15 @@ export function apply(ctx) {
       return { ok: true, config: publicConfig() }
     })
 
+    endpoint('config/strategy-runtime', async (_url, req) => {
+      const body = await readJson(req)
+      const mode = ['normal', 'reverse', 'shadow'].includes(body.mode) ? body.mode : null
+      if (!mode) return { ok: false, error: 'mode 必须是 normal / reverse / shadow' }
+      saveConfig({ strategy_runtime: { transform_mode: mode } })
+      logEvent({ kind: 'config', action: 'strategy-runtime', status: 'ok', note: `执行模式：${mode}` })
+      return { ok: true, mode, config: publicConfig() }
+    }, 'POST')
+
     endpoint('keys', async (url) => {
       const params = url.searchParams
       const current = loadConfig().trading

@@ -3117,7 +3117,7 @@ function createStore(initial) {
       h('span', null, t('signals.name')), h('span', null, t('signals.regime')), h('span', null, t('signals.net')),
       h('span', null, t('signals.side')), h('span', { style: { textAlign: 'right' } }, `${t('signals.entry')} / ${t('signals.stop')} · ${t('signals.target')}`)),
       h('div', { style: { maxHeight: 330, overflowY: 'auto' } },
-        instruments.map(item => {
+        instruments.slice(0, compact ? 4 : instruments.length).map(item => {
           const net = item.signal?.net ?? 0
           const gate = item.market === 'cn' ? 0.18 : 0.24
           const side = item.signal?.direction
@@ -3138,15 +3138,16 @@ function createStore(initial) {
                 ? h('span', { style: { color: BRAND } }, t(`point.${item.chan.points[item.chan.points.length - 1].type}`))
                 : null),
             (() => {
-              const votes = Object.entries(item.signal?.contributions ?? {})
-                .filter(([, value]) => Number(value) > 0)
-                .sort((a, b) => Number(b[1]) - Number(a[1]))
+              const raw = item.signal?.contributions
+              const votes = (Array.isArray(raw) ? raw : Object.entries(raw ?? {}).map(([id, value]) => ({ id, score: value })))
+                .filter(vote => Number(vote.score) > 0)
+                .sort((a, b) => Number(b.score) - Number(a.score))
                 .slice(0, 4)
               if (votes.length === 0) return null
               return h('span', {
-                title: Object.entries(item.signal?.contributions ?? {}).map(([id, value]) => `${id} ${Number(value).toFixed(2)}`).join('  '),
+                title: (Array.isArray(raw) ? raw : []).map(vote => `${vote.id} ${vote.direction ?? ''} ${Number(vote.score ?? 0).toFixed(2)} · 权重${vote.weight ?? '—'}`).join('  '),
                 style: { fontSize: 8.5, color: MUTED, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' },
-              }, votes.map(([id, value]) => `${id} ${Number(value).toFixed(2)}`).join(' · '))
+              }, votes.map(vote => `${vote.id} ${Number(vote.score).toFixed(2)}`).join(' · '))
             })()),
           h(RegimeChip, { regime: item.regime, t }),
           h(NetBar, { value: net }),
@@ -3164,6 +3165,97 @@ function createStore(initial) {
         }),
       ),
       )
+    }
+
+    // The cockpit's "what is the board doing, and why" surface. Every row is
+    // derived from the same snapshot the engine acted on, so the displayed
+    // regime, contributions and gate can be checked against the decision log.
+    function TacticalPanel({ state, t, compact = false }) {
+      const snapshot = state.snapshot ?? {}
+      const config = state.config ?? {}
+      const instruments = [...(snapshot.instruments ?? [])].sort((a, b) => Math.abs(b.signal?.net ?? 0) - Math.abs(a.signal?.net ?? 0))
+      const runtime = config.strategy_runtime ?? {}
+      const mode = runtime.transform_mode ?? 'normal'
+      const strategies = state.catalog?.strategies ?? []
+      const weights = config.strategies?.weights ?? {}
+      const disabled = new Set(config.strategies?.disabled ?? [])
+      const markets = Object.entries(snapshot.byMarket ?? {})
+      const setMode = (next) => {
+        store.patch({ busy: 'mode', error: null })
+        void postJson('config/strategy-runtime', { mode: next })
+          .then(data => store.patch({ config: data.config ?? store.get().config, busy: null, note: `执行模式：${next}` }))
+          .catch(error => store.patch({ busy: null, error: String(error?.message ?? error) }))
+      }
+      const marketLabel = { crypto: '币圈', us: '美股', cn: 'A股' }
+      const sideOf = (item) => item.signal?.direction === 'long' ? t('side.long') : item.signal?.direction === 'short' ? t('side.short') : Math.abs(item.signal?.net ?? 0) >= (item.market === 'cn' ? 0.18 : 0.24) - 0.06 ? t('side.near') : t('side.flat')
+      return h(Section, {
+        title: '盘面与策略判定',
+        hint: '同一份快照 · 盘面 → 策略贡献 → 净分 → 闸门',
+        right: h('div', { style: { display: 'flex', gap: 4, alignItems: 'center' } },
+          compact
+            ? h(Chip, { onClick: () => store.patch({ view: 'tactical' }) }, '展开盘面策略')
+            : [h('span', { key: 'label', style: { fontSize: 8.5, color: MUTED } }, '执行'),
+              ...([['normal', '正常'], ['reverse', '反向'], ['shadow', '影子']].map(([id, label]) =>
+                h(Chip, { key: id, active: mode === id, onClick: () => setMode(id) }, label))),
+              h(Chip, { key: 'refresh', onClick: () => { void loadAll({ tick: true }) } }, '刷新盘面')]),
+      },
+      h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 7 } },
+        markets.length
+          ? markets.map(([id, bucket]) => h('span', {
+            key: id,
+            style: { fontSize: 9, color: MUTED, border: `1px solid ${LINE}`, borderRadius: 6, padding: '2px 6px' },
+          }, `${marketLabel[id] ?? id} · ${bucket.count} 标的 · 多 ${bucket.long} / 空 ${bucket.short} / 平 ${bucket.flat} · 均置信 ${Math.round((bucket.avgConviction ?? 0) * 100)}%`))
+          : h('span', { style: { fontSize: 9, color: MUTED } }, '还没有盘面快照，启动量化后这里会自动刷新。')),
+      h('div', { style: { display: 'grid', gridTemplateColumns: 'minmax(0,1.25fr) 78px 66px 70px minmax(0,1fr)', gap: 6, fontSize: 8.5, color: MUTED, padding: '0 4px 3px' } },
+        h('span', null, '标的 / 趋势'), h('span', null, '净分'), h('span', null, '判定'), h('span', null, '阈值'), h('span', null, '证据与计划')),
+      h('div', { style: { maxHeight: 300, overflowY: 'auto', borderTop: `1px solid ${LINE}` } },
+        instruments.map(item => {
+          const net = item.signal?.net ?? 0
+          const gate = item.market === 'cn' ? 0.18 : 0.24
+          const contributions = Array.isArray(item.signal?.contributions) ? item.signal.contributions.slice(0, 3) : []
+          const last = item.lastBar
+          const plan = item.plan ?? item.reference
+          return h('div', {
+            key: item.key,
+            style: { display: 'grid', gridTemplateColumns: 'minmax(0,1.25fr) 78px 66px 70px minmax(0,1fr)', gap: 6, alignItems: 'start', padding: '4px 4px', borderBottom: `1px solid ${LINE}` },
+          },
+          h('div', { style: { display: 'flex', flexDirection: 'column', minWidth: 0 } },
+            h('span', { style: { fontSize: 10.5, color: INK, fontWeight: 550, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, `${item.zh ?? item.label} · ${item.label}`),
+            h('span', { style: { fontSize: 8.5, color: MUTED, display: 'flex', gap: 5, flexWrap: 'wrap' } },
+              h(RegimeChip, { regime: item.regime, t }),
+              h('span', { style: { color: pctColor(item.pct24) } }, fmtPct(item.pct24)),
+              h('span', null, `K线 ${last?.ts ? evTime(last.ts) : '—'}`))),
+          h(NetBar, { value: net }),
+          h('span', { style: { fontSize: 9.5, color: item.signal?.direction === 'long' ? UP : item.signal?.direction === 'short' ? DOWN : MUTED, fontWeight: 600 } }, sideOf(item)),
+          h('span', { style: { fontSize: 9, color: MUTED, fontVariantNumeric: 'tabular-nums' } }, `${Math.round(gate * 100)}% · ${Math.round((item.signal?.conviction ?? 0) * 100)}%`),
+          h('div', { style: { display: 'flex', flexDirection: 'column', gap: 1, minWidth: 0 } },
+            h('span', { style: { fontSize: 8.5, color: MUTED, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }, title: contributions.map(c => `${c.id} ${c.direction} ${c.score} · 权重${c.weight}${c.reason ? ` · ${c.reason}` : ''}`).join('\n') },
+              contributions.length ? contributions.map(c => `${c.id} ${c.score > 0 ? '+' : ''}${Number(c.score).toFixed(2)}`).join(' · ') : '无策略贡献'),
+            h('span', { style: { fontSize: 8.5, color: MUTED } },
+              plan ? `入 ${fmtPrice(plan.entry)} · 损 ${fmtPrice(plan.stop)} · 标 ${fmtPrice(plan.target1)}` : '仅观察，不生成委托'),
+            h('span', { style: { fontSize: 8.5, color: MUTED } }, `${item.source ?? '—'} · ${item.latency?.totalMs ?? '—'}ms`)),
+          )
+        })),
+      compact ? null : h('div', { style: { marginTop: 8, paddingTop: 7, borderTop: `1px dashed ${LINE}`, display: 'flex', flexDirection: 'column', gap: 4 } },
+        h('div', { style: { fontSize: 9, color: MUTED } }, '组合策略 · 权重与开关（改完下一次快照生效）'),
+        h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(210px, 1fr))', gap: 4 } },
+          strategies.map(strategy => {
+            const on = !disabled.has(strategy.id)
+            const weight = Number(weights[strategy.id] ?? 1)
+            return h('div', { key: strategy.id, style: { display: 'flex', gap: 4, alignItems: 'center', border: `1px solid ${LINE}`, borderRadius: 6, padding: '3px 6px' } },
+              h('input', {
+                type: 'checkbox', checked: on, title: on ? '关闭这条策略' : '启用这条策略',
+                onChange: event => { void toggleRule(strategy.id, event.target.checked) },
+              }),
+              h('span', { style: { fontSize: 9.5, color: INK, flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, strategy.name?.zh ?? strategy.id),
+              h('input', {
+                type: 'number', defaultValue: weight, min: 0, max: 3, step: 0.1,
+                title: '权重，回车应用',
+                onKeyDown: event => { if (event.key === 'Enter') { event.preventDefault(); void weightRule(strategy.id, event.currentTarget.value) } },
+                style: { width: 42, fontSize: 9, padding: '1px 3px', border: `1px solid ${LINE}`, borderRadius: 4, background: 'transparent', color: INK },
+              }))
+          })),
+      ))
     }
 
     function ExecutionTable({ state, t }) {
@@ -5135,52 +5227,69 @@ function createStore(initial) {
           ? h('div', { style: { fontSize: 9.5, color: MUTED, padding: '16px 0' } }, '这一轮没有记录到事件。可能是采集刚上线，或该轮被拒绝/没有信号。')
           : null,
         detail
-          ? h(Drawer, {
-            title: detail.summary || detail.title || detail.type,
-            subtitle: `${detail.time ?? evTime(detail.occurredAt)} · ${detail.instrument ?? '全局'} · ${detail.type}`,
-            onClose: () => setDetail(null),
+          ? h('div', {
+            style: {
+              marginTop: 10, border: `1px solid ${LINE}`, borderRadius: 10,
+              background: 'var(--dsw-alias-bg-layer-2)', padding: 12,
+              display: 'flex', flexDirection: 'column', gap: 10,
+            },
           },
-          fields.length
-            ? h('div', { style: { display: 'grid', gridTemplateColumns: 'minmax(64px, auto) minmax(0, 1fr)', gap: '3px 8px', fontSize: 9.5, color: INK, minWidth: 0 } },
-              fields.map(([label, value]) => [h('span', { key: `${label}-l`, style: { color: MUTED, whiteSpace: 'nowrap' } }, label), h('span', { key: `${label}-v`, style: { wordBreak: 'break-word', minWidth: 0 } }, String(value))]).flat())
-            : h('div', { style: { fontSize: 9.5, color: MUTED } }, '这条事件没有结构化摘要，下面是原始字段。'),
-          evidence.length
-            ? h('div', { style: { fontSize: 9, color: MUTED, wordBreak: 'break-word', lineHeight: 1.6 } }, `证据：${evidence.join(' · ')}`)
-            : null,
-          inputs
-            ? h('div', { style: { fontSize: 9, color: MUTED, lineHeight: 1.6 } }, `输入：价格 ${inputs.price ?? '—'} · 24h ${inputs.pct24 ?? '—'}% · ${inputs.regimeLabel ?? inputs.regime ?? '—'} · ${inputs.source ?? '—'} · ${inputs.latencyMs ?? '—'}ms`)
-            : null,
-          plan
-            ? h('div', { style: { fontSize: 9, color: MUTED, lineHeight: 1.6 } }, `计划：入场 ${plan.entry ?? '—'} · 止损 ${plan.stop ?? '—'} · 目标 ${plan.target1 ?? '—'} / ${plan.target2 ?? '—'}`)
-            : null,
-          quality
-            ? h('div', { style: { fontSize: 9, color: MUTED, lineHeight: 1.6 } }, `数据质量：${EV_AVAIL[quality.availability]?.label ?? quality.availability} · ${quality.stale ? '数据过期' : '新鲜'} · ${quality.source ?? '—'}`)
-            : null,
-          reasoning.length
-            ? h('div', { style: { fontSize: 9, color: MUTED, lineHeight: 1.7, wordBreak: 'break-word' } },
-              `推理：${reasoning.map(item => `${item.id ?? item.family ?? '—'} ${item.direction ?? ''} ${item.score != null ? Number(item.score).toFixed(2) : ''}`).join(' · ')}`)
-            : null,
-          h('details', { style: { fontSize: 9, color: MUTED } },
-            h('summary', { style: { cursor: 'pointer' } }, '原始 payload（排查用）'),
-            h('pre', { style: { fontSize: 8.5, color: INK, whiteSpace: 'pre-wrap', wordBreak: 'break-all', margin: '6px 0 0', maxHeight: 220, overflowY: 'auto', background: 'var(--dsw-alias-bg-base)', padding: 8, borderRadius: 6 } },
-              JSON.stringify(detailPayload, null, 2))),
-          String(detail.type).startsWith('decision')
-            ? h('div', { style: { display: 'flex', gap: 6, alignItems: 'center' } },
-              h(Chip, {
-                onClick: () => {
-                  evPatch({ busy: true, note: null, error: null })
-                  void postJson('memory/counterfactual', { eventId: detail.eventId, days: 30 })
-                    .then(data => evPatch({ counterfactual: data, busy: false, note: '已生成独立镜像实验（不改变原记录）' }))
-                    .catch(error => evPatch({ busy: false, error: String(error?.message ?? error) }))
-                },
-              }, '反事实：正/反镜像'),
-            )
-            : null,
-          ev.counterfactual?.comparison
-            ? h('div', { style: { fontSize: 9, color: MUTED, lineHeight: 1.6 } },
-              `原方向期望 ${ev.counterfactual.comparison.normal?.expectancy ?? '—'} · 反向 ${ev.counterfactual.comparison.reverse?.expectancy ?? '—'} · ${ev.counterfactual.comparison.verdict?.label ?? ''}`,
-              h('div', { style: { marginTop: 4, color: WARN } }, ev.counterfactual.caveat ?? ''))
-            : null,
+            h('div', { style: { display: 'flex', alignItems: 'flex-start', gap: 8 } },
+              h('div', { style: { minWidth: 0 } },
+                h('div', { style: { fontSize: 11, fontWeight: 650, color: INK } }, detail.summary || detail.title || detail.type),
+                h('div', { style: { fontSize: 9, color: MUTED, marginTop: 2 } }, `${detail.time ?? evTime(detail.occurredAt)} · ${detail.instrument ?? '全局'} · ${detail.type}`)),
+              h('div', { style: { marginLeft: 'auto' } }, h(Chip, { onClick: () => setDetail(null) }, '收起'))),
+            fields.length
+              ? h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: '4px 16px', fontSize: 9.5, color: INK, minWidth: 0 } },
+                fields.map(([label, value]) => h('div', { key: label, style: { display: 'grid', gridTemplateColumns: 'minmax(58px, auto) minmax(0, 1fr)', gap: 8, minWidth: 0 } },
+                  h('span', { style: { color: MUTED, whiteSpace: 'nowrap' } }, label),
+                  h('span', { style: { wordBreak: 'break-word', minWidth: 0 } }, String(value)))))
+              : h('div', { style: { fontSize: 9.5, color: MUTED } }, '这条事件没有结构化摘要，下面是原始字段。'),
+            h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: 10, alignItems: 'start' } },
+              evidence.length ? kv('证据链', evidence.map((item, index) => [`#${index + 1}`, item])) : null,
+              inputs ? kv('当时输入', [
+                ['价格', inputs.price],
+                ['24h', inputs.pct24 != null ? `${inputs.pct24}%` : null],
+                ['市场状态', inputs.regimeLabel ?? inputs.regime],
+                ['来源', inputs.source],
+                ['延迟', inputs.latencyMs != null ? `${inputs.latencyMs}ms` : null],
+                ['K线', inputs.lastBar ?? inputs.lastBarTs],
+              ]) : null,
+              plan ? kv('执行计划', [
+                ['入场', plan.entry], ['止损', plan.stop], ['目标1', plan.target1], ['目标2', plan.target2],
+              ]) : null,
+              quality ? kv('数据质量', [
+                ['完整度', EV_AVAIL[quality.availability]?.label ?? quality.availability],
+                ['新鲜度', quality.stale ? '过期' : '新鲜'],
+                ['来源', quality.source],
+                ['延迟', quality.latencyMs != null ? `${quality.latencyMs}ms` : null],
+              ]) : null,
+              reasoning.length ? kv('推理贡献', reasoning.map(item => [
+                item.id ?? item.family ?? '—',
+                `${item.direction ?? ''} ${item.score != null ? Number(item.score).toFixed(2) : ''}${item.weight != null ? ` · 权重 ${item.weight}` : ''}`,
+              ])) : null,
+            ),
+            h('details', { style: { fontSize: 9, color: MUTED } },
+              h('summary', { style: { cursor: 'pointer' } }, '原始 payload（排查用）'),
+              h('pre', { style: { fontSize: 8.5, color: INK, whiteSpace: 'pre-wrap', wordBreak: 'break-all', margin: '6px 0 0', maxHeight: 220, overflowY: 'auto', background: 'var(--dsw-alias-bg-base)', padding: 8, borderRadius: 6 } },
+                JSON.stringify(detailPayload, null, 2))),
+            String(detail.type).startsWith('decision')
+              ? h('div', { style: { display: 'flex', gap: 6, alignItems: 'center' } },
+                h(Chip, {
+                  onClick: () => {
+                    evPatch({ busy: true, note: null, error: null })
+                    void postJson('memory/counterfactual', { eventId: detail.eventId, days: 30 })
+                      .then(data => evPatch({ counterfactual: data, busy: false, note: '已生成独立镜像实验（不改变原记录）' }))
+                      .catch(error => evPatch({ busy: false, error: String(error?.message ?? error) }))
+                  },
+                }, '反事实：正/反镜像'),
+              )
+              : null,
+            ev.counterfactual?.comparison
+              ? h('div', { style: { fontSize: 9, color: MUTED, lineHeight: 1.6 } },
+                `原方向期望 ${ev.counterfactual.comparison.normal?.expectancy ?? '—'} · 反向 ${ev.counterfactual.comparison.reverse?.expectancy ?? '—'} · ${ev.counterfactual.comparison.verdict?.label ?? ''}`,
+                h('div', { style: { marginTop: 4, color: WARN } }, ev.counterfactual.caveat ?? ''))
+              : null,
           )
           : null,
       )
@@ -5941,6 +6050,10 @@ function createStore(initial) {
               },
             }, t('view.archive')),
             h(Chip, {
+              active: state.view === 'tactical',
+              onClick: () => store.patch({ view: 'tactical' }),
+            }, '盘面策略'),
+            h(Chip, {
               active: state.view === 'evolution',
               onClick: () => {
                 store.patch({ view: 'evolution' })
@@ -5951,7 +6064,9 @@ function createStore(initial) {
             h(SuiteVersion, { t }),
             h(Chip, { onClick: () => { void loadAll({ tick: running }) } }, t('panel.refresh'))),
         ),
-        state.view === 'evolution'
+        state.view === 'tactical'
+          ? h(TacticalPanel, { state, t })
+          : state.view === 'evolution'
           ? h(EvolutionView, { state, t })
           : state.view === 'archive'
           ? h(ArchiveView, { state, t })
@@ -5960,6 +6075,7 @@ function createStore(initial) {
             : state.view === 'rules'
               ? h(LibraryView, { state, t })
               : h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
+            h(TacticalPanel, { state, t, compact: true }),
             h(RiskStrip, { risk: state.snapshot?.risk, t }),
             h(RunCard, { state, t }),
             h(BrainCard, { state, t }),
@@ -7900,9 +8016,12 @@ function createStore(initial) {
     // Walking into a main panel: ask the layout service first, and if the host
     // refuses (panel still mounting, id not registered yet) click the very row
     // the user would have clicked. Never leave the egg closing onto a blank page.
-    function enterPanel(layout, id, props) {
-      // The sidebar row is the path a human click takes, and it always works.
-      // Prefer it, and only ask the layout service when the sidebar is closed.
+    function enterPanel(openPanel, id, props) {
+      // The injected layout proxy may only be read inside the injection scope,
+      // so callers receive an already-bound opener. Fall back to the row click.
+      try {
+        if (typeof openPanel === 'function') openPanel(id)
+      } catch (error) { console.warn('[d01] selectPanel failed', error) }
       try {
         const name = props?.label || (typeof props?.t === 'function' ? props.t('panel.name') : '')
         const nodes = Array.from(document.querySelectorAll('*'))
@@ -7924,7 +8043,7 @@ function createStore(initial) {
           const row = label && (label.closest('button, a, [role="button"], [role="option"], li, [tabindex]') || label)
           if (row) { row.click(); return }
         } catch { /* ignore */ }
-        try { layout?.selectPanel?.(id) } catch { /* panel may not be registered yet */ }
+        try { if (typeof openPanel === 'function') openPanel(id) } catch { /* panel may not be registered yet */ }
       }, 180)
       return true
     }
@@ -7946,7 +8065,7 @@ function createStore(initial) {
     // Shell overlay shortcut: a ¥/$ chip pinned above the sidebar foot. Overlay
     // content is passive by default, so the chip re-enables pointer events on
     // itself; one click opens the breather card, which links into the cockpit.
-    function ShellShortcut({ t, layout }) {
+    function ShellShortcut({ t, onOpen }) {
       const [on, setOn] = useState(() => { try { return readPref().money !== false } catch { return true } })
       ensureChipStyle()
       useEffect(() => {
@@ -7959,13 +8078,13 @@ function createStore(initial) {
         }
       }, [])
       if (!on) return null
-      const open = () => { enterPanel(layout, PANEL_ID, { t }) }
+      const open = () => { if (typeof onOpen === 'function') onOpen() }
       return h('div', { style: { position: 'fixed', left: 16, bottom: 96, zIndex: 41, pointerEvents: 'auto' } },
         h('button', {
           type: 'button',
           title: sayText(t, 'about.moneyHint'),
           'aria-label': sayText(t, 'about.moneyHint'),
-          onClick: () => showMoneyEgg({ t, layout, onOpen: open }),
+          onClick: open,
           className: 'd01-money-chip',
           style: {
             appearance: 'none', border: 'none', background: 'transparent',
@@ -7975,6 +8094,40 @@ function createStore(initial) {
             boxShadow: 'none', transition: 'background 120ms ease',
           },
         }, h('span', { style: { color: DOWN } }, '¥'), h('span', { style: { color: UP } }, '$')))
+    }
+
+    function D01Launcher({ t, locale, marketT, quantT, marketPanel, quantPanel, openPanel }) {
+      const [open, setOpen] = useState(false)
+      const launch = () => {
+        try { if (typeof openPanel === 'function') { openPanel(PANEL_ID); return } } catch (error) {
+          console.warn('[d01] panel open failed, falling back to overlay', error)
+        }
+        setOpen(true)
+      }
+      useEffect(() => {
+        if (!open) return undefined
+        const onKey = (event) => { if (event.key === 'Escape') setOpen(false) }
+        window.addEventListener('keydown', onKey)
+        return () => window.removeEventListener('keydown', onKey)
+      }, [open])
+      return h(React.Fragment, null,
+        h(ShellShortcut, { t, onOpen: launch }),
+        open ? h('div', {
+          style: {
+            position: 'fixed', inset: 0, zIndex: 9999, display: 'flex', flexDirection: 'column',
+            background: 'var(--dsw-alias-bg-base, #fff)', color: INK,
+          },
+        },
+          h('div', { style: { display: 'flex', alignItems: 'center', gap: 12, padding: '8px 14px', borderBottom: `1px solid ${LINE}` } },
+            h('strong', { style: { fontSize: 14 } }, sayText(t, 'panel.name')),
+            h('span', { style: { flex: 1 } }),
+            h('button', {
+              type: 'button', onClick: () => setOpen(false),
+              style: { appearance: 'none', border: `1px solid ${LINE}`, borderRadius: 8, background: 'transparent', color: INK, padding: '4px 12px', cursor: 'pointer' },
+            }, '关闭')),
+          h('div', { style: { flex: 1, minHeight: 0, overflow: 'auto' } },
+            h(Cockpit, { t, locale, marketT, quantT, marketPanel, quantPanel })))
+        : null)
     }
 
     const EGG_STYLE_ID = `${NS}.money-egg-style`
@@ -8501,7 +8654,7 @@ function createStore(initial) {
     }
 
     return {
-      inject: ['slots', 'locale'],
+      inject: ['slots', 'locale', 'layout'],
       apply(ctx) {
         try {
           ctx.locale.register(NS, { zh: flattenKeys(ZH), en: flattenKeys(EN) })
@@ -8564,16 +8717,30 @@ function createStore(initial) {
         // the sidebar footer list so it never overlays content, and only when the
         // user keeps it on in the plugin card.
         try {
-          ctx.inject(['layout'], (layout) => {
-            // Overlay content is passive by default; the chip re-enables pointer
-            // events on itself so it stays clickable above the sidebar foot.
-            ctx.slots.inject('shell.overlay', () => ctx.slots.register({
-              name: 'shell.overlay',
-              id: `${NS}.money`,
-              order: 5,
-              inject: () => ({ t, layout }),
-            }, ShellShortcut))
-          })
+          // `layout` is declared in the module-level inject list, so the typed
+          // accessor needs no ctx.inject() wrapper. Bind the method at setup.
+          let openPanel
+          try {
+            const service = typeof ctx.get === 'function' ? ctx.get('layout') : null
+            const selectPanel = service && service.selectPanel
+            if (typeof selectPanel === 'function') openPanel = (id) => selectPanel.call(service, id)
+          } catch (error) { console.warn('[d01] layout unavailable', error) }
+          // Overlay content is passive by default; the chip re-enables pointer
+          // events on itself so it stays clickable above the sidebar foot.
+          ctx.slots.inject('shell.overlay', () => ctx.slots.register({
+            name: 'shell.overlay',
+            id: `${NS}.money`,
+            order: 5,
+            inject: () => ({
+              t,
+              locale: initialLocale,
+              marketT,
+              quantT,
+              marketPanel: markets.panel,
+              quantPanel: quant.panel,
+              openPanel,
+            }),
+          }, D01Launcher))
         } catch { /* host without the overlay seat */ }
 
         // Plugin card: the plugin manager projects one card for a plugin that

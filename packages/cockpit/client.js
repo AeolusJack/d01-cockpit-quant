@@ -643,9 +643,12 @@ window.__ModuleLoader__.load({
     // Walking into a main panel: ask the layout service first, and if the host
     // refuses (panel still mounting, id not registered yet) click the very row
     // the user would have clicked. Never leave the egg closing onto a blank page.
-    function enterPanel(layout, id, props) {
-      // The sidebar row is the path a human click takes, and it always works.
-      // Prefer it, and only ask the layout service when the sidebar is closed.
+    function enterPanel(openPanel, id, props) {
+      // The injected layout proxy may only be read inside the injection scope,
+      // so callers receive an already-bound opener. Fall back to the row click.
+      try {
+        if (typeof openPanel === 'function') openPanel(id)
+      } catch (error) { console.warn('[d01] selectPanel failed', error) }
       try {
         const name = props?.label || (typeof props?.t === 'function' ? props.t('panel.name') : '')
         const nodes = Array.from(document.querySelectorAll('*'))
@@ -667,7 +670,7 @@ window.__ModuleLoader__.load({
           const row = label && (label.closest('button, a, [role="button"], [role="option"], li, [tabindex]') || label)
           if (row) { row.click(); return }
         } catch { /* ignore */ }
-        try { layout?.selectPanel?.(id) } catch { /* panel may not be registered yet */ }
+        try { if (typeof openPanel === 'function') openPanel(id) } catch { /* panel may not be registered yet */ }
       }, 180)
       return true
     }
@@ -689,7 +692,7 @@ window.__ModuleLoader__.load({
     // Shell overlay shortcut: a ¥/$ chip pinned above the sidebar foot. Overlay
     // content is passive by default, so the chip re-enables pointer events on
     // itself; one click opens the breather card, which links into the cockpit.
-    function ShellShortcut({ t, layout }) {
+    function ShellShortcut({ t, onOpen }) {
       const [on, setOn] = useState(() => { try { return readPref().money !== false } catch { return true } })
       ensureChipStyle()
       useEffect(() => {
@@ -702,13 +705,13 @@ window.__ModuleLoader__.load({
         }
       }, [])
       if (!on) return null
-      const open = () => { enterPanel(layout, PANEL_ID, { t }) }
+      const open = () => { if (typeof onOpen === 'function') onOpen() }
       return h('div', { style: { position: 'fixed', left: 16, bottom: 96, zIndex: 41, pointerEvents: 'auto' } },
         h('button', {
           type: 'button',
           title: sayText(t, 'about.moneyHint'),
           'aria-label': sayText(t, 'about.moneyHint'),
-          onClick: () => showMoneyEgg({ t, layout, onOpen: open }),
+          onClick: open,
           className: 'd01-money-chip',
           style: {
             appearance: 'none', border: 'none', background: 'transparent',
@@ -718,6 +721,40 @@ window.__ModuleLoader__.load({
             boxShadow: 'none', transition: 'background 120ms ease',
           },
         }, h('span', { style: { color: DOWN } }, '¥'), h('span', { style: { color: UP } }, '$')))
+    }
+
+    function D01Launcher({ t, locale, marketT, quantT, marketPanel, quantPanel, openPanel }) {
+      const [open, setOpen] = useState(false)
+      const launch = () => {
+        try { if (typeof openPanel === 'function') { openPanel(PANEL_ID); return } } catch (error) {
+          console.warn('[d01] panel open failed, falling back to overlay', error)
+        }
+        setOpen(true)
+      }
+      useEffect(() => {
+        if (!open) return undefined
+        const onKey = (event) => { if (event.key === 'Escape') setOpen(false) }
+        window.addEventListener('keydown', onKey)
+        return () => window.removeEventListener('keydown', onKey)
+      }, [open])
+      return h(React.Fragment, null,
+        h(ShellShortcut, { t, onOpen: launch }),
+        open ? h('div', {
+          style: {
+            position: 'fixed', inset: 0, zIndex: 9999, display: 'flex', flexDirection: 'column',
+            background: 'var(--dsw-alias-bg-base, #fff)', color: INK,
+          },
+        },
+          h('div', { style: { display: 'flex', alignItems: 'center', gap: 12, padding: '8px 14px', borderBottom: `1px solid ${LINE}` } },
+            h('strong', { style: { fontSize: 14 } }, sayText(t, 'panel.name')),
+            h('span', { style: { flex: 1 } }),
+            h('button', {
+              type: 'button', onClick: () => setOpen(false),
+              style: { appearance: 'none', border: `1px solid ${LINE}`, borderRadius: 8, background: 'transparent', color: INK, padding: '4px 12px', cursor: 'pointer' },
+            }, '关闭')),
+          h('div', { style: { flex: 1, minHeight: 0, overflow: 'auto' } },
+            h(Cockpit, { t, locale, marketT, quantT, marketPanel, quantPanel })))
+        : null)
     }
 
     const EGG_STYLE_ID = `${NS}.money-egg-style`
@@ -1244,7 +1281,7 @@ window.__ModuleLoader__.load({
     }
 
     return {
-      inject: ['slots', 'locale'],
+      inject: ['slots', 'locale', 'layout'],
       apply(ctx) {
         try {
           ctx.locale.register(NS, { zh: flattenKeys(ZH), en: flattenKeys(EN) })
@@ -1307,16 +1344,30 @@ window.__ModuleLoader__.load({
         // the sidebar footer list so it never overlays content, and only when the
         // user keeps it on in the plugin card.
         try {
-          ctx.inject(['layout'], (layout) => {
-            // Overlay content is passive by default; the chip re-enables pointer
-            // events on itself so it stays clickable above the sidebar foot.
-            ctx.slots.inject('shell.overlay', () => ctx.slots.register({
-              name: 'shell.overlay',
-              id: `${NS}.money`,
-              order: 5,
-              inject: () => ({ t, layout }),
-            }, ShellShortcut))
-          })
+          // `layout` is declared in the module-level inject list, so the typed
+          // accessor needs no ctx.inject() wrapper. Bind the method at setup.
+          let openPanel
+          try {
+            const service = typeof ctx.get === 'function' ? ctx.get('layout') : null
+            const selectPanel = service && service.selectPanel
+            if (typeof selectPanel === 'function') openPanel = (id) => selectPanel.call(service, id)
+          } catch (error) { console.warn('[d01] layout unavailable', error) }
+          // Overlay content is passive by default; the chip re-enables pointer
+          // events on itself so it stays clickable above the sidebar foot.
+          ctx.slots.inject('shell.overlay', () => ctx.slots.register({
+            name: 'shell.overlay',
+            id: `${NS}.money`,
+            order: 5,
+            inject: () => ({
+              t,
+              locale: initialLocale,
+              marketT,
+              quantT,
+              marketPanel: markets.panel,
+              quantPanel: quant.panel,
+              openPanel,
+            }),
+          }, D01Launcher))
         } catch { /* host without the overlay seat */ }
 
         // Plugin card: the plugin manager projects one card for a plugin that
