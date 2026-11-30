@@ -71,7 +71,7 @@ async function analyzeWithLlm(news) {
   if (!brainReady()) return { items: [], error: 'LLM 未启用或缺少 apiKey，使用规则识别' }
   const digest = news.slice(0, 20).map((item, index) => `${index + 1}. ${item.title}\n${item.summary.slice(0, 180)}`).join('\n')
   const result = await completeJson({
-    maxTokens: 1800,
+    maxTokens: 4000,
     system: [
       '你是全球宏观与资本市场的情景分析员。只依据用户给的新闻标题与摘要，不编造事实、人名、数字或网址。',
       '把新闻拆成“谁（actor）—做了什么/可能做什么（action）—偏多还是偏空（impact）—影响哪些标的—什么触发—什么失效”。',
