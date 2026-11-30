@@ -4739,6 +4739,14 @@ function createStore(initial) {
       const state = useStore()
       const session = state.session ?? {}
       const running = session.status === 'running'
+      useEffect(() => {
+        const onView = event => {
+          const view = event?.detail?.view
+          if (view) store.patch({ view })
+        }
+        window.addEventListener('d01:view', onView)
+        return () => window.removeEventListener('d01:view', onView)
+      }, [])
       return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10, padding: '10px 12px 16px', overflowY: 'auto', height: '100%' } },
         h('div', { style: { display: 'flex', alignItems: 'center', gap: 8 } },
           h('span', { style: { fontSize: 9.5, color: MUTED } }, t('panel.subtitle')),

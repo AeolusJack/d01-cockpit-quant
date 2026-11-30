@@ -52,6 +52,7 @@ import { bindIm } from './quant/im-channel.js'
 import { apply as coachApply, coachReady, digest, history as coachHistory, suggest as coachSuggest } from './quant/coach.js'
 import { worldView } from './quant/world/index.js'
 import { listInbox, inboxSummary, scanQuoteGaps, resolveInboxTask } from './quant/world/inbox.js'
+import { listMessages, messagesSummary, markAllRead, markRead, pushMessage } from './quant/messages.js'
 import { saveManualQuotes } from './quant/world/sources.js'
 import { saveEvent, removeEvent, eventView } from './quant/world/events.js'
 import { recordScenarioOutcome } from './quant/world/scenarios.js'
@@ -478,7 +479,12 @@ export function apply(ctx) {
     endpoint('snapshot', async (url) => quantSnapshot({ tick: url.searchParams.get('tick') === '1' }))
     endpoint('world', async () => worldView())
     endpoint('world/inbox', async () => ({ ok: true, items: listInbox(), summary: inboxSummary() }))
-    endpoint('world/inbox/scan', async () => { const view = await worldView(); return { ok: true, created: scanQuoteGaps(view.missing) } }, 'POST')
+    endpoint('world/inbox/scan', async () => {
+      const view = await worldView()
+      const created = scanQuoteGaps(view.missing)
+      if (created.length) pushMessage({ category: 'data', title: `新增 ${created.length} 个行情缺口待确认`, body: created.map(item => item.title.replace('行情缺口：', '')).join('、'), action: { type: 'open-panel', view: 'world' }, dedupeKey: `scan:${new Date().toISOString().slice(0, 10)}` })
+      return { ok: true, created }
+    }, 'POST')
     endpoint('world/inbox/resolve', async (url, req) => {
       const body = await readJson(req)
       const task = resolveInboxTask(body.id, { action: body.action, payload: body.payload, note: body.note })
@@ -488,8 +494,21 @@ export function apply(ctx) {
       }
       return { ok: true, task }
     }, 'POST')
+    endpoint('messages', async () => ({ ok: true, items: listMessages(), summary: messagesSummary() }))
+    endpoint('messages/read', async (url, req) => { const body = await readJson(req); return { ok: true, summary: body.id ? markRead(body.id) : markAllRead() } }, 'POST')
     endpoint('world/scenarios', async () => ({ ok: true, items: worldScenarios() }))
-    endpoint('world/scenarios/save', async (url, req) => saveWorldScenario(await readJson(req)), 'POST')
+    endpoint('world/scenarios/save', async (url, req) => {
+      const scenario = saveWorldScenario(await readJson(req))
+      if (!scenario.confirmed) pushMessage({
+        category: scenario.kind === 'policy' || scenario.kind === 'macro' ? 'policy' : 'actor',
+        title: `新${scenario.kind === 'policy' || scenario.kind === 'macro' ? '政策' : '人物'}剧本待确认`,
+        body: `${scenario.actor} · ${scenario.action} · ${Math.round((scenario.probability ?? 0) * 100)}% · ${scenario.horizon}`,
+        meta: { id: scenario.id, impact: scenario.impact },
+        action: { type: 'open-panel', view: 'world' },
+        dedupeKey: `scenario:${scenario.id}`,
+      })
+      return scenario
+    }, 'POST')
     endpoint('world/scenarios/delete', async (url, req) => removeWorldScenario((await readJson(req)).id), 'POST')
     endpoint('world/scenarios/outcome', async (url, req) => { const body = await readJson(req); return recordScenarioOutcome(body.id, body.result) }, 'POST')
     endpoint('world/events', async () => eventView())

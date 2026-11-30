@@ -692,6 +692,146 @@ window.__ModuleLoader__.load({
     // Shell overlay shortcut: a ¥/$ chip pinned above the sidebar foot. Overlay
     // content is passive by default, so the chip re-enables pointer events on
     // itself; one click opens the breather card, which links into the cockpit.
+    function playMessagePing() {
+      try {
+        const Ctx = window.AudioContext || window.webkitAudioContext
+        if (!Ctx) return
+        const ctx = new Ctx(), now = ctx.currentTime
+        for (const [at, freq] of [[0, 880], [0.12, 1174]]) {
+          const osc = ctx.createOscillator(), gain = ctx.createGain()
+          osc.type = 'sine'; osc.frequency.value = freq
+          gain.gain.setValueAtTime(0.0001, now + at)
+          gain.gain.exponentialRampToValueAtTime(0.18, now + at + 0.02)
+          gain.gain.exponentialRampToValueAtTime(0.0001, now + at + 0.16)
+          osc.connect(gain); gain.connect(ctx.destination)
+          osc.start(now + at); osc.stop(now + at + 0.18)
+        }
+        setTimeout(() => { try { void ctx.close() } catch { /* noop */ } }, 500)
+      } catch { /* 音频未授权时静默 */ }
+    }
+
+    const MESSAGE_CATEGORIES = [
+      ['all', '全部'], ['position', '平仓'], ['actor', '人物剧本'], ['policy', '政策剧本'],
+      ['data', '数据审核'], ['review', '待审核'], ['system', '系统'],
+    ]
+
+    function MessageCenter({ t, onClose, openPanel }) {
+      const [data, setData] = useState(null)
+      const [tab, setTab] = useState('all')
+      const [error, setError] = useState(null)
+      useEffect(() => {
+        let live = true
+        const load = async () => {
+          try {
+            const response = await fetch(`${QUANT_API}/messages`, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(15000) })
+            if (!response.ok) throw new Error(`${response.status} ${response.statusText}`)
+            const body = await response.json()
+            if (live) { setData(body); setError(null) }
+          } catch (err) { if (live) setError(String(err?.message ?? err)) }
+        }
+        void load(); return () => { live = false }
+      }, [])
+      useEffect(() => {
+        const onKey = event => { if (event.key === 'Escape') onClose() }
+        window.addEventListener('keydown', onKey)
+        return () => window.removeEventListener('keydown', onKey)
+      }, [onClose])
+      const read = async id => {
+        try {
+          await fetch(`${QUANT_API}/messages/read`, { method: 'POST', headers: { 'content-type': 'text/plain;charset=UTF-8' }, body: JSON.stringify({ id }), signal: AbortSignal.timeout(8000) })
+        } catch { /* best effort */ }
+        setData(prev => prev ? { ...prev, items: prev.items.map(item => item.id === id ? { ...item, read: true } : item) } : prev)
+      }
+      const act = async item => {
+        await read(item.id)
+        onClose()
+        try { openPanel?.(PANEL_ID) } catch { /* layout may be unavailable */ }
+        window.dispatchEvent(new CustomEvent('d01:view', { detail: { view: item.action?.view || 'world' } }))
+      }
+      const items = (data?.items ?? []).filter(item => tab === 'all' || item.category === tab)
+      const latest = (data?.items ?? []).find(item => item.category === 'position')
+      const summary = data?.summary ?? { unread: 0, byCategory: {} }
+      const cards = items.map(item => h('div', {
+        key: item.id,
+        onClick: () => { void read(item.id) },
+        style: { border: `1px solid ${LINE}`, borderRadius: 8, padding: '8px 10px', background: item.read ? 'transparent' : 'var(--dsw-alias-bg-layer-2)', cursor: 'pointer' },
+      },
+        h('div', { style: { display: 'flex', gap: 6, alignItems: 'baseline' } },
+          h('span', { style: { width: 6, height: 6, borderRadius: 3, background: item.read ? LINE : BRAND, flex: '0 0 auto' } }),
+          h('span', { style: { fontSize: 12, fontWeight: 600 } }, item.title),
+          h('span', { style: { marginLeft: 'auto', fontSize: 9, color: MUTED } }, String(item.createdAt).slice(5, 16).replace('T', ' '))),
+        h('div', { style: { fontSize: 10, color: MUTED, marginTop: 3, whiteSpace: 'pre-wrap' } }, item.body),
+        item.category === 'position' && item.meta?.pnl != null
+          ? h('div', { style: { fontSize: 10, marginTop: 2, color: item.meta.pnl >= 0 ? UP : DOWN } }, `${item.meta.pnl >= 0 ? '盈利' : '亏损'} ${Number(item.meta.pnl).toFixed(2)} U${item.meta.equity != null ? ` · 权益 ${Number(item.meta.equity).toFixed(0)}` : ''}`)
+          : null,
+        item.action
+          ? h('button', { onClick: event => { event.stopPropagation(); void act(item) }, style: { marginTop: 5, border: 'none', borderRadius: 5, background: BRAND, color: '#fff', padding: '2px 9px', fontSize: 9.5, cursor: 'pointer' } }, '去处理')
+          : null))
+      const tabs = MESSAGE_CATEGORIES.map(([id, label]) => h('button', {
+        key: id, onClick: () => setTab(id),
+        style: { border: `1px solid ${tab === id ? BRAND : LINE}`, background: tab === id ? BRAND : 'transparent', color: tab === id ? '#fff' : MUTED, borderRadius: 999, padding: '3px 10px', fontSize: 10, cursor: 'pointer' },
+      }, `${label}${id !== 'all' && summary.byCategory?.[id] ? ` ${summary.byCategory[id]}` : ''}`))
+      const header = h('div', { style: { display: 'flex', alignItems: 'center', gap: 10 } },
+        h('div', { style: { fontSize: 16, fontWeight: 700 } }, '消息中心'),
+        h('span', { style: { fontSize: 10, color: MUTED } }, `未读 ${summary.unread} · 共 ${data?.items?.length ?? 0}`),
+        latest?.meta?.roundPnl != null
+          ? h('span', { style: { marginLeft: 'auto', fontSize: 11, fontWeight: 700, color: latest.meta.roundPnl >= 0 ? UP : DOWN } }, `本轮 ${latest.meta.roundPnl >= 0 ? '+' : ''}${Number(latest.meta.roundPnl).toFixed(2)} U`)
+          : h('span', { style: { marginLeft: 'auto' } }),
+        h('button', { onClick: onClose, style: { border: 'none', background: 'transparent', color: MUTED, fontSize: 18, cursor: 'pointer' } }, '×'))
+      const panel = h('div', {
+        onClick: event => event.stopPropagation(),
+        style: { width: 'min(760px,92vw)', maxHeight: '84vh', overflow: 'auto', background: 'var(--dsw-alias-bg-layer-1, #fff)', color: INK, borderRadius: 14, border: `1px solid ${LINE}`, boxShadow: '0 24px 80px rgba(0,0,0,.35)', padding: 16 },
+      },
+        header,
+        h('div', { style: { display: 'flex', gap: 6, marginTop: 12, flexWrap: 'wrap' } }, tabs),
+        error ? h('div', { style: { color: DOWN, fontSize: 10, marginTop: 10 } }, error) : null,
+        h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6, marginTop: 12 } },
+          cards.length ? cards : h('div', { style: { fontSize: 11, color: MUTED, padding: 20, textAlign: 'center' } }, '这一类还没有消息。')))
+      return h('div', {
+        style: { position: 'fixed', inset: 0, zIndex: 10000, background: 'rgba(12,14,18,.45)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 24 },
+        onClick: onClose,
+      }, panel)
+    }
+
+    function MessageBell({ t, openPanel }) {
+      const [summary, setSummary] = useState({ unread: 0, byCategory: {} })
+      const [open, setOpen] = useState(false)
+      const [pulse, setPulse] = useState(false)
+      const [toast, setToast] = useState(null)
+      const previous = useRef(0)
+      useEffect(() => {
+        let live = true
+        const load = async () => {
+          try {
+            const response = await fetch(`${QUANT_API}/messages`, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(15000) })
+            if (!response.ok) return
+            const data = await response.json()
+            if (!live) return
+            const unread = Number(data?.summary?.unread) || 0
+            if (unread > previous.current) {
+              playMessagePing(); setPulse(true)
+              setToast({ title: data?.items?.[0]?.title ?? '有新消息', at: Date.now() })
+              setTimeout(() => { if (live) setPulse(false) }, 1600)
+              setTimeout(() => { if (live) setToast(null) }, 4200)
+            }
+            previous.current = unread
+            setSummary(data.summary ?? { unread, byCategory: {} })
+          } catch { /* 通知失败不打扰面板 */ }
+        }
+        void load(); const timer = setInterval(() => { void load() }, 30000)
+        return () => { live = false; clearInterval(timer) }
+      }, [])
+      return h(React.Fragment, null,
+        h('style', null, '@keyframes d01-msg-pulse{0%{transform:scale(1)}35%{transform:scale(1.18)}70%{transform:scale(.96)}100%{transform:scale(1)}}@keyframes d01-toast-in{0%{opacity:0;transform:translateX(-16px)}100%{opacity:1;transform:translateX(0)}}'),
+        toast ? h('div', { style: { position: 'fixed', left: 138, bottom: 96, zIndex: 9999, maxWidth: 260, background: 'rgba(20,22,28,.94)', color: '#fff', borderRadius: 10, padding: '7px 11px', fontSize: 10.5, boxShadow: '0 10px 30px rgba(0,0,0,.35)', border: '1px solid rgba(255,255,255,.12)', animation: 'd01-toast-in .25s ease' } },
+          h('div', { style: { fontSize: 9, color: '#9ea3b0', marginBottom: 2 } }, 'D-01 新消息'),
+          h('div', { style: { fontWeight: 600 } }, toast.title)) : null,
+        h('button', { onClick: () => setOpen(true), title: '消息中心', style: { position: 'fixed', left: 78, bottom: 96, zIndex: 9998, width: 52, height: 30, borderRadius: 15, border: '1px solid rgba(255,255,255,.18)', background: 'rgba(20,22,28,.88)', color: '#fff', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', gap: 4, boxShadow: '0 6px 20px rgba(0,0,0,.28)', animation: pulse ? 'd01-msg-pulse .6s ease' : 'none' } },
+          h('span', { style: { fontSize: 14 } }, '🔔'),
+          summary.unread ? h('span', { style: { minWidth: 16, height: 16, padding: '0 4px', borderRadius: 8, background: '#e5484d', color: '#fff', fontSize: 9, fontWeight: 700, display: 'inline-flex', alignItems: 'center', justifyContent: 'center' } }, summary.unread > 99 ? '99+' : summary.unread) : null),
+        open ? h(MessageCenter, { t, onClose: () => setOpen(false), openPanel }) : null)
+    }
+
     function ShellShortcut({ t, onOpen }) {
       const [on, setOn] = useState(() => { try { return readPref().money !== false } catch { return true } })
       ensureChipStyle()
@@ -706,6 +846,7 @@ window.__ModuleLoader__.load({
       }, [])
       const open = () => { if (typeof onOpen === 'function') onOpen() }
       return h('div', { style: { position: 'fixed', left: 16, bottom: 96, zIndex: 41, pointerEvents: 'auto' } },
+        h(MessageBell, { t: t, openPanel: null }),
         h('button', {
           type: 'button',
           title: sayText(t, 'about.moneyHint'),

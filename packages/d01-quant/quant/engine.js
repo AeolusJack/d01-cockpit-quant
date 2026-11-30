@@ -31,6 +31,7 @@ import { currentWorldScore, strategicScale } from './world/index.js'
 import { memoryDb } from './memory/store.js'
 import { marketOrder as okxMarketOrder, applySettings as okxApplySettings, test as okxTest } from './venue-okx.js'
 import { cached, json } from '../net.js'
+import { pushMessage } from './messages.js'
 
 /** Instruments the engine can trade or report on. */
 /** 战略闸门只缩放新开仓的单笔风险，不改已有仓位与止损止盈。 */
@@ -677,6 +678,13 @@ async function buildSnapshot({ tick = false } = {}) {
         venue: venueLabel(),
         reason: event.reason,
         note: `费用 ${event.fee} · 资金费 ${event.funding}`,
+      })
+      pushMessage({
+        category: 'position',
+        title: `${event.pnl >= 0 ? '盈利平仓' : '亏损平仓'} · ${event.label || event.key}`,
+        body: `${event.side === 'long' ? '多' : '空'} ${Math.abs(event.qty ?? 0)} @ ${event.exit} · ${event.pnl >= 0 ? '+' : ''}${Number(event.pnl).toFixed(2)} U · ${event.reason || '平仓'}`,
+        meta: { key: event.key, pnl: event.pnl, equity: state.equity, roundPnl: Number((state.equity - state.startEquity).toFixed(2)) },
+        action: { type: 'open-panel', view: 'desk' },
       })
       await mirrorOrder({ position: { key: event.key, label: event.label, lastPrice: event.exit }, side: event.side === 'long' ? 'SELL' : 'BUY', qty: event.qty, reduceOnly: true, reason: event.reason })
       void pushTradeNotice(event)
