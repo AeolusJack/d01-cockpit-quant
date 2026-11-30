@@ -36,7 +36,7 @@ import {
   transitionExperience, validateExperience, distillReview, counterfactual, metaPropose,
   simulateExternalDecision, lineageView, diffVersions, researchExport, captureSession,
   captureHealth, prune as pruneMemory, recordStrategyVersion, configFingerprint,
-  conceptGraph, scanAudit, listAudit, fixAudit, autoFixAudit, auditSummary,
+  conceptGraph, scanAudit, listAudit, fixAudit, autoFixAudit, auditSummary, ignoreAudit,
   structuredCore, coreStatus, growth as growthOf,
 } from './quant/memory/index.js'
 import { insertEvent as insertMemoryEvent } from './quant/memory/store.js'
@@ -1424,6 +1424,7 @@ export function apply(ctx) {
       const result = listAudit(mem(), {
         status: url.searchParams.get('status') ?? 'pending',
         severity: url.searchParams.get('severity') ?? '',
+        rule: url.searchParams.get('rule') ?? '',
         limit: Math.min(200, Number(url.searchParams.get('limit') ?? 60) || 60),
       })
       return { ok: true, ...result }
@@ -1451,10 +1452,18 @@ export function apply(ctx) {
 
     endpoint('memory/audit/auto', async (_url, req) => {
       const body = await readJson(req)
-      const result = await autoFixAudit(mem(), { config: loadConfig(), limit: Number(body.limit ?? 30) || 30, useLlm: body.useLlm !== false })
+      const result = await autoFixAudit(mem(), { config: loadConfig(), limit: Number(body.limit ?? 30) || 30, useLlm: body.useLlm !== false, rule: String(body.rule ?? '') })
       const core = rebuildCore()
       logEvent({ kind: 'memory', action: 'audit-auto', status: 'ok', note: `修复 ${result.fixed} 条，AI ${result.ai ? '已调用' : '未调用'}` })
       return { ok: true, ...result, coreBuilt: core?.built ?? 0 }
+    }, 'POST')
+
+    endpoint('memory/audit/ignore', async (_url, req) => {
+      const body = await readJson(req)
+      const result = ignoreAudit(mem(), { rule: String(body.rule ?? ''), ids: Array.isArray(body.ids) ? body.ids : [], note: body.note })
+      if (result.ok) rebuildCore()
+      logEvent({ kind: 'memory', action: 'audit-ignore', status: result.ok ? 'ok' : 'error', note: `${body.rule ?? 'ids'} ${result.changed ?? 0} 条标记为历史已知` })
+      return result
     }, 'POST')
 
     endpoint('memory/core', async () => ({ ok: true, config: publicConfig().memory?.core ?? null, ...coreStatus(mem()) }))

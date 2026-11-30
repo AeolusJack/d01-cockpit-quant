@@ -31,7 +31,7 @@ export {
 } from './lineage.js'
 
 export {
-  scanAudit, listAudit, fixAudit, autoFixAudit, auditSummary, RULES as AUDIT_RULES,
+  scanAudit, listAudit, fixAudit, autoFixAudit, auditSummary, auditGroups, ignoreAudit, AUDIT_EXPLAIN, RULES as AUDIT_RULES,
 } from './audit.js'
 
 export { structuredCore, coreStatus, gateFor } from './core.js'

@@ -28,6 +28,84 @@ const RULES = {
   scenario_partial: { severity: 'info', label: '快照证据不完整（仅提示）', fixable: false },
 }
 
+
+// 每条规则都要能回答四个问题：这是什么、为什么会出现、会影响什么、怎么处理。
+// 这些文字直接展示在审计抽屉里，避免用户只看到一条英文规则名。
+export const AUDIT_EXPLAIN = {
+  snapshot_instruments_missing: {
+    what: '一次行情快照里没有任何标的，引擎当时看到的是一张空行情。',
+    why: '数据源整体失败、请求超时，或采集发生在启动早期还没有行情。',
+    impact: '如果发生在决策时，决策没有可依据的价格；回放也无法还原当时盘面。',
+    fix: '先查上游数据源和网络，再重跑；不要用补出来的价格长期替代真实行情。',
+  },
+  instrument_price_invalid: {
+    what: '某个标的的价格是 0、负数或非数字。',
+    why: '上游返回空值、币种换算失败，或解析到了错误的字段。',
+    impact: '无法计算仓位、止损和盈亏，属于关键问题，会暂停该标的开仓。',
+    fix: '优先回源确认最新价格；应急可在补丁里填人工核验过的价格，并注明来源。',
+  },
+  bar_time_missing: {
+    what: '标的缺少 K 线时间戳。',
+    why: '部分美股/A 股日线接口不返回 lastBarTs，或缓存写入时丢了字段。',
+    impact: '时效校验无法判断数据是否新鲜，回放时不知道这根 K 线的截止时间。',
+    fix: '用该市场最近交易日补 lastBarTs；确认与价格来自同一根 K 线。',
+  },
+  decision_action_invalid: {
+    what: '决策动作不在 long/short/wait/close/watch/buy/sell/hold/none 之内。',
+    why: '上游模型或旧版本写入了别名/空值。',
+    impact: '统计和回放无法归类这笔决策。',
+    fix: '按语义归一（buy→long、sell→short、hold→none），无法判断就保留原值并标注。',
+  },
+  decision_direction_invalid: {
+    what: '决策方向不是 long/short/flat/wait。',
+    why: '与动作字段混写，或信号层返回了未定义枚举。',
+    impact: '方向统计与镜像实验会失真。',
+    fix: '按动作推导方向；推导不出时置 flat，并保留原值在审计记录里。',
+  },
+  conviction_out_of_range: {
+    what: '置信度不在 0–1 区间。',
+    why: '有人把百分比（如 62）当成了 0–1 小数写入。',
+    impact: '阈值比较和仓位缩放会严重失真。',
+    fix: '夹取到 0–1；若原值是百分比，先除以 100。',
+  },
+  decision_instrument_missing: {
+    what: '决策事件没有标的代码。',
+    why: '采集时上下文为空，或旧版本字段名不一致。',
+    impact: '无法归因到具体标的，轨迹里只能显示全局。',
+    fix: '回查同一 run 的行情快照补标的；找不到就保留为未知，不能猜。',
+  },
+  decision_evidence_missing: {
+    what: '决策没有引用任何行情/信号证据，回放时只能看到结论。',
+    why: '多数是采集上线前的历史决策，当时还没有证据字段；也可能是新版本采集遗漏。',
+    impact: '不影响当前下单，但会让“为什么开这一单”无法复核；属于提示级。',
+    fix: '新决策应自动带 evidence；历史决策可标记“已知历史”或补一条人工复核引用。',
+  },
+  order_price_invalid: {
+    what: '委托价格无效。',
+    why: '纸面撮合拿到了空价格，或成交回报缺字段。',
+    impact: '无法核对成交与滑点。',
+    fix: '用同标的同时间的行情补价，并注明是回填；不能编造成交价。',
+  },
+  order_side_invalid: {
+    what: '委托方向不在 long/short/buy/sell。',
+    why: '旧版本或外部接入写入了别名。',
+    impact: '开平仓方向统计错误。',
+    fix: '按语义归一；无法判断时保留原值并标注。',
+  },
+  graph_orphan_edge: {
+    what: '图投影里有一条边指向不存在的节点。',
+    why: '采集升级过程中旧节点被裁剪，但边还在。',
+    impact: '图谱会出现断头线，不影响引擎；图是派生数据，可重建。',
+    fix: '自动清理孤儿边；如需保留关系，从事件重新投影。',
+  },
+  scenario_partial: {
+    what: '这一轮的研究快照证据不完整。',
+    why: '运行早期采集尚未齐全，或部分事件缺失。',
+    impact: '回放能看到结论，但证据链不完整；不影响实时交易。',
+    fix: '把它当“部分可证”，不要据此做强结论；后续轮次会补齐。',
+  },
+}
+
 const ACTIONS = new Set(['long', 'short', 'wait', 'close', 'watch', 'buy', 'sell', 'hold', 'none'])
 const DIRECTIONS = new Set(['long', 'short', 'flat', 'wait', null, undefined])
 const SIDES = new Set(['long', 'short', 'buy', 'sell'])
@@ -148,14 +226,66 @@ export function auditSummary(db) {
   return { rules: Object.keys(RULES).length, pending: byStatus.pending, byStatus, bySeverity, lastScan, total: rows.reduce((sum, row) => sum + row.n, 0) }
 }
 
-export function listAudit(db, { status = 'pending', severity = '', limit = 60 } = {}) {
+export function listAudit(db, { status = 'pending', severity = '', rule = '', limit = 60 } = {}) {
   db = dbOf(db)
   const where = []
   const args = []
   if (status && status !== 'all') { where.push('status = ?'); args.push(status) }
   if (severity) { where.push('severity = ?'); args.push(severity) }
+  if (rule) { where.push('rule = ?'); args.push(rule) }
   const rows = db.prepare(`SELECT * FROM memory_audit ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY CASE severity WHEN 'critical' THEN 0 WHEN 'warning' THEN 1 ELSE 2 END, created_at DESC LIMIT ?`).all(...args, limit)
-  return { rows: rows.map(row => ({ ...row, patch: parse(row.patch) })), summary: auditSummary(db) }
+  return { rows: rows.map(row => ({ ...row, patch: parse(row.patch) })), summary: auditSummary(db), groups: auditGroups(db, { status, severity }) }
+}
+
+/**
+ * Group identical findings so 260 rows of the same rule become one readable card.
+ * The group keeps the newest sample, affected instruments and a plain-language
+ * explanation; the raw rows stay available by `rule` for drill-down.
+ */
+export function auditGroups(db, { status = 'pending', severity = '' } = {}) {
+  db = dbOf(db)
+  const where = []
+  const args = []
+  if (status && status !== 'all') { where.push('status = ?'); args.push(status) }
+  if (severity) { where.push('severity = ?'); args.push(severity) }
+  const rows = db.prepare(`SELECT * FROM memory_audit ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY created_at DESC LIMIT 3000`).all(...args)
+  const groups = new Map()
+  for (const row of rows) {
+    const key = row.rule
+    const group = groups.get(key) ?? {
+      rule: key, severity: row.severity, count: 0, latest: row.created_at, oldest: row.created_at,
+      instruments: new Set(), sampleIds: [], sample: null,
+      label: RULES[key]?.label ?? key, explain: AUDIT_EXPLAIN[key] ?? null,
+    }
+    group.count += 1
+    group.latest = Math.max(group.latest, row.created_at)
+    group.oldest = Math.min(group.oldest, row.created_at)
+    if (row.instrument) group.instruments.add(row.instrument)
+    if (group.sampleIds.length < 5) group.sampleIds.push(row.id)
+    if (!group.sample) group.sample = { id: row.id, eventId: row.event_id, instrument: row.instrument, message: row.message, patch: parse(row.patch) }
+    groups.set(key, group)
+  }
+  return [...groups.values()].sort((a, b) => {
+    const rank = { critical: 0, warning: 1, info: 2 }
+    return (rank[a.severity] ?? 3) - (rank[b.severity] ?? 3) || b.count - a.count
+  }).map(group => ({ ...group, instruments: [...group.instruments].slice(0, 12) }))
+}
+
+/** Human reviewed and accepted as historical; keeps the row for the record. */
+export function ignoreAudit(db, { rule = '', ids = [], note = '' } = {}) {
+  db = dbOf(db)
+  const targets = Array.isArray(ids) && ids.length ? ids : null
+  if (!targets && !rule) return { ok: false, error: '需要 rule 或 ids' }
+  const now = Date.now()
+  if (targets) {
+    const stmt = db.prepare("UPDATE memory_audit SET status = 'ignored', actor = 'human', note = ?, resolved_at = ? WHERE id = ? AND status = 'pending'")
+    let changed = 0
+    for (const id of targets.slice(0, 500)) changed += stmt.run(String(note ?? '人工标记为历史已知').slice(0, 200), now, id).changes
+    return { ok: true, changed }
+  }
+  const result = db.prepare("UPDATE memory_audit SET status = 'ignored', actor = 'human', note = ?, resolved_at = ? WHERE rule = ? AND status = 'pending'")
+    .run(String(note ?? '人工标记为历史已知').slice(0, 200), now, rule)
+  return { ok: true, changed: result.changes }
 }
 
 function loadEvent(db, eventId) {
@@ -218,10 +348,12 @@ export function fixAudit(db, id, { patch, note = '', actor = 'human' } = {}) {
 }
 
 /** Deterministic normalization; the LLM may refine what rules cannot infer. */
-export async function autoFixAudit(db, { config = null, limit = 30, useLlm = true } = {}) {
+export async function autoFixAudit(db, { config = null, limit = 30, useLlm = true, rule = '' } = {}) {
   db = dbOf(db)
   scanAudit(db, { limit: 2000 })
-  const pending = db.prepare("SELECT * FROM memory_audit WHERE status = 'pending' LIMIT ?").all(limit)
+  const pending = rule
+    ? db.prepare("SELECT * FROM memory_audit WHERE status = 'pending' AND rule = ? LIMIT ?").all(rule, limit)
+    : db.prepare("SELECT * FROM memory_audit WHERE status = 'pending' LIMIT ?").all(limit)
   let fixed = 0
   const skipped = []
   const applied = []
@@ -235,7 +367,9 @@ export async function autoFixAudit(db, { config = null, limit = 30, useLlm = tru
     }
   }
   let ai = null
-  const remaining = db.prepare("SELECT * FROM memory_audit WHERE status = 'pending' AND severity != 'info' LIMIT 12").all()
+  const remaining = rule
+    ? db.prepare("SELECT * FROM memory_audit WHERE status = 'pending' AND severity != 'info' AND rule = ? LIMIT 12").all(rule)
+    : db.prepare("SELECT * FROM memory_audit WHERE status = 'pending' AND severity != 'info' LIMIT 12").all()
   if (useLlm && remaining.length && config?.llm?.enabled && config?.llm?.apiKey && config?.llm?.baseUrl) {
     try {
       const brief = remaining.map(row => ({ id: row.id, rule: row.rule, severity: row.severity, message: row.message, event: row.event_id, instrument: row.instrument, suggested: parse(row.patch, {}) }))

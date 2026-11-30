@@ -108,3 +108,45 @@ test('gate blocks on a live critical audit even when the core table is stale', (
   assert.equal(gate.blockOpen.has('ETHUSDT'), true)
   assert.match(gate.gates[0].reason, /关键数据审计/)
 })
+
+test('decision trace rows are human readable and carry payload for drill-down', () => {
+  event('decision', { key: 'BTCUSDT', label: 'BTC', action: 'long', direction: 'long', conviction: 0.61, price: 70000, reason: '趋势突破', evidence: ['bars:btc'] }, { runId: 'run-human', instrument: 'BTCUSDT' })
+  const trace = query.decisionTrace(db, 'run-human')
+  const row = trace.chain[0]
+  assert.equal(row.eventId, row.id)
+  assert.equal(row.occurredAt, row.at)
+  assert.match(row.summary, /做多/)
+  assert.match(row.summary, /BTC/)
+  assert.equal(row.payload.price, 70000)
+  assert.ok(row.time)
+})
+
+test('river rolls up a local day with orders and still keeps drill-down samples', () => {
+  const at = Date.now() - 3600000
+  event('decision', { key: 'ETHUSDT', label: 'ETH', action: 'short', direction: 'short', conviction: 0.5, price: 3000, evidence: ['bars:eth'] }, { runId: 'run-river', instrument: 'ETHUSDT', occurredAt: at })
+  event('execution.order', { key: 'ETHUSDT', label: 'ETH', action: 'close', side: 'short', price: 2900, pnl: 12.5, reason: 'take-profit' }, { runId: 'run-river', instrument: 'ETHUSDT', occurredAt: at + 1000 })
+  const river = query.river(db, { from: at - 1000, to: at + 2000 })
+  const day = river.days.find(item => item.orders.some(order => order.runId === 'run-river'))
+  assert.ok(day)
+  assert.equal(day.trades, 1)
+  assert.equal(day.pnl, 12.5)
+  assert.equal(day.wins, 1)
+  assert.equal(day.orders[0].price, 2900)
+  assert.match(day.summary, /平仓/)
+})
+
+test('audit groups one rule into a readable card and supports human ignore', () => {
+  for (let i = 0; i < 3; i += 1) {
+    event('decision', { key: 'BTCUSDT', action: 'wait', direction: 'flat', conviction: 0.2, price: 1, evidence: [] }, { runId: 'run-audit-group', instrument: 'BTCUSDT' })
+  }
+  audit.scanAudit(db)
+  const grouped = audit.auditGroups(db, { status: 'pending' })
+  const target = grouped.find(group => group.rule === 'decision_evidence_missing')
+  assert.ok(target)
+  assert.ok(target.count >= 3)
+  assert.match(target.explain.what, /证据/)
+  const ignored = audit.ignoreAudit(db, { rule: 'decision_evidence_missing', note: '测试：历史已知' })
+  assert.equal(ignored.ok, true)
+  assert.ok(ignored.changed >= 3)
+  assert.equal(audit.auditGroups(db, { status: 'pending' }).some(group => group.rule === 'decision_evidence_missing'), false)
+})

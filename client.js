@@ -1908,6 +1908,9 @@ function createStore(initial) {
         audit: null,
         auditRow: null,
         auditPatch: '',
+        auditGroup: null,
+        auditRows: null,
+        riverDay: null,
         graph: null,
         metrics: null,
         experiences: null,
@@ -4483,11 +4486,11 @@ function createStore(initial) {
       },
       trace: {
         what: '某一轮运行当时真实看到、想到、做了什么；用于回答“这笔单为什么开/为什么没开”。',
-        how: '先选运行，再按时间从上往下看；证据徽标说明当时数据是否完整。点一行看原始载荷；决策可生成反事实镜像。',
+        how: '先选运行或按类型筛选；每行是一句人话摘要。点一行看结构化字段与原始载荷；决策可生成反事实镜像。',
       },
       river: {
-        what: '按天看决策与成交的密度，以及每轮运行的开始/结束与盈亏。',
-        how: '点一根柱子把图谱冻结到当天结束（只读历史，不重跑）；要研究“当时如果怎样”请用独立实验。',
+        what: '按时间流动看每一天：浮球大小是当天事件量，颜色是当天已实现盈亏，位置就是日期。',
+        how: '点浮球展开当天：决策/开仓/平仓/盈亏/胜率/权益和逐笔委托；再点“看这一天轨迹”继续下钻。点“冻结到这一天”只换历史视角，不重跑。',
       },
       insights: {
         what: '把证据变成可检验的经验：先检索相似案例与反例，再提交候选，跑正反镜像，最后人工确认。',
@@ -4877,63 +4880,128 @@ function createStore(initial) {
     function EvolutionRiver({ ev, t }) {
       const river = ev.river ?? { days: [], runs: [] }
       const days = river.days ?? []
-      const maxEvents = Math.max(1, ...days.map(day => Number(day.events ?? 0)))
       if (!days.length) {
         return h('div', { style: { fontSize: 10, color: MUTED, padding: '28px 0', textAlign: 'center' } },
           ev.busy ? '正在读取时间长河…' : '时间范围内还没有记录。运行一轮后，这里会出现按天的决策、委托与权益。')
       }
-      return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
+      const width = 1000
+      const height = 250
+      const count = days.length
+      const xOf = index => (count === 1 ? width / 2 : 72 + index * ((width - 144) / (count - 1)))
+      const centerY = index => 138 + Math.sin(index * 1.15) * 16
+      const anchors = count === 1
+        ? [[24, 138], [500, 122], [976, 138]]
+        : days.map((day, index) => [xOf(index), centerY(index)])
+      const bandTop = anchors.map(([x, y], index) => `${index === 0 ? 'M' : 'L'} ${x} ${y - 34}`).join(' ')
+      const bandBottom = anchors.map(([x, y], index) => `${index === 0 ? 'M' : 'L'} ${x} ${y + 34}`).reverse().join(' L ')
+      const band = `${bandTop} L ${anchors[anchors.length - 1][0]} ${anchors[anchors.length - 1][1] + 34} L ${anchors[anchors.length - 1][0]} ${anchors[anchors.length - 1][1] - 34} ${bandBottom} Z`
+      const selected = ev.riverDay ? days.find(day => day.day === ev.riverDay) : null
+      const maxEvents = Math.max(1, ...days.map(day => Number(day.events ?? 0)))
+      const orderRows = (selected?.orders ?? []).slice(0, 40).map(order => h('div', {
+        key: order.eventId ?? `${order.at}-${order.key}`,
+        style: { display: 'flex', gap: 8, fontSize: 9, padding: '3px 0', borderBottom: `1px solid ${LINE}`, color: INK },
+      },
+      h('span', { style: { minWidth: 80, color: MUTED } }, evTime(order.at)),
+      h('span', { style: { minWidth: 90 } }, order.label ?? order.key ?? '—'),
+      h('span', { style: { minWidth: 52 } }, order.action === 'close' ? '平仓' : '开仓'),
+      h('span', { style: { minWidth: 80, textAlign: 'right', fontVariantNumeric: 'tabular-nums' } }, order.price ?? '—'),
+      h('span', { style: { marginLeft: 'auto', color: order.pnl > 0 ? UP : order.pnl < 0 ? DOWN : MUTED } }, order.pnl == null ? '未平' : fmtMoney(order.pnl))))
+      return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10, position: 'relative' } },
         h('div', { style: { fontSize: 9.5, color: MUTED, lineHeight: 1.6 } },
-          '点一根柱子 = 把投影冻结到那一天的结束时点（只读历史，不改实时）。这只是历史重放，不会重新推演；新实验会生成新的 run_id。'),
-        h('div', { style: { display: 'flex', gap: 3, alignItems: 'flex-end', height: 150, padding: '4px 2px', borderBottom: `1px solid ${LINE}` } },
-          days.map(day => {
-            const active = ev.asOf && evDay(ev.asOf) === day.day
-            const heightPct = Math.max(6, Math.round((Number(day.events ?? 0) / maxEvents) * 100))
-            return h('button', {
-              key: day.day, type: 'button', title: `${day.day} · 决策 ${day.decisions} · 成交 ${day.trades} · 事件 ${day.events}`,
-              onClick: () => {
-                const end = new Date(`${day.day}T23:59:59`).getTime()
-                evPatch({ asOf: active ? null : end, note: active ? null : `已冻结到 ${day.day}，图谱与轨迹按历史时点投影` })
-                if (!active) void (async () => {
-                  try {
-                    const query = new URLSearchParams({ asOf: String(end), limit: '260' })
-                    const graph = await readJson(`${API}/memory/graph?${query.toString()}`)
-                    evPatch({ graph })
-                  } catch { /* keep last graph */ }
-                })()
+          '一条按时间流动的河：每个浮球是一天，大小=当天事件量，颜色=当天已实现盈亏。点浮球看当天开单、盈亏和决策，再点“看这一天轨迹”继续下钻。',
+          days.length === 1 ? h('span', { style: { color: WARN, marginLeft: 6 } }, '目前只有 1 天记录（采集从本轮开始），运行越久河会越长。') : null),
+        h('div', { style: { width: '100%', overflowX: 'auto', background: 'var(--dsw-alias-bg-base)', borderRadius: 10, border: `1px solid ${LINE}` } },
+          h('svg', { viewBox: `0 0 ${width} ${height}`, style: { width: '100%', minWidth: 620, display: 'block' } },
+            h('defs', null,
+              h('linearGradient', { id: 'riverWater', x1: '0', x2: '1', y1: '0', y2: '0' },
+                h('stop', { offset: '0%', stopColor: 'rgba(14,165,233,.20)' }),
+                h('stop', { offset: '55%', stopColor: 'rgba(14,165,233,.38)' }),
+                h('stop', { offset: '100%', stopColor: 'rgba(14,165,233,.20)' })),
+            ),
+            h('path', { d: band, fill: 'url(#riverWater)', stroke: 'rgba(14,165,233,.45)', strokeWidth: 1 }),
+            h('text', { x: 18, y: 30, fontSize: 10, fill: MUTED }, '更早'),
+            h('text', { x: width - 18, y: 30, fontSize: 10, fill: MUTED, textAnchor: 'end' }, '现在'),
+            days.map((day, index) => {
+              const x = xOf(index)
+              const y = centerY(index)
+              const radius = 9 + Math.min(15, Math.sqrt(Number(day.events ?? 0) / maxEvents) * 16)
+              const pnl = Number(day.pnl ?? 0)
+              const color = pnl > 0 ? UP : pnl < 0 ? DOWN : BRAND
+              const active = ev.riverDay === day.day
+              return h('g', {
+                key: day.day, style: { cursor: 'pointer' },
+                onClick: () => evPatch({ riverDay: active ? null : day.day }),
               },
-              style: {
-                flex: 1, minWidth: 4, height: `${heightPct}%`, borderRadius: '3px 3px 0 0', border: 'none',
-                cursor: 'pointer', padding: 0,
-                background: active ? BRAND : day.trades > 0 ? 'rgba(229,72,77,.55)' : 'rgba(14,165,233,.42)',
-              },
-            })
-          }),
+              h('circle', { cx: x, cy: y, r: radius + (active ? 5 : 0), fill: active ? color : 'var(--dsw-alias-bg-base)', stroke: color, strokeWidth: active ? 3 : 2, opacity: 0.95 }),
+              h('text', { x, y: y + 3.5, textAnchor: 'middle', fontSize: 8.5, fill: active ? '#fff' : color, fontWeight: 600 }, String(day.trades ?? 0)),
+              h('text', { x, y: y - radius - 9, textAnchor: 'middle', fontSize: 8.5, fill: INK }, day.day.slice(5)),
+              h('text', { x, y: y + radius + 15, textAnchor: 'middle', fontSize: 8, fill: MUTED }, `${day.decisions} 决策${day.trades ? ` · ${day.trades} 笔` : ''}`),
+              h('title', null, `${day.day} · 决策 ${day.decisions} · 开仓 ${day.opens} · 平仓 ${day.trades} · 盈亏 ${day.pnl}`),
+              )
+            }),
+          ),
         ),
-        h('div', { style: { display: 'flex', justifyContent: 'space-between', fontSize: 8.5, color: MUTED } },
-          h('span', null, days[0]?.day ?? ''),
-          h('span', null, days[days.length - 1]?.day ?? ''),
-        ),
-        h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4 } },
-          h('div', { style: { fontSize: 10, fontWeight: 600, color: INK } }, `运行 ${river.runs?.length ?? 0} 轮`),
-          (river.runs ?? []).slice(-8).reverse().map(run =>
-            h('div', { key: run.runId, style: { display: 'flex', gap: 8, alignItems: 'baseline', fontSize: 9.5, borderBottom: `1px solid ${LINE}`, padding: '3px 0' } },
-              h('span', { style: { color: MUTED, minWidth: 88 } }, evTime(run.start)),
-              h('span', { style: { color: INK } }, run.runId?.slice(-10) ?? '—'),
-              h('span', { style: { color: MUTED } }, `${run.decisions ?? 0} 决策 · ${run.trades ?? 0} 笔`),
-              h('span', { style: { marginLeft: 'auto', color: run.pnl > 0 ? UP : run.pnl < 0 ? DOWN : MUTED } }, fmtMoney(run.pnl)),
-              h('button', {
-                type: 'button', onClick: () => { void loadTrace(run.runId) },
-                style: { appearance: 'none', border: `1px solid ${LINE}`, background: 'transparent', color: BRAND, borderRadius: 999, cursor: 'pointer', fontSize: 8.5, padding: '0 6px' },
-              }, '轨迹'),
-            )),
-        ),
+        selected
+          ? h('div', { style: { border: `1px solid ${LINE}`, borderRadius: 10, padding: 10, display: 'flex', flexDirection: 'column', gap: 8, background: 'var(--dsw-alias-bg-layer-1)' } },
+            h('div', { style: { display: 'flex', gap: 8, alignItems: 'baseline', flexWrap: 'wrap' } },
+              h('span', { style: { fontSize: 13, fontWeight: 650, color: INK } }, selected.day),
+              h('span', { style: { fontSize: 9.5, color: MUTED } }, selected.summary),
+              h('div', { style: { marginLeft: 'auto', display: 'flex', gap: 4 } },
+                h(Chip, {
+                  onClick: () => {
+                    const end = new Date(`${selected.day}T23:59:59`).getTime()
+                    evPatch({ asOf: end, note: `已冻结到 ${selected.day} 23:59（只读历史投影）` })
+                    void (async () => {
+                      try {
+                        const query = new URLSearchParams({ asOf: String(end), limit: '260' })
+                        const graph = await readJson(`${API}/memory/graph?${query.toString()}`)
+                        evPatch({ graph })
+                      } catch { /* keep last graph */ }
+                    })()
+                  },
+                }, '冻结到这一天'),
+                h(Chip, {
+                  onClick: () => {
+                    const runId = selected.runs?.[selected.runs.length - 1]
+                    if (runId) { evPatch({ tab: 'trace' }); void loadTrace(runId) }
+                  },
+                }, '看这一天轨迹'),
+                h(Chip, { onClick: () => evPatch({ riverDay: null }) }, '收起'),
+              ),
+            ),
+            h('div', { style: { display: 'flex', gap: 14, flexWrap: 'wrap' } },
+              [['决策', selected.decisions], ['开仓', selected.opens], ['平仓', selected.trades], ['胜/负', `${selected.wins}/${selected.losses}`],
+                ['盈亏', fmtMoney(selected.pnl)], ['胜率', selected.winRate == null ? '—' : `${selected.winRate}%`], ['权益', selected.equity == null ? '—' : fmtMoney(selected.equity)], ['运行', selected.runs?.length ?? 0]]
+                .map(([label, value]) => h('div', { key: label, style: { display: 'flex', flexDirection: 'column', gap: 1, minWidth: 58 } },
+                  h('span', { style: { fontSize: 8.5, color: MUTED } }, label),
+                  h('span', { style: { fontSize: 12, fontWeight: 600, color: label === '盈亏' ? (selected.pnl > 0 ? UP : selected.pnl < 0 ? DOWN : INK) : INK } }, value)))),
+            h('div', { style: { display: 'flex', gap: 5, flexWrap: 'wrap', fontSize: 8.5, color: MUTED } },
+              (selected.instruments ?? []).slice(0, 10).map(key => h('span', { key, style: { border: `1px solid ${LINE}`, borderRadius: 999, padding: '0 6px' } }, key)),
+              Object.entries(selected.actions ?? {}).map(([action, n]) => h('span', { key: action, style: { color: MUTED } }, `${humanActionClient(action)} ${n}`)),
+            ),
+            orderRows.length
+              ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 0 } },
+                h('div', { style: { display: 'flex', gap: 8, fontSize: 8.5, color: MUTED, padding: '3px 0', borderBottom: `1px solid ${LINE}` } },
+                  h('span', { style: { minWidth: 80 } }, '时间'), h('span', { style: { minWidth: 90 } }, '标的'), h('span', { style: { minWidth: 52 } }, '动作'),
+                  h('span', { style: { minWidth: 80, textAlign: 'right' } }, '价格'), h('span', { style: { marginLeft: 'auto' } }, '盈亏')),
+                orderRows)
+              : h('div', { style: { fontSize: 9, color: MUTED } }, '这一天没有开平仓记录；上方“决策”里仍能看到当时看到了什么。'),
+            (selected.decisionSamples ?? []).length
+              ? h('div', { style: { fontSize: 8.5, color: MUTED, lineHeight: 1.7 } },
+                '当天决策样本：' + selected.decisionSamples.map(item => `${item.key ?? ''} ${humanActionClient(item.action)}(${Math.round(Number(item.conviction ?? 0) * 100)}%)`).join(' · '))
+              : null)
+          : null,
       )
+    }
+
+    function humanActionClient(action) {
+      return ({ long: '做多', short: '做空', wait: '观望', watch: '观察', close: '平仓', buy: '买入', sell: '卖出', hold: '持有', none: '无动作' })[action] ?? (action || '—')
     }
 
     function EvolutionTrace({ ev, t }) {
       const trace = ev.trace
       const [detail, setDetail] = useState(null)
+      const [filter, setFilter] = useState('all')
       if (!trace) {
         return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 8 } },
           h('div', { style: { fontSize: 9.5, color: MUTED } }, '选择一轮运行，查看它当时真实看到、想到与做了什么。'),
@@ -4947,6 +5015,21 @@ function createStore(initial) {
       }
       const avail = trace.scenario?.completeness ?? 'na'
       const runs = ev.river?.runs ?? []
+      const chain = (trace.chain ?? []).filter(row => filter === 'all' || String(row.type).startsWith(filter))
+      const filters = [['all', '全部'], ['decision', '决策'], ['execution.order', '委托'], ['risk.action', '风险'], ['brain.report', '大脑'], ['review', '复盘'], ['session', '会话']]
+      const detailPayload = detail?.payload ?? {}
+      const fields = [
+        ['动作', detailPayload.action ? humanActionClient(detailPayload.action) : null],
+        ['方向', detailPayload.direction ?? null],
+        ['置信度', detailPayload.conviction != null ? `${Math.round(Number(detailPayload.conviction) * 100)}%` : null],
+        ['阈值', detailPayload.threshold != null ? Math.round(Number(detailPayload.threshold) * 100) + '%' : null],
+        ['价格', detailPayload.price ?? null],
+        ['盈亏', detailPayload.pnl != null ? fmtMoney(detailPayload.pnl) : null],
+        ['状态', detailPayload.status ?? null],
+        ['市场状态', detailPayload.regime ?? null],
+        ['策略', detailPayload.strategyId ?? detailPayload.strategy ?? null],
+        ['原因', detailPayload.reason ?? detailPayload.note ?? null],
+      ].filter(([, value]) => value !== null && value !== undefined && value !== '')
       return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 8, position: 'relative' } },
         h('div', { style: { display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' } },
           h('span', { style: { fontSize: 11, fontWeight: 600, color: INK } }, `运行 ${String(trace.runId ?? '').slice(-12)}`),
@@ -4965,40 +5048,48 @@ function createStore(initial) {
             ['大脑', trace.counts?.brain], ['风险', trace.counts?.risk], ['复盘', trace.counts?.reviews]]
             .map(([label, value]) => cell(label, value ?? 0)),
         ),
-        h('div', { style: { fontSize: 9, color: WARN, lineHeight: 1.6 } },
-          '历史重放只展示当时真实事件与版本，不会用今天的参数重新推演；实验会生成独立 run_id，原记录保持不变。'),
+        h('div', { style: { display: 'flex', gap: 5, flexWrap: 'wrap', alignItems: 'center' } },
+          filters.map(([value, label]) => h(Chip, { key: value, active: filter === value, onClick: () => setFilter(value) }, label)),
+          h('span', { style: { fontSize: 8.5, color: MUTED, marginLeft: 'auto' } }, `${chain.length} 条事件 · 点击任意一条看当时细节`),
+        ),
         h('div', { style: { display: 'flex', flexDirection: 'column', gap: 0 } },
-          (trace.chain ?? []).slice(0, 400).map((row, index) =>
+          chain.slice(0, 400).map((row, index) =>
             h('div', {
-              key: row.eventId ?? `${row.type}-${index}`,
+              key: row.id ?? `${row.type}-${index}`,
               onClick: () => setDetail(row),
               style: {
                 display: 'flex', gap: 8, alignItems: 'baseline', padding: '5px 2px', cursor: 'pointer',
                 borderBottom: `1px solid ${LINE}`,
-                background: row.eventId === detail?.eventId ? 'var(--dsw-alias-bg-layer-2)' : 'transparent',
+                background: row.id === detail?.id ? 'var(--dsw-alias-bg-layer-2)' : 'transparent',
               },
             },
-            h('span', { style: { fontSize: 8.5, color: MUTED, minWidth: 82, fontVariantNumeric: 'tabular-nums' } }, evTime(row.occurredAt)),
+            h('span', { style: { fontSize: 8.5, color: MUTED, minWidth: 92, fontVariantNumeric: 'tabular-nums' } }, row.time ?? evTime(row.occurredAt ?? row.at)),
             h('span', { style: { width: 6, height: 6, borderRadius: 3, marginTop: 1, flex: '0 0 auto', background: (EV_KINDS[String(row.type).split('.')[0]] ?? EV_KIND_FALLBACK).color } }),
-            h('span', { style: { fontSize: 9, color: MUTED, minWidth: 78 } }, String(row.type ?? '')),
-            h('span', { style: { fontSize: 9.5, color: INK, flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, evSummary(row)),
+            h('span', { style: { fontSize: 8.5, color: MUTED, minWidth: 74 } }, (EV_KINDS[String(row.type).split('.')[0]] ?? EV_KIND_FALLBACK).label),
+            h('span', { style: { fontSize: 9.5, color: INK, flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, row.summary || row.title || evSummary(row)),
             row.availability
               ? evBadge(EV_AVAIL[row.availability]?.label ?? row.availability, EV_AVAIL[row.availability]?.color ?? MUTED)
               : null,
             ),
           ),
         ),
-        (trace.chain ?? []).length === 0
+        chain.length === 0
           ? h('div', { style: { fontSize: 9.5, color: MUTED, padding: '16px 0' } }, '这一轮没有记录到事件。可能是采集刚上线，或该轮被拒绝/没有信号。')
           : null,
         detail
           ? h(Drawer, {
-            title: String(detail.type ?? '事件'),
-            subtitle: `${evTime(detail.occurredAt)} · ${detail.instrument ?? '全局'}`,
+            title: detail.summary || detail.title || detail.type,
+            subtitle: `${detail.time ?? evTime(detail.occurredAt)} · ${detail.instrument ?? '全局'} · ${detail.type}`,
             onClose: () => setDetail(null),
           },
-          h('pre', { style: { fontSize: 8.5, color: INK, whiteSpace: 'pre-wrap', wordBreak: 'break-all', margin: 0, maxHeight: 260, overflowY: 'auto', background: 'var(--dsw-alias-bg-base)', padding: 8, borderRadius: 6 } },
-            JSON.stringify(detail.payload ?? {}, null, 2)),
+          fields.length
+            ? h('div', { style: { display: 'grid', gridTemplateColumns: '72px 1fr', gap: '3px 8px', fontSize: 9.5, color: INK } },
+              fields.map(([label, value]) => [h('span', { key: `${label}-l`, style: { color: MUTED } }, label), h('span', { key: `${label}-v` }, String(value))]).flat())
+            : h('div', { style: { fontSize: 9.5, color: MUTED } }, '这条事件没有结构化摘要，下面是原始字段。'),
+          h('details', { style: { fontSize: 9, color: MUTED } },
+            h('summary', { style: { cursor: 'pointer' } }, '原始 payload（排查用）'),
+            h('pre', { style: { fontSize: 8.5, color: INK, whiteSpace: 'pre-wrap', wordBreak: 'break-all', margin: '6px 0 0', maxHeight: 220, overflowY: 'auto', background: 'var(--dsw-alias-bg-base)', padding: 8, borderRadius: 6 } },
+              JSON.stringify(detailPayload, null, 2))),
           String(detail.type).startsWith('decision')
             ? h('div', { style: { display: 'flex', gap: 6, alignItems: 'center' } },
               h(Chip, {
@@ -5328,22 +5419,41 @@ function createStore(initial) {
     function EvolutionAudit({ ev, t }) {
       const [busy, setBusy] = useState(false)
       const [note, setNote] = useState(null)
-      const rows = ev.audit?.rows ?? []
-      const pending = ev.audit?.summary?.pending ?? rows.length
-      const close = () => evPatch({ auditRow: null, auditPatch: '' })
+      const groups = ev.audit?.groups ?? []
+      const rows = ev.auditRows ?? []
+      const pending = ev.audit?.summary?.pending ?? 0
+      const close = () => evPatch({ auditRow: null, auditPatch: '', auditGroup: null, auditRows: null })
       const scan = async () => {
         setBusy(true); setNote(null)
         try {
           const result = await postJson('memory/audit/scan', {})
-          setNote(`扫描完成：新增 ${result.created ?? 0} 条`)
+          setNote(`扫描完成：新增 ${result.created ?? 0} 条，清理孤儿边 ${result.cleanedEdges ?? 0} 条`)
           await loadEvolution({ keepNode: true })
         } catch (error) { setNote(String(error?.message ?? error)) } finally { setBusy(false) }
       }
-      const runAuto = async () => {
+      const openGroup = async group => {
+        evPatch({ auditGroup: group, auditRows: null, auditRow: null })
+        try {
+          const data = await readJson(`${API}/memory/audit?rule=${encodeURIComponent(group.rule)}&status=pending&limit=60`)
+          evPatch({ auditRows: data.rows ?? [] })
+        } catch { evPatch({ auditRows: [] }) }
+      }
+      const runAuto = async rule => {
         setBusy(true); setNote(null)
         try {
-          const result = await postJson('memory/audit/auto', { useLlm: true })
+          const result = await postJson('memory/audit/auto', { useLlm: true, rule, limit: 60 })
           setNote(`已处理 ${result.fixed ?? 0} 条${result.ai ? '（含 AI 建议）' : '（规则修复，未配置或未使用 AI）'}，跳过 ${result.skipped ?? 0} 条`)
+          evPatch({ auditRow: null, auditRows: null })
+          await loadEvolution({ keepNode: true })
+          if (rule) await openGroup({ ...(groups.find(item => item.rule === rule) ?? {}), rule })
+        } catch (error) { setNote(String(error?.message ?? error)) } finally { setBusy(false) }
+      }
+      const ignore = async rule => {
+        setBusy(true); setNote(null)
+        try {
+          const result = await postJson('memory/audit/ignore', { rule, note: '人工复核：历史已知，保留原始记录' })
+          setNote(`已标记 ${result.changed ?? 0} 条为历史已知（仍保留在记录里）`)
+          close()
           await loadEvolution({ keepNode: true })
         } catch (error) { setNote(String(error?.message ?? error)) } finally { setBusy(false) }
       }
@@ -5355,61 +5465,118 @@ function createStore(initial) {
         try {
           const result = await postJson('memory/audit/fix', { id: row.id, patch, note: `界面人工修正 ${row.rule}`, actor: '我' })
           if (!result.ok) { setNote(result.error ?? '修正失败'); return }
-          close(); setNote('已修正，重新扫描与重建核心后生效')
+          setNote('已修正；对应事件的字段已更新，核心会重新计算')
+          evPatch({ auditRow: null, auditPatch: '' })
           await loadEvolution({ keepNode: true })
+          if (ev.auditGroup) await openGroup(ev.auditGroup)
         } catch (error) { setNote(String(error?.message ?? error)) }
       }
       return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 8, position: 'relative' } },
         h('div', { style: { display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' } },
           evBadge(`待处理 ${pending}`, pending ? WARN : UP),
-          h('span', { style: { fontSize: 9, color: MUTED } }, `累计 ${ev.audit?.summary?.total ?? 0} 条 · 关键 ${ev.audit?.summary?.bySeverity?.critical ?? 0}`),
+          h('span', { style: { fontSize: 9, color: MUTED } }, `累计 ${ev.audit?.summary?.total ?? 0} 条 · 关键 ${ev.audit?.summary?.bySeverity?.critical ?? 0} · 按规则合并为 ${groups.length} 组`),
           h('div', { style: { marginLeft: 'auto', display: 'flex', gap: 4 } },
             h(Chip, { onClick: () => { void scan() } }, busy ? '处理中…' : '重新扫描'),
-            h(Chip, { onClick: () => { void runAuto() } }, '一键 AI 批量处理'),
           ),
         ),
         note ? h('div', { style: { fontSize: 9, color: MUTED } }, note) : null,
         h('div', { style: { fontSize: 9, color: WARN, lineHeight: 1.7 } },
-          '审计只处理“格式/证据完整性”，不替你判断行情方向。AI 只给补丁建议，逐条在这里应用；修正会改写原始事件的对应字段并留下记录。'),
-        rows.length
-          ? h('div', { style: { display: 'flex', flexDirection: 'column' } },
-            rows.map(row => {
-              const severity = EV_SEVERITY[row.severity] ?? EV_SEVERITY.warning
+          '这里修的是“数据格式/证据完整性”，不替你判断行情方向。每条规则先合并成一组，点开能看到：这是什么、为什么会出现、影响什么、怎么处理；修正会写回原始事件并留记录。'),
+        groups.length
+          ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6 } },
+            groups.map(group => {
+              const severity = EV_SEVERITY[group.severity] ?? EV_SEVERITY.warning
               return h('div', {
-                key: row.id, onClick: () => evPatch({ auditRow: row, auditPatch: JSON.stringify(defaultAuditPatch(row), null, 2) }),
-                style: { display: 'flex', gap: 8, alignItems: 'baseline', fontSize: 9.5, borderBottom: `1px solid ${LINE}`, padding: '5px 2px', cursor: 'pointer' },
+                key: group.rule, onClick: () => { void openGroup(group) },
+                style: { border: `1px solid ${LINE}`, borderRadius: 8, padding: '7px 9px', cursor: 'pointer', display: 'flex', flexDirection: 'column', gap: 3, background: 'var(--dsw-alias-bg-base)' },
               },
-              evBadge(severity.label, severity.color),
-              h('span', { style: { color: INK, minWidth: 120 } }, row.rule),
-              h('span', { style: { color: MUTED, flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, row.message),
-              h('span', { style: { color: MUTED, fontSize: 8.5 } }, row.instrument ?? '—'),
-              h('span', { style: { color: MUTED, fontSize: 8.5 } }, evTime(row.created_at ?? row.createdAt)),
-              )
+              h('div', { style: { display: 'flex', gap: 7, alignItems: 'baseline', flexWrap: 'wrap' } },
+                evBadge(severity.label, severity.color),
+                h('span', { style: { fontSize: 10, fontWeight: 600, color: INK } }, group.label ?? group.rule),
+                h('span', { style: { fontSize: 9, color: MUTED } }, `${group.count} 条`),
+                h('span', { style: { marginLeft: 'auto', fontSize: 8.5, color: MUTED } }, `最近 ${evTime(group.latest)}`),
+              ),
+              h('div', { style: { fontSize: 9, color: MUTED, lineHeight: 1.55 } }, group.explain?.what ?? group.sample?.message ?? ''),
+              h('div', { style: { display: 'flex', gap: 5, flexWrap: 'wrap', fontSize: 8.5, color: MUTED } },
+                (group.instruments ?? []).slice(0, 8).map(key => h('span', { key, style: { border: `1px solid ${LINE}`, borderRadius: 999, padding: '0 6px' } }, key)),
+                (group.instruments ?? []).length > 8 ? h('span', null, `+${group.instruments.length - 8}`) : null,
+                h('span', { style: { marginLeft: 'auto', color: BRAND } }, '点开处理 →'),
+              ))
             }),
           )
           : h('div', { style: { fontSize: 9.5, color: MUTED, padding: '22px 0', lineHeight: 1.8 } },
             '没有待处理问题。点“重新扫描”按规则检查最近事件；正常数据也会显示 0，这是好事。'),
-        ev.auditRow
+        ev.auditGroup
           ? h(Drawer, {
-            title: ev.auditRow.rule,
-            subtitle: `${EV_SEVERITY[ev.auditRow.severity]?.label ?? ev.auditRow.severity} · ${ev.auditRow.message ?? ''}`,
+            title: ev.auditGroup.label ?? ev.auditGroup.rule,
+            subtitle: `${EV_SEVERITY[ev.auditGroup.severity]?.label ?? ev.auditGroup.severity} · ${ev.auditGroup.count} 条 · 涉及 ${ev.auditGroup.instruments?.length ?? 0} 个标的`,
             onClose: close,
           },
-          h('div', { style: { fontSize: 9, color: MUTED, lineHeight: 1.6 } }, `事件 ${ev.auditRow.event_id ?? '—'} · 标 ${ev.auditRow.instrument ?? '—'}`),
-          h('div', { style: { fontSize: 9, color: MUTED } }, '补丁（只允许该规则明确列出的字段；JSON）：'),
-          h('textarea', {
-            value: ev.auditPatch, rows: 4,
-            onChange: event => evPatch({ auditPatch: event.target.value }),
-            style: { fontSize: 9.5, fontFamily: 'ui-monospace,monospace', padding: 6, borderRadius: 6, border: `1px solid ${LINE}`, background: 'var(--dsw-alias-bg-base)', color: INK, resize: 'vertical' },
-          }),
-          h('div', { style: { display: 'flex', gap: 6 } },
-            h(Chip, { active: true, onClick: () => { void applyFix() } }, '应用补丁'),
-            h(Chip, { onClick: close }, '取消'),
+          ev.auditGroup.explain
+            ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6, fontSize: 9, lineHeight: 1.65, color: INK } },
+              [['这是什么', ev.auditGroup.explain.what], ['为什么会出现', ev.auditGroup.explain.why], ['会影响什么', ev.auditGroup.explain.impact], ['怎么处理', ev.auditGroup.explain.fix]]
+                .map(([label, text]) => h('div', { key: label }, h('span', { style: { color: MUTED } }, `${label}：`), text)))
+            : h('div', { style: { fontSize: 9, color: MUTED } }, ev.auditGroup.sample?.message ?? '暂无解释'),
+          h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 8 } },
+            h(Chip, { active: true, onClick: () => { void runAuto(ev.auditGroup.rule) } }, busy ? '处理中…' : '按此规则 AI 批处理'),
+            h(Chip, { onClick: () => { void ignore(ev.auditGroup.rule) } }, '标记为历史已知'),
+            h(Chip, { onClick: close }, '关闭'),
           ),
-          h('div', { style: { fontSize: 8.5, color: MUTED, lineHeight: 1.6 } },
-            '提示：价格/时间类问题通常说明上游缺数据，优先确认来源，不要用假值长期掩盖。修正后重建核心，核心质量会重新计算。'),
+          h('div', { style: { fontSize: 9, color: MUTED, fontWeight: 600 } }, `受影响事件（可逐条修正，最多 60 条）`),
+          rows.length
+            ? h('div', { style: { display: 'flex', flexDirection: 'column' } },
+              rows.map(row => {
+                const severity = EV_SEVERITY[row.severity] ?? EV_SEVERITY.warning
+                return h('div', {
+                  key: row.id, onClick: () => evPatch({ auditRow: row, auditPatch: JSON.stringify(defaultAuditPatch(row), null, 2) }),
+                  style: { display: 'flex', gap: 7, alignItems: 'baseline', fontSize: 9, borderBottom: `1px solid ${LINE}`, padding: '4px 0', cursor: 'pointer' },
+                },
+                h('span', { style: { color: severity.color, minWidth: 36 } }, severity.label),
+                h('span', { style: { color: MUTED, flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, row.instrument ?? row.event_id ?? '—'),
+                h('span', { style: { color: MUTED, fontSize: 8.5 } }, evTime(row.created_at ?? row.createdAt)),
+                h('span', { style: { color: BRAND } }, '修正'))
+              }))
+            : h('div', { style: { fontSize: 9, color: MUTED } }, '正在读取受影响事件…'),
+          ev.auditRow
+            ? h(Drawer, {
+              title: ev.auditRow.rule,
+              subtitle: `${EV_SEVERITY[ev.auditRow.severity]?.label ?? ev.auditRow.severity} · ${ev.auditRow.message ?? ''}`,
+              onClose: () => evPatch({ auditRow: null, auditPatch: '' }),
+            },
+            h('div', { style: { fontSize: 9, color: MUTED, lineHeight: 1.6 } }, `事件 ${ev.auditRow.event_id ?? '—'} · 标的 ${ev.auditRow.instrument ?? '—'}`),
+            h('div', { style: { fontSize: 9, color: MUTED } }, '补丁（只允许该规则列出的字段；JSON）：'),
+            h('textarea', {
+              value: ev.auditPatch, rows: 4,
+              onChange: event => evPatch({ auditPatch: event.target.value }),
+              style: { fontSize: 9.5, fontFamily: 'ui-monospace,monospace', padding: 6, borderRadius: 6, border: `1px solid ${LINE}`, background: 'var(--dsw-alias-bg-base)', color: INK, resize: 'vertical' },
+            }),
+            h('div', { style: { display: 'flex', gap: 6 } },
+              h(Chip, { active: true, onClick: () => { void applyFix() } }, '应用补丁'),
+              h(Chip, { onClick: () => evPatch({ auditRow: null, auditPatch: '' }) }, '返回分组'),
+            ),
+            h('div', { style: { fontSize: 8.5, color: MUTED, lineHeight: 1.6 } },
+              '提示：价格/时间类问题通常说明上游缺数据，优先确认来源，不要用假值长期掩盖。修正后核心会重新计算。'),
+            )
+            : null,
           )
-          : null,
+          : ev.auditRow
+            ? h(Drawer, {
+              title: ev.auditRow.rule,
+              subtitle: `${EV_SEVERITY[ev.auditRow.severity]?.label ?? ev.auditRow.severity} · ${ev.auditRow.message ?? ''}`,
+              onClose: () => evPatch({ auditRow: null, auditPatch: '' }),
+            },
+            h('div', { style: { fontSize: 9, color: MUTED } }, `事件 ${ev.auditRow.event_id ?? '—'} · 标的 ${ev.auditRow.instrument ?? '—'}`),
+            h('textarea', {
+              value: ev.auditPatch, rows: 4,
+              onChange: event => evPatch({ auditPatch: event.target.value }),
+              style: { fontSize: 9.5, fontFamily: 'ui-monospace,monospace', padding: 6, borderRadius: 6, border: `1px solid ${LINE}`, background: 'var(--dsw-alias-bg-base)', color: INK, resize: 'vertical' },
+            }),
+            h('div', { style: { display: 'flex', gap: 6 } },
+              h(Chip, { active: true, onClick: () => { void applyFix() } }, '应用补丁'),
+              h(Chip, { onClick: close }, '取消'),
+            ),
+            )
+            : null,
       )
     }
 

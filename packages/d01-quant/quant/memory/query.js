@@ -23,13 +23,18 @@ export function decisionTrace(db, runId) {
   const scenario = listScenarios(db, { runId, limit: 1 })[0] ?? null
   const chain = events.filter(event => event.type !== 'market.snapshot').sort(byTime).map(event => ({
     id: event.eventId,
+    eventId: event.eventId,
     type: event.type,
     at: event.occurredAt,
+    occurredAt: event.occurredAt,
     parentIds: event.parentIds,
     instrument: event.instrument,
     status: event.status,
     availability: event.availability,
     summary: summarize(event),
+    title: summarize(event),
+    time: timeOf(event.occurredAt),
+    payload: event.payload,
   }))
   return {
     runId,
@@ -53,63 +58,142 @@ export function decisionTrace(db, runId) {
   }
 }
 
+function humanAction(action, direction) {
+  const map = { long: '做多', short: '做空', wait: '观望', watch: '观察', close: '平仓', buy: '买入', sell: '卖出', hold: '持有', none: '无动作' }
+  if (map[action]) return map[action]
+  if (direction === 'long') return '做多'
+  if (direction === 'short') return '做空'
+  if (direction === 'flat') return '观望'
+  return action ?? '事件'
+}
+
+function timeOf(ts) {
+  const date = new Date(Number(ts))
+  const pad = value => String(value).padStart(2, '0')
+  return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
+}
+
+/** Human sentence for a stored event; empty fields are skipped, never faked. */
 export function summarize(event) {
   const p = event.payload ?? {}
+  const key = p.label ?? p.key ?? event.instrument ?? ''
   switch (event.type) {
-    case 'decision':
-      return [p.action ?? 'decision', p.key, p.direction, p.reason].filter(Boolean).join(' · ')
-    case 'execution.order':
-      return [p.action, p.key, p.side, p.price, p.pnl != null ? `PnL ${p.pnl}` : null].filter(Boolean).join(' · ')
+    case 'decision': {
+      const parts = [humanAction(p.action, p.direction), key]
+      if (p.price != null) parts.push(`价 ${p.price}`)
+      if (p.conviction != null) parts.push(`置信 ${Math.round(Number(p.conviction) * 100)}%`)
+      if (p.net != null) parts.push(`净分 ${Number(p.net).toFixed(2)}`)
+      if (p.reason) parts.push(String(p.reason))
+      return parts.filter(Boolean).join(' · ')
+    }
+    case 'execution.order': {
+      const action = p.action === 'close' ? '平仓' : '开仓'
+      const parts = [action, p.side ? humanAction(p.side) : null, key]
+      if (p.price != null) parts.push(`价 ${p.price}`)
+      if (p.pnl != null) parts.push(`盈亏 ${Math.round(Number(p.pnl) * 100) / 100}`)
+      else if (p.reason) parts.push(String(p.reason))
+      return parts.filter(Boolean).join(' · ')
+    }
     case 'brain.report':
-      return [p.stance, p.conviction != null ? `${Math.round(Number(p.conviction) * 100)}%` : null, p.note].filter(Boolean).join(' · ')
+      return [p.stance, p.conviction != null ? `置信 ${Math.round(Number(p.conviction) * 100)}%` : null, p.note].filter(Boolean).join(' · ') || '大脑报告'
     case 'risk.action':
-      return [p.action, p.status, p.note].filter(Boolean).join(' · ')
+      return [p.action, p.status, p.note].filter(Boolean).join(' · ') || '风险动作'
     case 'review':
-      return [p.trades != null ? `${p.trades} 笔` : null, p.winRate != null ? `胜率 ${p.winRate}%` : null, p.reasonText].filter(Boolean).join(' · ')
+      return [p.trades != null ? `${p.trades} 笔` : null, p.winRate != null ? `胜率 ${p.winRate}%` : null, p.reasonText].filter(Boolean).join(' · ') || '复盘'
     case 'market.snapshot':
-      return [p.equity != null ? `权益 ${Math.round(p.equity)} U` : null, p.instruments?.length ? `${p.instruments.length} 标的` : null, p.failures?.length ? `${p.failures.length} 失败` : null].filter(Boolean).join(' · ')
+      return [p.equity != null ? `权益 ${Math.round(p.equity)} U` : null, p.instruments?.length ? `${p.instruments.length} 标的` : null, p.failures?.length ? `${p.failures.length} 失败` : null].filter(Boolean).join(' · ') || '行情快照'
     case 'session.start':
-      return [p.goals ? `目标 ${p.goals.profitPct ?? '—'}/${p.goals.lossPct ?? '—'}%` : null, p.transform].filter(Boolean).join(' · ')
+      return [p.goals ? `目标 ${p.goals.profitPct ?? '—'}/${p.goals.lossPct ?? '—'}%` : null, p.transform].filter(Boolean).join(' · ') || '开始运行'
     case 'session.stop':
-      return [p.reason, p.equity != null ? `权益 ${Math.round(p.equity)} U` : null].filter(Boolean).join(' · ')
+      return [p.reason, p.equity != null ? `权益 ${Math.round(p.equity)} U` : null].filter(Boolean).join(' · ') || '停止运行'
+    case 'core.guard':
+      return [p.action === 'block_open' ? '禁止新开仓' : '风险预算减半', key, p.reason].filter(Boolean).join(' · ')
     case 'external.decision':
-      return [p.instrument, p.action, '仅模拟'].filter(Boolean).join(' · ')
+      return [p.instrument, humanAction(p.action), '仅模拟'].filter(Boolean).join(' · ')
     default:
       return event.type
   }
 }
 
+/** Daily river: flow position, per-day rollup and drill-down orders/decisions. */
 export function river(db, { from, to } = {}) {
   const end = Number(to ?? Date.now())
   const start = Number(from ?? end - 30 * 86400000)
-  const events = listEvents(db, { from: start, to: end, limit: 2000, order: 'asc' }).events
+  const events = listEvents(db, { from: start, to: end, limit: 5000, order: 'asc' }).events
   const days = new Map()
   const runs = new Map()
+  const dayKey = ts => {
+    const date = new Date(Number(ts))
+    const pad = value => String(value).padStart(2, '0')
+    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
+  }
   for (const event of events) {
-    const day = new Date(event.occurredAt).toISOString().slice(0, 10)
-    const bucket = days.get(day) ?? { day, decisions: 0, trades: 0, events: 0, equity: null, runs: new Set() }
+    const day = dayKey(event.occurredAt)
+    const bucket = days.get(day) ?? {
+      day, events: 0, decisions: 0, opens: 0, trades: 0, wins: 0, losses: 0,
+      pnl: 0, fees: 0, equityStart: null, equity: null, runs: new Set(), instruments: new Set(),
+      actions: {}, orders: [], decisionSamples: [],
+    }
     bucket.events += 1
     if (event.runId) bucket.runs.add(event.runId)
-    if (event.type === 'decision') bucket.decisions += 1
-    if (event.type === 'execution.order' && event.payload?.action === 'close') bucket.trades += 1
-    if (event.type === 'market.snapshot' && event.payload?.equity != null) bucket.equity = event.payload.equity
+    const p = event.payload ?? {}
+    if (event.type === 'decision') {
+      bucket.decisions += 1
+      const action = p.action ?? 'unknown'
+      bucket.actions[action] = (bucket.actions[action] ?? 0) + 1
+      if (p.key) bucket.instruments.add(p.key)
+      if (bucket.decisionSamples.length < 12) {
+        bucket.decisionSamples.push({ at: event.occurredAt, key: p.key ?? event.instrument, action: p.action ?? '', direction: p.direction ?? '', conviction: p.conviction ?? null, reason: p.reason ?? '', eventId: event.eventId })
+      }
+    }
+    if (event.type === 'execution.order') {
+      if (p.action === 'close') {
+        bucket.trades += 1
+        const pnl = Number(p.pnl) || 0
+        bucket.pnl += pnl
+        if (pnl > 0) bucket.wins += 1
+        else if (pnl < 0) bucket.losses += 1
+        bucket.fees += Number(p.fees ?? 0) || 0
+      } else {
+        bucket.opens += 1
+      }
+      if (p.key) bucket.instruments.add(p.key)
+      if (bucket.orders.length < 120) {
+        bucket.orders.push({
+          at: event.occurredAt, eventId: event.eventId, key: p.key ?? event.instrument, label: p.label ?? null,
+          action: p.action ?? '', side: p.side ?? '', price: p.price ?? null, pnl: p.pnl ?? null,
+          reason: p.reason ?? null, runId: event.runId ?? null,
+        })
+      }
+    }
+    if (event.type === 'market.snapshot' && p.equity != null) {
+      if (bucket.equityStart == null) bucket.equityStart = p.equity
+      bucket.equity = p.equity
+    }
     days.set(day, bucket)
 
     if (!event.runId) continue
-    const run = runs.get(event.runId) ?? { runId: event.runId, start: event.occurredAt, end: event.occurredAt, status: 'running', decisions: 0, trades: 0, pnl: null, equityEnd: null }
+    const run = runs.get(event.runId) ?? { runId: event.runId, start: event.occurredAt, end: event.occurredAt, status: 'running', decisions: 0, trades: 0, pnl: 0, equityEnd: null }
     run.start = Math.min(run.start, event.occurredAt)
     run.end = Math.max(run.end, event.occurredAt)
     if (event.type === 'decision') run.decisions += 1
-    if (event.type === 'execution.order' && event.payload?.action === 'close') run.trades += 1
-    if (event.type === 'session.stop') { run.status = 'stopped'; run.pnl = event.payload?.pnl ?? run.pnl }
-    if (event.type === 'market.snapshot') run.equityEnd = event.payload?.equity ?? run.equityEnd
+    if (event.type === 'execution.order' && p.action === 'close') { run.trades += 1; run.pnl += Number(p.pnl) || 0 }
+    if (event.type === 'session.stop') { run.status = 'stopped'; run.pnl = p.pnl ?? run.pnl }
+    if (event.type === 'market.snapshot') run.equityEnd = p.equity ?? run.equityEnd
     if (event.type === 'review') run.status = 'reviewed'
     runs.set(event.runId, run)
   }
   return {
     from: start,
     to: end,
-    days: [...days.values()].sort((a, b) => a.day.localeCompare(b.day)).map(day => ({ ...day, runs: [...day.runs] })),
+    days: [...days.values()].sort((a, b) => a.day.localeCompare(b.day)).map(bucket => ({
+      ...bucket,
+      runs: [...bucket.runs],
+      instruments: [...bucket.instruments],
+      winRate: bucket.trades ? Math.round((bucket.wins / bucket.trades) * 1000) / 10 : null,
+      pnl: Math.round(bucket.pnl * 100) / 100,
+      summary: `${bucket.decisions} 决策 · ${bucket.opens} 开仓 · ${bucket.trades} 平仓${bucket.trades ? ` · 盈亏 ${Math.round(bucket.pnl * 100) / 100}` : ''}`,
+    })),
     runs: [...runs.values()].sort((a, b) => a.start - b.start),
   }
 }
