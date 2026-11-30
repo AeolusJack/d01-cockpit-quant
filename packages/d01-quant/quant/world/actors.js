@@ -5,6 +5,7 @@ import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { listScenarios, saveScenario } from './scenarios.js'
+import { brainReady, completeJson } from '../llm.js'
 
 const FILE = join(process.env.D01_STATE_DIR ?? join(homedir(), '.dsh', 'd01-quant', 'state'), 'world-drafts.json')
 const RULES = [
@@ -40,6 +41,46 @@ async function fetchNews() {
     const body = await response.json()
     return (body?.result?.data ?? []).map(item => ({ title: String(item.title ?? ''), summary: String(item.intro ?? ''), url: String(item.url ?? ''), source: '新浪财经', at: item.ctime ?? '' }))
   } catch { return [] }
+}
+
+function normalizeLlm(result, news) {
+  const items = Array.isArray(result?.items) ? result.items : []
+  return items.slice(0, 6).map(item => {
+    const headline = String(item.headline ?? '').slice(0, 180)
+    const source = news.find(row => headline && (row.title.includes(headline.slice(0, 12)) || headline.includes(row.title.slice(0, 12)))) ?? {}
+    const kind = item.kind === 'actor' || item.kind === 'company' ? 'actor' : 'policy'
+    return {
+      id: `dr_${hash(`${kind}|${item.actor}|${item.action}|${headline}`)}`,
+      kind,
+      actor: String(item.actor ?? '未知角色').slice(0, 40),
+      action: String(item.action ?? '待确认动作').slice(0, 80),
+      impact: ['bullish', 'bearish', 'neutral'].includes(item.impact) ? item.impact : 'neutral',
+      probability: Math.min(0.85, Math.max(0.25, Number(item.probability) || 0.5)),
+      horizon: ['1-3m', '6-12m', '1y+'].includes(item.horizon) ? item.horizon : '1-3m',
+      assets: Array.isArray(item.assets) ? item.assets.map(v => String(v).toUpperCase()).slice(0, 10) : [],
+      trigger: String(item.trigger ?? '待补充触发条件').slice(0, 120),
+      invalidation: String(item.invalidation ?? '待补充失效条件').slice(0, 120),
+      source: source.source ?? '模型分析', sourceUrl: source.url ?? '', headline,
+      note: String(item.reason ?? '').slice(0, 200),
+      origin: 'llm', confirmed: false, createdAt: new Date().toISOString(),
+    }
+  })
+}
+
+async function analyzeWithLlm(news) {
+  if (!brainReady()) return { items: [], error: 'LLM 未启用或缺少 apiKey，使用规则识别' }
+  const digest = news.slice(0, 20).map((item, index) => `${index + 1}. ${item.title}\n${item.summary.slice(0, 180)}`).join('\n')
+  const result = await completeJson({
+    maxTokens: 1800,
+    system: [
+      '你是全球宏观与资本市场的情景分析员。只依据用户给的新闻标题与摘要，不编造事实、人名、数字或网址。',
+      '把新闻拆成“谁（actor）—做了什么/可能做什么（action）—偏多还是偏空（impact）—影响哪些标的—什么触发—什么失效”。',
+      '只输出严格 JSON：{"items":[{"kind":"policy|actor","actor":"","action":"","impact":"bullish|bearish|neutral","probability":0.5,"horizon":"1-3m|6-12m|1y+","assets":["BTC"],"trigger":"","invalidation":"","headline":"引用输入里的原句","reason":"≤80字"}]}',
+      '最多 5 条；没有明确角色与动作就返回 {"items":[]}。不要输出交易建议。',
+    ].join('\n'),
+    user: `今天是 ${new Date().toISOString().slice(0, 10)}。新闻：\n${digest}`,
+  })
+  return { items: normalizeLlm(result, news), error: null }
 }
 
 function draftsFromNews(news) {
@@ -81,10 +122,23 @@ export async function scanActorDrafts({ force = false } = {}) {
   const existing = new Set(listScenarios().map(item => item.id))
   const current = load()
   const currentIds = new Set(current.map(item => item.id))
-  const created = draftsFromNews(news).filter(item => !existing.has(item.id) && !currentIds.has(item.id))
+  let llmDrafts = []
+  let llmError = null
+  try {
+    const llm = await analyzeWithLlm(news)
+    llmDrafts = llm.items
+    llmError = llm.error
+  } catch (err) { llmError = `模型分析失败：${String(err?.message ?? err).slice(0, 120)}` }
+  const ruleDrafts = draftsFromNews(news)
+  const merged = [...llmDrafts, ...ruleDrafts]
+  const seen = new Set()
+  const created = merged.filter(item => {
+    if (existing.has(item.id) || currentIds.has(item.id) || seen.has(item.id)) return false
+    seen.add(item.id); return true
+  })
   if (created.length) save([...current, ...created])
-  lastError = null
-  return { created, scanned: news.length }
+  lastError = llmError
+  return { created, scanned: news.length, llm: Boolean(llmDrafts.length), llmError }
 }
 
 export function listActorDrafts() { return load().sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt))) }
@@ -96,4 +150,4 @@ export function confirmActorDraft(id) {
   discardActorDraft(id)
   return scenario
 }
-export function actorDraftSummary() { const items = load(); return { total: items.length, policy: items.filter(item => item.kind === 'policy').length, actor: items.filter(item => item.kind === 'actor').length, error: lastError } }
+export function actorDraftSummary() { const items = load(); return { total: items.length, policy: items.filter(item => item.kind === 'policy').length, actor: items.filter(item => item.kind === 'actor').length, llmReady: brainReady(), error: lastError } }

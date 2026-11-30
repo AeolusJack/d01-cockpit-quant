@@ -4649,7 +4649,7 @@ function createStore(initial) {
       const items = data?.items ?? []
       return h(Section, { title: '自动剧本草稿', hint: '公开新闻 → 规则识别 → 人工确认 → 建档；未确认不参与任何计算' },
         h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6 } },
-          h('span', { style: { fontSize: 9, color: MUTED } }, `待确认 ${data?.summary?.total ?? items.length} 条 · 政策 ${data?.summary?.policy ?? 0} · 人物 ${data?.summary?.actor ?? 0}`),
+          h('span', { style: { fontSize: 9, color: MUTED } }, `待确认 ${data?.summary?.total ?? items.length} 条 · 政策 ${data?.summary?.policy ?? 0} · 人物 ${data?.summary?.actor ?? 0} · ${data?.summary?.llmReady ? '模型已启用' : '模型未启用（规则识别）'}`),
           h(Chip, { onClick: () => { void scan() }, disabled: busy }, busy ? '分析中…' : '立即分析新闻'),
           error ? h('span', { style: { fontSize: 9, color: DOWN } }, error) : null),
         items.length ? h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fill,minmax(320px,1fr))', gap: 6 } },
@@ -4657,7 +4657,7 @@ function createStore(initial) {
             h('div', { style: { display: 'flex', alignItems: 'baseline', gap: 6 } },
               h('span', { style: { fontSize: 8.5, padding: '1px 4px', borderRadius: 3, background: item.kind === 'policy' ? '#7c5cff22' : '#2f81f722', color: item.kind === 'policy' ? '#8b6cff' : '#4c9aff' } }, item.kind === 'policy' ? '政策' : '人物'),
               h('span', { style: { fontSize: 11, fontWeight: 600 } }, item.actor),
-              h('span', { style: { fontSize: 8.5, color: MUTED, marginLeft: 'auto' } }, `${Math.round((item.probability ?? 0) * 100)}% · ${item.horizon}`)),
+              h('span', { style: { fontSize: 8.5, color: MUTED, marginLeft: 'auto' } }, `${item.origin === 'llm' ? 'AI' : '规则'} · ${Math.round((item.probability ?? 0) * 100)}% · ${item.horizon}`)),
             h('div', { style: { fontSize: 10, marginTop: 2 } }, `${item.action} · ${item.impact === 'bullish' ? '偏多' : item.impact === 'bearish' ? '偏空' : '中性'}`),
             h('div', { style: { fontSize: 9, color: MUTED, marginTop: 3, lineHeight: 1.45 } }, `${item.trigger}；失效：${item.invalidation}`),
             h('div', { style: { fontSize: 8.5, color: MUTED, marginTop: 3, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } }, `${item.source} · ${item.headline ?? ''}`),
@@ -4682,6 +4682,14 @@ function createStore(initial) {
         } finally {
           setBusy(false)
         }
+      }, [])
+      useEffect(() => {
+        const onFocus = event => {
+          const target = event?.detail?.focus === 'drafts' ? 'd01-world-drafts' : event?.detail?.focus === 'inbox' ? 'd01-world-inbox' : null
+          if (target) setTimeout(() => document.getElementById(target)?.scrollIntoView({ behavior: 'smooth', block: 'start' }), 120)
+        }
+        window.addEventListener('d01:focus', onFocus)
+        return () => window.removeEventListener('d01:focus', onFocus)
       }, [])
       useEffect(() => {
         void load()
@@ -4767,9 +4775,9 @@ function createStore(initial) {
               h('div', { style: { fontSize: 9, color: MUTED } }, '什么时候算看错'),
               h('ul', { style: { margin: '3px 0 0', paddingLeft: 14, fontSize: 8.5, color: MUTED, lineHeight: 1.6 } },
                 (data.outlook?.invalidation ?? []).map((line, index) => h('li', { key: index }, line)))))) ,
-        h(WorldInbox, { t, inbox: data.inbox, onChange: load }),
+        h('div', { id: 'd01-world-inbox' }, h(WorldInbox, { t, inbox: data.inbox, onChange: load })),
         h(WorldScenarios, { items: data.scenarios?.items ?? [], calibration: data.scenarios?.calibration, t, onChange: load }),
-        h(AutoDrafts, { t, onChange: load }),
+        h('div', { id: 'd01-world-drafts' }, h(AutoDrafts, { t, onChange: load })),
         h(Section, { title: '全球热力图', hint: '面积=权重 · 颜色=涨跌强度 · 点格子看解释' },
           h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(12,minmax(0,1fr))', gridAutoRows: '48px', gap: 4 } }, cells)),
         h(Section, { title: '行业板块热力图', hint: '东财约 100 个行业板块；颜色=当日涨跌幅，点开看资金流' },

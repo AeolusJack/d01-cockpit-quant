@@ -746,7 +746,12 @@ window.__ModuleLoader__.load({
         await read(item.id)
         onClose()
         try { openPanel?.(PANEL_ID) } catch { /* layout may be unavailable */ }
-        window.dispatchEvent(new CustomEvent('d01:view', { detail: { view: item.action?.view || 'world' } }))
+        const view = item.action?.view || (item.category === 'position' ? 'desk' : 'world')
+        const focus = item.category === 'data' ? 'inbox' : item.category === 'actor' || item.category === 'policy' || item.category === 'review' ? 'drafts' : null
+        setTimeout(() => {
+          window.dispatchEvent(new CustomEvent('d01:view', { detail: { view } }))
+          if (focus) setTimeout(() => window.dispatchEvent(new CustomEvent('d01:focus', { detail: { focus } })), 250)
+        }, 350)
       }
       const items = (data?.items ?? []).filter(item => tab === 'all' || item.category === tab)
       const latest = (data?.items ?? []).find(item => item.category === 'position')
@@ -832,7 +837,7 @@ window.__ModuleLoader__.load({
         open ? h(MessageCenter, { t, onClose: () => setOpen(false), openPanel }) : null)
     }
 
-    function ShellShortcut({ t, onOpen }) {
+    function ShellShortcut({ t, onOpen, onLaunch }) {
       const [on, setOn] = useState(() => { try { return readPref().money !== false } catch { return true } })
       ensureChipStyle()
       useEffect(() => {
@@ -846,7 +851,7 @@ window.__ModuleLoader__.load({
       }, [])
       const open = () => { if (typeof onOpen === 'function') onOpen() }
       return h('div', { style: { position: 'fixed', left: 16, bottom: 96, zIndex: 41, pointerEvents: 'auto' } },
-        h(MessageBell, { t: t, openPanel: null }),
+        h(MessageBell, { t: t, openPanel: onLaunch }),
         h('button', {
           type: 'button',
           title: sayText(t, 'about.moneyHint'),
@@ -864,6 +869,15 @@ window.__ModuleLoader__.load({
     }
 
     function D01Launcher({ t, openPanel }) {
+      const openCockpit = () => {
+        try {
+          if (typeof openPanel === 'function') { openPanel(PANEL_ID); return }
+        } catch { /* fall through to row click */ }
+        try {
+          const row = [...document.querySelectorAll('button,a,[role="button"]')].find(node => /D-01\s*Cockpit/i.test(node.textContent ?? ''))
+          if (row) row.click()
+        } catch { /* ignore */ }
+      }
       const launch = () => {
         // 徽标只负责弹“三句话”彩蛋；彩蛋里的“进驾驶舱”跳到侧栏同一个主面板，
         // 不再另开全屏应用，也不叠加第二个 D-01 窗口。
@@ -882,7 +896,7 @@ window.__ModuleLoader__.load({
           },
         })
       }
-      return h(ShellShortcut, { t, onOpen: launch })
+      return h(ShellShortcut, { t, onOpen: launch, onLaunch: openCockpit })
     }
 
     const EGG_STYLE_ID = `${NS}.money-egg-style`
