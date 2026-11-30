@@ -3098,7 +3098,7 @@ function createStore(initial) {
       )
     }
 
-    function SignalTable({ state, t }) {
+    function SignalTable({ state, t, compact = false }) {
       const snapshot = state.snapshot ?? {}
       const instruments = [...(snapshot.instruments ?? [])].sort((a, b) => Math.abs(b.signal?.net ?? 0) - Math.abs(a.signal?.net ?? 0))
       const top = instruments[0]
