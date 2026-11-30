@@ -1465,7 +1465,17 @@ function createStore(initial) {
       const [train, setTrain] = useState(null)
       useEffect(() => {
         let stop = false
-        const load = async () => { try { const next = await readJson(`${API}/autotrain/status`); if (!stop) setTrain(next) } catch { /* ignore */ } }
+        const load = async () => {
+          try {
+            let next = await readJson(`${API}/autotrain/status`)
+            if (!stop && next.enabled && next.status === 'running' && next.autoSession === false) {
+              // One-time migration: a training switch created before session auto-start
+              // should not sit forever without a paper run.
+              try { await postJson('autotrain/session/start', {}); next = await readJson(`${API}/autotrain/status`) } catch { /* keep status */ }
+            }
+            if (!stop) setTrain(next)
+          } catch { /* ignore */ }
+        }
         void load()
         const timer = setInterval(load, 8000)
         return () => { stop = true; clearInterval(timer) }
@@ -1810,12 +1820,25 @@ function createStore(initial) {
         const date = new Date(ts)
         return `${String(date.getHours()).padStart(2, '0')}:${String(date.getMinutes()).padStart(2, '0')}:${String(date.getSeconds()).padStart(2, '0')}`
       }
+      const actionZh = {
+        'strategy-runtime': '策略模式', 'block_open': '禁止开仓', 'blocked': '已拦截',
+        'control_expired': '控制到期', 'derisk': '降风险', 'reduce_risk': '降风险',
+        'audit-auto': '审计自动处理', 'audit-fix': '审计修正', 'audit-ignore': '审计忽略',
+        'audit-scan': '审计扫描', 'core-build': '核心重建', 'resume': '恢复',
+      }
+      const statusZh = { ok: '正常', running: '运行中', stopped: '已停止', applied: '已应用', blocked: '已拦截', rejected: '已拒绝', pending: '待处理', ignored: '已忽略', passed: '通过', failed: '失败' }
+      const translateMode = value => String(value).replace(/normal/gi, '正常').replace(/reverse/gi, '反向').replace(/shadow/gi, '影子')
+      const actionText = event => {
+        const key = `action.${event.action}`
+        const text = t(key)
+        return text === key ? (actionZh[event.action] ?? event.action ?? '—') : text
+      }
       const detailText = (event) => {
-        if (event.note) return event.note
+        if (event.note) return translateMode(event.note)
         if (!event.reason) return ''
         const key = `note.${event.reason}`
         const text = t(key)
-        return text === key ? String(event.reason) : text
+        return translateMode(text === key ? String(event.reason) : text)
       }
       return h(Section, {
         title: t('exec.title'),
@@ -1834,13 +1857,13 @@ function createStore(initial) {
           },
           h('span', { style: { color: MUTED, fontVariantNumeric: 'tabular-nums' } }, stamp(event.ts)),
           h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, event.label ?? event.key ?? '—'),
-          h('span', { style: { color: event.status === 'rejected' ? DOWN : INK } }, t(`action.${event.action}`)),
+          h('span', { style: { color: event.status === 'rejected' ? DOWN : INK } }, actionText(event)),
           h('span', { style: { color: MUTED, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } },
             event.kind === 'trade'
               ? `${event.side === 'long' ? t('side.long') : t('side.short')} ${event.qty ?? ''}${event.pnl == null ? '' : ` · ${event.pnl >= 0 ? '+' : ''}${event.pnl}`}`
               : detailText(event)),
           h('span', { style: { textAlign: 'right', color: event.pnl == null ? MUTED : pctColor(event.pnl), fontVariantNumeric: 'tabular-nums' } },
-            event.price == null ? t(`status.${event.status}`) : fmtPrice(event.price)),
+            event.price == null ? (statusZh[event.status] ?? event.status ?? '—') : fmtPrice(event.price)),
           h('span', { style: { textAlign: 'right', color: MUTED, fontVariantNumeric: 'tabular-nums' } },
             event.latencyMs == null ? '—' : `${Math.round(event.latencyMs)}ms`),
           )),
