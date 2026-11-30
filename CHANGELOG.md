@@ -1,3 +1,7 @@
+## 2.9.15
+- 修复 `/d01/api/world` 未返回 `outlook`，中长线展望此前只显示空卡片；返回体现在包含 outlook。
+- 抽出 `outlookFor(score,risk,liquidity,knownCount)` 并加测试：方向、置信度、失效条件。
+
 ## 2.9.14
 - 抽出 `strategicScale(score)` 并加测试：>0.15 风险预算 +15%，<-0.15 减 40%，<-0.6 禁止新开仓；空值不干预。
 - 双时钟的战略闸门从“仅真机观察”变为可单测的纯函数。

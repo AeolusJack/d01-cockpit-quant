@@ -7,7 +7,7 @@ import { join } from 'node:path'
 const root = mkdtempSync(join(tmpdir(), 'd01-world-'))
 process.env.D01_STATE_DIR = root
 const { saveScenario, listScenarios, removeScenario, scenarioDials } = await import('../packages/d01-quant/quant/world/scenarios.js')
-const { strategicScale } = await import('../packages/d01-quant/quant/world/index.js')
+const { strategicScale, outlookFor } = await import('../packages/d01-quant/quant/world/index.js')
 
 test('scenario requires a falsifiable trigger and invalidation', () => {
   assert.throws(() => saveScenario({ actor: '美联储', action: '降息', trigger: '', invalidation: '' }), /trigger/)
@@ -36,4 +36,14 @@ test('world score maps to strategic risk budget', () => {
   assert.deepEqual(strategicScale(0.5), { scale: 1.15, block: false })
   assert.deepEqual(strategicScale(-0.3), { scale: 0.6, block: false })
   assert.deepEqual(strategicScale(-0.7), { scale: 0.6, block: true })
+})
+
+test('outlook turns dials into horizons and invalidation', () => {
+  const bullish = outlookFor(0.4, 0.3, 0.2, 3)
+  assert.equal(bullish.short.direction, '偏多')
+  assert.equal(bullish.long.direction, '偏多')
+  assert.equal(bullish.short.confidence, 0.5)
+  assert.ok(bullish.invalidation.length >= 2)
+  assert.equal(outlookFor(null, null, null, 0).short.direction, '未知')
+  assert.equal(outlookFor(-0.4, -0.3, -0.2, 2).long.direction, '偏空')
 })
