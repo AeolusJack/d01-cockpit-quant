@@ -518,7 +518,11 @@ export function apply(ctx) {
       return quantSnapshot({ tick: wantTick })
     })
     endpoint('world', async () => worldView({ includeSectors: false }))
-    endpoint('world/sectors', async () => ({ sectors: await loadSectors().catch(() => []) }))
+    endpoint('world/sectors', async () => {
+      let sectors = await loadSectors().catch(() => [])
+      if (!sectors.length) sectors = await loadSectors({ force: true }).catch(() => [])
+      return { sectors }
+    })
     endpoint('world/override', async () => loadWorldOverride())
     endpoint('autotrain/status', async () => { const state = autotrainStatus(); return { ...state, progress: progressOf(state, loadState().equity) } })
     endpoint('autotrain/start', async (url, req) => {
