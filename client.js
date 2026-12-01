@@ -6689,6 +6689,18 @@ function createStore(initial) {
           '读法：季节分只是先验，不覆盖当天价格；联动风险会缩小新开仓预算，但不改已有持仓止损。美元走强、长债收益率上行时，A股与高估值成长更脆弱。'))
     }
 
+    function WorldNews({ news, t }) {
+      const rows = Array.isArray(news) ? news : []
+      return h(Section, { title: '金十快讯', hint: '事实流，只做事件观察；红色为重要快讯，不直接当买卖信号' },
+        rows.length ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4 } },
+          rows.slice(0, 12).map(row => h('div', { key: row.id || `${row.at}-${row.content.slice(0, 8)}`, style: { display: 'grid', gridTemplateColumns: '58px 1fr', gap: 8, borderBottom: `1px solid ${LINE}`, padding: '4px 0' } },
+            h('span', { style: { fontSize: 8, color: MUTED, fontVariantNumeric: 'tabular-nums' } }, row.at ? new Date(row.at).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }) : '—'),
+            h('div', {},
+              h('div', { style: { fontSize: 9.5, color: row.important ? DOWN : INK, lineHeight: 1.55 } }, row.content),
+              row.link ? h('a', { href: row.link, target: '_blank', rel: 'noreferrer', style: { fontSize: 8, color: BRAND } }, '原文') : null)))) : h('div', { style: { fontSize: 9, color: MUTED } }, '暂无快讯（金十接口暂不可用或限流）'),
+        h('div', { style: { fontSize: 8, color: MUTED, marginTop: 4 } }, '来源：金十数据公开快讯，5 分钟缓存；按时间倒序。'))
+    }
+
     function StrategyLibrary({ t }) {
       const [data, setData] = useState(null)
       const [traces, setTraces] = useState([])
@@ -6776,7 +6788,7 @@ function createStore(initial) {
       }, [])
       useEffect(() => {
         void load()
-        const timer = setInterval(() => { void load() }, 60000)
+        const timer = setInterval(() => { void load() }, 30000)
         return () => clearInterval(timer)
       }, [load])
 
@@ -6853,6 +6865,7 @@ function createStore(initial) {
           h('div', { style: { fontSize: 9, color: MUTED, marginTop: 6 } },
             `确认：${data.bottom?.label ?? '未确认'} · 已知灯均值 ${data.bottom?.score == null ? '—' : Number(data.bottom.score).toFixed(2)}；估值与政策灯未接入前不冒充底部。`)),
         h(WorldCalendar, { data, t }),
+        h(WorldNews, { news: data.news, t }),
         h(InterventionPanel, { t, profile: data.profile, onChange: load }),
         data.scenarios?.calibration?.sample ? h('div', { style: { fontSize: 8.5, color: MUTED, marginTop: -2 } },
           `已对账 ${data.scenarios.calibration.sample} 条 · Brier ${data.scenarios.calibration.brier}（越低越好）· 命中率 ${Math.round((data.scenarios.calibration.accuracy ?? 0) * 100)}%`) : null,
@@ -6885,8 +6898,25 @@ function createStore(initial) {
             h('div', { style: { fontSize: 9, lineHeight: 1.15, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, row.name),
             h('div', { style: { fontSize: 10, fontWeight: 700, color: pctColor(row.pct), fontVariantNumeric: 'tabular-nums' } }, fmtPct(row.pct)),
             h('div', { style: { fontSize: 8, color: MUTED, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, fmtMoney(row.netFlow))))) : h('div', { style: { fontSize: 9, color: MUTED } }, '板块数据加载中或暂不可用。')),
+        (() => {
+          const rows = (data.sectors ?? []).filter(row => Number.isFinite(Number(row.netFlow)))
+          if (!rows.length) return null
+          const inflow = rows.filter(row => row.netFlow > 0).reduce((sum, row) => sum + row.netFlow, 0)
+          const outflow = rows.filter(row => row.netFlow < 0).reduce((sum, row) => sum + row.netFlow, 0)
+          const topIn = [...rows].sort((a, b) => b.netFlow - a.netFlow).slice(0, 5)
+          const topOut = [...rows].sort((a, b) => a.netFlow - b.netFlow).slice(0, 5)
+          const strength = Math.abs(inflow + outflow) > 5e9 ? '强' : Math.abs(inflow + outflow) > 1e9 ? '中' : '弱'
+          return h(Section, { title: '板块资金合力', hint: '净流入总额−净流出总额；正值说明资金在板块间净进攻，负值说明净撤退' },
+            h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(130px,1fr))', gap: 6 } },
+              h('div', { style: { border: `1px solid ${LINE}`, borderRadius: 8, padding: '6px 8px' } }, h('div', { style: { fontSize: 8.5, color: MUTED } }, '净流入板块'), h('div', { style: { fontSize: 14, fontWeight: 700, color: UP } }, `${rows.filter(row => row.netFlow > 0).length} 个`), h('div', { style: { fontSize: 8, color: MUTED } }, fmtMoney(inflow))),
+              h('div', { style: { border: `1px solid ${LINE}`, borderRadius: 8, padding: '6px 8px' } }, h('div', { style: { fontSize: 8.5, color: MUTED } }, '净流出板块'), h('div', { style: { fontSize: 14, fontWeight: 700, color: DOWN } }, `${rows.filter(row => row.netFlow < 0).length} 个`), h('div', { style: { fontSize: 8, color: MUTED } }, fmtMoney(outflow))),
+              h('div', { style: { border: `1px solid ${LINE}`, borderRadius: 8, padding: '6px 8px' } }, h('div', { style: { fontSize: 8.5, color: MUTED } }, '合力'), h('div', { style: { fontSize: 14, fontWeight: 700, color: pctColor(inflow + outflow) } }, fmtMoney(inflow + outflow)), h('div', { style: { fontSize: 8, color: MUTED } }, `${strength}度`))),
+            h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(220px,1fr))', gap: 8, marginTop: 6 } },
+              h('div', {}, h('div', { style: { fontSize: 8.5, color: UP, marginBottom: 3 } }, '资金净流入前五'), topIn.map(row => h('div', { key: row.code, style: { display: 'flex', justifyContent: 'space-between', fontSize: 8.5, padding: '2px 0', borderBottom: `1px solid ${LINE}` } }, h('span', {}, row.name), h('b', { style: { color: UP, fontVariantNumeric: 'tabular-nums' } }, fmtMoney(row.netFlow))))),
+              h('div', {}, h('div', { style: { fontSize: 8.5, color: DOWN, marginBottom: 3 } }, '资金净流出前五'), topOut.map(row => h('div', { key: row.code, style: { display: 'flex', justifyContent: 'space-between', fontSize: 8.5, padding: '2px 0', borderBottom: `1px solid ${LINE}` } }, h('span', {}, row.name), h('b', { style: { color: DOWN, fontVariantNumeric: 'tabular-nums' } }, fmtMoney(row.netFlow)))))))
+        })(),
         h('div', { style: { fontSize: 8, color: MUTED } },
-          `缺失：${(data.missing ?? []).length ? data.missing.join('、') : '无'} · 数据源：东财 → 腾讯 → 新浪${data.source?.providers ? `（本次 东财 ${data.source.providers.eastmoney} / 腾讯 ${data.source.providers.tencent} / 新浪 ${data.source.providers.sina} / 新浪b ${data.source.providers.sina_b ?? 0}）` : ''}${data.source?.error ? ` · ${data.source.error}` : ''}`),
+          `缺失：${(data.missing ?? []).length ? data.missing.join('、') : '无'} · 数据源：东财/腾讯/新浪/币安/金十${data.source?.providers ? `（本次 东财 ${data.source.providers.eastmoney} / 腾讯 ${data.source.providers.tencent} / 新浪 ${data.source.providers.sina} / 币安 ${data.source.providers.binance ?? 0} / 金十 ${data.source.providers.jin10 ?? 0}）` : ''}${data.source?.error ? ` · ${data.source.error}` : ''}`),
         detail,
         h('div', { style: { fontSize: 8, color: MUTED, lineHeight: 1.6 } },
           '读法：先看一片红/绿还是结构性分化，再看资金从哪流向哪；政策/人物/笔记三个拨盘尚未接入，先显示未知，不参与世界分。'))

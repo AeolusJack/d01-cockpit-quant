@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 
-const TTL = 60_000
+const TTL = 30_000
 const state = { at: 0, value: null, pending: null }
 
 // 只放已经人工验证过 secid 的标的；新增前先用 stock/get 验一次。
@@ -323,4 +323,34 @@ export async function loadDailyBars(secid, limit = 160) {
     dailyCache.set(key, { at: Date.now(), value: null })
     return null
   }
+}
+
+
+// —— 币安公开行情（vision 域名优先；api.binance.com 在部分地区被断连）——
+const binanceState = { at: 0, value: [], pending: null }
+const BINANCE_SYMBOLS = ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT', 'DOGEUSDT', 'ADAUSDT', 'AVAXUSDT', 'LINKUSDT', 'LTCUSDT', 'BCHUSDT', 'TRXUSDT']
+const BINANCE_NAMES = { BTCUSDT: '比特币', ETHUSDT: '以太坊', SOLUSDT: 'Solana', BNBUSDT: 'BNB', XRPUSDT: 'XRP', DOGEUSDT: '狗狗币', ADAUSDT: 'Cardano', AVAXUSDT: 'Avalanche', LINKUSDT: 'Chainlink', LTCUSDT: '莱特币', BCHUSDT: '比特币现金', TRXUSDT: 'TRON' }
+export function loadBinanceQuotes({ force = false } = {}) {
+  if (!force && binanceState.at && Date.now() - binanceState.at < 30_000) return Promise.resolve(binanceState.value)
+  if (binanceState.pending) return binanceState.pending
+  binanceState.pending = (async () => {
+    const symbols = encodeURIComponent(JSON.stringify(BINANCE_SYMBOLS))
+    for (const host of ['https://data-api.binance.vision', 'https://api.binance.com']) {
+      try {
+        const response = await fetch(`${host}/api/v3/ticker/24hr?symbols=${symbols}`, { signal: AbortSignal.timeout(7000) })
+        if (!response.ok) continue
+        const data = await response.json()
+        const rows = (Array.isArray(data) ? data : []).map(row => {
+          const pct = Number(row.priceChangePercent)
+          const price = Number(row.lastPrice)
+          if (!Number.isFinite(pct) || !Number.isFinite(price)) return null
+          return { key: String(row.symbol).replace('USDT', ''), symbol: row.symbol, name: BINANCE_NAMES[row.symbol] ?? row.symbol, price, pct, quoteVolume: Number(row.quoteVolume) || null, origin: 'binance' }
+        }).filter(Boolean)
+        if (rows.length) { binanceState.value = rows; binanceState.at = Date.now() }
+        return rows
+      } catch { /* try next host */ }
+    }
+    return binanceState.value
+  })().finally(() => { binanceState.pending = null })
+  return binanceState.pending
 }

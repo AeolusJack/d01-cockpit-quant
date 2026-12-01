@@ -8,6 +8,10 @@ import { buildStrategyProfile, loadWorldOverride } from './profile.js'
 import { calendarView } from './calendar.js'
 import { linkageView, linkageRisk } from './linkage.js'
 import { strategyProfile } from './strategy-evolve.js'
+import { flowView } from './flow.js'
+import { sessionInfo } from './session.js'
+import { loadJin10News } from './news.js'
+import { loadBinanceQuotes } from './sources.js'
 
 const clamp = (value, min = -1, max = 1) => Math.max(min, Math.min(max, value))
 const avg = list => list.length ? list.reduce((a, b) => a + b, 0) / list.length : null
@@ -89,7 +93,11 @@ export function outlookFor(worldScore, risk, liquidity, knownCount = 0) {
 
 export async function worldView({ includeSectors = true } = {}) {
   const { quotes, missing, error, providers } = await loadGlobalQuotes()
-  const sectors = await loadSectors().catch(() => [])
+  const [sectors, news, binance] = await Promise.all([
+    loadSectors().catch(() => []),
+    loadJin10News().catch(() => []),
+    loadBinanceQuotes().catch(() => []),
+  ])
   // 行情缺口自动生成人工确认任务，10 分钟最多一次，避免刷屏。
   pruneQuoteGaps(CATALOG.filter(item => quotes.has(item.key)).map(item => item.key))
   if (missing.length && Date.now() - lastGapScan > 600000) { lastGapScan = Date.now(); scanQuoteGaps(missing) }
@@ -98,8 +106,22 @@ export async function worldView({ includeSectors = true } = {}) {
   const snapshot = lastGood()
   const globals = CATALOG.map(meta => assetRow(meta, quotes.get(meta.key)))
   const locals = snapshotRows(snapshot)
+  const localCrypto = new Set(locals.filter(row => row.region === '加密').map(row => String(row.key).replace('USDT', '')))
+  const cryptos = binance.filter(row => !localCrypto.has(row.key)).map(row => ({
+    key: row.key,
+    name: row.name,
+    region: '加密',
+    group: '主流币',
+    weight: row.quoteVolume ? Math.max(1, Math.min(4, Math.log10(row.quoteVolume) - 5)) : 2,
+    price: row.price,
+    pct: row.pct,
+    heat: heatOf(row.pct, 2),
+    source: 'binance',
+    at: Date.now(),
+    profile: { vol: Math.abs(row.pct) >= 4 ? '高波动' : '中波动', style: '24h连续交易' },
+  }))
   const byRegion = {}
-  for (const asset of [...globals, ...locals]) {
+  for (const asset of [...globals, ...locals, ...cryptos]) {
     byRegion[asset.region] ??= []
     byRegion[asset.region].push(asset)
   }
@@ -170,14 +192,16 @@ export async function worldView({ includeSectors = true } = {}) {
     notes: noteView,
     profile,
     bottom: { lights: bottomLights, score: avg(bottomLights.map(l => l.value).filter(v => v != null)), label: bottomLights.filter(l => l.value != null && l.value > 0).length >= 2 ? '偏底部' : '未确认' },
-    assets: [...globals, ...locals],
+    assets: [...globals, ...locals, ...cryptos],
+    crypto: cryptos,
+    news,
     sectors,
     inbox: { summary: inboxSummary(), items: listInbox() },
     byRegion,
-    totals: { assets: globals.length + locals.length, global: globals.length, local: locals.length, weight: totalWeight },
+    totals: { assets: globals.length + locals.length + cryptos.length, global: globals.length, local: locals.length, crypto: cryptos.length, weight: totalWeight },
     gold: gld ? { pct: gld.pct } : null,
     missing,
-    source: { name: '东方财富 + 腾讯 + 本地快照', providers: providers ?? null, error: error ?? null, at: Date.now() },
+    source: { name: '东方财富 + 腾讯 + 新浪 + 币安 + 金十', providers: { ...(providers ?? {}), binance: cryptos.length, jin10: news.length }, error: error ?? null, at: Date.now() },
     explanation: '世界分只由风险偏好、流动性、市场宽度三项可观测代理合成；政策/人物来自已确认剧本，笔记按 #偏多/#偏空 标签参与，未标注则显示未知。点任一格子可看它的涨跌、权重和所属分组。',
   }
 }
