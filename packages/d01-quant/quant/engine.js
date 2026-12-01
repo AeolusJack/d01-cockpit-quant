@@ -239,7 +239,7 @@ export async function evaluate(def, deriv, extra = [], overlay = null, tuning = 
   const net = vetoed ? 0 : Number(((combined.net + adjust) * marketSession.netMult).toFixed(4))
   const direction = vetoed ? 'flat' : net >= threshold ? 'long' : net <= -threshold ? 'short' : 'flat'
   const shaped = { ...combined, net, direction, baseNet: combined.net, llmAdjust: adjust || null, vetoed, session: marketSession }
-  const planTuning = matched?.tuning ?? config.strategies?.tuning ?? {}
+  const planTuning = matched?.tuning ?? tuning?.tuning ?? loadConfig().strategies?.tuning ?? {}
   const plan = planFor(shaped, { price: features.price, atrValue: features.atr, targetMultiple: planTuning.targetMultiple, stopMultiple: planTuning.stopMultiple })
   const reference = plan ?? (Math.abs(net) >= 0.02
     ? planFor({ net, direction: net > 0 ? 'long' : 'short' }, { price: features.price, atrValue: features.atr, targetMultiple: planTuning.targetMultiple, stopMultiple: planTuning.stopMultiple })
@@ -1058,7 +1058,9 @@ async function buildSnapshot({ tick = false } = {}) {
   }
   lastError = null
   try { captureTick(lastSnapshot) } catch { /* memory capture must never break a tick */ }
-  try { writeFileSync(join(stateDir(), 'last-snapshot.json'), JSON.stringify({ ...lastSnapshot, stale: false })) } catch { /* display cache must never break a tick */ }
+  if (lastSnapshot.instruments?.length) {
+    try { writeFileSync(join(stateDir(), 'last-snapshot.json'), JSON.stringify({ ...lastSnapshot, stale: false })) } catch { /* display cache must never break a tick */ }
+  }
   return lastSnapshot
 }
 

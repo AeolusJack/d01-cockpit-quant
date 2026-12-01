@@ -1,3 +1,8 @@
+## 3.0.4
+
+- 修复 `evaluate` 误引用未定义 `config` 导致全部标的“config is not defined”、决策依据/运行台空白的根因；计划参数改从 `tuning` 读取。
+- 空快照不再覆盖磁盘缓存；只有含标的的有效快照才写入 `last-snapshot.json`。
+
 ## 3.0.3
 
 - `/d01/api/snapshot` 非强制 tick 请求优先返回内存/磁盘缓存快照，避免首次打开决策依据时等待全量行情。
