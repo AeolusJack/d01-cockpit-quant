@@ -28,6 +28,7 @@ function openLong() {
     atr: 2,
     regime: 'bull',
     conviction: 1,
+    strategyIds: ['trend', 'breakout'],
     direction: 'long',
     stop: 95,
     target1: 110,
@@ -86,4 +87,11 @@ test('costs field does not change book equity', () => {
   const near = (a, b) => Math.abs(a - b) < 0.01
   assert.ok(near(state.equity, 101575.04), `equity ${state.equity}`)
   assert.ok(state.equity > equityAfterOpen, 'equity should increase on a winner')
+})
+
+test('strategy attribution survives open -> close', () => {
+  const state = openLong()
+  assert.deepEqual(state.positions.BTCUSDT.strategyIds, ['trend', 'breakout'])
+  const trade = paper.closeInstrument(state, 'BTCUSDT', 110, 'manual', { ts: 1_010_000 })
+  assert.deepEqual(trade.strategyIds, ['trend', 'breakout'])
 })
