@@ -43,6 +43,9 @@ export function saveScenario(input = {}) {
     invalidation: String(input.invalidation ?? '').trim().slice(0, 240),
     source: String(input.source ?? '').trim().slice(0, 160),
     confirmed: Boolean(input.confirmed),
+    confirmedBy: input.confirmedBy ?? (input.confirmed ? 'human' : null),
+    confirmedAt: input.confirmedAt ?? (input.confirmed ? now : null),
+    autoRule: input.autoRule ?? null,
     outcome: input.outcome && typeof input.outcome === 'object' ? input.outcome : null,
     updatedAt: now,
   }

@@ -138,7 +138,41 @@ export async function scanActorDrafts({ force = false } = {}) {
   })
   if (created.length) save([...current, ...created])
   lastError = llmError
-  return { created, scanned: news.length, llm: Boolean(llmDrafts.length), llmError }
+  const auto = autoConfirmDrafts()
+  return { created, scanned: news.length, llm: Boolean(llmDrafts.length), llmError, auto }
+}
+
+const INFLUENCE = [
+  [/美联储|鲍威尔|FOMC|白宫|特朗普|美国政府|OPEC|欧佩克/, 0.92],
+  [/中国央行|人民银行|日本央行|BOJ|财政部/, 0.82],
+  [/英伟达|黄仁勋|NVIDIA|台积电|TSMC/, 0.76],
+  [/苹果|特斯拉|马斯克/, 0.68],
+]
+export function influenceOf(draft = {}) {
+  const rule = INFLUENCE.find(([pattern]) => pattern.test(`${draft.actor ?? ''} ${draft.headline ?? ''}`))
+  const confidence = Number(draft.confidence ?? 60) / 100
+  return Number(Math.min(1, (rule?.[1] ?? 0.5) + Math.max(0, confidence - 0.5) * 0.2).toFixed(2))
+}
+export function autoConfirmDrafts({ now = Date.now(), force = false } = {}) {
+  const items = load()
+  const keep = []
+  const confirmed = []
+  const expired = []
+  for (const draft of items) {
+    const ageHours = Math.max(0, (now - Date.parse(draft.createdAt ?? new Date(now).toISOString())) / 3600000)
+    const influence = influenceOf(draft)
+    const ttl = influence >= 0.75 ? 4 : influence >= 0.55 ? 12 : 24
+    if ((ageHours >= ttl && influence >= 0.6) || (force && influence >= 0.6)) {
+      const scenario = saveScenario({ ...draft, confirmed: true, confirmedBy: 'auto', confirmedAt: new Date(now).toISOString(), autoRule: `影响力 ${influence} · 超时 ${ttl}h 自动确认` })
+      confirmed.push({ id: draft.id, actor: draft.actor, influence, scenarioId: scenario.id })
+    } else if (ageHours >= 24) {
+      expired.push({ id: draft.id, actor: draft.actor, influence })
+    } else {
+      keep.push(draft)
+    }
+  }
+  save(keep)
+  return { confirmed, expired, pending: keep.length }
 }
 
 export function listActorDrafts() { return load().sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt))) }
@@ -146,8 +180,8 @@ export function discardActorDraft(id) { save(load().filter(item => item.id !== i
 export function confirmActorDraft(id) {
   const draft = load().find(item => item.id === id)
   if (!draft) throw new Error('草稿不存在')
-  const scenario = saveScenario({ ...draft, confirmed: true, source: `${draft.source} · ${draft.sourceUrl || draft.headline}` })
+  const scenario = saveScenario({ ...draft, confirmed: true, confirmedBy: 'human', confirmedAt: new Date().toISOString(), source: `${draft.source} · ${draft.sourceUrl || draft.headline}` })
   discardActorDraft(id)
   return scenario
 }
-export function actorDraftSummary() { const items = load(); return { total: items.length, policy: items.filter(item => item.kind === 'policy').length, actor: items.filter(item => item.kind === 'actor').length, llmReady: brainReady(), error: lastError } }
+export function actorDraftSummary() { const items = load(); return { total: items.length, policy: items.filter(item => item.kind === 'policy').length, actor: items.filter(item => item.kind === 'actor').length, llmReady: brainReady(), error: lastError, items: items.map(item => ({ ...item, influence: influenceOf(item), ttlHours: influenceOf(item) >= 0.75 ? 4 : influenceOf(item) >= 0.55 ? 12 : 24 })) } }

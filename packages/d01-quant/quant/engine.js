@@ -30,6 +30,7 @@ import { gateFor, structuredCore } from './memory/core.js'
 import { currentWorldProfile, currentWorldScore, strategicScale } from './world/index.js'
 import { strategyProfileFromState } from './world/profile.js'
 import { matchStrategy } from './world/strategy-evolve.js'
+import { sessionInfo } from './world/session.js'
 import { autotrainRisk, recordAutotrain } from './autotrain.js'
 import { memoryDb } from './memory/store.js'
 import { marketOrder as okxMarketOrder, applySettings as okxApplySettings, test as okxTest } from './venue-okx.js'
@@ -218,7 +219,8 @@ export async function evaluate(def, deriv, extra = [], overlay = null, tuning = 
   const tRegime = clock()
   const chan = def.market === 'cn' ? chanAnalyze(fast) : undefined
   const tChan = clock()
-  const threshold = (def.market === 'cn' ? 0.18 : 0.24) * (1 + (Number(overlay?.gateTweak) || 0))
+  const marketSession = sessionInfo(def.market)
+  const threshold = (def.market === 'cn' ? 0.18 : 0.24) * (1 + (Number(overlay?.gateTweak) || 0)) * marketSession.thresholdMult
   // A profitable archived combination for this regime overrides the global
   // weights. Otherwise the trained global weights stay in force.
   const matched = matchStrategy(regime.id)
@@ -231,9 +233,9 @@ export async function evaluate(def, deriv, extra = [], overlay = null, tuning = 
   // LLM overlay: a bounded nudge plus an optional veto, never a size change.
   const adjust = overlay?.adjust?.[def.key] ?? 0
   const vetoed = Array.isArray(overlay?.veto) && overlay.veto.includes(def.key)
-  const net = vetoed ? 0 : Number((combined.net + adjust).toFixed(4))
+  const net = vetoed ? 0 : Number(((combined.net + adjust) * marketSession.netMult).toFixed(4))
   const direction = vetoed ? 'flat' : net >= threshold ? 'long' : net <= -threshold ? 'short' : 'flat'
-  const shaped = { ...combined, net, direction, baseNet: combined.net, llmAdjust: adjust || null, vetoed }
+  const shaped = { ...combined, net, direction, baseNet: combined.net, llmAdjust: adjust || null, vetoed, session: marketSession }
   const planTuning = matched?.tuning ?? config.strategies?.tuning ?? {}
   const plan = planFor(shaped, { price: features.price, atrValue: features.atr, targetMultiple: planTuning.targetMultiple, stopMultiple: planTuning.stopMultiple })
   const reference = plan ?? (Math.abs(net) >= 0.02
@@ -244,6 +246,7 @@ export async function evaluate(def, deriv, extra = [], overlay = null, tuning = 
   return {
     key: def.key,
     label: def.label,
+    session: marketSession,
     zh: def.zh,
     market: def.market,
     kind: def.kind,
@@ -561,11 +564,12 @@ async function buildSnapshot({ tick = false } = {}) {
     const worldScale = profile?.riskScale ?? strategicScale(worldScore).scale
     const training = autotrainRisk(state.equity)
     const trainingScale = training.enabled ? Number(training.riskScale ?? 1) : 1
-    sizing.riskPerTrade = Number((sizing.riskPerTrade * worldScale * trainingScale).toFixed(6))
+    const sessionRisk = sessionInfo('us').riskMult
+    sizing.riskPerTrade = Number((sizing.riskPerTrade * worldScale * trainingScale * sessionRisk).toFixed(6))
     for (const [key, value] of Object.entries(profile?.symbolBias ?? {})) sizing.bias[key] = Number(((sizing.bias[key] ?? 1) * value).toFixed(6))
     const worldBlock = Boolean(profile?.blockOpen) || strategicScale(worldScore).block
     const entryThreshold = Number(profile?.threshold ?? 0.24)
-    coreSummary = { ...coreSummary, world: worldScore, worldScale, worldBlock, profile: profile ? { mode: profile.mode, direction: profile.direction, threshold: profile.threshold, weights: profile.weights, reliability: profile.reliability } : null }
+    coreSummary = { ...coreSummary, world: worldScore, worldScale, worldBlock, sessionRisk, profile: profile ? { mode: profile.mode, direction: profile.direction, threshold: profile.threshold, weights: profile.weights, reliability: profile.reliability } : null }
     const result = paper.step(state, updates, { threshold: entryThreshold, fees: config.fees, trail: scaleTrail(config.exitPolicy?.trail ?? null, overlay?.trailBias), sizing, blockOpen: coreGate.blockOpen || worldBlock })
     for (const gate of coreGate.gates) {
       const stamp = `${gate.key}:${gate.action}`

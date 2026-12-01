@@ -51,13 +51,14 @@ import { CHANNEL_TYPES, NOTIFY_KINDS, imStatus, publicNotify, testNotify } from 
 import { bindIm } from './quant/im-channel.js'
 import { apply as coachApply, coachReady, digest, history as coachHistory, suggest as coachSuggest } from './quant/coach.js'
 import { currentWorldScore, worldView } from './quant/world/index.js'
+import { brainView } from './quant/world/brain.js'
 import { listTraces as listStrategyTraces, rollbackTrace as rollbackStrategyTrace, saveTrace as saveStrategyTrace } from './quant/world/strategy-evolve.js'
 import { loadSectors } from './quant/world/sources.js'
 import { loadWorldOverride, saveWorldOverride } from './quant/world/profile.js'
 import { autotrainStatus, checkpointAutotrain, progressOf, setAutoSession, startAutotrain, stopAutotrain } from './quant/autotrain.js'
 import { listInbox, inboxSummary, scanQuoteGaps, resolveInboxTask } from './quant/world/inbox.js'
 import { listMessages, messagesSummary, markAllRead, markRead, pushMessage } from './quant/messages.js'
-import { actorDraftSummary, confirmActorDraft, discardActorDraft, listActorDrafts, scanActorDrafts } from './quant/world/actors.js'
+import { actorDraftSummary, autoConfirmDrafts, confirmActorDraft, discardActorDraft, listActorDrafts, scanActorDrafts } from './quant/world/actors.js'
 import { saveManualQuotes } from './quant/world/sources.js'
 import { saveEvent, removeEvent, eventView } from './quant/world/events.js'
 import { recordScenarioOutcome } from './quant/world/scenarios.js'
@@ -289,6 +290,9 @@ export function apply(ctx) {
             action: { type: 'open-panel', view: 'world' },
             dedupeKey: `draft:${item.id}`,
           })
+        }
+        for (const item of result.auto?.confirmed ?? []) {
+          pushMessage({ category: 'policy', title: `剧本已自动建档 · ${item.actor}`, body: `影响力 ${item.influence}，超过时限自动确认；可在剧本页回退/删除。`, meta: { scenarioId: item.scenarioId, auto: true }, action: { type: 'open-panel', view: 'world' }, dedupeKey: `auto-confirm:${item.scenarioId}` })
         }
       } catch { /* 新闻失败不阻断插件 */ }
     }
@@ -595,10 +599,12 @@ export function apply(ctx) {
       return { ok: true, scenario }
     }, 'POST')
     endpoint('world/actors/discard', async (url, req) => { const body = await readJson(req); discardActorDraft(body.id); return { ok: true } }, 'POST')
+    endpoint('world/actors/auto-confirm', async () => ({ ok: true, ...autoConfirmDrafts() }), 'POST')
     endpoint('messages', async url => { const limit = Math.min(100, Math.max(1, Number(url.searchParams.get('limit') ?? 20))); const offset = Math.max(0, Number(url.searchParams.get('offset') ?? 0)); return { ok: true, items: listMessages(limit, offset), summary: messagesSummary(), limit, offset, hasMore: listMessages(limit + 1, offset).length > limit } })
     endpoint('messages/read', async (url, req) => { const body = await readJson(req); return { ok: true, summary: body.id ? markRead(body.id) : markAllRead() } }, 'POST')
     endpoint('messages/archive', async (url, req) => archiveMessage((await readJson(req)).id), 'POST')
     endpoint('world/strategy/traces', async () => listStrategyTraces())
+    endpoint('experience-cloud', async () => brainView())
     endpoint('world/strategy/trace', async (url, req) => {
       const body = await readJson(req)
       const snapshot = loadState().snapshot ?? {}
@@ -612,7 +618,22 @@ export function apply(ctx) {
         target: item.plan?.takeProfit ?? null,
         strategies: (item.signal?.contributions ?? []).slice(0, 3).map(row => row.id),
       })).filter(item => item.net != null).sort((a, b) => Math.abs(b.net) - Math.abs(a.net))
-      return saveStrategyTrace({ ...body, plans: Array.isArray(body.plans) && body.plans.length ? body.plans : plans, context: { ...(body.context ?? {}), worldScore: currentWorldScore() } })
+      const world = await worldView({ includeSectors: false }).catch(() => null)
+      const state = loadState()
+      const train = autotrainStatus()
+      const progress = progressOf(train, state.equity)
+      const context = {
+        ...(body.context ?? {}),
+        worldScore: currentWorldScore(),
+        pnl: progress.realizedPnl,
+        equity: progress.equity,
+        session: world?.session ?? null,
+        flow: world?.flow ?? null,
+        calendar: world?.calendar ?? null,
+        linkage: world?.linkage ?? null,
+        news: (world?.scenarios?.items ?? []).slice(0, 6).map(item => `${item.actor}: ${item.action}`),
+      }
+      return saveStrategyTrace({ ...body, plans: Array.isArray(body.plans) && body.plans.length ? body.plans : plans, context })
     }, 'POST')
     endpoint('world/strategy/rollback', async (url, req) => rollbackStrategyTrace((await readJson(req)).id), 'POST')
     endpoint('world/scenarios', async () => ({ ok: true, items: worldScenarios() }))

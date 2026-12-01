@@ -122,6 +122,8 @@ export async function worldView({ includeSectors = true } = {}) {
     { id: 'liquidity', label: '流动性', value: liquidity, note: liquidity == null ? '缺长债/美元' : liquidity > 0.15 ? '宽松' : liquidity < -0.15 ? '收紧' : '中性' },
     { id: 'capitulation', label: '投降', value: capitulation, note: capitulation == null ? '未出现广谱下跌' : '下跌家数占优且风险偏弱' },
   ]
+  const flow = flowView(snapshot)
+  const session = sessionInfo('us')
   const scenarioView = scenarioDials(listScenarios())
   let noteView = { score: null, bull: 0, bear: 0, total: 0, recent: [] }
   try {
@@ -140,6 +142,7 @@ export async function worldView({ includeSectors = true } = {}) {
     { id: 'policy', label: '政策', value: scenarioView.policy, note: scenarioView.policy == null ? '没有已确认政策剧本' : `${scenarioView.confirmed} 条已确认剧本合成` },
     { id: 'actors', label: '人物/地缘', value: scenarioView.actors, note: scenarioView.actors == null ? '没有已确认人物剧本' : `${scenarioView.confirmed} 条已确认剧本合成` },
     { id: 'notes', label: '笔记', value: noteView.score, note: noteView.total ? `${noteView.total} 条笔记 · 明确偏多 ${noteView.bull} / 偏空 ${noteView.bear}` : '还没有笔记；在交易笔记里记一条并打 #偏多/#偏空' },
+    { id: 'flow', label: '资金博弈', value: flow.score, note: flow.score == null ? flow.note : `${flow.side} · 大资金 ${flow.bigMoney}% · 宽度 ${flow.breadth == null ? '—' : Math.round(flow.breadth * 100) + '%'}` },
   ]
   const calendar = calendarView()
   const linkage = await linkageView()
@@ -147,7 +150,7 @@ export async function worldView({ includeSectors = true } = {}) {
   const linkageScore = linkageRisk(linkage, Number.isFinite(dollarPct) ? dollarPct : null)
   // Calendar and cross-market linkage tilt the strategic gate a little. They
   // never change exits; they only shift new-entry risk budget.
-  lastWorldScore = clamp((worldScore == null ? 0 : worldScore) + (calendar.score ?? 0) * 0.15 + linkageScore * 0.2)
+  lastWorldScore = clamp((worldScore == null ? 0 : worldScore) + (calendar.score ?? 0) * 0.15 + linkageScore * 0.2 + (flow.score ?? 0) * 0.12)
   const profile = buildStrategyProfile({ worldScore, dials, calibration: scenarioCalibration(), notes: noteView, override: loadWorldOverride() })
   const registry = strategyProfile()
   lastProfile = profile
@@ -160,6 +163,8 @@ export async function worldView({ includeSectors = true } = {}) {
     outlook,
     scenarios: { ...scenarioView, items: listScenarios(), calibration: scenarioCalibration() },
     calendar,
+    session,
+    flow,
     linkage: { ...linkage, risk: linkageScore },
     strategies: registry,
     notes: noteView,

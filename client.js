@@ -3484,6 +3484,11 @@ function createStore(initial) {
                 h('br'), '其余  观望（不下单）'),
               h('div', { style: { fontSize: 8.8, color: MUTED, marginTop: 4, lineHeight: 1.55 } },
                 `A股阈值 0.18，美股/币 0.24，再由 AI 覆盖层微调；当前 ${active.market === 'cn' ? 'A股' : active.market === 'crypto' ? '币圈' : '美股'}阈值 ${gate.toFixed(3)}。`)),
+            h('div', { style: { border: `1px solid ${LINE}`, borderRadius: 9, padding: '8px 10px', background: 'var(--dsw-alias-bg-layer-1)' } },
+              h('div', { style: { fontSize: 9, color: MUTED, marginBottom: 4 } }, '交易时段（新开仓闸门）'),
+              h('div', { style: { fontSize: 12, fontWeight: 650, color: WARN } }, signal.session?.label ?? '未记录时段'),
+              h('div', { style: { fontSize: 9, color: MUTED, marginTop: 4, lineHeight: 1.6 } },
+                `阈值 ×${signal.session?.thresholdMult ?? 1} · 风险预算 ×${signal.session?.riskMult ?? 1} · 净分 ×${signal.session?.netMult ?? 1}；${signal.session?.note ?? '时段模块未返回，按中性处理。'}`)),
           )),
         h(Section, { title: '选中标的的算账过程', hint: '点标的切换；所有数字来自本轮快照', right: h('div', { style: { display: 'flex', gap: 4, flexWrap: 'wrap', justifyContent: 'flex-end' } },
           items.slice(0, 10).map(item => h(Chip, {
@@ -6404,6 +6409,7 @@ function createStore(initial) {
               h('span', { style: { fontWeight: 600 } }, `${item.actor} · ${item.action}`),
               h('span', { style: { color: item.impact === 'bullish' ? UP : item.impact === 'bearish' ? DOWN : MUTED } }, `${item.impact} ${Math.round(item.probability * 100)}%`),
               h('span', { style: { color: MUTED } }, `${item.horizon} · ${item.kind}`),
+              item.confirmed ? h('span', { style: { fontSize: 8, color: item.confirmedBy === 'auto' ? WARN : MUTED, border: `1px solid ${LINE}`, borderRadius: 7, padding: '0 4px' } }, item.confirmedBy === 'auto' ? '自动建档' : '人工确认') : null,
               item.confirmed ? ['hit', 'miss', 'flat'].map(result => h(Chip, {
                 key: result,
                 active: item.outcome?.result === result,
@@ -6577,7 +6583,7 @@ function createStore(initial) {
             h('div', { style: { display: 'flex', alignItems: 'baseline', gap: 6 } },
               h('span', { style: { fontSize: 8.5, padding: '1px 4px', borderRadius: 3, background: item.kind === 'policy' ? '#7c5cff22' : '#2f81f722', color: item.kind === 'policy' ? '#8b6cff' : '#4c9aff' } }, item.kind === 'policy' ? '政策' : '人物'),
               h('span', { style: { fontSize: 11, fontWeight: 600 } }, item.actor),
-              h('span', { style: { fontSize: 8.5, color: MUTED, marginLeft: 'auto' } }, `${item.origin === 'llm' ? 'AI' : '规则'} · ${Math.round((item.probability ?? 0) * 100)}% · ${item.horizon}`)),
+              h('span', { style: { fontSize: 8.5, color: MUTED, marginLeft: 'auto' } }, `${item.origin === 'llm' ? 'AI' : '规则'} · ${Math.round((item.probability ?? 0) * 100)}% · 影响力 ${item.influence ?? '—'} · ${item.ttlHours ?? 24}h后自动`)),
             h('div', { style: { fontSize: 10, marginTop: 2 } }, `${item.action} · ${item.impact === 'bullish' ? '偏多' : item.impact === 'bearish' ? '偏空' : '中性'}`),
             h('div', { style: { fontSize: 9, color: MUTED, marginTop: 3, lineHeight: 1.45 } }, `${item.trigger}；失效：${item.invalidation}`),
             h('div', { style: { fontSize: 8.5, color: MUTED, marginTop: 3, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } }, `${item.source} · ${item.headline ?? ''}`),
@@ -6830,11 +6836,13 @@ function createStore(initial) {
         h('div', { style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' } },
           h('span', { style: { fontSize: 13, fontWeight: 600 } }, '全球态势'),
           h('span', { style: { fontSize: 9, color: MUTED } }, `世界分 ${data.world?.score == null ? '未知' : Number(data.world.score).toFixed(2)} · ${data.world?.label ?? ''}`),
+          data.session ? h('span', { style: { fontSize: 9, color: WARN, border: `1px solid ${LINE}`, borderRadius: 7, padding: '1px 6px' } }, `${data.session.label} · 阈值×${data.session.thresholdMult} · 风险×${data.session.riskMult}`) : null,
           h('span', { style: { fontSize: 9, color: MUTED } }, `${data.totals?.assets ?? 0} 个资产 · 更新 ${new Date(data.at).toLocaleTimeString('zh-CN')}`),
           h('div', { style: { marginLeft: 'auto' } }, h(Chip, { onClick: () => { void load() } }, busy ? '刷新中…' : '刷新'))),
         h('div', { style: { fontSize: 9, color: MUTED, lineHeight: 1.7 } }, data.explanation),
         error ? h('div', { style: { fontSize: 9, color: DOWN } }, `刷新失败，显示上次数据：${error}`) : null,
         h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(110px,1fr))', gap: 6 } }, dials),
+        data.flow ? h('div', { style: { fontSize: 9, color: MUTED, border: `1px solid ${LINE}`, borderRadius: 8, padding: '5px 8px' } }, `资金博弈：${data.flow.side} · 分数 ${data.flow.score ?? '—'} · 大资金 ${data.flow.bigMoney ?? '—'}% · 宽度 ${data.flow.breadth == null ? '—' : Math.round(data.flow.breadth * 100) + '%'} · 狙击风险 ${data.flow.sniperRisk ?? '—'}。${data.flow.note}`) : null,
         h(Section, { title: '底部四灯', hint: '估值 / 政策 / 流动性 / 投降：亮几盏决定观察、试仓还是加仓' },
           h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(120px,1fr))', gap: 6 } },
             ((data.bottom?.lights) ?? []).map(light => h('div', { key: light.id, style: { border: `1px solid ${LINE}`, borderRadius: 8, padding: '6px 8px' } },
@@ -6975,6 +6983,130 @@ function createStore(initial) {
             h(StrategyCard, { state, t })))
     }
 
+
+    function TraceChart({ traces, activeId, onPick }) {
+      const width = 1000
+      const height = 210
+      const pad = 24
+      const rows = traces.map((trace, index) => ({ trace, index, pnl: Number(trace.pnl ?? 0) }))
+      const values = rows.map(row => row.pnl)
+      const min = Math.min(0, ...values)
+      const max = Math.max(0, ...values)
+      const span = Math.max(1, max - min)
+      const x = index => pad + (rows.length <= 1 ? 0 : (index / (rows.length - 1)) * (width - pad * 2))
+      const y = value => pad + ((max - value) / span) * (height - pad * 2)
+      const path = rows.map((row, index) => `${index ? 'L' : 'M'} ${x(index).toFixed(1)} ${y(row.pnl).toFixed(1)}`).join(' ')
+      const best = rows.reduce((a, b) => (b.pnl > a.pnl ? b : a), rows[0] ?? null)
+      const worst = rows.reduce((a, b) => (b.pnl < a.pnl ? b : a), rows[0] ?? null)
+      return h('svg', { viewBox: `0 0 ${width} ${height}`, style: { width: '100%', height: 230, display: 'block' } },
+        h('line', { x1: pad, x2: width - pad, y1: y(0), y2: y(0), stroke: LINE, strokeDasharray: '3 4' }),
+        path ? h('path', { d: path, fill: 'none', stroke: BRAND, strokeWidth: 2 }) : null,
+        rows.map((row, index) => h('g', { key: row.trace.id, style: { cursor: 'pointer' }, onClick: () => onPick(row.trace) },
+          h('circle', { cx: x(index), cy: y(row.pnl), r: activeId === row.trace.id ? 6 : 4, fill: row.pnl >= 0 ? UP : DOWN, stroke: activeId === row.trace.id ? INK : 'transparent', strokeWidth: 1.5 }),
+          (best === row || worst === row) ? h('text', { x: x(index), y: y(row.pnl) - 10, textAnchor: 'middle', fontSize: 10, fill: row.pnl >= 0 ? UP : DOWN }, best === row ? '最高' : '最低') : null,
+        )),
+      )
+    }
+
+    function TrajectoryPage({ t }) {
+      const [traces, setTraces] = useState(null)
+      const [selectedId, setSelectedId] = useState(null)
+      const [sort, setSort] = useState('time')
+      const [message, setMessage] = useState(null)
+      const load = async () => {
+        try { setTraces(await readJson(`${API}/world/strategy/traces`)) } catch (error) { setMessage(String(error?.message ?? error)) }
+      }
+      useEffect(() => { void load() }, [])
+      const list = Array.isArray(traces) ? traces : []
+      const sorted = sort === 'pnl' ? [...list].sort((a, b) => Number(b.pnl ?? 0) - Number(a.pnl ?? 0)) : list
+      const selected = list.find(item => item.id === selectedId) ?? sorted[0] ?? null
+      const best = list.length ? list.reduce((a, b) => Number(b.pnl ?? 0) > Number(a.pnl ?? 0) ? b : a) : null
+      const worst = list.length ? list.reduce((a, b) => Number(b.pnl ?? 0) < Number(a.pnl ?? 0) ? b : a) : null
+      const rollback = async () => {
+        if (!selected) return
+        try { await postJson('world/strategy/rollback', { id: selected.id }); setMessage('已回退到该轨迹，当前权重与 ATR 已恢复'); await load() } catch (error) { setMessage(String(error?.message ?? error)) }
+      }
+      return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 12 } },
+        h('div', { style: { display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' } },
+          h('div', { style: { fontSize: 15, fontWeight: 650 } }, '策略轨迹'),
+          h('div', { style: { fontSize: 10.5, color: MUTED } }, '每次调参/保存都记录权重、ATR、行情、盈亏与开盘计划；点圆点查看，满意就回退。'),
+          h('div', { style: { marginLeft: 'auto', display: 'flex', gap: 6 } },
+            h(Chip, { active: sort === 'time', onClick: () => setSort('time') }, '按时间'),
+            h(Chip, { active: sort === 'pnl', onClick: () => setSort('pnl') }, '按盈亏'),
+            h(Chip, { onClick: () => { void load() } }, '刷新'),
+          ),
+        ),
+        list.length ? h('div', { style: { border: `1px solid ${LINE}`, borderRadius: 12, background: 'var(--dsw-alias-bg-layer-1)', padding: '8px 12px' } },
+          h(TraceChart, { traces: [...list].reverse(), activeId: selected?.id, onPick: trace => setSelectedId(trace.id) }),
+        ) : h('div', { style: { padding: 28, textAlign: 'center', color: MUTED, border: `1px dashed ${LINE}`, borderRadius: 12 } }, '还没有轨迹。自动调参或点“保存当前轨迹”后会出现在这里。'),
+        message ? h('div', { style: { fontSize: 10.5, color: BRAND } }, message) : null,
+        h('div', { style: { display: 'grid', gridTemplateColumns: '1.05fr .95fr', gap: 10 } },
+          h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6, maxHeight: 420, overflowY: 'auto' } },
+            sorted.map(trace => h('div', {
+              key: trace.id,
+              onClick: () => setSelectedId(trace.id),
+              style: { padding: '8px 10px', borderRadius: 9, cursor: 'pointer', border: `1px solid ${selected?.id === trace.id ? BRAND : LINE}`, background: 'var(--dsw-alias-bg-layer-1)' },
+            },
+              h('div', { style: { display: 'flex', gap: 8, alignItems: 'center' } },
+                h('span', { style: { fontSize: 11.5, fontWeight: 600 } }, trace.reason ?? '轨迹'),
+                best?.id === trace.id ? h('span', { style: { fontSize: 9, color: UP, border: `1px solid ${UP}`, borderRadius: 8, padding: '0 5px' } }, '盈利最多') : null,
+                worst?.id === trace.id ? h('span', { style: { fontSize: 9, color: DOWN, border: `1px solid ${DOWN}`, borderRadius: 8, padding: '0 5px' } }, '亏损最多') : null,
+                h('span', { style: { marginLeft: 'auto', fontSize: 11, color: pctColor(trace.pnl), fontVariantNumeric: 'tabular-nums' } }, trace.pnl == null ? '—' : `${trace.pnl > 0 ? '+' : ''}${Number(trace.pnl).toFixed(2)}`),
+              ),
+              h('div', { style: { fontSize: 9.5, color: MUTED, marginTop: 2 } }, `${new Date(trace.at).toLocaleString('zh-CN', { hour12: false })} · ${trace.session?.label ?? trace.session?.phase ?? '未记录时段'} · ${trace.plans?.length ?? 0} 条计划`),
+            )),
+          ),
+          selected ? h('div', { style: { border: `1px solid ${LINE}`, borderRadius: 12, padding: 12, display: 'flex', flexDirection: 'column', gap: 8 } },
+            h('div', { style: { display: 'flex', alignItems: 'center', gap: 8 } },
+              h('div', { style: { fontWeight: 650 } }, selected.reason ?? '轨迹详情'),
+              h('div', { style: { marginLeft: 'auto', display: 'flex', gap: 6 } },
+                h(Chip, { onClick: rollback }, '回退到这条'),
+              ),
+            ),
+            h('div', { style: { fontSize: 10.5, color: MUTED } }, `世界分 ${selected.worldScore ?? '—'} · 季节 ${selected.calendarScore ?? '—'} · 联动 ${selected.linkageCorr ?? '—'} · 资金 ${selected.flow?.side ?? '—'}`),
+            h('div', { style: { fontSize: 10.5 } }, `行情：${selected.session?.label ?? '—'}。${selected.session?.note ?? ''}`),
+            selected.news?.length ? h('div', { style: { fontSize: 10, color: MUTED } }, `时事：${selected.news.map(item => item.length > 28 ? `${item.slice(0, 28)}…` : item).join('；')}`) : null,
+            h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap' } }, Object.entries(selected.weights ?? {}).map(([id, value]) => h('span', { key: id, style: { fontSize: 10, border: `1px solid ${LINE}`, borderRadius: 8, padding: '2px 6px' } }, `${id} ×${Number(value).toFixed(2)}`))),
+            h('div', { style: { fontSize: 10.5, color: MUTED } }, `ATR：止损 ${selected.tuning?.stopMultiple ?? '—'}× · 止盈 ${selected.tuning?.targetMultiple ?? '—'}× · 计划 ${selected.plans?.length ?? 0} 条`),
+            h('div', { style: { fontSize: 10, color: MUTED, maxHeight: 160, overflowY: 'auto' } }, (selected.plans ?? []).slice(0, 6).map(plan => `${plan.label ?? plan.key} ${plan.side ?? ''} 净分 ${plan.net ?? '—'}`).join(' · ') || '这条轨迹没有计划快照'),
+          ) : null,
+        ),
+      )
+    }
+
+    function ExperienceCloud({ t }) {
+      const [data, setData] = useState(null)
+      const [filter, setFilter] = useState('all')
+      const [picked, setPicked] = useState(null)
+      const [error, setError] = useState(null)
+      useEffect(() => { readJson(`${API}/experience-cloud`).then(setData).catch(err => setError(String(err?.message ?? err))) }, [])
+      const kinds = [['all', '全部'], ['experience', '经验'], ['scenario', '剧本'], ['combination', '组合'], ['note', '笔记']]
+      const items = (data?.items ?? []).filter(item => filter === 'all' || item.kind === filter)
+      const palette = value => value >= 1.6 ? UP : value >= 1.2 ? BRAND : value >= 0.8 ? WARN : MUTED
+      return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 12 } },
+        h('div', { style: { display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' } },
+          h('div', { style: { fontSize: 15, fontWeight: 650 } }, '经验大脑云'),
+          h('div', { style: { fontSize: 10.5, color: MUTED } }, '只做展示与学习：经验、已确认剧本、归档组合、笔记按权重聚成云；点一个词看来源。'),
+          h('div', { style: { marginLeft: 'auto', fontSize: 10, color: MUTED } }, data ? `共 ${data.stats.total} 条 · 经验 ${data.stats.experience ?? 0} · 剧本 ${data.stats.scenario ?? 0} · 组合 ${data.stats.combination ?? 0} · 笔记 ${data.stats.note ?? 0}` : '读取中…'),
+        ),
+        h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap' } }, kinds.map(([id, label]) => h(Chip, { key: id, active: filter === id, onClick: () => setFilter(id) }, label))),
+        error ? h('div', { style: { color: DOWN, fontSize: 11 } }, error) : null,
+        h('div', { style: { position: 'relative', minHeight: 380, borderRadius: 16, padding: 22, display: 'flex', flexWrap: 'wrap', gap: '10px 14px', alignContent: 'center', justifyContent: 'center', background: 'radial-gradient(circle at 50% 45%, color-mix(in srgb, var(--dsw-alias-brand-primary) 10%, transparent), transparent 62%), var(--dsw-alias-bg-layer-1)', border: `1px solid ${LINE}`, overflow: 'hidden' } },
+          items.length ? items.map(item => h('span', {
+            key: item.id,
+            title: item.detail,
+            onClick: () => setPicked(item),
+            style: { cursor: 'pointer', fontSize: `${10 + Number(item.weight ?? 1) * 7}px`, fontWeight: Number(item.weight ?? 1) > 1.4 ? 700 : 500, color: palette(Number(item.weight ?? 1)), opacity: 0.72 + Math.min(0.28, Number(item.weight ?? 1) / 6), padding: '3px 8px', borderRadius: 9, border: picked?.id === item.id ? `1px solid ${BRAND}` : '1px solid transparent', whiteSpace: 'nowrap' },
+          }, item.label)) : h('div', { style: { color: MUTED, fontSize: 11 } }, '还没有可聚类的经验；确认剧本、验证经验或归档组合后会出现在这里。'),
+        ),
+        picked ? h('div', { style: { border: `1px solid ${LINE}`, borderRadius: 12, padding: 12, display: 'flex', flexDirection: 'column', gap: 5, background: 'var(--dsw-alias-bg-layer-1)' } },
+          h('div', { style: { fontWeight: 650 } }, picked.label),
+          h('div', { style: { fontSize: 10, color: MUTED } }, `${picked.kind} · ${picked.status ?? ''} · 权重 ${picked.weight}`),
+          h('div', { style: { fontSize: 10.5 } }, picked.detail || '没有更多说明'),
+        ) : null,
+      )
+    }
+
     function Panel({ t, locale }) {
       const state = useStore()
       const session = state.session ?? {}
@@ -6996,6 +7128,8 @@ function createStore(initial) {
             h(Chip, { active: state.view === 'basis', onClick: () => store.patch({ view: 'basis' }) }, '决策依据'),
             h(Chip, { active: state.view === 'world', onClick: () => store.patch({ view: 'world' }) }, '全球'),
             h(Chip, { active: state.view === 'events', onClick: () => store.patch({ view: 'events' }) }, '事件'),
+            h(Chip, { active: state.view === 'traces', onClick: () => store.patch({ view: 'traces' }) }, '轨迹'),
+            h(Chip, { active: state.view === 'brain', onClick: () => store.patch({ view: 'brain' }) }, '经验云'),
             h(Chip, {
               active: state.view === 'notes',
               onClick: () => {
@@ -7037,6 +7171,10 @@ function createStore(initial) {
           ? h(WorldPanel, { t })
           : state.view === 'events'
           ? h(EventLens, { t })
+          : state.view === 'traces'
+          ? h(TrajectoryPage, { t })
+          : state.view === 'brain'
+          ? h(ExperienceCloud, { t })
           : state.view === 'basis'
           ? h(BasisPanel, { state, t })
           : state.view === 'tactical'

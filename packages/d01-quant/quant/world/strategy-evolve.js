@@ -123,6 +123,11 @@ export function saveTrace({ reason = '手动保存', source = 'manual', context 
     worldScore: context.worldScore ?? null,
     calendarScore: context.calendar?.score ?? null,
     linkageCorr: context.linkage?.sameDayCorr ?? null,
+    pnl: context.pnl ?? null,
+    equity: context.equity ?? null,
+    session: context.session ?? null,
+    flow: context.flow ?? null,
+    news: Array.isArray(context.news) ? context.news.slice(0, 6) : [],
     plans: (Array.isArray(plans) ? plans : []).slice(0, 20),
   }
   traces.unshift(trace)
