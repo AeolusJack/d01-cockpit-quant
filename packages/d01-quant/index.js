@@ -598,6 +598,23 @@ export function apply(ctx) {
     endpoint('messages', async url => { const limit = Math.min(100, Math.max(1, Number(url.searchParams.get('limit') ?? 20))); const offset = Math.max(0, Number(url.searchParams.get('offset') ?? 0)); return { ok: true, items: listMessages(limit, offset), summary: messagesSummary(), limit, offset, hasMore: listMessages(limit + 1, offset).length > limit } })
     endpoint('messages/read', async (url, req) => { const body = await readJson(req); return { ok: true, summary: body.id ? markRead(body.id) : markAllRead() } }, 'POST')
     endpoint('messages/archive', async (url, req) => archiveMessage((await readJson(req)).id), 'POST')
+    endpoint('world/strategy/traces', async () => listStrategyTraces())
+    endpoint('world/strategy/trace', async (url, req) => {
+      const body = await readJson(req)
+      const snapshot = loadState().snapshot ?? {}
+      const plans = (snapshot.instruments ?? []).map(item => ({
+        key: item.key,
+        label: item.label,
+        net: item.signal?.net ?? null,
+        side: item.signal?.direction ?? null,
+        threshold: item.signal?.threshold ?? null,
+        stop: item.plan?.stop ?? null,
+        target: item.plan?.takeProfit ?? null,
+        strategies: (item.signal?.contributions ?? []).slice(0, 3).map(row => row.id),
+      })).filter(item => item.net != null).sort((a, b) => Math.abs(b.net) - Math.abs(a.net))
+      return saveStrategyTrace({ ...body, plans: Array.isArray(body.plans) && body.plans.length ? body.plans : plans, context: { ...(body.context ?? {}), worldScore: currentWorldScore() } })
+    }, 'POST')
+    endpoint('world/strategy/rollback', async (url, req) => rollbackStrategyTrace((await readJson(req)).id), 'POST')
     endpoint('world/scenarios', async () => ({ ok: true, items: worldScenarios() }))
     endpoint('world/scenarios/save', async (url, req) => {
       const scenario = saveWorldScenario(await readJson(req))
