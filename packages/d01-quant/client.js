@@ -4947,17 +4947,35 @@ function createStore(initial) {
 
     function StrategyLibrary({ t }) {
       const [data, setData] = useState(null)
-      useEffect(() => { let stop = false; readJson(`${API}/world`).then(next => { if (!stop) setData(next) }).catch(() => {}); return () => { stop = true } }, [])
+      const [traces, setTraces] = useState([])
+      const [busy, setBusy] = useState(false)
+      const load = useCallback(async () => {
+        try {
+          const [world, trace] = await Promise.all([readJson(`${API}/world`), readJson(`${API}/world/strategy/traces`)])
+          setData(world)
+          setTraces(Array.isArray(trace) ? trace : [])
+        } catch { /* keep previous */ }
+      }, [])
+      useEffect(() => { void load(); const timer = setInterval(() => { void load() }, 60000); return () => clearInterval(timer) }, [load])
       const registry = data?.strategies
       if (!registry) return null
       const weights = registry.weights ?? {}
       const tuning = registry.tuning ?? {}
       const rows = Object.entries(weights).sort((a, b) => b[1] - a[1])
+      const saveTrace = async () => {
+        setBusy(true)
+        try { await postJson('world/strategy/trace', { reason: '手动保存当前参数与计划' }); await load() } finally { setBusy(false) }
+      }
+      const rollback = async id => {
+        setBusy(true)
+        try { await postJson('world/strategy/rollback', { id }); await load() } finally { setBusy(false) }
+      }
       return h(Section, { title: '训练验证组合库', hint: '只展示真实模拟训练过的组合；权重与止损止盈来自训练反馈，样本不足不写入' },
-        h('div', { style: { display: 'flex', gap: 12, flexWrap: 'wrap', fontSize: 9, color: MUTED } },
+        h('div', { style: { display: 'flex', gap: 12, flexWrap: 'wrap', fontSize: 9, color: MUTED, alignItems: 'center' } },
           h('span', null, `止损 ${Number(tuning.stopMultiple ?? 1.35).toFixed(2)}×ATR`),
           h('span', null, `止盈 ${Number(tuning.targetMultiple ?? 2.1).toFixed(2)}×ATR`),
-          h('span', null, `已归档 ${registry.library?.length ?? 0} 个高盈利组合`)),
+          h('span', null, `已归档 ${registry.library?.length ?? 0} 个高盈利组合`),
+          h('span', { style: { marginLeft: 'auto' } }, h(Chip, { onClick: saveTrace, disabled: busy }, busy ? '处理中…' : '保存当前轨迹'))),
         rows.length ? h('div', { style: { display: 'grid', gap: 4, marginTop: 7 } },
           rows.map(([id, value]) => h('div', { key: id, style: { display: 'grid', gridTemplateColumns: '110px 1fr 52px', gap: 8, alignItems: 'center', fontSize: 9 } },
             h('span', { style: { fontWeight: 600 } }, id),
@@ -4972,7 +4990,18 @@ function createStore(initial) {
               h('span', { style: { fontSize: 8.5, color: pctColor(item.stats?.pnl) } }, `净盈亏 ${item.stats?.pnl ?? '—'}`)),
             h('div', { style: { fontSize: 8.5, color: MUTED, marginTop: 3, lineHeight: 1.6 } }, item.summary),
             h('div', { style: { fontSize: 8, color: MUTED, marginTop: 3 } },
-              `条件：${Object.entries(item.conditions?.regimes ?? {}).map(([key, count]) => `${key}×${count}`).join(' / ')} · 季节分 ${item.conditions?.calendar ?? '—'} · 联动相关 ${item.conditions?.linkageCorr ?? '—'}`)))) : null)
+              `条件：${Object.entries(item.conditions?.regimes ?? {}).map(([key, count]) => `${key}×${count}`).join(' / ')} · 季节分 ${item.conditions?.calendar ?? '—'} · 联动相关 ${item.conditions?.linkageCorr ?? '—'}`)))) : null,
+        h('div', { style: { marginTop: 10, borderTop: `1px dashed ${LINE}`, paddingTop: 8 } },
+          h('div', { style: { display: 'flex', gap: 8, alignItems: 'baseline', flexWrap: 'wrap' } },
+            h('b', { style: { fontSize: 11 } }, '策略轨迹与回退'),
+            h('span', { style: { fontSize: 8.5, color: MUTED } }, '每次自动调参、手动保存都会留一份权重/止损止盈/当时计划；回退会恢复参数，不删除历史')),
+          traces.length ? h('div', { style: { display: 'grid', gap: 4, marginTop: 6 } },
+            traces.slice(0, 8).map(trace => h('div', { key: trace.id, style: { display: 'grid', gridTemplateColumns: '126px 1fr 92px 52px', gap: 7, alignItems: 'center', border: `1px solid ${LINE}`, borderRadius: 7, padding: '5px 7px', fontSize: 8.5 } },
+              h('span', { style: { color: MUTED, fontVariantNumeric: 'tabular-nums' } }, new Date(trace.at).toLocaleString('zh-CN', { hour12: false })),
+              h('span', { style: { color: INK } }, trace.reason, h('span', { style: { color: MUTED } }, ` · 权重 ${Object.keys(trace.weights ?? {}).length} · 计划 ${trace.plans?.length ?? 0}`)),
+              h('span', { style: { color: MUTED } }, `止损 ${Number(trace.tuning?.stopMultiple ?? 1.35).toFixed(2)} / 止盈 ${Number(trace.tuning?.targetMultiple ?? 2.1).toFixed(2)}`),
+              h(Chip, { onClick: () => rollback(trace.id), disabled: busy }, '回退')))) : h('div', { style: { fontSize: 8.5, color: MUTED, marginTop: 5 } }, '还没有轨迹；训练自动调参或点“保存当前轨迹”后出现。'),
+          h('div', { style: { fontSize: 8, color: MUTED, lineHeight: 1.6, marginTop: 5 } }, '轨迹同时记录当时的世界分、季节分、联动相关和最多 20 条开盘计划（标的/净分/方向/止损/止盈/前三策略），用于复盘为什么选这套参数。')))
     }
 
     function WorldPanel({ t }) {

@@ -14,6 +14,7 @@ import { dirname, join } from 'node:path'
 import { loadConfig, saveConfig } from '../config.js'
 
 const FILE = join(process.env.D01_STATE_DIR ?? join(homedir(), '.dsh', 'd01-quant', 'state'), 'strategy-profiles.json')
+const TRACE_FILE = join(process.env.D01_STATE_DIR ?? join(homedir(), '.dsh', 'd01-quant', 'state'), 'strategy-traces.json')
 const clamp = (v, min, max) => Math.max(min, Math.min(max, Number(v) || 0))
 const num = (v, d = 0) => Number.isFinite(Number(v)) ? Number(v) : d
 
@@ -67,6 +68,7 @@ export function evolveFromJournal({ journal = [], context = {} } = {}) {
 
   const total = statsOf(rows)
   const tuning = { ...(config.strategies?.tuning ?? { stopMultiple: 1.35, targetMultiple: 2.1 }) }
+  const tuningBefore = { ...tuning }
   if (rows.length >= 20) {
     // Wider stops when losses dominate; wider targets when payoff is good.
     const lossRate = 1 - (total.winRate ?? 50) / 100
@@ -95,7 +97,51 @@ export function evolveFromJournal({ journal = [], context = {} } = {}) {
       })
     }
   }
+  const tuningChanged = tuning.stopMultiple !== tuningBefore.stopMultiple || tuning.targetMultiple !== tuningBefore.targetMultiple
+  if (changes.length || tuningChanged) {
+    saveTrace({ reason: '训练反馈自动调参', source: 'training', context, plans: [] })
+  }
   return save(state)
+}
+
+/** A trace is both a parameter snapshot and the plans that were live when it
+ * was taken. It is deliberately append-only; rolling back writes a new trace. */
+export function saveTrace({ reason = '手动保存', source = 'manual', context = {}, plans = [] } = {}) {
+  const config = loadConfig()
+  const profile = load()
+  let traces = []
+  try { traces = JSON.parse(readFileSync(TRACE_FILE, 'utf8')) } catch { traces = [] }
+  const trace = {
+    id: `tr_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`,
+    at: new Date().toISOString(),
+    reason,
+    source,
+    weights: { ...(config.strategies?.weights ?? {}) },
+    tuning: { ...(config.strategies?.tuning ?? { stopMultiple: 1.35, targetMultiple: 2.1 }) },
+    library: (profile.library ?? []).length,
+    worldScore: context.worldScore ?? null,
+    calendarScore: context.calendar?.score ?? null,
+    linkageCorr: context.linkage?.sameDayCorr ?? null,
+    plans: (Array.isArray(plans) ? plans : []).slice(0, 20),
+  }
+  traces.unshift(trace)
+  traces = traces.slice(0, 40)
+  mkdirSync(dirname(TRACE_FILE), { recursive: true })
+  writeFileSync(TRACE_FILE, JSON.stringify(traces, null, 2))
+  return trace
+}
+
+export function listTraces() {
+  try { return JSON.parse(readFileSync(TRACE_FILE, 'utf8')) } catch { return [] }
+}
+
+export function rollbackTrace(id) {
+  const traces = listTraces()
+  const trace = traces.find(item => item.id === id)
+  if (!trace) throw new Error('strategy trace not found')
+  saveConfig({ strategies: { weights: trace.weights ?? {}, tuning: trace.tuning ?? {} } })
+  saveTrace({ reason: `回退到 ${new Date(trace.at).toLocaleString('zh-CN', { hour12: false })}`, source: 'rollback', plans: trace.plans, context: {} })
+  return trace
 }
 
 export function strategyProfile() { return load() }

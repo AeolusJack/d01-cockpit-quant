@@ -10,7 +10,7 @@ const { saveScenario, listScenarios, removeScenario, scenarioDials, recordScenar
 const { strategicScale, outlookFor } = await import('../packages/d01-quant/quant/world/index.js')
 const { adjustRiskForWorld } = await import('../packages/d01-quant/quant/engine.js')
 const { seasonalView, eventCalendar } = await import('../packages/d01-quant/quant/world/calendar.js')
-const { evolveFromJournal, strategyProfile } = await import('../packages/d01-quant/quant/world/strategy-evolve.js')
+const { evolveFromJournal, strategyProfile, saveTrace, listTraces, rollbackTrace } = await import('../packages/d01-quant/quant/world/strategy-evolve.js')
 
 test('scenario requires a falsifiable trigger and invalidation', () => {
   assert.throws(() => saveScenario({ actor: '美联储', action: '降息', trigger: '', invalidation: '' }), /trigger/)
@@ -86,4 +86,11 @@ test('training feedback raises a profitable strategy weight in small steps', () 
   assert.ok(result.weights.trend > 1)
   assert.ok(result.weights.trend <= 1.08)
   assert.equal(strategyProfile().weights.trend, result.weights.trend)
+})
+
+test('strategy trace records plans and can roll back', () => {
+  const trace = saveTrace({ reason: 'test', plans: [{ key: 'BTCUSDT', net: 0.3 }] })
+  assert.ok(listTraces().some(item => item.id === trace.id))
+  const restored = rollbackTrace(trace.id)
+  assert.equal(restored.id, trace.id)
 })
