@@ -509,7 +509,14 @@ export function apply(ctx) {
     endpoint('agent/reject', async () => withControl(plane => plane.reject()), 'POST')
     endpoint('agent/reset', async () => withControl(plane => plane.reset()), 'POST')
 
-    endpoint('snapshot', async (url) => quantSnapshot({ tick: url.searchParams.get('tick') === '1' }))
+    endpoint('snapshot', async (url) => {
+      const wantTick = url.searchParams.get('tick') === '1'
+      if (!wantTick) {
+        const cached = lastGood()
+        if (cached) return cached
+      }
+      return quantSnapshot({ tick: wantTick })
+    })
     endpoint('world', async () => worldView({ includeSectors: false }))
     endpoint('world/sectors', async () => ({ sectors: await loadSectors().catch(() => []) }))
     endpoint('world/override', async () => loadWorldOverride())
