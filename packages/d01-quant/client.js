@@ -5345,7 +5345,21 @@ function createStore(initial) {
       useEffect(() => { readJson(`${API}/experience-cloud`).then(setData).catch(err => setError(String(err?.message ?? err))) }, [])
       const kinds = [['all', '全部'], ['experience', '经验'], ['scenario', '剧本'], ['combination', '组合'], ['note', '笔记']]
       const items = (data?.items ?? []).filter(item => filter === 'all' || item.kind === filter)
-      const palette = value => value >= 1.6 ? UP : value >= 1.2 ? BRAND : value >= 0.8 ? WARN : MUTED
+      const palette = value => value >= 1.8 ? UP : value >= 1.35 ? BRAND : value >= 0.9 ? WARN : MUTED
+      const short = item => {
+        if (item.kind === 'scenario') return String(item.label).split('·')[0].trim().slice(0, 14)
+        if (item.kind === 'combination') return `组合 ${String(item.detail ?? '').match(/胜率 (\d+)%/)?.[1] ?? ''}%`.trim()
+        if (item.kind === 'note') return String(item.label).slice(0, 14)
+        return String(item.label).replace(/^复盘发现[：:]\s*/, '').replace(/^这一轮真正在投票的是[：:]\s*/, '投票：').slice(0, 16)
+      }
+      // Fixed slots first, then fill from the centre out: the heaviest words get
+      // the most visual weight without overlapping each other.
+      const cols = 10
+      const rows = 6
+      const slots = []
+      for (let r = 0; r < rows; r += 1) for (let c = 0; c < cols; c += 1) slots.push({ r, c })
+      slots.sort((a, b) => (Math.abs(a.c - 4.5) + Math.abs(a.r - 2.5)) - (Math.abs(b.c - 4.5) + Math.abs(b.r - 2.5)))
+      const shown = items.slice(0, 60)
       return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 12 } },
         h('div', { style: { display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' } },
           h('div', { style: { fontSize: 15, fontWeight: 650 } }, '经验大脑云'),
@@ -5354,18 +5368,41 @@ function createStore(initial) {
         ),
         h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap' } }, kinds.map(([id, label]) => h(Chip, { key: id, active: filter === id, onClick: () => setFilter(id) }, label))),
         error ? h('div', { style: { color: DOWN, fontSize: 11 } }, error) : null,
-        h('div', { style: { position: 'relative', minHeight: 380, borderRadius: 16, padding: 22, display: 'flex', flexWrap: 'wrap', gap: '10px 14px', alignContent: 'center', justifyContent: 'center', background: 'radial-gradient(circle at 50% 45%, color-mix(in srgb, var(--dsw-alias-brand-primary) 10%, transparent), transparent 62%), var(--dsw-alias-bg-layer-1)', border: `1px solid ${LINE}`, overflow: 'hidden' } },
-          items.length ? items.map(item => h('span', {
-            key: item.id,
-            title: item.detail,
-            onClick: () => setPicked(item),
-            style: { cursor: 'pointer', fontSize: `${10 + Number(item.weight ?? 1) * 7}px`, fontWeight: Number(item.weight ?? 1) > 1.4 ? 700 : 500, color: palette(Number(item.weight ?? 1)), opacity: 0.72 + Math.min(0.28, Number(item.weight ?? 1) / 6), padding: '3px 8px', borderRadius: 9, border: picked?.id === item.id ? `1px solid ${BRAND}` : '1px solid transparent', whiteSpace: 'nowrap' },
-          }, item.label)) : h('div', { style: { color: MUTED, fontSize: 11 } }, '还没有可聚类的经验；确认剧本、验证经验或归档组合后会出现在这里。'),
+        h('div', { style: { position: 'relative', height: 430, borderRadius: 16, background: 'radial-gradient(circle at 50% 48%, color-mix(in srgb, var(--dsw-alias-brand-primary) 14%, transparent), transparent 60%), var(--dsw-alias-bg-layer-1)', border: `1px solid ${LINE}`, overflow: 'hidden' } },
+          h('div', { style: { position: 'absolute', left: '50%', top: '50%', width: 320, height: 320, marginLeft: -160, marginTop: -160, borderRadius: '50%', border: `1px dashed ${LINE}`, opacity: 0.45 } }),
+          shown.length ? shown.map((item, index) => {
+            const slot = slots[index] ?? { r: 2, c: 5 }
+            const weight = Number(item.weight ?? 1)
+            const fontSize = Math.max(10, Math.min(19, 9 + weight * 4))
+            return h('span', {
+              key: item.id,
+              title: item.detail,
+              onClick: () => setPicked(item),
+              style: {
+                position: 'absolute',
+                left: `${6 + slot.c * 9.7}%`,
+                top: `${8 + slot.r * 15.2}%`,
+                transform: 'translate(-50%, -50%)',
+                width: '13%',
+                textAlign: 'center',
+                cursor: 'pointer',
+                fontSize: `${fontSize}px`,
+                fontWeight: weight > 1.5 ? 700 : 500,
+                color: palette(weight),
+                opacity: picked?.id === item.id ? 1 : 0.72 + Math.min(0.25, weight / 8),
+                whiteSpace: 'nowrap',
+                overflow: 'hidden',
+                textOverflow: 'ellipsis',
+                lineHeight: 1.15,
+                padding: '2px 0',
+              },
+            }, short(item))
+          }) : h('div', { style: { position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', color: MUTED, fontSize: 11 } }, '还没有可聚类的经验；确认剧本、验证经验或归档组合后会出现在这里。'),
         ),
         picked ? h('div', { style: { border: `1px solid ${LINE}`, borderRadius: 12, padding: 12, display: 'flex', flexDirection: 'column', gap: 5, background: 'var(--dsw-alias-bg-layer-1)' } },
           h('div', { style: { fontWeight: 650 } }, picked.label),
           h('div', { style: { fontSize: 10, color: MUTED } }, `${picked.kind} · ${picked.status ?? ''} · 权重 ${picked.weight}`),
-          h('div', { style: { fontSize: 10.5 } }, picked.detail || '没有更多说明'),
+          h('div', { style: { fontSize: 10.5, lineHeight: 1.6 } }, picked.detail || '没有更多说明'),
         ) : null,
       )
     }
