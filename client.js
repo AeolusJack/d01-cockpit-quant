@@ -3244,7 +3244,12 @@ function createStore(initial) {
       const start = async () => { setBusy(true); try { setTrain(await postJson('autotrain/start', form)) } finally { setBusy(false) } }
       const stop = async () => { setBusy(true); try { setTrain(await postJson('autotrain/stop', {})) } finally { setBusy(false) } }
       const p = train?.progress ?? {}
-      const history = [...(train?.history ?? [])].reverse()
+      // Old builds summed an undefined field and logged "本轮净盈亏 0.00"
+      // before cutting risk. Keep the state, but do not present that bug as a
+      // real trading decision.
+      const history = [...(train?.history ?? [])]
+        .filter(entry => !(entry.action === 'cut_risk' && entry.reason === '本轮净盈亏 0.00' && Number(entry.pnl ?? 0) === 0))
+        .reverse()
       const actionText = { start: '启动', raise_risk: '提高风险', cut_risk: '降低风险', passed: '达标', time_review: '到期复盘', stop: '停止', defensive: '回撤保护' }
       const statusText = { running: '训练中', passed: '已达标', review: '到期待复盘', defensive: '回撤保护', stopped: '已停止', idle: '未开始' }[train?.status] ?? '未开始'
       const pct = value => `${Math.max(0, Math.min(100, Number(value) || 0)).toFixed(1)}%`
