@@ -3266,7 +3266,7 @@ function createStore(initial) {
               `${Number(p.pnl ?? 0) >= 0 ? '+' : ''}${fmtMoney(p.pnl ?? 0)}`),
             h('span', { style: { color: pctColor(p.profitPct), fontVariantNumeric: 'tabular-nums' } }, `${Number(p.profitPct ?? 0) >= 0 ? '+' : ''}${Number(p.profitPct ?? 0).toFixed(2)}%`),
             h('span', null, `权益 ${fmtMoney(p.equity ?? 0)} / 起始 ${fmtMoney(p.startEquity ?? 0)}`),
-            h('span', null, `已实现 ${fmtMoney((p.equity ?? 0) - (p.startEquity ?? 0) - (p.pnl ?? 0))}`)),
+            h('span', null, `已实现 ${fmtMoney(p.realizedPnl ?? 0)}`)),
           h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, fontSize: 8.5, color: MUTED } },
             h('span', { style: { width: 74 } }, '盈利进度'),
             h('div', { style: { flex: 1, height: 7, borderRadius: 4, background: 'var(--dsw-alias-bg-layer-2)', overflow: 'hidden' } },

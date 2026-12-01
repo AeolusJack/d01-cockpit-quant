@@ -133,6 +133,8 @@ export function progressOf(state, equity) {
     equity: Number(num(equity).toFixed(2)),
     startEquity: Number(num(start).toFixed(2)),
     pnl: Number((num(equity) - num(start)).toFixed(2)),
+    realizedPnl: Number((state.journal ?? []).reduce((sum, trade) => sum + num(trade.pnl), 0).toFixed(2)),
+    trades: (state.journal ?? []).length,
   }
 }
 
