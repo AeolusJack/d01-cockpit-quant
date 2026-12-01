@@ -1,6 +1,6 @@
 {
   "name": "d01-suite",
-  "version": "2.9.65",
+  "version": "2.9.66",
   "private": true,
   "type": "module",
   "icon": "./icon.svg",
@@ -38,7 +38,8 @@
   "scripts": {
     "build": "node scripts/bundle-client.mjs",
     "check": "node scripts/bundle-client.mjs --check && node --check client.js && node --check packages/market-radar/index.js && node --check packages/d01-quant/index.js",
-    "test": "node --test \"tests/*.test.mjs\""
+    "test": "node --test \"tests/*.test.mjs\"",
+    "simulate:strategy": "node scripts/simulate-strategy-flow.mjs"
   },
   "exports": {
     ".": "./host.js",
