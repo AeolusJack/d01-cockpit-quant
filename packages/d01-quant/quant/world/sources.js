@@ -104,7 +104,7 @@ async function fetchTencent(items) {
   for (const group of chunk(pairs, 25)) {
     try {
       const query = group.map(([, code]) => code).join(',')
-      const response = await fetch(`https://qt.gtimg.cn/q=${query}`, { signal: AbortSignal.timeout(7000) })
+      const response = await fetch(`https://qt.gtimg.cn/q=${query}`, { signal: AbortSignal.timeout(4000) })
       if (!response.ok) continue
       const text = new TextDecoder('gbk').decode(await response.arrayBuffer())
       for (const line of text.split(';')) {
@@ -144,7 +144,7 @@ async function fetchSina(items) {
     const query = pairs.map(([, code]) => code).join(',')
     const response = await fetch(`https://hq.sinajs.cn/list=${query}`, {
       headers: { Referer: 'https://finance.sina.com.cn' },
-      signal: AbortSignal.timeout(7000),
+      signal: AbortSignal.timeout(4000),
     })
     if (!response.ok) return out
     const text = new TextDecoder('gbk').decode(await response.arrayBuffer())
@@ -337,7 +337,7 @@ export function loadBinanceQuotes({ force = false } = {}) {
     const symbols = encodeURIComponent(JSON.stringify(BINANCE_SYMBOLS))
     for (const host of ['https://data-api.binance.vision', 'https://api.binance.com']) {
       try {
-        const response = await fetch(`${host}/api/v3/ticker/24hr?symbols=${symbols}`, { signal: AbortSignal.timeout(7000) })
+        const response = await fetch(`${host}/api/v3/ticker/24hr?symbols=${symbols}`, { signal: AbortSignal.timeout(4000) })
         if (!response.ok) continue
         const data = await response.json()
         const rows = (Array.isArray(data) ? data : []).map(row => {

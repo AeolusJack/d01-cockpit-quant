@@ -518,6 +518,7 @@ export function apply(ctx) {
       return quantSnapshot({ tick: wantTick })
     })
     endpoint('world', async () => worldView({ includeSectors: false }))
+    setTimeout(() => { void worldView({ includeSectors: false }).catch(() => {}) }, 2000)
     endpoint('world/sectors', async () => {
       let sectors = await loadSectors().catch(() => [])
       if (!sectors.length) sectors = await loadSectors({ force: true }).catch(() => [])

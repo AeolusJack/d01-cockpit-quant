@@ -91,7 +91,12 @@ export function outlookFor(worldScore, risk, liquidity, knownCount = 0) {
   }
 }
 
+let worldCache = { at: 0, value: null, pending: null }
 export async function worldView({ includeSectors = true } = {}) {
+  const now = Date.now()
+  if (worldCache.value && now - worldCache.at < 15_000) return worldCache.value
+  if (worldCache.pending) return worldCache.pending
+  worldCache.pending = (async () => {
   const { quotes, missing, error, providers } = await loadGlobalQuotes()
   const [sectors, news, binance] = await Promise.all([
     loadSectors().catch(() => []),
@@ -204,4 +209,7 @@ export async function worldView({ includeSectors = true } = {}) {
     source: { name: '东方财富 + 腾讯 + 新浪 + 币安 + 金十', providers: { ...(providers ?? {}), binance: cryptos.length, jin10: news.length }, error: error ?? null, at: Date.now() },
     explanation: '世界分只由风险偏好、流动性、市场宽度三项可观测代理合成；政策/人物来自已确认剧本，笔记按 #偏多/#偏空 标签参与，未标注则显示未知。点任一格子可看它的涨跌、权重和所属分组。',
   }
+  })().then(value => { worldCache.value = value; worldCache.at = Date.now(); return value })
+    .finally(() => { worldCache.pending = null })
+  return worldCache.pending
 }

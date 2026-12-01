@@ -23,7 +23,7 @@ export function loadJin10News({ force = false } = {}) {
     try {
       const response = await fetch('https://flash-api.jin10.com/get_flash_list?channel=-8200&vip=1', {
         headers: { 'x-app-id': APP_ID, 'x-version': APP_VERSION, accept: 'application/json' },
-        signal: AbortSignal.timeout(8000),
+        signal: AbortSignal.timeout(4000),
       })
       if (!response.ok) return state.value
       const data = await response.json()
