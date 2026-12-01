@@ -14,6 +14,11 @@ import { loadJin10News } from './news.js'
 import { loadBinanceQuotes } from './sources.js'
 
 const clamp = (value, min = -1, max = 1) => Math.max(min, Math.min(max, value))
+
+const withDeadline = (promise, ms, fallback) => Promise.race([
+  Promise.resolve(promise).catch(() => fallback),
+  new Promise(resolve => setTimeout(() => resolve(fallback), ms)),
+])
 const avg = list => list.length ? list.reduce((a, b) => a + b, 0) / list.length : null
 let lastWorldScore = null
 let lastProfile = null
@@ -97,11 +102,11 @@ export async function worldView({ includeSectors = true } = {}) {
   if (worldCache.value && now - worldCache.at < 15_000) return worldCache.value
   if (worldCache.pending) return worldCache.pending
   worldCache.pending = (async () => {
-  const { quotes, missing, error, providers } = await loadGlobalQuotes()
+  const { quotes, missing, error, providers } = await withDeadline(loadGlobalQuotes(), 7000, { quotes: new Map(), missing: CATALOG.map(item => item.key), providers: {}, error: '行情源超时，先显示本地快照' })
   const [sectors, news, binance] = await Promise.all([
-    loadSectors().catch(() => []),
-    loadJin10News().catch(() => []),
-    loadBinanceQuotes().catch(() => []),
+    withDeadline(loadSectors(), 5000, []),
+    withDeadline(loadJin10News(), 3500, []),
+    withDeadline(loadBinanceQuotes(), 3500, []),
   ])
   // 行情缺口自动生成人工确认任务，10 分钟最多一次，避免刷屏。
   pruneQuoteGaps(CATALOG.filter(item => quotes.has(item.key)).map(item => item.key))
