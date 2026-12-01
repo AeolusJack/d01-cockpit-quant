@@ -5031,10 +5031,10 @@ function createStore(initial) {
       const load = useCallback(async () => {
         setBusy(true)
         try {
-          const next = await readJson(`${API}/world`)
+          const next = await readJson(`${API}/world-live`)
           setData(next)
           setError(null)
-          readJson(`${API}/world/sectors`).then(part => setData(prev => prev ? { ...prev, sectors: part.sectors ?? [] } : prev)).catch(() => {})
+          readJson(`${API}/world-live/sectors`).then(part => setData(prev => prev ? { ...prev, sectors: part.sectors ?? [] } : prev)).catch(() => {})
         } catch (err) {
           setError(String(err?.message ?? err))
         } finally {
