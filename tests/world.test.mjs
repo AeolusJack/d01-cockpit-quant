@@ -9,6 +9,8 @@ process.env.D01_STATE_DIR = root
 const { saveScenario, listScenarios, removeScenario, scenarioDials, recordScenarioOutcome, scenarioCalibration } = await import('../packages/d01-quant/quant/world/scenarios.js')
 const { strategicScale, outlookFor } = await import('../packages/d01-quant/quant/world/index.js')
 const { adjustRiskForWorld } = await import('../packages/d01-quant/quant/engine.js')
+const { seasonalView, eventCalendar } = await import('../packages/d01-quant/quant/world/calendar.js')
+const { evolveFromJournal, strategyProfile } = await import('../packages/d01-quant/quant/world/strategy-evolve.js')
 
 test('scenario requires a falsifiable trigger and invalidation', () => {
   assert.throws(() => saveScenario({ actor: '美联储', action: '降息', trigger: '', invalidation: '' }), /trigger/)
@@ -65,4 +67,23 @@ test('engine risk sizing follows the world score', () => {
   assert.equal(adjustRiskForWorld(100, -0.3), 60)
   assert.equal(adjustRiskForWorld(100, null), 100)
   assert.equal(adjustRiskForWorld(100, 0), 100)
+})
+
+test('A-share spring window is positive in late February', () => {
+  const view = seasonalView(new Date(2026, 1, 20))
+  assert.ok(view.byMarket.cn.score > 0)
+  assert.ok(view.byMarket.cn.rows.some(row => row.name === '春季躁动'))
+})
+
+test('calendar surfaces the Two Sessions within 60 days', () => {
+  const events = eventCalendar(new Date(2026, 1, 20), 60)
+  assert.ok(events.some(event => event.name === '中国两会'))
+})
+
+test('training feedback raises a profitable strategy weight in small steps', () => {
+  const journal = Array.from({ length: 6 }, (_, index) => ({ pnl: 20, strategyIds: ['trend'], regime: 'trendUp', at: `2026-11-3${index}` }))
+  const result = evolveFromJournal({ journal })
+  assert.ok(result.weights.trend > 1)
+  assert.ok(result.weights.trend <= 1.08)
+  assert.equal(strategyProfile().weights.trend, result.weights.trend)
 })

@@ -3255,6 +3255,13 @@ function createStore(initial) {
           train?.enabled ? h('span', { style: { color: MUTED } }, `第 ${p.days ?? 0} 天 / 目标 ${p.targetDays ?? form.targetDays} 天`) : null,
           train?.enabled ? h(Chip, { onClick: stop, disabled: busy }, '停止训练') : h(Chip, { onClick: start, disabled: busy }, busy ? '启动中…' : '开始训练')),
         train?.enabled ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 5, marginTop: 7 } },
+          h('div', { style: { display: 'flex', gap: 14, alignItems: 'baseline', flexWrap: 'wrap', fontSize: 9, color: MUTED } },
+            h('span', null, '本轮净盈亏 '),
+            h('b', { style: { fontSize: 14, color: pctColor(p.pnl), fontVariantNumeric: 'tabular-nums' } },
+              `${Number(p.pnl ?? 0) >= 0 ? '+' : ''}${fmtMoney(p.pnl ?? 0)}`),
+            h('span', { style: { color: pctColor(p.profitPct), fontVariantNumeric: 'tabular-nums' } }, `${Number(p.profitPct ?? 0) >= 0 ? '+' : ''}${Number(p.profitPct ?? 0).toFixed(2)}%`),
+            h('span', null, `权益 ${fmtMoney(p.equity ?? 0)} / 起始 ${fmtMoney(p.startEquity ?? 0)}`),
+            h('span', null, `已实现 ${fmtMoney((p.equity ?? 0) - (p.startEquity ?? 0) - (p.pnl ?? 0))}`)),
           h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, fontSize: 8.5, color: MUTED } },
             h('span', { style: { width: 74 } }, '盈利进度'),
             h('div', { style: { flex: 1, height: 7, borderRadius: 4, background: 'var(--dsw-alias-bg-layer-2)', overflow: 'hidden' } },
@@ -3346,6 +3353,7 @@ function createStore(initial) {
           }, `${marketLabel[id] ?? id} · ${bucket.count} 标的 · 多 ${bucket.long} / 空 ${bucket.short} / 平 ${bucket.flat} · 均置信 ${Math.round((bucket.avgConviction ?? 0) * 100)}%`))
           : h('span', { style: { fontSize: 9, color: MUTED } }, '还没有盘面快照，启动量化后这里会自动刷新。')),
       compact ? null : h(StrategyLoop, { t }),
+      compact ? null : h(StrategyLibrary, { t }),
       h('div', { style: { display: 'grid', gridTemplateColumns: 'minmax(0,1.25fr) 78px 66px 70px minmax(0,1fr)', gap: 6, fontSize: 8.5, color: MUTED, padding: '0 4px 3px' } },
         h('span', null, '标的 / 趋势'), h('span', null, '净分'), h('span', null, '判定'), h('span', null, '阈值'), h('span', null, '证据与计划')),
       h('div', { style: { maxHeight: 300, overflowY: 'auto', borderTop: `1px solid ${LINE}` } },
@@ -6632,6 +6640,73 @@ function createStore(initial) {
       return out
     }
 
+    function WorldCalendar({ data, t }) {
+      const calendar = data?.calendar
+      const linkage = data?.linkage
+      if (!calendar) return null
+      const market = (id, label) => {
+        const row = calendar.byMarket?.[id] ?? { score: 0, rows: [] }
+        const score = Number(row.score ?? 0)
+        return h('div', { style: { border: `1px solid ${LINE}`, borderRadius: 8, padding: '8px 10px' } },
+          h('div', { style: { display: 'flex', alignItems: 'baseline', gap: 8 } },
+            h('b', { style: { fontSize: 12 } }, label),
+            h('span', { style: { fontSize: 11, fontWeight: 700, color: pctColor(score), fontVariantNumeric: 'tabular-nums' } }, `${score >= 0 ? '+' : ''}${score.toFixed(2)}`),
+            h('span', { style: { fontSize: 8.5, color: MUTED } }, row.rows?.length ? row.rows.map(item => item.name).join(' · ') : '当前无活跃季节窗口')),
+          h('div', { style: { height: 6, borderRadius: 4, marginTop: 6, background: 'var(--dsw-alias-bg-layer-2)', position: 'relative', overflow: 'hidden' } },
+            h('div', { style: { position: 'absolute', left: score >= 0 ? '50%' : `${50 + score * 50}%`, width: `${Math.abs(score) * 50}%`, height: '100%', background: pctColor(score) } })),
+          (row.rows ?? []).map(item => h('div', { key: item.name, style: { fontSize: 8.5, color: MUTED, marginTop: 4, lineHeight: 1.5 } }, `${item.name}：${item.note}`)))
+      }
+      const events = calendar.events ?? []
+      return h(Section, { title: '季节规律与年度事件', hint: '先验概率，只做小幅倾斜；每年重复发生的事，提前知道比事后解释有用' },
+        h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(240px,1fr))', gap: 8 } },
+          market('us', '美股季节分'), market('cn', 'A股季节分'),
+          h('div', { style: { border: `1px solid ${LINE}`, borderRadius: 8, padding: '8px 10px' } },
+            h('b', { style: { fontSize: 12 } }, '未来 60 天固定事件'),
+            events.length ? events.map(event => h('div', { key: `${event.name}-${event.at}`, style: { fontSize: 8.5, color: MUTED, marginTop: 3 } },
+              `${event.at} · ${event.name}（${event.inDays} 天）· ${event.note}`)) : h('div', { style: { fontSize: 8.5, color: MUTED } }, '近期无固定事件'))),
+        h('div', { style: { marginTop: 8, border: `1px solid ${LINE}`, borderRadius: 8, padding: '8px 10px' } },
+          h('div', { style: { display: 'flex', gap: 12, alignItems: 'baseline', flexWrap: 'wrap' } },
+            h('b', { style: { fontSize: 12 } }, '美股 ↔ A股联动'),
+            h('span', { style: { fontSize: 8.5, color: MUTED } }, `来源 ${linkage?.source ?? '—'} · 样本 ${linkage?.samples ?? 0} · 置信 ${Math.round(Number(linkage?.confidence ?? 0) * 100)}%`),
+            linkage?.risk ? h('span', { style: { fontSize: 9, color: linkage.risk > 0 ? DOWN : UP, fontWeight: 600 } }, `联动风险 ${linkage.risk > 0 ? '+' : ''}${linkage.risk}`) : null),
+          h('div', { style: { fontSize: 9, color: INK, marginTop: 4, lineHeight: 1.7 } }, linkage?.text ?? '联动数据读取中…'),
+          h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(120px,1fr))', gap: 6, marginTop: 6 } },
+            [['同日相关', linkage?.sameDayCorr], ['A涨→美涨', linkage?.aUpToUsUp == null ? '—' : `${linkage.aUpToUsUp}%`], ['美跌→A跌', linkage?.usDownToADown == null ? '—' : `${linkage.usDownToADown}%`], ['A股β', linkage?.beta]].map(([label, value]) =>
+              h('div', { key: label, style: { fontSize: 8.5, color: MUTED } }, `${label} `, h('b', { style: { color: INK, fontVariantNumeric: 'tabular-nums' } }, String(value ?? '—')))))),
+        h('div', { style: { fontSize: 8, color: MUTED, lineHeight: 1.6, marginTop: 4 } },
+          '读法：季节分只是先验，不覆盖当天价格；联动风险会缩小新开仓预算，但不改已有持仓止损。美元走强、长债收益率上行时，A股与高估值成长更脆弱。'))
+    }
+
+    function StrategyLibrary({ t }) {
+      const [data, setData] = useState(null)
+      useEffect(() => { let stop = false; readJson(`${API}/world`).then(next => { if (!stop) setData(next) }).catch(() => {}); return () => { stop = true } }, [])
+      const registry = data?.strategies
+      if (!registry) return null
+      const weights = registry.weights ?? {}
+      const tuning = registry.tuning ?? {}
+      const rows = Object.entries(weights).sort((a, b) => b[1] - a[1])
+      return h(Section, { title: '训练验证组合库', hint: '只展示真实模拟训练过的组合；权重与止损止盈来自训练反馈，样本不足不写入' },
+        h('div', { style: { display: 'flex', gap: 12, flexWrap: 'wrap', fontSize: 9, color: MUTED } },
+          h('span', null, `止损 ${Number(tuning.stopMultiple ?? 1.35).toFixed(2)}×ATR`),
+          h('span', null, `止盈 ${Number(tuning.targetMultiple ?? 2.1).toFixed(2)}×ATR`),
+          h('span', null, `已归档 ${registry.library?.length ?? 0} 个高盈利组合`)),
+        rows.length ? h('div', { style: { display: 'grid', gap: 4, marginTop: 7 } },
+          rows.map(([id, value]) => h('div', { key: id, style: { display: 'grid', gridTemplateColumns: '110px 1fr 52px', gap: 8, alignItems: 'center', fontSize: 9 } },
+            h('span', { style: { fontWeight: 600 } }, id),
+            h('div', { style: { height: 8, background: 'var(--dsw-alias-bg-layer-2)', borderRadius: 4, position: 'relative' } },
+              h('div', { style: { position: 'absolute', left: '50%', width: `${Math.min(50, Math.abs(Number(value) - 1) * 100)}%`, height: '100%', background: Number(value) >= 1 ? UP : DOWN, transform: Number(value) >= 1 ? 'none' : 'translateX(-100%)' } })),
+            h('span', { style: { textAlign: 'right', fontVariantNumeric: 'tabular-nums' } }, `×${Number(value).toFixed(2)}`)))) : h('div', { style: { fontSize: 8.5, color: MUTED, marginTop: 5 } }, '训练样本还不足以改写权重；至少 5 笔归因交易才会小步调整。'),
+        (registry.library ?? []).length ? h('div', { style: { display: 'grid', gap: 5, marginTop: 8 } },
+          registry.library.slice(0, 5).map(item => h('div', { key: item.id, style: { border: `1px solid ${LINE}`, borderRadius: 8, padding: '7px 9px' } },
+            h('div', { style: { display: 'flex', gap: 8, alignItems: 'baseline', flexWrap: 'wrap' } },
+              h('b', { style: { fontSize: 10.5 } }, item.name),
+              h('span', { style: { fontSize: 8.5, color: MUTED } }, `${item.sample} 笔 · 胜率 ${item.winRate ?? '—'}% · 盈亏比 ${item.profitFactor ?? '—'}`),
+              h('span', { style: { fontSize: 8.5, color: pctColor(item.stats?.pnl) } }, `净盈亏 ${item.stats?.pnl ?? '—'}`)),
+            h('div', { style: { fontSize: 8.5, color: MUTED, marginTop: 3, lineHeight: 1.6 } }, item.summary),
+            h('div', { style: { fontSize: 8, color: MUTED, marginTop: 3 } },
+              `条件：${Object.entries(item.conditions?.regimes ?? {}).map(([key, count]) => `${key}×${count}`).join(' / ')} · 季节分 ${item.conditions?.calendar ?? '—'} · 联动相关 ${item.conditions?.linkageCorr ?? '—'}`)))) : null)
+    }
+
     function WorldPanel({ t }) {
       const [data, setData] = useState(null)
       const [error, setError] = useState(null)
@@ -6734,6 +6809,7 @@ function createStore(initial) {
               h('div', { style: { fontSize: 8, color: MUTED, marginTop: 2 } }, light.note)))),
           h('div', { style: { fontSize: 9, color: MUTED, marginTop: 6 } },
             `确认：${data.bottom?.label ?? '未确认'} · 已知灯均值 ${data.bottom?.score == null ? '—' : Number(data.bottom.score).toFixed(2)}；估值与政策灯未接入前不冒充底部。`)),
+        h(WorldCalendar, { data, t }),
         h(InterventionPanel, { t, profile: data.profile, onChange: load }),
         data.scenarios?.calibration?.sample ? h('div', { style: { fontSize: 8.5, color: MUTED, marginTop: -2 } },
           `已对账 ${data.scenarios.calibration.sample} 条 · Brier ${data.scenarios.calibration.brier}（越低越好）· 命中率 ${Math.round((data.scenarios.calibration.accuracy ?? 0) * 100)}%`) : null,

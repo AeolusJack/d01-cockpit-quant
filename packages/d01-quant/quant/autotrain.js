@@ -11,6 +11,7 @@ import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { addNote } from './notes.js'
 import { pushMessage } from './messages.js'
+import { evolveFromJournal } from './world/strategy-evolve.js'
 
 const FILE = join(process.env.D01_STATE_DIR ?? join(homedir(), '.dsh', 'd01-quant', 'state'), 'autotrain.json')
 const clamp = (v, min, max) => Math.max(min, Math.min(max, Number(v) || 0))
@@ -129,6 +130,9 @@ export function progressOf(state, equity) {
     maxDrawdownPct: state.maxDrawdownPct,
     riskScale: Number(state.riskScale ?? 1),
     status: state.status,
+    equity: Number(num(equity).toFixed(2)),
+    startEquity: Number(num(start).toFixed(2)),
+    pnl: Number((num(equity) - num(start)).toFixed(2)),
   }
 }
 
@@ -164,13 +168,19 @@ export function recordAutotrain({ equity, closed = [], trades = [], openPosition
       pnl: num(trade.costs?.netPnL ?? trade.netPnL ?? trade.pnl),
       pnlPct: num(trade.pnlPct),
       reason: trade.reason ?? null,
+      regime: trade.regime ?? null,
+      strategyIds: Array.isArray(trade.strategyIds) ? trade.strategyIds : [],
       openedAt: trade.openedAt ?? null,
     }].slice(-200)
   }
   state.peakEquity = Math.max(num(state.peakEquity, equity), num(equity))
   const progress = progressOf(state, equity)
-  const pnl = closed.reduce((sum, trade) => sum + num(trade.netPnL), 0)
-  if (!closed.length && !['running', 'defensive'].includes(state.status)) { save(state); return { ...state, progress } }
+  // result.events carries `pnl` (and costs.netPnL); older code only read
+  // `netPnL`, which made every adjustment report "本轮净盈亏 0.00".
+  const closedTrades = (Array.isArray(closed) ? closed : []).filter(event => event && (event.exit != null || event.closedAt))
+  const pnl = closedTrades.reduce((sum, trade) => sum + num(trade.costs?.netPnL ?? trade.netPnL ?? trade.pnl), 0)
+  if (closedTrades.length) { try { state.strategyEvolution = evolveFromJournal({ journal: state.journal }) } catch { /* profile is best effort */ } }
+  if (!closedTrades.length && !['running', 'defensive'].includes(state.status)) { save(state); return { ...state, progress } }
 
   if (progress.drawdownPct >= state.maxDrawdownPct) {
     state.riskScale = clamp((state.riskScale ?? 1) * 0.7, 0.4, 1.5)
@@ -194,13 +204,13 @@ export function recordAutotrain({ equity, closed = [], trades = [], openPosition
   }
 
   // 小步调参：盈利加一点，亏损减一点；每 10 笔最多调一次。
-  if (closed.length) {
+  if (closedTrades.length) {
     const last = state.lastAdjustAt ? Date.parse(state.lastAdjustAt) : 0
     if (Date.now() - last > 6 * 60 * 60 * 1000) {
       const winning = pnl > 0
       state.riskScale = clamp((state.riskScale ?? 1) * (winning ? 1.05 : 0.92), 0.5, 1.3)
       state.lastAdjustAt = new Date().toISOString()
-      log(state, winning ? 'raise_risk' : 'cut_risk', `本轮净盈亏 ${pnl.toFixed(2)}`, { pnl, trades: closed.length })
+      log(state, winning ? 'raise_risk' : 'cut_risk', `本轮净盈亏 ${pnl.toFixed(2)}`, { pnl, trades: closedTrades.length })
       save(state)
     }
   }

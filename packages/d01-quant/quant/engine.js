@@ -230,9 +230,10 @@ export async function evaluate(def, deriv, extra = [], overlay = null, tuning = 
   const net = vetoed ? 0 : Number((combined.net + adjust).toFixed(4))
   const direction = vetoed ? 'flat' : net >= threshold ? 'long' : net <= -threshold ? 'short' : 'flat'
   const shaped = { ...combined, net, direction, baseNet: combined.net, llmAdjust: adjust || null, vetoed }
-  const plan = planFor(shaped, { price: features.price, atrValue: features.atr })
+  const planTuning = config.strategies?.tuning ?? {}
+  const plan = planFor(shaped, { price: features.price, atrValue: features.atr, targetMultiple: planTuning.targetMultiple, stopMultiple: planTuning.stopMultiple })
   const reference = plan ?? (Math.abs(net) >= 0.02
-    ? planFor({ net, direction: net > 0 ? 'long' : 'short' }, { price: features.price, atrValue: features.atr })
+    ? planFor({ net, direction: net > 0 ? 'long' : 'short' }, { price: features.price, atrValue: features.atr, targetMultiple: planTuning.targetMultiple, stopMultiple: planTuning.stopMultiple })
     : null)
   const tCombine = clock()
   const lastSlow = slow?.[slow.length - 1] ?? null
@@ -518,6 +519,7 @@ async function buildSnapshot({ tick = false } = {}) {
           atr: item.features.atr,
           regime: item.regime.id,
           conviction: item.signal.conviction,
+          strategyIds: (item.signal.contributions ?? []).map(row => row.id).filter(Boolean),
           // While frozen the engine keeps managing open positions but takes no new
           // entries: dropping `direction` is enough, paper.step only opens on it.
           direction: frozen ? null : direction,

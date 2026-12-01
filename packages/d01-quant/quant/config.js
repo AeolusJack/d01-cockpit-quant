@@ -48,6 +48,7 @@ export const CONFIG_DEFAULTS = {
   strategies: {
     disabled: [],
     weights: {},
+    tuning: { stopMultiple: 1.35, targetMultiple: 2.1 },
   },
   // Strategy execution transform (spec 21.1 / 25.1). `normal` trades the signal
   // as-authored; `reverse` flips entry direction only (exits/holds/risk guards

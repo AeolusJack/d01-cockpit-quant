@@ -374,10 +374,10 @@ export function combine(ctx, options = {}) {
  * Attach an executable plan to a combined view: stop from ATR, targets as a
  * multiple of the stop distance, size from a fixed risk budget.
  */
-export function planFor({ net, direction }, { price, atrValue, risk = 100, targetMultiple = 2.1 }) {
+export function planFor({ net, direction }, { price, atrValue, risk = 100, targetMultiple = 2.1, stopMultiple = 1.35 }) {
   if (direction === 'flat' || !Number.isFinite(price)) return null
   const sign = direction === 'long' ? 1 : -1
-  const stopDistance = Math.max((atrValue ?? price * 0.01) * 1.35, price * 0.0025)
+  const stopDistance = Math.max((atrValue ?? price * 0.01) * stopMultiple, price * 0.0025)
   const stop = price - sign * stopDistance
   const target1 = price + sign * stopDistance * targetMultiple
   const target2 = price + sign * stopDistance * targetMultiple * 1.7

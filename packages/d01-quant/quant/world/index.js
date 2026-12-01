@@ -5,6 +5,9 @@ import { listScenarios, scenarioDials, scenarioCalibration } from './scenarios.j
 import { inboxSummary, listInbox, pruneQuoteGaps, scanQuoteGaps } from './inbox.js'
 import { listNotes } from '../notes.js'
 import { buildStrategyProfile, loadWorldOverride } from './profile.js'
+import { calendarView } from './calendar.js'
+import { linkageView, linkageRisk } from './linkage.js'
+import { strategyProfile } from './strategy-evolve.js'
 
 const clamp = (value, min = -1, max = 1) => Math.max(min, Math.min(max, value))
 const avg = list => list.length ? list.reduce((a, b) => a + b, 0) / list.length : null
@@ -138,7 +141,15 @@ export async function worldView({ includeSectors = true } = {}) {
     { id: 'actors', label: '人物/地缘', value: scenarioView.actors, note: scenarioView.actors == null ? '没有已确认人物剧本' : `${scenarioView.confirmed} 条已确认剧本合成` },
     { id: 'notes', label: '笔记', value: noteView.score, note: noteView.total ? `${noteView.total} 条笔记 · 明确偏多 ${noteView.bull} / 偏空 ${noteView.bear}` : '还没有笔记；在交易笔记里记一条并打 #偏多/#偏空' },
   ]
+  const calendar = calendarView()
+  const linkage = await linkageView()
+  const dollarPct = Number(uup?.pct)
+  const linkageScore = linkageRisk(linkage, Number.isFinite(dollarPct) ? dollarPct : null)
+  // Calendar and cross-market linkage tilt the strategic gate a little. They
+  // never change exits; they only shift new-entry risk budget.
+  lastWorldScore = clamp((worldScore == null ? 0 : worldScore) + (calendar.score ?? 0) * 0.15 + linkageScore * 0.2)
   const profile = buildStrategyProfile({ worldScore, dials, calibration: scenarioCalibration(), notes: noteView, override: loadWorldOverride() })
+  const registry = strategyProfile()
   lastProfile = profile
   const totalWeight = [...globals, ...locals].reduce((sum, row) => sum + (row.weight ?? 1), 0)
   return {
@@ -148,6 +159,9 @@ export async function worldView({ includeSectors = true } = {}) {
     dials,
     outlook,
     scenarios: { ...scenarioView, items: listScenarios(), calibration: scenarioCalibration() },
+    calendar,
+    linkage: { ...linkage, risk: linkageScore },
+    strategies: registry,
     notes: noteView,
     profile,
     bottom: { lights: bottomLights, score: avg(bottomLights.map(l => l.value).filter(v => v != null)), label: bottomLights.filter(l => l.value != null && l.value > 0).length >= 2 ? '偏底部' : '未确认' },

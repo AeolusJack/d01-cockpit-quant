@@ -302,3 +302,25 @@ export function saveManualQuotes(rows = []) {
   writeFileSync(MANUAL, JSON.stringify(data, null, 2))
   return data
 }
+
+// Daily bars for cross-market linkage. Cached for 6h; failures are surfaced as
+// null so the UI can say "样本不足" instead of inventing a correlation.
+const dailyCache = new Map()
+export async function loadDailyBars(secid, limit = 160) {
+  const key = `${secid}:${limit}`
+  const hit = dailyCache.get(key)
+  if (hit && Date.now() - hit.at < 6 * 3600_000) return hit.value
+  try {
+    const url = `https://push2his.eastmoney.com/api/qt/stock/kline/get?secid=${encodeURIComponent(secid)}&klt=101&fqt=1&lmt=${limit}&end=20500101&fields1=f1,f2,f3,f4,f5,f6&fields2=f51,f52,f53,f54,f55,f56,f57,f58,f59,f60,f61`
+    const data = await emJson(url, { timeout: 8000 })
+    const rows = (data?.data?.klines ?? []).map(line => {
+      const [date, open, close, high, low, volume, amount, amplitude, pct, change, turnover] = String(line).split(',')
+      return { date, open: Number(open), close: Number(close), high: Number(high), low: Number(low), volume: Number(volume), amount: Number(amount), pct: Number(pct), change: Number(change), turnover: Number(turnover) }
+    }).filter(row => row.date && Number.isFinite(row.close))
+    dailyCache.set(key, { at: Date.now(), value: rows })
+    return rows
+  } catch {
+    dailyCache.set(key, { at: Date.now(), value: null })
+    return null
+  }
+}
