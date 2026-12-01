@@ -29,6 +29,7 @@ import { captureTick } from './memory/capture.js'
 import { gateFor, structuredCore } from './memory/core.js'
 import { currentWorldProfile, currentWorldScore, strategicScale } from './world/index.js'
 import { strategyProfileFromState } from './world/profile.js'
+import { matchStrategy } from './world/strategy-evolve.js'
 import { autotrainRisk, recordAutotrain } from './autotrain.js'
 import { memoryDb } from './memory/store.js'
 import { marketOrder as okxMarketOrder, applySettings as okxApplySettings, test as okxTest } from './venue-okx.js'
@@ -218,11 +219,14 @@ export async function evaluate(def, deriv, extra = [], overlay = null, tuning = 
   const chan = def.market === 'cn' ? chanAnalyze(fast) : undefined
   const tChan = clock()
   const threshold = (def.market === 'cn' ? 0.18 : 0.24) * (1 + (Number(overlay?.gateTweak) || 0))
+  // A profitable archived combination for this regime overrides the global
+  // weights. Otherwise the trained global weights stay in force.
+  const matched = matchStrategy(regime.id)
   const combined = combine({ features, candles: fast, regime, extras, chan }, {
     threshold,
     extra,
     disabled: tuning?.disabled ?? [],
-    weights: tuning?.weights ?? {},
+    weights: matched?.weights ?? tuning?.weights ?? {},
   })
   // LLM overlay: a bounded nudge plus an optional veto, never a size change.
   const adjust = overlay?.adjust?.[def.key] ?? 0
@@ -230,7 +234,7 @@ export async function evaluate(def, deriv, extra = [], overlay = null, tuning = 
   const net = vetoed ? 0 : Number((combined.net + adjust).toFixed(4))
   const direction = vetoed ? 'flat' : net >= threshold ? 'long' : net <= -threshold ? 'short' : 'flat'
   const shaped = { ...combined, net, direction, baseNet: combined.net, llmAdjust: adjust || null, vetoed }
-  const planTuning = config.strategies?.tuning ?? {}
+  const planTuning = matched?.tuning ?? config.strategies?.tuning ?? {}
   const plan = planFor(shaped, { price: features.price, atrValue: features.atr, targetMultiple: planTuning.targetMultiple, stopMultiple: planTuning.stopMultiple })
   const reference = plan ?? (Math.abs(net) >= 0.02
     ? planFor({ net, direction: net > 0 ? 'long' : 'short' }, { price: features.price, atrValue: features.atr, targetMultiple: planTuning.targetMultiple, stopMultiple: planTuning.stopMultiple })

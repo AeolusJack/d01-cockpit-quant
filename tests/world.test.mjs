@@ -10,7 +10,7 @@ const { saveScenario, listScenarios, removeScenario, scenarioDials, recordScenar
 const { strategicScale, outlookFor } = await import('../packages/d01-quant/quant/world/index.js')
 const { adjustRiskForWorld } = await import('../packages/d01-quant/quant/engine.js')
 const { seasonalView, eventCalendar } = await import('../packages/d01-quant/quant/world/calendar.js')
-const { evolveFromJournal, strategyProfile, saveTrace, listTraces, rollbackTrace } = await import('../packages/d01-quant/quant/world/strategy-evolve.js')
+const { evolveFromJournal, strategyProfile, saveTrace, listTraces, rollbackTrace, matchStrategy } = await import('../packages/d01-quant/quant/world/strategy-evolve.js')
 
 test('scenario requires a falsifiable trigger and invalidation', () => {
   assert.throws(() => saveScenario({ actor: '美联储', action: '降息', trigger: '', invalidation: '' }), /trigger/)
@@ -93,4 +93,13 @@ test('strategy trace records plans and can roll back', () => {
   assert.ok(listTraces().some(item => item.id === trace.id))
   const restored = rollbackTrace(trace.id)
   assert.equal(restored.id, trace.id)
+})
+
+test('a profitable archived combination matches its regime', () => {
+  const journal = Array.from({ length: 20 }, (_, index) => ({ pnl: 25, strategyIds: ['trend'], regime: 'trendUp', at: `2026-11-${String(index + 1).padStart(2, '0')}` }))
+  evolveFromJournal({ journal })
+  const matched = matchStrategy('trendUp')
+  assert.ok(matched)
+  assert.ok(matched.conditions.regimes.trendUp >= 1)
+  assert.equal(matchStrategy('squeeze'), null)
 })

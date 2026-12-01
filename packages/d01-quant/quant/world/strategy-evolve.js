@@ -24,6 +24,7 @@ function load() {
 function save(state) {
   mkdirSync(dirname(FILE), { recursive: true })
   state.library = (state.library ?? []).slice(-50)
+  matchCache = { at: 0, library: [] }
   writeFileSync(FILE, JSON.stringify({ ...state, updatedAt: new Date().toISOString() }, null, 2))
   return state
 }
@@ -145,3 +146,16 @@ export function rollbackTrace(id) {
 }
 
 export function strategyProfile() { return load() }
+
+/** The most profitable archived combination for the current regime, if any.
+ * Matching is deliberately conservative: the archive only exists after a
+ * combination made money over at least 20 closed trades. */
+let matchCache = { at: 0, library: [] }
+export function matchStrategy(regime) {
+  if (Date.now() - matchCache.at > 5000) matchCache = { at: Date.now(), library: load().library ?? [] }
+  const library = matchCache.library
+  const candidates = library.filter(item => Number(item.conditions?.regimes?.[regime] ?? 0) > 0)
+  if (!candidates.length) return null
+  const score = item => (Number(item.winRate ?? 0) / 100) * Math.max(1, Number(item.profitFactor ?? 1)) * Math.min(1, Number(item.sample ?? 0) / 30)
+  return candidates.sort((a, b) => score(b) - score(a))[0]
+}
