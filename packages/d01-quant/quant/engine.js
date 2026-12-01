@@ -23,6 +23,9 @@ import { listSizingPlans, recordEquity as archiveEquity, recordSizingPlan, recor
 import { loadConfig, publicConfig, universeOf } from './config.js'
 import { assess as assessRisk, reaction as riskReaction } from './risk.js'
 import { brainDue, brainReady, consult as brainConsult } from './llm.js'
+import { join } from 'node:path'
+import { readFileSync, writeFileSync } from 'node:fs'
+import { stateDir } from './paths.js'
 import { kindOf as notifyKind, notify } from './notify.js'
 import { marketOrder } from './venue.js'
 import { captureTick } from './memory/capture.js'
@@ -1055,11 +1058,20 @@ async function buildSnapshot({ tick = false } = {}) {
   }
   lastError = null
   try { captureTick(lastSnapshot) } catch { /* memory capture must never break a tick */ }
+  try { writeFileSync(join(stateDir(), 'last-snapshot.json'), JSON.stringify({ ...lastSnapshot, stale: false })) } catch { /* display cache must never break a tick */ }
   return lastSnapshot
 }
 
 export function lastGood() {
-  return lastSnapshot
+  if (lastSnapshot) return lastSnapshot
+  try {
+    const cached = JSON.parse(readFileSync(join(stateDir(), 'last-snapshot.json'), 'utf8'))
+    if (cached && Array.isArray(cached.instruments)) {
+      lastSnapshot = { ...cached, stale: true }
+      return lastSnapshot
+    }
+  } catch { /* first boot has no cached snapshot */ }
+  return null
 }
 
 /**

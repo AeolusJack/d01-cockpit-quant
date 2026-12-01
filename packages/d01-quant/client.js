@@ -1730,6 +1730,7 @@ function createStore(initial) {
         h('span', { style: { color: ok ? UP : MUTED, width: 10 } }, ok ? '●' : '○'),
         h('span', { style: { color: ok ? INK : MUTED } }, text))
       return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 9 } },
+        snapshot.stale ? h('div', { style: { fontSize: 10, color: WARN, border: `1px solid ${LINE}`, borderRadius: 8, padding: '6px 9px', background: 'var(--dsw-alias-bg-layer-1)' } }, '当前显示的是上一轮持久化快照（重启后尚未产生新 tick）。启动量化后会刷新为实时数据；公式和阈值仍按这份快照计算。') : null,
         h(Section, { title: '决策依据', hint: '同一份快照：盘面 → 阶段 → 策略贡献 → 净分 → 阈值 → 仓位' },
           h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(240px,1fr))', gap: 8 } },
             h('div', { style: { border: `1px solid ${LINE}`, borderRadius: 9, padding: '8px 10px', background: 'var(--dsw-alias-bg-layer-1)' } },
@@ -5399,10 +5400,14 @@ function createStore(initial) {
             }, short(item))
           }) : h('div', { style: { position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', color: MUTED, fontSize: 11 } }, '还没有可聚类的经验；确认剧本、验证经验或归档组合后会出现在这里。'),
         ),
-        picked ? h('div', { style: { border: `1px solid ${LINE}`, borderRadius: 12, padding: 12, display: 'flex', flexDirection: 'column', gap: 5, background: 'var(--dsw-alias-bg-layer-1)' } },
-          h('div', { style: { fontWeight: 650 } }, picked.label),
-          h('div', { style: { fontSize: 10, color: MUTED } }, `${picked.kind} · ${picked.status ?? ''} · 权重 ${picked.weight}`),
-          h('div', { style: { fontSize: 10.5, lineHeight: 1.6 } }, picked.detail || '没有更多说明'),
+        picked ? h('div', { style: { border: `1px solid ${LINE}`, borderRadius: 12, padding: 12, display: 'flex', flexDirection: 'column', gap: 6, background: 'var(--dsw-alias-bg-layer-1)' } },
+          h('div', { style: { display: 'flex', alignItems: 'baseline', gap: 8, flexWrap: 'wrap' } },
+            h('div', { style: { fontWeight: 650 } }, picked.label),
+            h('div', { style: { fontSize: 9.5, color: MUTED } }, `${picked.kind} · ${picked.status ?? ''} · 权重 ${picked.weight}`),
+            h('div', { style: { marginLeft: 'auto', fontSize: 9.5, color: MUTED } }, picked.at ? new Date(picked.at).toLocaleString('zh-CN', { hour12: false }) : '时间未记录')),
+          h('div', { style: { fontSize: 11, lineHeight: 1.7, color: INK } }, picked.reasoning || picked.detail || '没有更多说明'),
+          picked.refs?.length ? h('div', { style: { fontSize: 9.5, color: MUTED, lineHeight: 1.6 } }, `关联证据 ${picked.refs.length} 条：${picked.refs.slice(0, 6).join(' · ')}`) : h('div', { style: { fontSize: 9.5, color: MUTED } }, '这条经验还没有关联到具体决策；等它被验证或关联复盘后会出现。'),
+          picked.context ? h('div', { style: { display: 'flex', gap: 5, flexWrap: 'wrap' } }, Object.entries(picked.context).filter(([, v]) => v != null).slice(0, 5).map(([key, value]) => h('span', { key, style: { fontSize: 9, padding: '2px 6px', borderRadius: 6, background: 'var(--dsw-alias-bg-layer-2)', color: MUTED } }, `${key}: ${typeof value === 'object' ? JSON.stringify(value).slice(0, 48) : String(value).slice(0, 48)}`))) : null,
         ) : null,
       )
     }
