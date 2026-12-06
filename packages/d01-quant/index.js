@@ -51,6 +51,7 @@ import { CHANNEL_TYPES, NOTIFY_KINDS, imStatus, publicNotify, testNotify } from 
 import { bindIm } from './quant/im-channel.js'
 import { apply as coachApply, coachReady, digest, history as coachHistory, suggest as coachSuggest } from './quant/coach.js'
 import { currentWorldScore, worldView } from './quant/world/index.js'
+import { ashareView } from './quant/world/ashare.js'
 import { brainView } from './quant/world/brain.js'
 import { listTraces as listStrategyTraces, rollbackTrace as rollbackStrategyTrace, saveTrace as saveStrategyTrace } from './quant/world/strategy-evolve.js'
 import { loadSectors } from './quant/world/sources.js'
@@ -547,6 +548,48 @@ export function apply(ctx) {
     endpoint('agent/reject', async () => withControl(plane => plane.reject()), 'POST')
     endpoint('agent/reset', async () => withControl(plane => plane.reset()), 'POST')
 
+    endpoint('ashare/screen', async url => {
+      try { return await ashareView({ force: url.searchParams.get('force') === '1' }) } catch (error) { return { ok: false, error: String(error?.message ?? error) } }
+    })
+
+    endpoint('manual/plan', async url => {
+      const key = String(url.searchParams.get('key') ?? '').trim().toUpperCase()
+      const horizon = url.searchParams.get('horizon') === 'short' ? 'short' : 'swing'
+      const snap = lastGood()
+      const item = (snap?.instruments ?? []).find(row => row.key === key)
+      if (!item) return { ok: false, error: '没有这个标的的当前快照，先刷新盘面。' }
+      const price = Number(item.price)
+      const atr = Number(item.features?.atr) || price * (Number(item.features?.atrPct) / 100 || 0.02)
+      const threshold = Number(item.signal?.threshold ?? 0.24)
+      const net = Number(item.signal?.net ?? 0)
+      const direction = net >= threshold ? 'long' : net <= -threshold ? 'short' : 'wait'
+      const riskPct = Number(loadConfig().sizing?.riskPerTrade ?? 0.01)
+      const equity = Number(loadState().equity ?? loadState().equityPeak ?? 100000)
+      if (direction === 'wait') {
+        return { ok: true, plan: { key, horizon, action: 'wait', price, atr, net, threshold, confidence: Math.min(0.45, Math.abs(net) / Math.max(0.01, threshold) * 0.45), reasons: (item.signal?.contributions ?? []).slice(0, 4).map(row => `${row.id}: ${row.reason ?? row.family}`), invalidation: `净分回到 ±${threshold.toFixed(2)} 以内或出现反向确认事件`, positionPct: 0, note: '现在不在可开仓区间；等价格到关键位、净分过阈值再动手。' } }
+      }
+      const sign = direction === 'long' ? 1 : -1
+      const pullback = horizon === 'swing' ? atr * 0.35 : atr * 0.15
+      const stopAtr = horizon === 'swing' ? 1.8 : 1.1
+      const targetR = horizon === 'swing' ? 3 : 1.6
+      const entry = Math.max(0.01, price - sign * pullback)
+      const stop = entry - sign * atr * stopAtr
+      const target = entry + sign * Math.abs(entry - stop) * targetR
+      const qty = equity * riskPct / Math.max(0.01, Math.abs(entry - stop))
+      const notional = qty * entry
+      return {
+        ok: true,
+        plan: {
+          key, label: item.label, horizon, action: direction, price, entry, stop, target,
+          atr, net, threshold, confidence: Math.min(0.92, Math.abs(net) / Math.max(0.01, threshold) * 0.55),
+          positionPct: equity ? (notional / equity) * 100 : 0, qty, notional,
+          reasons: (item.signal?.contributions ?? []).filter(row => row.direction !== 0).slice(0, 4).map(row => `${row.id}: ${row.reason ?? row.family} · ${row.note ?? ''}`.trim()),
+          invalidation: `跌破/站回 ${stop.toFixed(2)}，或收盘价重新收回 ${entry.toFixed(2)} 区间；事件被证伪也退出。`,
+          note: direction === 'long' ? '顺多头净分，回踩分批；不要追高。' : '顺空头净分，反弹分批；不要追空。',
+        },
+      }
+    })
+
     endpoint('snapshot', async (url) => {
       const wantTick = url.searchParams.get('tick') === '1'
       if (!wantTick) {
@@ -568,6 +611,7 @@ export function apply(ctx) {
     endpoint('autotrain/status', async () => { const state = autotrainStatus(); return { ...state, progress: progressOf(state, loadState().equity) } })
     endpoint('autotrain/start', async (url, req) => {
       const body = await readJson(req)
+      if ('fast' in body) saveConfig({ training: { ...loadConfig().training, fast: Boolean(body.fast) } })
       const equity = loadState().equity
       let state = startAutotrain(body, equity)
       const live = getSession()
@@ -745,6 +789,9 @@ export function apply(ctx) {
           slippageBps: Number.isFinite(num(params.get('slippageBps'))) ? num(params.get('slippageBps')) : current.slippageBps,
           fundingAware: params.has('fundingAware') ? params.get('fundingAware') === '1' : current.fundingAware,
         }
+      }
+      if (params.has('uiMode')) {
+        patch.ui = { ...loadConfig().ui, mode: params.get('uiMode') === 'simple' ? 'simple' : 'pro' }
       }
       if (params.has('universe')) {
         const list = String(params.get('universe') ?? '').split(',').map(item => item.trim().toUpperCase()).filter(Boolean)

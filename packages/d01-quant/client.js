@@ -885,6 +885,13 @@ function createStore(initial) {
       }, children)
     }
 
+    function HelpTip({ text }) {
+      return h('span', {
+        title: text,
+        style: { display: 'inline-flex', width: 13, height: 13, alignItems: 'center', justifyContent: 'center', borderRadius: 7, border: `1px solid ${LINE}`, color: MUTED, fontSize: 8.5, cursor: 'help', flexShrink: 0 },
+      }, '?')
+    }
+
     function Stat({ label, value, color, bold, hint }) {
       const head = h('span', { style: { fontSize: 9.5, color: MUTED, cursor: hint ? 'help' : 'default' }, title: hint ?? undefined },
         hint ? `${label} ?` : label)
@@ -1249,7 +1256,9 @@ function createStore(initial) {
       const open = stats.book?.positions ?? stats.openPositions ?? []
       const totals = stats.book?.totals ?? {}
       const unrealised = open.reduce((sum, position) => sum + (position.unrealised ?? 0), 0)
-      const realised = (stats.pnl ?? 0) - unrealised
+      const cumulative = stats.pnl ?? 0
+      const realised = cumulative - unrealised
+      const peak = Math.max(equity, ...(stats.curve ?? []).map(point => Number(point.equity) || 0))
       return h(Section, { title: t('account.title'), hint: t('account.hint') },
         h('div', { style: { display: 'flex', alignItems: 'flex-end', gap: 10 } },
           h('span', { style: { fontSize: 22, fontWeight: 650, fontVariantNumeric: 'tabular-nums' } }, fmtMoney(equity)),
@@ -1260,9 +1269,11 @@ function createStore(initial) {
           ? h(LineChart, { points: curve, height: 84, base: base || null, area: true })
           : h('div', { style: { fontSize: 10, color: MUTED, padding: '10px 0 6px' } }, t('account.flat')),
         h('div', { style: { display: 'flex', gap: 12, flexWrap: 'wrap' } },
-          h(Stat, { label: t('account.realised'), value: fmtMoney(realised), color: pctColor(realised) }),
+          h(Stat, { label: '本轮盈亏', value: `${runPnl >= 0 ? '+' : ''}${fmtMoney(runPnl)}`, color: pctColor(runPnl), hint: '本轮权益减去本轮起始权益' }),
+          h(Stat, { label: '累计已实现', value: fmtMoney(realised), color: pctColor(realised), hint: '累计盈亏减去当前未实现盈亏' }),
           h(Stat, { label: t('account.unrealised'), value: fmtMoney(unrealised), color: pctColor(unrealised) }),
-          h(Stat, { label: t('account.peak'), value: fmtMoney(stats.peakEquity ?? equity) }),
+          h(Stat, { label: '累计盈亏', value: `${cumulative >= 0 ? '+' : ''}${fmtMoney(cumulative)}`, color: pctColor(cumulative) }),
+          h(Stat, { label: t('account.peak'), value: fmtMoney(peak) }),
           h(Stat, { label: t('account.drawdown'), value: `${(stats.maxDrawdownPct ?? 0).toFixed(2)}%`, color: (stats.maxDrawdownPct ?? 0) > 10 ? WARN : INK }),
           h(Stat, { label: t('account.winRate'), value: stats.winRate == null ? '—' : `${stats.winRate}%` }),
           h(Stat, { label: t('account.pf'), value: stats.profitFactor ?? '—' }),
@@ -1299,34 +1310,41 @@ function createStore(initial) {
             h('div', {
               style: {
                 display: 'grid', alignItems: 'center', gap: 6, padding: '2px 0 3px',
-                gridTemplateColumns: 'minmax(96px,1.3fr) 34px 74px 68px 94px 94px 84px 92px 44px',
+                gridTemplateColumns: 'minmax(86px,1.1fr) 34px 70px 76px 76px 80px 82px 82px 76px 94px 42px',
                 fontSize: 8.5, color: MUTED, borderBottom: `1px solid ${LINE}`,
               },
             },
-            h('span', null, t('signals.name')),
-            h('span', null, t('signals.side')),
-            h('span', { style: { textAlign: 'right' } }, t('signals.entry')),
-            h('span', { style: { textAlign: 'right' } }, t('account.qty')),
-            h('span', { style: { textAlign: 'right' } }, t('account.stop')),
-            h('span', { style: { textAlign: 'right' } }, t('account.takeProfit')),
-            h('span', { style: { textAlign: 'right' } }, t('account.liquidation')),
-            h('span', { style: { textAlign: 'right' } }, t('account.unrealised')),
+            h('span', null, '标的'),
+            h('span', null, '方向'),
+            h('span', { style: { textAlign: 'right' } }, '数量'),
+            h('span', { style: { textAlign: 'right' } }, '开仓价'),
+            h('span', { style: { textAlign: 'right' } }, '现价'),
+            h('span', { style: { textAlign: 'right' } }, '市值'),
+            h('span', { style: { textAlign: 'right' } }, '止损'),
+            h('span', { style: { textAlign: 'right' } }, '止盈'),
+            h('span', { style: { textAlign: 'right' } }, '强平价'),
+            h('span', { style: { textAlign: 'right' } }, '浮动盈亏'),
             h('span', null, '操作')),
             open.map(position => {
               const long = position.side === 'long'
               const liqNear = position.liquidationPct != null && position.liquidationPct < 8
-              const qtyText = Number(position.qty).toLocaleString('en-US', { maximumFractionDigits: 4 })
-              const cols = 'minmax(96px,1.3fr) 34px 74px 68px 94px 94px 84px 92px 44px'
+              const rawQty = Number(position.qty)
+              const qtyText = !Number.isFinite(rawQty) ? '—' : Math.abs(rawQty) < 0.001 ? rawQty.toExponential(2) : rawQty.toLocaleString('en-US', { maximumFractionDigits: 6 })
+              const cols = 'minmax(86px,1.1fr) 34px 70px 76px 76px 80px 82px 82px 76px 94px 42px'
               const num = { textAlign: 'right', fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }
+              const current = Number(position.price)
+              const notional = Number(position.notional) || (Number.isFinite(current) ? Math.abs(rawQty * current) : 0)
               return h('div', {
                 key: position.key,
                 style: { borderBottom: `1px solid ${LINE}`, padding: '4px 0' },
               },
               h('div', { style: { display: 'grid', alignItems: 'center', gap: 6, gridTemplateColumns: cols, fontSize: 10.5 } },
-                h('span', { style: { fontWeight: 620, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, position.label ?? position.key),
-                h('span', { style: { color: long ? UP : DOWN, fontSize: 9.5 } }, long ? t('side.long') : t('side.short')),
-                h('span', { style: num }, fmtPrice(position.entry ?? position.price)),
-                h('span', { style: num }, qtyText),
+                h('span', { style: { fontWeight: 620, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }, title: position.key }, position.label ?? position.key),
+                h('span', { style: { color: long ? UP : DOWN, fontSize: 9.5 } }, long ? '多' : '空'),
+                h('span', { style: num, title: '持仓数量' }, qtyText),
+                h('span', { style: num, title: '开仓均价' }, fmtPrice(position.entry ?? current)),
+                h('span', { style: num, title: '当前标记价' }, fmtPrice(current)),
+                h('span', { style: num, title: '当前名义市值' }, fmtMoney(notional)),
                 h('span', { style: num }, position.stop == null ? '—' : `${fmtPrice(position.stop)}${position.stopPct != null ? ` (${position.stopPct}%)` : ''}`),
                 h('span', { style: num }, position.takeProfit == null ? '—' : `${fmtPrice(position.takeProfit)}${position.takeProfitPct != null ? ` (${position.takeProfitPct}%)` : ''}`),
                 h('span', { style: { ...num, color: liqNear ? WARN : MUTED } }, position.liquidation == null ? '—' : `${fmtPrice(position.liquidation)}${position.liquidationPct != null ? ` (${position.liquidationPct}%)` : ''}`),
@@ -1336,7 +1354,7 @@ function createStore(initial) {
                   type: 'button',
                   onClick: () => { void closePositions(position.key) },
                   style: { fontSize: 9, padding: '1px 6px', borderRadius: 6, cursor: 'pointer', border: `1px solid ${LINE}`, background: 'transparent', color: MUTED },
-                }, t('account.closeOne')),
+                }, '平'),
               ),
               position.planExplain
                 ? h('div', { style: { fontSize: 9, color: MUTED, padding: '2px 0 0 0', fontVariantNumeric: 'tabular-nums' } },
@@ -1346,6 +1364,26 @@ function createStore(initial) {
             }),
           )
           : null,
+        (() => {
+          const rows = Object.entries(stats.byInstrument ?? {})
+            .map(([key, row]) => ({ key, ...row }))
+            .filter(row => Number(row.trades) > 0)
+            .sort((a, b) => Number(b.pnl ?? 0) - Number(a.pnl ?? 0))
+            .slice(0, 8)
+          if (!rows.length) return null
+          return h('div', { style: { marginTop: 4, borderTop: `1px solid ${LINE}`, paddingTop: 6 } },
+            h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, marginBottom: 3 } },
+              h('span', { style: { fontSize: 9.5, color: MUTED } }, '分标的累计（全部轮次，按盈亏排序）'),
+              h(HelpTip, { text: '单标的跨轮次的累计已实现盈亏；换手高但长期为负的标的应降低权重。' })),
+            h('div', { style: { display: 'grid', gridTemplateColumns: 'minmax(110px,1.4fr) 60px 60px 100px', gap: 6, fontSize: 8.5, color: MUTED, padding: '2px 4px', borderBottom: `1px solid ${LINE}` } },
+              h('span', null, '标的'), h('span', { style: { textAlign: 'right' } }, '交易'), h('span', { style: { textAlign: 'right' } }, '胜率'), h('span', { style: { textAlign: 'right' } }, '累计盈亏')),
+            rows.map(row => h('div', { key: row.key, style: { display: 'grid', gridTemplateColumns: 'minmax(110px,1.4fr) 60px 60px 100px', gap: 6, fontSize: 9.5, padding: '3px 4px', borderBottom: `1px solid ${LINE}` } },
+              h('span', { style: { fontWeight: 600 } }, row.label ?? row.key),
+              h('span', { style: { textAlign: 'right', color: MUTED } }, Number(row.trades ?? 0)),
+              h('span', { style: { textAlign: 'right', color: MUTED } }, `${row.trades ? Math.round((Number(row.wins ?? 0) / Number(row.trades)) * 100) : 0}%`),
+              h('span', { style: { textAlign: 'right', color: pctColor(row.pnl), fontVariantNumeric: 'tabular-nums' } }, `${Number(row.pnl ?? 0) >= 0 ? '+' : ''}${fmtMoney(row.pnl ?? 0)}`))) 
+          )
+        })(),
       )
     }
 
@@ -1499,7 +1537,7 @@ function createStore(initial) {
 
     function AutotrainCard({ t, sessionRunning = true }) {
       const [train, setTrain] = useState(null)
-      const [form, setForm] = useState({ targetDays: 30, targetProfitPct: 8, minTrades: 30, maxDrawdownPct: 12 })
+      const [form, setForm] = useState({ targetDays: 30, targetProfitPct: 8, minTrades: 30, maxDrawdownPct: 12, fast: false })
       const [busy, setBusy] = useState(false)
       const [historyShown, setHistoryShown] = useState(6)
       const load = useCallback(async () => { try { setTrain(await readJson(`${API}/autotrain/status`)) } catch { /* keep previous */ } }, [])
@@ -1521,7 +1559,9 @@ function createStore(initial) {
           h('span', { style: { fontWeight: 700, color: INK } }, '自动训练'),
           h('span', { style: { color: train?.enabled ? (sessionRunning ? DOWN : WARN) : train?.status === 'passed' ? UP : MUTED, fontWeight: 600 } }, train?.enabled ? (sessionRunning ? '● 运行中' : '● 训练中 · 模拟盘未运行') : statusText),
           train?.enabled ? h('span', { style: { color: MUTED } }, `第 ${p.days ?? 0} 天 / 目标 ${p.targetDays ?? form.targetDays} 天`) : null,
-          train?.enabled ? h(Chip, { onClick: stop, disabled: busy }, '停止训练') : h(Chip, { onClick: start, disabled: busy }, busy ? '启动中…' : '开始训练')),
+          train?.enabled ? h(Chip, { onClick: stop, disabled: busy }, '停止训练') : h('label', { style: { display: 'flex', gap: 3, alignItems: 'center', fontSize: 8.5, color: MUTED, cursor: 'pointer' }, title: '快速积累：略降入场阈值，增加样本；仍受风险、回撤和仓位上限约束。' },
+            h('input', { type: 'checkbox', checked: Boolean(form.fast), onChange: event => setForm(prev => ({ ...prev, fast: event.target.checked })) }), '快速积累'),
+          train?.enabled ? null : h(Chip, { onClick: start, disabled: busy }, busy ? '启动中…' : '开始训练')),
         train?.enabled ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 5, marginTop: 7 } },
           h('div', { style: { display: 'flex', gap: 14, alignItems: 'baseline', flexWrap: 'wrap', fontSize: 9, color: MUTED } },
             h('span', null, '本轮净盈亏 '),
@@ -1609,6 +1649,7 @@ function createStore(initial) {
           compact
             ? h(Chip, { onClick: () => store.patch({ view: 'tactical' }) }, '展开盘面策略')
             : [h('span', { key: 'label', style: { fontSize: 8.5, color: MUTED } }, '执行'),
+              h(HelpTip, { key: 'mode-help', text: '正常：按信号方向开仓；反向：把方向反过来，用于验证信号是否长期反向；影子：只记录信号和计划，不下单、不改仓，用来观察策略。' }),
               ...([['normal', '正常'], ['reverse', '反向'], ['shadow', '影子']].map(([id, label]) =>
                 h(Chip, { key: id, active: mode === id, onClick: () => setMode(id) }, label))),
               h(Chip, { key: 'refresh', onClick: () => { void loadAll({ tick: true }) } }, '刷新盘面')]),
@@ -5511,6 +5552,132 @@ function createStore(initial) {
       )
     }
 
+    function ASharePanel({ state, t }) {
+      const [data, setData] = useState(null)
+      const [busy, setBusy] = useState(false)
+      const [error, setError] = useState(null)
+      const load = async (force = false) => {
+        setBusy(true); setError(null)
+        try {
+          const body = await readJson(`${API}/ashare/screen${force ? '?force=1' : ''}`)
+          if (!body?.ok) throw new Error(body?.error ?? '读取失败')
+          setData(body)
+        } catch (err) { setError(String(err?.message ?? err)) } finally { setBusy(false) }
+      }
+      useEffect(() => { void load(false) }, [])
+      const stage = data?.stage
+      const tone = stage?.tone === 'good' ? UP : stage?.tone === 'bad' ? DOWN : stage?.tone === 'warn' ? WARN : MUTED
+      return h(Section, {
+        title: 'A 股结构筛选',
+        hint: '先判断市场阶段，再决定推荐方式：抱团、主线、退潮、空仓',
+        right: h('div', { style: { display: 'flex', gap: 6, alignItems: 'center' } },
+          h(HelpTip, { text: 'A 股不是照搬美股/币圈：先看指数与上涨家数，再看主线和换手。结构性熊市优先空仓；抱团阶段只做最强主线回踩；次日推荐会剔除换手过热和高位加速。' }),
+          h(Chip, { onClick: () => { void load(true) } }, busy ? '刷新中…' : '刷新')),
+      },
+      error ? h('div', { style: { color: DOWN, fontSize: 10 } }, error) : null,
+      !data ? h('div', { style: { fontSize: 10, color: MUTED, padding: 20, textAlign: 'center' } }, busy ? '读取 A 股行情…' : '暂无数据')
+        : h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
+          h('div', { style: { border: `1px solid ${LINE}`, borderRadius: 10, padding: 10, background: 'var(--dsw-alias-bg-layer-1)' } },
+            h('div', { style: { display: 'flex', alignItems: 'baseline', gap: 8, flexWrap: 'wrap' } },
+              h('span', { style: { fontSize: 15, fontWeight: 700, color: tone } }, stage?.label ?? '阶段未知'),
+              h('span', { style: { fontSize: 9.5, color: MUTED } }, `${data.session} · 指数红盘 ${Math.round((data.breadth ?? 0) * 100)}% · 平均 ${Number(stage?.avg ?? 0).toFixed(2)}%`),
+              data.noTrade ? h('span', { style: { marginLeft: 'auto', fontSize: 9.5, color: DOWN, border: `1px solid ${DOWN}`, borderRadius: 7, padding: '1px 7px' } }, '建议空仓/观望') : null),
+            h('div', { style: { display: 'flex', gap: 12, flexWrap: 'wrap', marginTop: 4 } },
+              (data.indexes ?? []).map(item => h(Stat, { key: item.key, label: item.label, value: item.pct == null ? '—' : `${item.pct >= 0 ? '+' : ''}${item.pct.toFixed(2)}%`, color: pctColor(item.pct ?? 0) }))),
+            h('div', { style: { fontSize: 9.5, color: MUTED, marginTop: 4, lineHeight: 1.7 } }, data.note)),
+          data.noTrade ? h('div', { style: { fontSize: 10, color: WARN, border: `1px dashed ${LINE}`, borderRadius: 8, padding: 10 } }, '今天不推荐新开仓。等指数止跌、红盘指数回到 2/3 以上，或主线放量再评估。')
+            : h(Section, { title: '当前可跟踪', hint: '按结构分、资金和换手排序；不是买入指令' },
+              h('div', { style: { display: 'grid', gridTemplateColumns: 'minmax(100px,1.4fr) 70px 62px 60px 60px 60px 80px', gap: 6, fontSize: 8.5, color: MUTED, padding: '2px 4px', borderBottom: `1px solid ${LINE}` } },
+                h('span', null, '标的'), h('span', { style: { textAlign: 'right' } }, '价格'), h('span', { style: { textAlign: 'right' } }, '涨跌'), h('span', { style: { textAlign: 'right' } }, '换手'), h('span', { style: { textAlign: 'right' } }, '量比'), h('span', { style: { textAlign: 'right' } }, '主力%'), h('span', null, '行业')),
+              (data.picks ?? []).map(row => h('div', { key: row.code, style: { display: 'grid', gridTemplateColumns: 'minmax(100px,1.4fr) 70px 62px 60px 60px 60px 80px', gap: 6, fontSize: 9.5, padding: '4px 4px', borderBottom: `1px solid ${LINE}` } },
+                h('span', { style: { fontWeight: 600 } }, `${row.name} ${row.code}`, h('span', { style: { color: MUTED, fontWeight: 400 } }, ` · ${row.score.toFixed(2)}`)),
+                h('span', { style: { textAlign: 'right' } }, fmtPrice(row.price)),
+                h('span', { style: { textAlign: 'right', color: pctColor(row.pct) } }, `${row.pct >= 0 ? '+' : ''}${row.pct.toFixed(2)}%`),
+                h('span', { style: { textAlign: 'right' } }, `${row.turnover.toFixed(1)}%`),
+                h('span', { style: { textAlign: 'right' } }, row.volumeRatio.toFixed(2)),
+                h('span', { style: { textAlign: 'right', color: pctColor(row.mainPct) } }, `${row.mainPct >= 0 ? '+' : ''}${row.mainPct.toFixed(2)}%`),
+                h('span', { style: { color: MUTED, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, row.industry)))),
+          (data.nextDay ?? []).length ? h(Section, { title: '次日候选', hint: '收盘后按换手不过热、主力净流入和结构分筛；开盘前再确认消息面' },
+            h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap' } }, data.nextDay.map(row => h('span', { key: row.code, style: { fontSize: 9.5, border: `1px solid ${LINE}`, borderRadius: 7, padding: '3px 8px' } }, `${row.name} ${row.code} · 换手 ${row.turnover.toFixed(1)}%`)))) : null,
+          (data.avoided ?? []).length ? h(Section, { title: '回避区', hint: '高位加速、换手过热或主力流出的标的，不碰' },
+            h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap' } }, data.avoided.map(row => h('span', { key: row.code, style: { fontSize: 9, color: MUTED, border: `1px solid ${LINE}`, borderRadius: 7, padding: '2px 7px' } }, `${row.name} · ${row.pct.toFixed(1)}% · 换手 ${row.turnover.toFixed(1)}%`)))) : null,
+        ))
+    }
+
+    function ResearchPanel({ state, t }) {
+      const snap = state.snapshot ?? {}
+      const flow = snap.market?.flow ?? {}
+      const world = snap.market?.world ?? null
+      const cards = [
+        ['世界分', world == null ? '未计算' : Number(world).toFixed(2), '风险偏好、流动性、市场宽度三项的合成，不是涨跌预测；只用来调风险预算和阈值。'],
+        ['资金博弈', flow.side ?? '未知', `主资金 ${Number(flow.score ?? 0).toFixed(2)} · 宽度 ${Math.round(Number(flow.breadth ?? 0) * 100)}% · 狙击风险 ${flow.sniperRisk ?? '未知'}。小资金跟着资金方向，但不在拥挤末端追。`],
+        ['事件 vs 剧本', '两层', '剧本=谁可能做什么（人物/概率/触发/失效）；事件=具体动作、价格目标、时间窗口。事件自动确认打标，剧本自动建档，均可手删。'],
+        ['经验校准', '按结果加权', '经验必须经过验证才进核心；样本不足显示待验证，不把一次运气当规律。经验云只讲盘面、对错和错在哪。'],
+        ['A 股结构', '先阶段后选股', '先判断结构熊/结构牛/抱团/轮动，再决定空仓、等点位或做主线；不把美股/币圈阈值直接套用。'],
+        ['策略组合', '9 条', '趋势/突破/均值回归/冲击反手/费率拥挤/事件漂移/缠论 + 资金跟随/反量化。权重和开关可手调，正常/反向/影子三种执行。'],
+      ]
+      return h(Section, { title: '方法与解释', hint: '每个指标先问“它回答什么问题、什么时候失效”，再看数值' },
+        h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(260px,1fr))', gap: 8 } },
+          cards.map(([title, value, body]) => h('div', { key: title, style: { border: `1px solid ${LINE}`, borderRadius: 10, padding: 10, background: 'var(--dsw-alias-bg-layer-1)' } },
+            h('div', { style: { display: 'flex', alignItems: 'baseline', gap: 6 } },
+              h('span', { style: { fontSize: 11, fontWeight: 700 } }, title),
+              h('span', { style: { fontSize: 10, color: BRAND, marginLeft: 'auto' } }, value),
+              h(HelpTip, { text: body })),
+            h('div', { style: { fontSize: 9, color: MUTED, lineHeight: 1.75, marginTop: 4 } }, body)))),
+        h('div', { style: { fontSize: 9, color: MUTED, lineHeight: 1.8, borderTop: `1px dashed ${LINE}`, paddingTop: 6 } },
+          '原则：先定阶段和风险预算，再选标的；短线当长线做（先看大逻辑），长线当短线做（用短风险触发复核）。任何层都不直接改止损/止盈，只改预算、阈值和方向倾斜。'))
+    }
+
+    function ManualAssistant({ state, t }) {
+      const instruments = state.snapshot?.instruments ?? []
+      const [key, setKey] = useState(instruments[0]?.key ?? 'BTCUSDT')
+      const [horizon, setHorizon] = useState('swing')
+      const [plan, setPlan] = useState(null)
+      const [busy, setBusy] = useState(false)
+      const [error, setError] = useState(null)
+      const run = async () => {
+        setBusy(true); setError(null)
+        try {
+          const data = await readJson(`${API}/manual/plan?key=${encodeURIComponent(key)}&horizon=${horizon}`)
+          if (!data?.ok) throw new Error(data?.error ?? '没有生成计划')
+          setPlan(data.plan)
+        } catch (err) { setError(String(err?.message ?? err)) } finally { setBusy(false) }
+      }
+      const actionText = plan?.action === 'long' ? '偏多 · 等回踩分批' : plan?.action === 'short' ? '偏空 · 等反弹分批' : '等待 · 现在不动手'
+      return h(Section, {
+        title: '辅助开仓',
+        hint: '把你的手动交易计划交给量化做二次检查：方向、入场区、止损、目标、仓位和失效条件',
+        right: h(HelpTip, { text: '这是辅助，不是自动下单。适合手机另一账号的小中线/短线：先看量化净分和关键位，再决定是否手动开；默认不追突破。' }),
+      },
+      h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' } },
+        h('span', { style: { fontSize: 9.5, color: MUTED } }, '标的'),
+        h('select', { value: key, onChange: event => setKey(event.target.value), style: { fontSize: 10, padding: '3px 6px', borderRadius: 6, border: `1px solid ${LINE}`, background: 'transparent', color: INK } },
+          instruments.map(item => h('option', { key: item.key, value: item.key }, `${item.label ?? item.key} · ${item.market ?? ''}`))),
+        h('span', { style: { fontSize: 9.5, color: MUTED } }, '周期'),
+        h(Chip, { active: horizon === 'swing', onClick: () => setHorizon('swing') }, '小中线'),
+        h(Chip, { active: horizon === 'short', onClick: () => setHorizon('short') }, '短线'),
+        h(Chip, { onClick: () => { void run() } }, busy ? '计算中…' : '生成计划'),
+        h(HelpTip, { text: '小中线按 1.8×ATR 止损、3R 目标；短线按 1.1×ATR 止损、1.6R 目标。仓位按当前风险预算反推，不会替你下单。' })),
+      error ? h('div', { style: { color: DOWN, fontSize: 10 } }, error) : null,
+      plan ? h('div', { style: { border: `1px solid ${LINE}`, borderRadius: 10, padding: 12, display: 'flex', flexDirection: 'column', gap: 6 } },
+        h('div', { style: { display: 'flex', alignItems: 'baseline', gap: 8, flexWrap: 'wrap' } },
+          h('span', { style: { fontSize: 16, fontWeight: 700, color: plan.action === 'long' ? UP : plan.action === 'short' ? DOWN : MUTED } }, actionText),
+          h('span', { style: { fontSize: 10, color: MUTED } }, `${plan.label ?? plan.key} · 现价 ${fmtPrice(plan.price)} · 置信 ${Math.round((plan.confidence ?? 0) * 100)}%`),
+          plan.net != null ? h('span', { style: { fontSize: 9, color: MUTED, marginLeft: 'auto' } }, `净分 ${Number(plan.net).toFixed(3)} / 阈值 ${Number(plan.threshold).toFixed(2)}`) : null),
+        h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(120px,1fr))', gap: 6 } },
+          h(Stat, { label: '建议入场区', value: fmtPrice(plan.entry), hint: '回踩/反弹分批，不追第一根' }),
+          h(Stat, { label: '止损', value: fmtPrice(plan.stop), color: DOWN }),
+          h(Stat, { label: '目标', value: fmtPrice(plan.target), color: UP }),
+          h(Stat, { label: '建议仓位', value: `${Number(plan.positionPct ?? 0).toFixed(2)}%`, hint: '按当前权益与单笔风险反推' }),
+          h(Stat, { label: '名义金额', value: fmtMoney(plan.notional ?? 0) })),
+        h('div', { style: { fontSize: 10, lineHeight: 1.7, color: INK } }, plan.note),
+        h('div', { style: { fontSize: 9.5, color: MUTED } }, `量化依据：${(plan.reasons ?? []).join('；') || '暂无显著贡献'}`),
+        h('div', { style: { fontSize: 9.5, color: WARN } }, `失效条件：${plan.invalidation}`),
+        h('div', { style: { fontSize: 8.5, color: MUTED } }, '复制到手机下单前，请再确认盘口、滑点和事件；本工具不连接你的手动账户。'))
+        : h('div', { style: { fontSize: 10, color: MUTED, padding: 16, textAlign: 'center', border: `1px dashed ${LINE}`, borderRadius: 10 } }, '选好标的和周期，点“生成计划”。'),
+      )
+    }
+
     function Panel({ t, locale }) {
       const state = useStore()
       const session = state.session ?? {}
@@ -5528,44 +5695,38 @@ function createStore(initial) {
           h('span', { style: { fontSize: 9.5, color: MUTED } }, t('panel.subtitle')),
           running ? h('span', { style: { fontSize: 9.5, color: UP } }, `● ${t('status.running')}`) : null,
           h('div', { style: { marginLeft: 'auto', display: 'flex', gap: 6, alignItems: 'center' } },
-            h(Chip, { active: state.view === 'desk', onClick: () => store.patch({ view: 'desk' }) }, t('view.desk')),
-            h(Chip, { active: state.view === 'basis', onClick: () => store.patch({ view: 'basis' }) }, '决策依据'),
-            h(Chip, { active: state.view === 'world', onClick: () => store.patch({ view: 'world' }) }, '全球'),
-            h(Chip, { active: state.view === 'events', onClick: () => store.patch({ view: 'events' }) }, '事件'),
-            h(Chip, { active: state.view === 'traces', onClick: () => store.patch({ view: 'traces' }) }, '轨迹'),
-            h(Chip, { active: state.view === 'brain', onClick: () => store.patch({ view: 'brain' }) }, '经验云'),
-            h(Chip, {
-              active: state.view === 'notes',
-              onClick: () => {
-                store.patch({ view: 'notes' })
-                if (!store.get().notes) void loadNotes()
-              },
-            }, t('view.notes')),
-            h(Chip, {
-              active: state.view === 'rules',
-              onClick: () => {
-                store.patch({ view: 'rules' })
-                if (!store.get().rules) void loadRules()
-              },
-            }, t('view.rules')),
-            h(Chip, {
-              active: state.view === 'archive',
-              onClick: () => {
-                store.patch({ view: 'archive' })
-                if (!store.get().archive) void loadArchive()
-              },
-            }, t('view.archive')),
-            h(Chip, {
-              active: state.view === 'tactical',
-              onClick: () => store.patch({ view: 'tactical' }),
-            }, '盘面策略'),
-            h(Chip, {
-              active: state.view === 'evolution',
-              onClick: () => {
-                store.patch({ view: 'evolution' })
-                if (!store.get().evolution.graph) void loadEvolution()
-              },
-            }, t('view.evolution')),
+            h(Chip, { active: !(state.config?.ui?.mode === 'simple'), onClick: () => { void saveSettings({ uiMode: 'pro' }) } }, '专业'),
+            h(Chip, { active: state.config?.ui?.mode === 'simple', onClick: () => { void saveSettings({ uiMode: 'simple' }) } }, '极简'),
+            h(HelpTip, { text: '专业显示全部页签；极简只保留看盘、决策、全球、经验云、辅助开仓、A股和笔记。切换会保存到本机配置。' }),
+            ...(() => {
+              const simple = state.config?.ui?.mode === 'simple'
+              const views = [
+                { id: 'desk', label: t('view.desk') },
+                { id: 'basis', label: '决策依据' },
+                { id: 'world', label: '全球' },
+                { id: 'events', label: '事件' },
+                { id: 'traces', label: '轨迹' },
+                { id: 'brain', label: '经验云' },
+                { id: 'coach', label: '辅助开仓' },
+                { id: 'ashare', label: 'A股筛选' },
+                { id: 'research', label: '方法' },
+                { id: 'notes', label: t('view.notes') },
+                { id: 'rules', label: t('view.rules') },
+                { id: 'archive', label: t('view.archive') },
+                { id: 'tactical', label: '盘面策略' },
+                { id: 'evolution', label: t('view.evolution') },
+              ].filter(view => !simple || ['desk', 'basis', 'world', 'brain', 'coach', 'ashare', 'research', 'notes'].includes(view.id))
+              return views.map(view => h(Chip, {
+                key: view.id, active: state.view === view.id,
+                onClick: () => {
+                  store.patch({ view: view.id })
+                  if (view.id === 'notes' && !store.get().notes) void loadNotes()
+                  if (view.id === 'rules' && !store.get().rules) void loadRules()
+                  if (view.id === 'archive' && !store.get().archive) void loadArchive()
+                  if (view.id === 'evolution' && !store.get().evolution.graph) void loadEvolution()
+                },
+              }, view.label))
+            })(),
             state.error ? h('span', { style: { fontSize: 9.5, color: DOWN, maxWidth: 260, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, state.error) : null,
             h(InboxButton, { t }),
             h(SuiteVersion, { t }),
@@ -5579,6 +5740,12 @@ function createStore(initial) {
           ? h(TrajectoryPage, { t })
           : state.view === 'brain'
           ? h(ExperienceCloud, { t })
+          : state.view === 'coach'
+          ? h(ManualAssistant, { state, t })
+          : state.view === 'ashare'
+          ? h(ASharePanel, { state, t })
+          : state.view === 'research'
+          ? h(ResearchPanel, { state, t })
           : state.view === 'basis'
           ? h(BasisPanel, { state, t })
           : state.view === 'tactical'
