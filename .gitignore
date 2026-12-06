@@ -13,3 +13,8 @@ tmp-*.mjs
 Thumbs.db
 .vscode/
 .idea/
+apps/desktop/node_modules/
+apps/desktop/dist/
+apps/desktop/runtime/
+apps/desktop/shell/dist/
+apps/desktop/electron-zip/

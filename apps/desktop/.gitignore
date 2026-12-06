@@ -1,0 +1,9 @@
+node_modules/
+dist/
+runtime/
+shell/dist/
+electron-zip/
+build/icon.iconset/
+build/icon.png
+build/icon-1024.png
+build/icon.svg.png
