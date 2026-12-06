@@ -120,6 +120,7 @@ export function autoConfirmAutoEvents() {
   for (const item of list) {
     let dirty = false
     if (!Array.isArray(item.tags) || !item.tags.length) { item.tags = deriveTags(item); dirty = true }
+    if (String(item.note ?? '').includes('需人工确认后才计入张力')) { item.note = String(item.note).replace('需人工确认后才计入张力', '已自动确认并打标，可在清单删除'); dirty = true }
     if (!item.confirmed) {
       item.confirmed = true
       item.confirmedBy = 'auto:migration'
