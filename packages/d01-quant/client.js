@@ -5704,7 +5704,10 @@ function createStore(initial) {
         ['notes', '交易笔记'], ['rules', '策略库'], ['archive', '历史库'], ['tactical', '盘面策略'], ['evolution', '演化'],
       ]
       const allTop = [['cockpit', '驾驶舱'], ['market', '行情'], ['quant', '量化'], ['research', '研究'], ['agent', '智能体']]
-      const setMode = (next) => { void saveSettings({ uiMode: next, uiTabs: next === 'custom' ? chosen.join(',') : chosen.join(','), uiTop: chosenTop.join(',') }) }
+      const setMode = (next) => {
+        if (next === 'custom') { void saveSettings({ uiMode: next, uiTabs: chosen.join(','), uiTop: chosenTop.join(',') }); return }
+        void saveSettings({ uiMode: next, uiTabs: allTabs.map(([id]) => id).join(','), uiTop: allTop.map(([id]) => id).join(',') })
+      }
       const toggleTab = (id) => {
         const next = chosen.includes(id) ? chosen.filter(item => item !== id) : [...chosen, id]
         if (!next.length) return
