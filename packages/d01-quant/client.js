@@ -4952,16 +4952,45 @@ function createStore(initial) {
           '读法：季节分只是先验，不覆盖当天价格；联动风险会缩小新开仓预算，但不改已有持仓止损。美元走强、长债收益率上行时，A股与高估值成长更脆弱。'))
     }
 
+    function WorldBlockBeats({ data, t }) {
+      if (!data) return null
+      const sentiment = data.sentiment
+      const etf = data.etf
+      const stable = data.stablecoin
+      const flow = Array.isArray(data.flow) ? data.flow.slice(0, 3) : []
+      const money = value => value == null ? '—' : `${(Number(value) / 1e9).toFixed(2)}B`
+      const flowText = row => `${row.symbol} ${row.netflow == null ? '—' : `+${(Number(row.netflow) / 1e6).toFixed(2)}M`}`
+      return h(Section, { title: '律动 BlockBeats', hint: '加密情绪、ETF、稳定币与链上净流入；5 分钟缓存，只做环境观察' },
+        h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(4, minmax(140px, 1fr))', gap: 8 } },
+          h('div', { style: { border: `1px solid ${LINE}`, borderRadius: 8, padding: '7px 9px' } },
+            h('div', { style: { fontSize: 8, color: MUTED } }, '市场情绪'),
+            h('div', { style: { fontSize: 13, fontWeight: 700, marginTop: 2 } }, sentiment ? `买 ${sentiment.buy} / 持 ${sentiment.hold} / 卖 ${sentiment.sell}` : '未知'),
+            h('div', { style: { fontSize: 8, color: MUTED, marginTop: 2 } }, sentiment?.at ? `更新 ${String(sentiment.at).slice(0, 10)}${Date.now() - new Date(sentiment.at).getTime() > 7 * 86400000 ? ' · 数据偏旧' : ''}` : '数据暂不可用')),
+          h('div', { style: { border: `1px solid ${LINE}`, borderRadius: 8, padding: '7px 9px' } },
+            h('div', { style: { fontSize: 8, color: MUTED } }, 'BTC ETF 净流入'),
+            h('div', { style: { fontSize: 13, fontWeight: 700, marginTop: 2, color: etf?.today == null ? INK : etf.today >= 0 ? UP : DOWN } }, etf?.today == null ? '—' : `${etf.today >= 0 ? '+' : ''}${Number(etf.today).toFixed(1)}M`),
+            h('div', { style: { fontSize: 8, color: MUTED, marginTop: 2 } }, etf?.total == null ? '累计 —' : `累计 ${(Number(etf.total) / 1000).toFixed(2)}B · ${etf.at ?? ''}`)),
+          h('div', { style: { border: `1px solid ${LINE}`, borderRadius: 8, padding: '7px 9px' } },
+            h('div', { style: { fontSize: 8, color: MUTED } }, 'USDT+USDC 市值'),
+            h('div', { style: { fontSize: 13, fontWeight: 700, marginTop: 2 } }, stable?.total == null ? '—' : money(stable.total)),
+            h('div', { style: { fontSize: 8, color: MUTED, marginTop: 2 } }, stable ? `USDT ${money(stable.usdt)} · USDC ${money(stable.usdc)}` : '数据暂不可用')),
+          h('div', { style: { border: `1px solid ${LINE}`, borderRadius: 8, padding: '7px 9px' } },
+            h('div', { style: { fontSize: 8, color: MUTED } }, 'Solana 链上净流入'),
+            h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 3, fontSize: 9 } }, flow.length ? flow.map(row => h('span', { key: row.symbol, style: { color: UP } }, flowText(row))) : h('span', { style: { color: MUTED } }, '暂无数据')))),
+        h('div', { style: { fontSize: 8, color: MUTED, marginTop: 4 } }, '来源：律动 BlockBeats 开放接口（免费 key 本地保存）；情绪按有效状态计数，不单独构成买卖信号。'))
+    }
+
     function WorldNews({ news, t }) {
       const rows = Array.isArray(news) ? news : []
-      return h(Section, { title: '金十快讯', hint: '事实流，只做事件观察；红色为重要快讯，不直接当买卖信号' },
+      return h(Section, { title: '金十 + 律动快讯', hint: '事实流，只做事件观察；红色为重要快讯，不直接当买卖信号' },
         rows.length ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4 } },
           rows.slice(0, 12).map(row => h('div', { key: row.id || `${row.at}-${row.content.slice(0, 8)}`, style: { display: 'grid', gridTemplateColumns: '58px 1fr', gap: 8, borderBottom: `1px solid ${LINE}`, padding: '4px 0' } },
             h('span', { style: { fontSize: 8, color: MUTED, fontVariantNumeric: 'tabular-nums' } }, row.at ? new Date(row.at).toLocaleTimeString('zh-CN', { hour: '2-digit', minute: '2-digit' }) : '—'),
             h('div', {},
+              h('div', { style: { fontSize: 8, color: row.source === 'blockbeats' ? BRAND : MUTED, marginBottom: 1 } }, row.source === 'blockbeats' ? '律动' : '金十'),
               h('div', { style: { fontSize: 9.5, color: row.important ? DOWN : INK, lineHeight: 1.55 } }, row.content),
               row.link ? h('a', { href: row.link, target: '_blank', rel: 'noreferrer', style: { fontSize: 8, color: BRAND } }, '原文') : null)))) : h('div', { style: { fontSize: 9, color: MUTED } }, '暂无快讯（金十接口暂不可用或限流）'),
-        h('div', { style: { fontSize: 8, color: MUTED, marginTop: 4 } }, '来源：金十数据公开快讯，5 分钟缓存；按时间倒序。'))
+        h('div', { style: { fontSize: 8, color: MUTED, marginTop: 4 } }, '来源：金十数据 + 律动 BlockBeats，5 分钟缓存；按时间倒序。'))
     }
 
     function StrategyLibrary({ t }) {
@@ -5028,10 +5057,10 @@ function createStore(initial) {
       const [error, setError] = useState(null)
       const [pick, setPick] = useState(null)
       const [busy, setBusy] = useState(false)
-      const load = useCallback(async () => {
+      const load = useCallback(async (force = false) => {
         setBusy(true)
         try {
-          const next = await readJson(`${API}/world-live`)
+          const next = await readJson(`${API}/world-live${force ? '?force=1' : ''}`)
           setData(next)
           setError(null)
           readJson(`${API}/world-live/sectors`).then(part => setData(prev => prev ? { ...prev, sectors: part.sectors ?? [] } : prev)).catch(() => {})
@@ -5061,7 +5090,7 @@ function createStore(initial) {
             h('div', { style: { width: 22, height: 22, borderRadius: '50%', border: `2px solid ${LINE}`, borderTopColor: BRAND, animation: 'd01-world-spin 1s linear infinite' } }),
             h('div', { style: { fontSize: 11, fontWeight: 600, color: error ? DOWN : INK } }, error ? `读取失败：${error}` : '正在读取全球行情与本地快照…'),
             h('div', { style: { fontSize: 9, color: MUTED } }, '东财 → 腾讯 → 新浪，多源降级；首次约 10–20 秒，缺失保持未知，不补假值。'),
-            error ? h(Chip, { onClick: () => { void load() } }, '重试') : null,
+            error ? h(Chip, { onClick: () => { void load(true) } }, '重试') : null,
             h('style', null, '@keyframes d01-world-spin{to{transform:rotate(360deg)}}')))
       }
 
@@ -5114,7 +5143,7 @@ function createStore(initial) {
           h('span', { style: { fontSize: 9, color: MUTED } }, `世界分 ${data.world?.score == null ? '未知' : Number(data.world.score).toFixed(2)} · ${data.world?.label ?? ''}`),
           data.session ? h('span', { style: { fontSize: 9, color: WARN, border: `1px solid ${LINE}`, borderRadius: 7, padding: '1px 6px' } }, `${data.session.label} · 阈值×${data.session.thresholdMult} · 风险×${data.session.riskMult}`) : null,
           h('span', { style: { fontSize: 9, color: MUTED } }, `${data.totals?.assets ?? 0} 个资产 · 更新 ${new Date(data.at).toLocaleTimeString('zh-CN')}`),
-          h('div', { style: { marginLeft: 'auto' } }, h(Chip, { onClick: () => { void load() } }, busy ? '刷新中…' : '刷新'))),
+          h('div', { style: { marginLeft: 'auto' } }, h(Chip, { onClick: () => { void load(true) } }, busy ? '刷新中…' : '刷新'))),
         h('div', { style: { fontSize: 9, color: MUTED, lineHeight: 1.7 } }, data.explanation),
         error ? h('div', { style: { fontSize: 9, color: DOWN } }, `刷新失败，显示上次数据：${error}`) : null,
         h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(110px,1fr))', gap: 6 } }, dials),
@@ -5126,8 +5155,9 @@ function createStore(initial) {
               h('div', { style: { fontSize: 12, fontWeight: 600, color: light.value == null ? MUTED : light.value > 0 ? UP : DOWN } }, light.value == null ? '未知' : light.value > 0 ? '亮' : '暗'),
               h('div', { style: { fontSize: 8, color: MUTED, marginTop: 2 } }, light.note)))),
           h('div', { style: { fontSize: 9, color: MUTED, marginTop: 6 } },
-            `确认：${data.bottom?.label ?? '未确认'} · 已知灯均值 ${data.bottom?.score == null ? '—' : Number(data.bottom.score).toFixed(2)}；估值与政策灯未接入前不冒充底部。`)),
+            `确认：${data.bottom?.label ?? '未确认'} · 已知灯均值 ${data.bottom?.score == null ? '—' : Number(data.bottom.score).toFixed(2)}；估值灯未接入前不冒充底部。`)),
         h(WorldCalendar, { data, t }),
+        h(WorldBlockBeats, { data: data.blockbeats, t }),
         h(WorldNews, { news: data.news, t }),
         h(InterventionPanel, { t, profile: data.profile, onChange: load }),
         data.scenarios?.calibration?.sample ? h('div', { style: { fontSize: 8.5, color: MUTED, marginTop: -2 } },

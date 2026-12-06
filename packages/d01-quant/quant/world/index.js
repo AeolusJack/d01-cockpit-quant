@@ -12,8 +12,27 @@ import { flowView } from './flow.js'
 import { sessionInfo } from './session.js'
 import { loadJin10News } from './news.js'
 import { loadBinanceQuotes } from './sources.js'
+import { loadBlockBeats } from './blockbeats.js'
 
 const clamp = (value, min = -1, max = 1) => Math.max(min, Math.min(max, value))
+
+function mergeNews(...lists) {
+  const seen = new Set()
+  const rows = []
+  for (const list of lists) {
+    for (const row of Array.isArray(list) ? list : []) {
+      const key = row?.title || row?.content
+      if (!key || seen.has(key)) continue
+      seen.add(key)
+      rows.push(row)
+    }
+  }
+  const time = row => {
+    const value = row?.at ? new Date(row.at).getTime() : 0
+    return Number.isFinite(value) ? value : 0
+  }
+  return rows.sort((a, b) => time(b) - time(a)).slice(0, 30)
+}
 
 const withDeadline = (promise, ms, fallback) => Promise.race([
   Promise.resolve(promise).catch(() => fallback),
@@ -97,17 +116,19 @@ export function outlookFor(worldScore, risk, liquidity, knownCount = 0) {
 }
 
 let worldCache = { at: 0, value: null, pending: null }
-export async function worldView({ includeSectors = true } = {}) {
+export async function worldView({ includeSectors = true, force = false } = {}) {
   const now = Date.now()
-  if (worldCache.value && now - worldCache.at < 15_000) return worldCache.value
+  if (!force && worldCache.value && now - worldCache.at < 15_000) return worldCache.value
   if (worldCache.pending) return worldCache.pending
   worldCache.pending = (async () => {
   const { quotes, missing, error, providers } = await withDeadline(loadGlobalQuotes(), 7000, { quotes: new Map(), missing: CATALOG.map(item => item.key), providers: {}, error: '行情源超时，先显示本地快照' })
-  const [sectors, news, binance] = await Promise.all([
+  const [sectors, jin10, binance, blockbeats] = await Promise.all([
     withDeadline(loadSectors(), 5000, []),
     withDeadline(loadJin10News(), 3500, []),
     withDeadline(loadBinanceQuotes(), 3500, []),
+    withDeadline(loadBlockBeats(), 4500, null),
   ])
+  const news = mergeNews(blockbeats?.news, jin10)
   // 行情缺口自动生成人工确认任务，10 分钟最多一次，避免刷屏。
   pruneQuoteGaps(CATALOG.filter(item => quotes.has(item.key)).map(item => item.key))
   if (missing.length && Date.now() - lastGapScan > 600000) { lastGapScan = Date.now(); scanQuoteGaps(missing) }
@@ -148,15 +169,15 @@ export async function worldView({ includeSectors = true } = {}) {
   lastWorldScore = worldScore
   const capitulation = (breadth != null && risk != null && breadth < -0.35 && risk < 0.1) ? -0.8 : null
   const outlook = outlookFor(worldScore, risk, liquidity, known.length)
+  const scenarioView = scenarioDials(listScenarios())
   const bottomLights = [
     { id: 'valuation', label: '估值', value: null, note: '指数 PE 分位待接入' },
-    { id: 'policy', label: '政策', value: null, note: '政策拨盘待接入' },
+    { id: 'policy', label: '政策', value: scenarioView.policy, note: scenarioView.policy == null ? '没有已确认政策剧本' : `${scenarioView.policyCount} 条政策/宏观剧本合成` },
     { id: 'liquidity', label: '流动性', value: liquidity, note: liquidity == null ? '缺长债/美元' : liquidity > 0.15 ? '宽松' : liquidity < -0.15 ? '收紧' : '中性' },
     { id: 'capitulation', label: '投降', value: capitulation, note: capitulation == null ? '未出现广谱下跌' : '下跌家数占优且风险偏弱' },
   ]
   const flow = flowView(snapshot)
   const session = sessionInfo('us')
-  const scenarioView = scenarioDials(listScenarios())
   let noteView = { score: null, bull: 0, bear: 0, total: 0, recent: [] }
   try {
     const noteRows = listNotes({ limit: 60 }).notes ?? []
@@ -171,8 +192,8 @@ export async function worldView({ includeSectors = true } = {}) {
     { id: 'risk', label: '风险偏好', value: risk, note: risk == null ? '缺标普/纳指报价' : `标普 ${spx?.pct ?? '—'}% · 纳指 ${ndx?.pct ?? '—'}%` },
     { id: 'liquidity', label: '流动性', value: liquidity, note: liquidity == null ? '缺长债/美元报价' : `长债 ${tlt?.pct ?? '—'}% · 美元 ${uup?.pct ?? '—'}%` },
     { id: 'breadth', label: '市场宽度', value: breadth, note: breadth == null ? '可交易样本不足' : `样本上涨占比 ${Math.round((breadth + 1) / 2 * 100)}%（${up}/${items.length}）` },
-    { id: 'policy', label: '政策', value: scenarioView.policy, note: scenarioView.policy == null ? '没有已确认政策剧本' : `${scenarioView.confirmed} 条已确认剧本合成` },
-    { id: 'actors', label: '人物/地缘', value: scenarioView.actors, note: scenarioView.actors == null ? '没有已确认人物剧本' : `${scenarioView.confirmed} 条已确认剧本合成` },
+    { id: 'policy', label: '政策', value: scenarioView.policy, note: scenarioView.policy == null ? '没有已确认政策剧本' : `${scenarioView.policyCount} 条政策/宏观剧本合成` },
+    { id: 'actors', label: '人物/地缘', value: scenarioView.actors, note: scenarioView.actors == null ? '没有已确认人物剧本' : `${scenarioView.actorCount} 条人物/公司剧本合成` },
     { id: 'notes', label: '笔记', value: noteView.score, note: noteView.total ? `${noteView.total} 条笔记 · 明确偏多 ${noteView.bull} / 偏空 ${noteView.bear}` : '还没有笔记；在交易笔记里记一条并打 #偏多/#偏空' },
     { id: 'flow', label: '资金博弈', value: flow.score, note: flow.score == null ? flow.note : `${flow.side} · 大资金 ${flow.bigMoney}% · 宽度 ${flow.breadth == null ? '—' : Math.round(flow.breadth * 100) + '%'}` },
   ]
@@ -201,17 +222,18 @@ export async function worldView({ includeSectors = true } = {}) {
     strategies: registry,
     notes: noteView,
     profile,
-    bottom: { lights: bottomLights, score: avg(bottomLights.map(l => l.value).filter(v => v != null)), label: bottomLights.filter(l => l.value != null && l.value > 0).length >= 2 ? '偏底部' : '未确认' },
+    bottom: { lights: bottomLights, score: avg(bottomLights.map(l => l.value).filter(v => v != null)), label: bottomLights.filter(l => l.value != null && l.value > 0).length < 2 ? '未确认' : (bottomLights.find(l => l.id === 'valuation')?.value == null ? '政策/流动性偏暖' : '偏底部') },
     assets: [...globals, ...locals, ...cryptos],
     crypto: cryptos,
     news,
+    blockbeats,
     sectors,
     inbox: { summary: inboxSummary(), items: listInbox() },
     byRegion,
     totals: { assets: globals.length + locals.length + cryptos.length, global: globals.length, local: locals.length, crypto: cryptos.length, weight: totalWeight },
     gold: gld ? { pct: gld.pct } : null,
     missing,
-    source: { name: '东方财富 + 腾讯 + 新浪 + 币安 + 金十', providers: { ...(providers ?? {}), binance: cryptos.length, jin10: news.length }, error: error ?? null, at: Date.now() },
+    source: { name: '东方财富 + 腾讯 + 新浪 + 币安 + 金十 + 律动', providers: { ...(providers ?? {}), binance: cryptos.length, jin10: jin10.length, blockbeats: blockbeats?.news?.length ?? 0 }, error: error ?? null, at: Date.now() },
     explanation: '世界分只由风险偏好、流动性、市场宽度三项可观测代理合成；政策/人物来自已确认剧本，笔记按 #偏多/#偏空 标签参与，未标注则显示未知。点任一格子可看它的涨跌、权重和所属分组。',
   }
   })().then(value => { worldCache.value = value; worldCache.at = Date.now(); return value })

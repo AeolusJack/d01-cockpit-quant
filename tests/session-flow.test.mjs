@@ -33,6 +33,17 @@ test('big-money proxy reads breadth and leaders', () => {
   assert.equal(view.leaders[0].key, 'A')
 })
 
+test('big-money proxy accepts engine pct24 snapshots', () => {
+  const view = flowView({ instruments: [
+    { key: 'A', pct24: 2, extras: { pricePct: 2 } },
+    { key: 'B', pct24: 1, extras: { pricePct: 1 } },
+    { key: 'C', pct24: -1, extras: { pricePct: -1 } },
+  ] })
+  assert.equal(view.breadth, 0.667)
+  assert.equal(view.side, '多头主导')
+  assert.ok(view.score > 0)
+})
+
 test('high-influence drafts auto-confirm after 4 hours', () => {
   const created = new Date(Date.now() - 5 * 3600000).toISOString()
   fs.writeFileSync(path.join(dir, 'world-drafts.json'), JSON.stringify({ items: [{

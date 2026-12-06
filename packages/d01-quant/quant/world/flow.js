@@ -7,11 +7,11 @@
 import { sessionInfo } from './session.js'
 
 const num = (v, d = 0) => Number.isFinite(Number(v)) ? Number(v) : d
-const pctOf = item => num(item?.pct ?? item?.quote?.pct ?? item?.signal?.pct)
+const pctOf = item => num(item?.pct ?? item?.pct24 ?? item?.quote?.pct ?? item?.price?.pct ?? item?.signal?.pct)
 
 export function flowView(snapshot = null) {
   const list = (Array.isArray(snapshot?.instruments) ? snapshot.instruments : [])
-    .filter(item => Number.isFinite(Number(item?.pct ?? item?.quote?.pct)))
+    .filter(item => Number.isFinite(Number(item?.pct ?? item?.pct24 ?? item?.quote?.pct ?? item?.price?.pct ?? item?.signal?.pct)))
   if (!list.length) {
     return { score: null, side: '未知', breadth: null, bigMoney: null, leaders: [], laggards: [], sniperRisk: null, note: '没有可用行情，资金博弈因子暂不参与。' }
   }

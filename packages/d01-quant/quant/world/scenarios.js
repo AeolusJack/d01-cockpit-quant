@@ -76,6 +76,8 @@ export function scenarioDials(list = readAll()) {
   return {
     policy: scoreOf(confirmed.filter(item => item.kind === 'policy' || item.kind === 'macro')),
     actors: scoreOf(confirmed.filter(item => item.kind === 'actor' || item.kind === 'company')),
+    policyCount: confirmed.filter(item => item.kind === 'policy' || item.kind === 'macro').length,
+    actorCount: confirmed.filter(item => item.kind === 'actor' || item.kind === 'company').length,
     confirmed: confirmed.length,
     total: list.length,
     contributions: confirmed.map(item => ({
