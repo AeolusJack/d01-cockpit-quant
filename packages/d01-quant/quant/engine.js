@@ -34,6 +34,8 @@ import { currentWorldProfile, currentWorldScore, strategicScale } from './world/
 import { strategyProfileFromState } from './world/profile.js'
 import { matchStrategy } from './world/strategy-evolve.js'
 import { sessionInfo } from './world/session.js'
+import { flowView } from './world/flow.js'
+import { eventBias, listEvents } from './world/events.js'
 import { autotrainRisk, recordAutotrain } from './autotrain.js'
 import { memoryDb } from './memory/store.js'
 import { marketOrder as okxMarketOrder, applySettings as okxApplySettings, test as okxTest } from './venue-okx.js'
@@ -202,7 +204,7 @@ function sparkline(candles, count = 48) {
  * Evaluate one instrument. Returns a compact, UI-ready record plus the fields
  * the paper account needs to size a ticket.
  */
-export async function evaluate(def, deriv, extra = [], overlay = null, tuning = null) {
+export async function evaluate(def, deriv, extra = [], overlay = null, tuning = null, market = {}) {
   const clock = () => (globalThis.performance?.now?.() ?? Date.now())
   const t0 = clock()
   const { fast, slow } = await barsFor(def)
@@ -227,7 +229,7 @@ export async function evaluate(def, deriv, extra = [], overlay = null, tuning = 
   // A profitable archived combination for this regime overrides the global
   // weights. Otherwise the trained global weights stay in force.
   const matched = matchStrategy(regime.id)
-  const combined = combine({ features, candles: fast, regime, extras, chan }, {
+  const combined = combine({ features, candles: fast, regime, extras, chan, market }, {
     threshold,
     extra,
     disabled: tuning?.disabled ?? [],
@@ -481,7 +483,13 @@ async function buildSnapshot({ tick = false } = {}) {
   // so a slow model call can never block the trading loop.
   const overlay = llmState.last
 
-  const settled = await Promise.allSettled(defs.map(def => evaluate(def, deriv, user.list, overlay, config.strategies)))
+  // 资金博弈与已确认事件是“世界 → 资金 → 事件 → 策略”的接口：
+  // 每次 tick 只算一次全市场 flow，再按标的取事件 bias，避免 18 个标的重复读盘。
+  const eventRows = listEvents()
+  const flow = flowView(lastGood() ?? { instruments: [] })
+  const eventByKey = new Map(defs.map(def => [def.key, eventBias(def.key, eventRows)]))
+  const market = { flow, events: null, world: currentWorldScore() }
+  const settled = await Promise.allSettled(defs.map(def => evaluate(def, deriv, user.list, overlay, config.strategies, { ...market, events: eventByKey.get(def.key) ?? null })))
   const instruments = []
   const failures = []
   settled.forEach((result, index) => {
@@ -993,6 +1001,7 @@ async function buildSnapshot({ tick = false } = {}) {
     // shows this so "board is old" never looks like "board is empty".
     dataNotes: bars.staleSources(),
     byMarket,
+    market: { flow, world: currentWorldScore() },
     stats: summary,
     events,
     catalog: catalog(),

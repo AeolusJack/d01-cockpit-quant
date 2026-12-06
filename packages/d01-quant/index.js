@@ -60,7 +60,7 @@ import { listInbox, inboxSummary, scanQuoteGaps, resolveInboxTask } from './quan
 import { listMessages, messagesSummary, markAllRead, markRead, pushMessage } from './quant/messages.js'
 import { actorDraftSummary, autoConfirmDrafts, confirmActorDraft, discardActorDraft, listActorDrafts, scanActorDrafts } from './quant/world/actors.js'
 import { saveManualQuotes } from './quant/world/sources.js'
-import { saveEvent, removeEvent, eventView } from './quant/world/events.js'
+import { saveEvent, removeEvent, eventView, ingestNewsEvents, confirmEvents } from './quant/world/events.js'
 import { recordScenarioOutcome } from './quant/world/scenarios.js'
 import { listScenarios as worldScenarios, saveScenario as saveWorldScenario, removeScenario as removeWorldScenario } from './quant/world/scenarios.js'
 import { cacheKeys, proxyInfo } from './net.js'
@@ -668,6 +668,18 @@ export function apply(ctx) {
     endpoint('world/events', async () => eventView())
     endpoint('world/events/save', async (url, req) => saveEvent(await readJson(req)), 'POST')
     endpoint('world/events/delete', async (url, req) => removeEvent((await readJson(req)).id), 'POST')
+    endpoint('world/events/scan', async () => {
+      const view = await worldView({ includeSectors: false }).catch(() => null)
+      const result = ingestNewsEvents(view?.news ?? [])
+      logEvent({ kind: 'world', action: 'events-scan', status: 'ok', note: `扫描 ${result.scanned} 条，新增 ${result.created} 条` })
+      return { ok: true, ...result, view: eventView() }
+    }, 'POST')
+    endpoint('world/events/confirm', async (url, req) => {
+      const body = await readJson(req)
+      const result = confirmEvents(body.ids ?? [])
+      logEvent({ kind: 'world', action: 'events-confirm', status: 'ok', note: `确认 ${result.confirmed} 条` })
+      return { ok: true, ...result, view: eventView() }
+    }, 'POST')
 
     endpoint('config', async (url) => {
       const params = url.searchParams

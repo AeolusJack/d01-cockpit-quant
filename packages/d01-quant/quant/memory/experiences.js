@@ -199,7 +199,15 @@ export function distillReview(review, snapshot = null, { db = memoryDb() } = {})
   const byRegime = review.byRegime ?? []
   const worst = [...byRegime].filter(row => row.n >= 3).sort((a, b) => (a.pnl ?? 0) - (b.pnl ?? 0))[0]
   const best = [...byRegime].filter(row => row.n >= 3).sort((a, b) => (b.pnl ?? 0) - (a.pnl ?? 0))[0]
-  const scope = { key: review.instrumentsWatched?.[0] ?? snapshot?.instruments?.[0]?.key ?? 'BTCUSDT' }
+  const flow = snapshot?.market?.flow ?? null
+  const marketContext = snapshot?.market ? {
+    flow: flow?.side ?? null,
+    flowScore: flow?.score ?? null,
+    breadth: flow?.breadth ?? null,
+    world: snapshot.market.world ?? null,
+    session: snapshot.session?.label ?? null,
+  } : null
+  const scope = { key: review.instrumentsWatched?.[0] ?? snapshot?.instruments?.[0]?.key ?? 'BTCUSDT', ...(marketContext ? { marketContext } : {}) }
   if (worst && worst.pnl < 0) {
     const candidate = proposeExperience({
       title: `${worst.regime} 状态下的亏损集中`,

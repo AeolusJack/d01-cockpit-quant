@@ -6426,7 +6426,10 @@ function createStore(initial) {
     function EventLens({ t }) {
       const [data, setData] = useState(null)
       const [error, setError] = useState(null)
-      const [eventSeen, setEventSeen] = useState(10)
+      const [eventSeen, setEventSeen] = useState(20)
+      const [scanning, setScanning] = useState(false)
+      const [selected, setSelected] = useState([])
+      const [notice, setNotice] = useState(null)
       const [draft, setDraft] = useState({ layer: 'policy', horizon: '1-3m', actor: '', action: '', assets: '', direction: 'neutral', probability: 0.5, visibility: 'public', stage: 'setup', note: '' })
       const load = useCallback(async () => {
         try { setData(await readJson(`${API}/world/events`)); setError(null) } catch (err) { setError(String(err?.message ?? err)) }
@@ -6443,11 +6446,48 @@ function createStore(initial) {
           await load()
         } catch (err) { setError(String(err?.message ?? err)) }
       }
+      const scanNews = async () => {
+        setScanning(true); setNotice(null)
+        try {
+          const result = await postJson('world/events/scan', {})
+          setData(result.view ?? data)
+          setNotice(`扫描 ${result.scanned ?? 0} 条，新增 ${result.created ?? 0} 条草稿；请勾选后批量确认。`)
+        } catch (err) { setError(String(err?.message ?? err)) } finally { setScanning(false) }
+      }
+      const toggleSelect = id => setSelected(prev => prev.includes(id) ? prev.filter(v => v !== id) : [...prev, id])
+      const confirmSelected = async () => {
+        if (!selected.length) return
+        try {
+          const result = await postJson('world/events/confirm', { ids: selected })
+          setData(result.view ?? data); setSelected([]); setNotice(`已确认 ${result.confirmed ?? 0} 条，进入张力与策略。`)
+        } catch (err) { setError(String(err?.message ?? err)) }
+      }
+      const confirmAllDrafts = async () => {
+        const ids = (data.events ?? []).filter(item => !item.confirmed).map(item => item.id)
+        if (!ids.length) { setNotice('没有未确认草稿。'); return }
+        try {
+          const result = await postJson('world/events/confirm', { ids })
+          setData(result.view ?? data); setSelected([]); setNotice(`已确认 ${result.confirmed ?? 0} 条草稿。`)
+        } catch (err) { setError(String(err?.message ?? err)) }
+      }
       if (!data) return h(Section, { title: '事件透镜' }, h('div', { style: { fontSize: 9, color: MUTED } }, error || '正在读取事件…'))
       const tensions = data.tensions ?? []
       return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
+        h(Section, { title: '事件 vs 世界剧本', hint: '剧本是还没发生的假设，事件是已经发生/将要发生的具体动作' },
+          h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(240px,1fr))', gap: 6 } },
+            h('div', { style: { border: `1px solid ${LINE}`, borderRadius: 8, padding: '7px 9px', fontSize: 9, lineHeight: 1.7 } },
+              h('div', { style: { fontWeight: 600, marginBottom: 2 } }, '世界剧本：谁可能做什么'),
+              '人物/政策/公司层面的行为假设，写概率、方向、触发与失效；确认后进入世界拨盘，影响风险倍率、阈值与仓位。'),
+            h('div', { style: { border: `1px solid ${LINE}`, borderRadius: 8, padding: '7px 9px', fontSize: 9, lineHeight: 1.7 } },
+              h('div', { style: { fontWeight: 600, marginBottom: 2 } }, '事件：价格要被推到哪里'),
+              '具体动作/目标价/时间窗口，按层级 × 时间合成张力；日内与 6–12 月方向背离时标“洗盘/诱多”，并作为事件策略与反量化策略的证据。'))),
         h(Section, { title: '事件透镜', hint: '价格是目标，事件、政策、人物与指标是手段；按层级 × 时间范围看张力' },
           h('div', { style: { fontSize: 9, color: MUTED, lineHeight: 1.7 } }, data.explanation),
+          h('div', { style: { display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', marginTop: 6 } },
+            h(Chip, { onClick: () => { void scanNews() } }, scanning ? '扫描中…' : '自动分析新闻'),
+            h(Chip, { onClick: () => { void confirmSelected() }, disabled: !selected.length }, `确认所选 ${selected.length || ''}`),
+            h(Chip, { onClick: () => { void confirmAllDrafts() } }, '全部确认草稿'),
+            notice ? h('span', { style: { fontSize: 8.5, color: MUTED } }, notice) : null),
           h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(220px,1fr))', gap: 6, marginTop: 6 } },
             tensions.length ? tensions.map(row => h('div', { key: row.asset, style: { border: `1px solid ${LINE}`, borderRadius: 8, padding: '7px 9px' } },
               h('div', { style: { display: 'flex', gap: 6, alignItems: 'baseline' } },
@@ -6478,17 +6518,19 @@ function createStore(initial) {
           h('div', { style: { display: 'flex', gap: 6, alignItems: 'center', marginTop: 5 } },
             h(Chip, { onClick: () => { void submit() } }, '加入事件'),
             error ? h('span', { style: { fontSize: 8, color: DOWN } }, error) : null)),
-        h(CollapseSection, { title: '事件清单', defaultOpen: false },
+        h(CollapseSection, { title: '事件清单', defaultOpen: true },
           (data.events ?? []).length ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4 } },
             (data.events ?? []).slice(0, eventSeen).map(item => h('div', { key: item.id, style: { border: `1px solid ${LINE}`, borderRadius: 6, padding: '5px 7px', fontSize: 9 } },
               h('div', { style: { display: 'flex', gap: 6, alignItems: 'center' } },
                 h('span', { style: { fontWeight: 600 } }, `${item.actor} · ${item.action}`),
                 h('span', { style: { color: item.direction === 'bullish' ? UP : item.direction === 'bearish' ? DOWN : MUTED } }, `${item.direction} ${Math.round(item.probability * 100)}%`),
                 h('span', { style: { color: MUTED } }, `${item.layer} · ${item.horizon} · ${item.visibility} · ${item.stage}`),
-                h('label', { style: { marginLeft: 'auto', display: 'flex', gap: 3, alignItems: 'center', color: MUTED } },
+                h('label', { style: { display: 'flex', gap: 3, alignItems: 'center', color: MUTED } },
+                  h('input', { type: 'checkbox', checked: selected.includes(item.id), onChange: () => toggleSelect(item.id) }), '选'),
+                h('label', { style: { display: 'flex', gap: 3, alignItems: 'center', color: MUTED } },
                   h('input', { type: 'checkbox', checked: Boolean(item.confirmed), onChange: async event => { await postJson('world/events/save', { ...item, confirmed: event.target.checked }); await load() } }), '确认'),
                 h(Chip, { onClick: async () => { await postJson('world/events/delete', { id: item.id }); await load() } }, '删除')),
-              h('div', { style: { color: MUTED, marginTop: 2 } }, `标的：${(item.assets ?? []).join(', ')}${item.note ? ` · ${item.note}` : ''}`))),
+              h('div', { style: { color: MUTED, marginTop: 2 } }, `${item.source && item.source !== 'manual' ? `${item.source} · ` : ''}标的：${(item.assets ?? []).join(', ')}${item.title ? ` · ${item.title}` : ''}${item.note ? ` · ${item.note}` : ''}`))),
             (data.events ?? []).length > eventSeen ? h('div', { style: { marginTop: 4 } }, h(Chip, { onClick: () => setEventSeen(prev => prev + 10) }, `加载更多（${(data.events ?? []).length - eventSeen}）`)) : null) : h('div', { style: { fontSize: 8.5, color: MUTED } }, '还没有事件。')))
     }
 
@@ -7138,74 +7180,88 @@ function createStore(initial) {
     function ExperienceCloud({ t }) {
       const [data, setData] = useState(null)
       const [filter, setFilter] = useState('all')
-      const [picked, setPicked] = useState(null)
+      const [mode, setMode] = useState('threads')
+      const [pickedId, setPickedId] = useState(null)
       const [error, setError] = useState(null)
-      useEffect(() => { readJson(`${API}/experience-cloud`).then(setData).catch(err => setError(String(err?.message ?? err))) }, [])
-      const kinds = [['all', '全部'], ['experience', '经验'], ['scenario', '剧本'], ['combination', '组合'], ['note', '笔记']]
-      const items = (data?.items ?? []).filter(item => filter === 'all' || item.kind === filter)
-      const palette = value => value >= 1.8 ? UP : value >= 1.35 ? BRAND : value >= 0.9 ? WARN : MUTED
-      const short = item => {
-        if (item.kind === 'scenario') return String(item.label).split('·')[0].trim().slice(0, 14)
-        if (item.kind === 'combination') return `组合 ${String(item.detail ?? '').match(/胜率 (\d+)%/)?.[1] ?? ''}%`.trim()
-        if (item.kind === 'note') return String(item.label).slice(0, 14)
-        return String(item.label).replace(/^复盘发现[：:]\s*/, '').replace(/^这一轮真正在投票的是[：:]\s*/, '投票：').slice(0, 16)
+      const load = useCallback(async () => {
+        try { setData(await readJson(`${API}/experience-cloud`)); setError(null) } catch (err) { setError(String(err?.message ?? err)) }
+      }, [])
+      useEffect(() => { void load() }, [load])
+      const kinds = [['all', '全部'], ['experience', '经验'], ['scenario', '剧本'], ['note', '笔记'], ['combination', '组合']]
+      const raw = data?.items ?? []
+      const items = raw.filter(item => filter === 'all' || item.kind === filter)
+      const byId = new Map(raw.map(item => [item.id, item]))
+      const picked = pickedId ? byId.get(pickedId) : null
+      const graph = data?.graph ?? { nodes: [], edges: [], threads: [] }
+      const labelOfKind = kind => kind === 'experience' ? '经验' : kind === 'scenario' ? '剧本' : kind === 'note' ? '笔记' : '组合'
+      const outcomeText = outcome => outcome === 'right' ? '验证对' : outcome === 'wrong' ? '有偏差' : '待验证'
+      const outcomeColor = outcome => outcome === 'right' ? UP : outcome === 'wrong' ? DOWN : MUTED
+      const toneColor = tone => tone === 'good' ? UP : tone === 'bad' ? DOWN : MUTED
+      const short = item => String(item.label ?? '').replace(/^复盘发现[：:]\s*/, '').replace(/\s+/g, ' ').slice(0, 48)
+      const threads = (graph.threads ?? []).filter(thread => thread.items?.some(row => filter === 'all' || byId.get(row.id)?.kind === filter))
+      const themeThreads = threads.slice(0, 10)
+      const themes = themeThreads.map((thread, index) => {
+        const angle = -Math.PI / 2 + (index / Math.max(1, themeThreads.length)) * Math.PI * 2
+        const radius = 250
+        return { ...thread, x: 400 + Math.cos(angle) * radius, y: 220 + Math.sin(angle) * 162, r: 11 + Math.min(14, Math.sqrt(thread.count) * 1.8) }
+      })
+      const themeEdges = []
+      for (let i = 0; i < themes.length; i += 1) {
+        for (let j = i + 1; j < themes.length; j += 1) {
+          const left = new Set(themes[i].ids ?? [])
+          const shared = (themes[j].ids ?? []).filter(id => left.has(id)).length
+          if (shared > 0) themeEdges.push({ source: themes[i], target: themes[j], shared })
+        }
       }
-      // Fixed slots first, then fill from the centre out: the heaviest words get
-      // the most visual weight without overlapping each other.
-      const cols = 10
-      const rows = 6
-      const slots = []
-      for (let r = 0; r < rows; r += 1) for (let c = 0; c < cols; c += 1) slots.push({ r, c })
-      slots.sort((a, b) => (Math.abs(a.c - 4.5) + Math.abs(a.r - 2.5)) - (Math.abs(b.c - 4.5) + Math.abs(b.r - 2.5)))
-      const shown = items.slice(0, 60)
       return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 12 } },
         h('div', { style: { display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' } },
-          h('div', { style: { fontSize: 15, fontWeight: 650 } }, '经验大脑云'),
-          h('div', { style: { fontSize: 10.5, color: MUTED } }, '只做展示与学习：经验、已确认剧本、归档组合、笔记按权重聚成云；点一个词看来源。'),
-          h('div', { style: { marginLeft: 'auto', fontSize: 10, color: MUTED } }, data ? `共 ${data.stats.total} 条 · 经验 ${data.stats.experience ?? 0} · 剧本 ${data.stats.scenario ?? 0} · 组合 ${data.stats.combination ?? 0} · 笔记 ${data.stats.note ?? 0}` : '读取中…'),
-        ),
+          h('div', { style: { fontSize: 15, fontWeight: 650 } }, '经验脉络'),
+          h('div', { style: { fontSize: 10.5, color: MUTED } }, '只看盘面怎么判断、后来对没对、错在哪；同标的/同人物自动串成脉络。'),
+          h('div', { style: { marginLeft: 'auto', display: 'flex', gap: 6 } },
+            h(Chip, { active: mode === 'threads', onClick: () => setMode('threads') }, '脉络'),
+            h(Chip, { active: mode === 'graph', onClick: () => setMode('graph') }, '关系网'),
+            h(Chip, { onClick: () => { void load() } }, '刷新')),
+          h('div', { style: { fontSize: 10, color: MUTED } }, data ? `共 ${data.stats.total} 条 · 经验 ${data.stats.experience ?? 0} · 剧本 ${data.stats.scenario ?? 0} · 笔记 ${data.stats.note ?? 0}` : '读取中…')),
         h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap' } }, kinds.map(([id, label]) => h(Chip, { key: id, active: filter === id, onClick: () => setFilter(id) }, label))),
         error ? h('div', { style: { color: DOWN, fontSize: 11 } }, error) : null,
-        h('div', { style: { position: 'relative', height: 430, borderRadius: 16, background: 'radial-gradient(circle at 50% 48%, color-mix(in srgb, var(--dsw-alias-brand-primary) 14%, transparent), transparent 60%), var(--dsw-alias-bg-layer-1)', border: `1px solid ${LINE}`, overflow: 'hidden' } },
-          h('div', { style: { position: 'absolute', left: '50%', top: '50%', width: 320, height: 320, marginLeft: -160, marginTop: -160, borderRadius: '50%', border: `1px dashed ${LINE}`, opacity: 0.45 } }),
-          shown.length ? shown.map((item, index) => {
-            const slot = slots[index] ?? { r: 2, c: 5 }
-            const weight = Number(item.weight ?? 1)
-            const fontSize = Math.max(10, Math.min(19, 9 + weight * 4))
-            return h('span', {
-              key: item.id,
-              title: item.detail,
-              onClick: () => setPicked(item),
-              style: {
-                position: 'absolute',
-                left: `${6 + slot.c * 9.7}%`,
-                top: `${8 + slot.r * 15.2}%`,
-                transform: 'translate(-50%, -50%)',
-                width: '13%',
-                textAlign: 'center',
-                cursor: 'pointer',
-                fontSize: `${fontSize}px`,
-                fontWeight: weight > 1.5 ? 700 : 500,
-                color: palette(weight),
-                opacity: picked?.id === item.id ? 1 : 0.72 + Math.min(0.25, weight / 8),
-                whiteSpace: 'nowrap',
-                overflow: 'hidden',
-                textOverflow: 'ellipsis',
-                lineHeight: 1.15,
-                padding: '2px 0',
-              },
-            }, short(item))
-          }) : h('div', { style: { position: 'absolute', inset: 0, display: 'flex', alignItems: 'center', justifyContent: 'center', color: MUTED, fontSize: 11 } }, '还没有可聚类的经验；确认剧本、验证经验或归档组合后会出现在这里。'),
-        ),
-        picked ? h('div', { style: { border: `1px solid ${LINE}`, borderRadius: 12, padding: 12, display: 'flex', flexDirection: 'column', gap: 6, background: 'var(--dsw-alias-bg-layer-1)' } },
+        mode === 'threads'
+          ? (threads.length ? h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(320px,1fr))', gap: 8 } },
+            threads.map(thread => h('div', { key: thread.key, style: { border: `1px solid ${LINE}`, borderRadius: 10, background: 'var(--dsw-alias-bg-layer-1)', padding: '8px 10px', minHeight: 92 } },
+              h('div', { style: { display: 'flex', alignItems: 'baseline', gap: 6 } },
+                h('span', { style: { fontSize: 11.5, fontWeight: 650, color: toneColor(thread.tone) } }, thread.label),
+                h('span', { style: { fontSize: 9, color: MUTED } }, `${thread.count} 条`),
+                h('span', { style: { fontSize: 8, color: MUTED } }, `对 ${thread.outcomes?.right ?? 0} · 偏 ${thread.outcomes?.wrong ?? 0} · 待 ${thread.outcomes?.pending ?? 0}`),
+                h('span', { style: { fontSize: 8.5, color: MUTED, marginLeft: 'auto' } }, '同一脉络')),
+              h('div', { style: { display: 'flex', flexDirection: 'column', gap: 3, marginTop: 5 } },
+                thread.items.slice(0, 6).map(row => h('div', {
+                  key: row.id,
+                  onClick: () => setPickedId(row.id),
+                  style: { display: 'flex', alignItems: 'center', gap: 5, fontSize: 9, cursor: 'pointer', padding: '2px 3px', borderRadius: 5, background: pickedId === row.id ? 'var(--dsw-alias-bg-layer-2)' : 'transparent' },
+                },
+                  h('span', { style: { width: 6, height: 6, borderRadius: 3, background: outcomeColor(row.outcome), flexShrink: 0 } }),
+                  h('span', { style: { color: MUTED, flexShrink: 0 } }, labelOfKind(row.kind)),
+                  h('span', { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, short(byId.get(row.id) ?? row)),
+                  h('span', { style: { marginLeft: 'auto', color: outcomeColor(row.outcome), flexShrink: 0 } }, outcomeText(row.outcome))))))))
+            : h('div', { style: { padding: 30, textAlign: 'center', color: MUTED, border: `1px dashed ${LINE}`, borderRadius: 12 } }, '还没有可串联的脉络；同一标的/人物的经验、剧本或笔记达到 2 条后出现。'))
+          : h('div', { style: { border: `1px solid ${LINE}`, borderRadius: 14, background: 'radial-gradient(circle at 50% 45%, color-mix(in srgb, var(--dsw-alias-brand-primary) 10%, transparent), transparent 62%), var(--dsw-alias-bg-layer-1)', overflow: 'hidden' } },
+            themes.length ? h('svg', { viewBox: '0 0 800 440', style: { width: '100%', height: 440, display: 'block' } },
+              themeEdges.map((edge, index) => h('line', { key: `e-${index}`, x1: edge.source.x, y1: edge.source.y, x2: edge.target.x, y2: edge.target.y, stroke: BRAND, strokeWidth: Math.min(4, 1 + edge.shared * 0.8), opacity: 0.35 })),
+              themes.map(thread => h('g', { key: thread.key, onClick: () => setPickedId(thread.items?.[0]?.id), style: { cursor: 'pointer' } },
+                h('circle', { cx: thread.x, cy: thread.y, r: pickedId && thread.items?.some(row => row.id === pickedId) ? thread.r + 4 : thread.r, fill: thread.tone === 'good' ? UP : thread.tone === 'bad' ? DOWN : BRAND, opacity: 0.88 }),
+                h('text', { x: thread.x + thread.r + 6, y: thread.y + 3, fontSize: 10, fontWeight: 600, fill: INK }, String(thread.label).slice(0, 14)),
+                h('text', { x: thread.x + thread.r + 6, y: thread.y + 15, fontSize: 8, fill: MUTED }, `${thread.count} 条 · 待 ${thread.outcomes?.pending ?? 0}`))))
+              : h('div', { style: { height: 440, display: 'flex', alignItems: 'center', justifyContent: 'center', color: MUTED, fontSize: 11 } }, '还没有关系网。'),
+            h('div', { style: { padding: '0 10px 8px', fontSize: 8.5, color: MUTED } }, '主题节点=同一标的/人物/行业的经验脉络；连线=共享标的或人物；点节点看该脉络的第一条。')),
+        picked ? h('div', { style: { border: `1px solid ${LINE}`, borderRadius: 12, padding: 12, display: 'flex', flexDirection: 'column', gap: 7, background: 'var(--dsw-alias-bg-layer-1)' } },
           h('div', { style: { display: 'flex', alignItems: 'baseline', gap: 8, flexWrap: 'wrap' } },
-            h('div', { style: { fontWeight: 650 } }, picked.label),
-            h('div', { style: { fontSize: 9.5, color: MUTED } }, `${picked.kind} · ${picked.status ?? ''} · 权重 ${picked.weight}`),
-            h('div', { style: { marginLeft: 'auto', fontSize: 9.5, color: MUTED } }, picked.at ? new Date(picked.at).toLocaleString('zh-CN', { hour12: false }) : '时间未记录')),
-          h('div', { style: { fontSize: 11, lineHeight: 1.7, color: INK } }, picked.reasoning || picked.detail || '没有更多说明'),
-          picked.refs?.length ? h('div', { style: { fontSize: 9.5, color: MUTED, lineHeight: 1.6 } }, `关联证据 ${picked.refs.length} 条：${picked.refs.slice(0, 6).join(' · ')}`) : h('div', { style: { fontSize: 9.5, color: MUTED } }, '这条经验还没有关联到具体决策；等它被验证或关联复盘后会出现。'),
-          picked.context ? h('div', { style: { display: 'flex', gap: 5, flexWrap: 'wrap' } }, Object.entries(picked.context).filter(([, v]) => v != null).slice(0, 5).map(([key, value]) => h('span', { key, style: { fontSize: 9, padding: '2px 6px', borderRadius: 6, background: 'var(--dsw-alias-bg-layer-2)', color: MUTED } }, `${key}: ${typeof value === 'object' ? JSON.stringify(value).slice(0, 48) : String(value).slice(0, 48)}`))) : null,
-        ) : null,
+            h('div', { style: { fontWeight: 650, fontSize: 12 } }, short(picked)),
+            h('span', { style: { fontSize: 9, color: MUTED } }, `${labelOfKind(picked.kind)} · ${picked.status ?? ''}`),
+            h('span', { style: { fontSize: 9, color: outcomeColor(picked.outcome), border: `1px solid ${outcomeColor(picked.outcome)}`, borderRadius: 8, padding: '0 6px' } }, outcomeText(picked.outcome)),
+            h('span', { style: { marginLeft: 'auto', fontSize: 9, color: MUTED } }, picked.at ? new Date(picked.at).toLocaleString('zh-CN', { hour12: false }) : '时间未记录')),
+          h('div', { style: { fontSize: 10.5, lineHeight: 1.75, color: INK, borderLeft: `2px solid ${BRAND}`, paddingLeft: 8 } }, picked.market || picked.reasoning || '没有盘面叙事。'),
+          h('div', { style: { fontSize: 10, lineHeight: 1.7, color: MUTED } }, `复盘：${picked.lesson || '还没有结论。'}`),
+          picked.refs?.length ? h('div', { style: { fontSize: 9, color: MUTED } }, `关联交易/证据 ${picked.refs.length} 条：${picked.refs.slice(0, 6).join(' · ')}`) : null)
+          : null,
       )
     }
 

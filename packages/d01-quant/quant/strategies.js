@@ -164,10 +164,65 @@ function eventDrift(ctx) {
   const last = candles[candles.length - 1]
   const gap = prev[4] > 0 ? (last[1] / prev[4] - 1) * 100 : 0
   const vr = volumeRatio(candles)
-  if (Math.abs(gap) < 1.2 || vr < 1.4) return { direction: 0, strength: 0.1, reason: 'noEvent' }
+  const bias = ctx.market?.events?.score
+  // 已确认事件的方向先进入，但没有价格确认时只给低强度，不替代技术面。
+  if (Math.abs(gap) < 1.2 || vr < 1.4) {
+    if (bias != null && Math.abs(bias) >= 0.18) {
+      return { direction: Math.sign(bias), strength: clamp(0.3 + Math.abs(bias) * 0.45, 0.3, 0.72), reason: 'confirmedEventBias', note: `confirmed events ${ctx.market.events.count}` }
+    }
+    return { direction: 0, strength: 0.1, reason: 'noEvent' }
+  }
   const dir = gap > 0 ? 1 : -1
-  const strength = clamp(0.35 + Math.abs(gap) / 12 + (vr - 1.4) * 0.2, 0.3, 0.9)
+  let strength = clamp(0.35 + Math.abs(gap) / 12 + (vr - 1.4) * 0.2, 0.3, 0.9)
+  if (bias != null && Math.sign(bias) === dir) strength = clamp(strength + Math.min(0.1, Math.abs(bias) * 0.15), 0.3, 0.95)
+  if (bias != null && Math.sign(bias) === -dir && Math.abs(bias) > 0.25) strength = clamp(strength - 0.12, 0.2, 0.7)
   return { direction: dir, strength, reason: gap > 0 ? 'gapUpDrift' : 'gapDownDrift' }
+}
+
+/**
+ * 8) Capital follow — small accounts follow where the big money is actually
+ * rotating, not where a single chart looks pretty. Uses the world flow view:
+ * score = broad money pressure, breadth = participation, leaders/laggards.
+ */
+function capitalFollow(ctx) {
+  const flow = ctx.market?.flow
+  const f = ctx.features
+  if (!flow || flow.score == null) return { direction: 0, strength: 0, reason: 'noFlow' }
+  const heat = Number(flow.score)
+  const pct = Number.isFinite(f.ret24) ? f.ret24 : 0
+  const broad = Number(flow.breadth ?? 0.5)
+  if (heat > 0.08 && pct > 0 && broad > 0.5) {
+    return { direction: 1, strength: clamp(0.32 + heat * 0.6 + Math.min(0.18, pct / 20), 0.3, 0.88), reason: 'followInflow', note: flow.side }
+  }
+  if (heat < -0.08 && pct < 0 && broad < 0.5) {
+    return { direction: -1, strength: clamp(0.32 + Math.abs(heat) * 0.6 + Math.min(0.18, Math.abs(pct) / 20), 0.3, 0.88), reason: 'followOutflow', note: flow.side }
+  }
+  return { direction: 0, strength: 0.12, reason: 'flowDivergent' }
+}
+
+/**
+ * 9) Anti-quant — the book can be hunted. Extreme crowding plus a wick through
+ * the obvious stop level is the footprint of a stop run; trade the reclaim, not
+ * the first break. If the crowd is long and price leaves an upper wick after a
+ * run-up, that is distribution, not a breakout.
+ */
+function antiQuant(ctx) {
+  const { extras, features: f, candles } = ctx
+  if (!extras || candles.length < 2) return null
+  const ratio = Number.isFinite(extras.longRatio) ? extras.longRatio : null
+  const apr = Number.isFinite(extras.fundingApr) ? extras.fundingApr : null
+  if (ratio == null && apr == null) return { direction: 0, strength: 0, reason: 'noDerivatives' }
+  const shape = barShape(candles[candles.length - 1])
+  const ret = Number.isFinite(f.ret24) ? f.ret24 : 0
+  const hotLongs = (ratio != null && ratio >= 0.72) || (apr != null && apr >= 60)
+  const hotShorts = (ratio != null && ratio <= 0.28) || (apr != null && apr <= -60)
+  const sweepDown = shape.lower >= 0.42 && shape.body < 0.55 && ret < -0.6
+  const sweepUp = shape.upper >= 0.42 && shape.body < 0.55 && ret > 0.6
+  if (hotLongs && sweepDown) return { direction: 1, strength: clamp(0.5 + shape.lower * 0.35, 0.45, 0.88), reason: 'longStopHuntReclaim' }
+  if (hotLongs && sweepUp) return { direction: -1, strength: clamp(0.46 + shape.upper * 0.35, 0.4, 0.85), reason: 'longTrapDistribution' }
+  if (hotShorts && sweepUp) return { direction: -1, strength: clamp(0.48 + shape.upper * 0.32, 0.42, 0.86), reason: 'shortSqueezeFade' }
+  if (hotShorts && sweepDown) return { direction: 1, strength: clamp(0.46 + shape.lower * 0.3, 0.4, 0.82), reason: 'shortStopHuntReclaim' }
+  return { direction: 0, strength: 0.1, reason: 'noHuntPattern' }
 }
 
 /** 7) Chan theory buy/sell points — A-share structure signal. */
@@ -254,6 +309,26 @@ export const STRATEGIES = [
     score: eventDrift,
   },
   {
+    id: 'capital',
+    family: 'flow',
+    name: { zh: '资金跟随', en: 'Capital follow' },
+    explain: {
+      zh: '不猜顶底，先看钱往哪走：全球资金博弈为正、市场宽度过半、标的当日同向上涨才做多；资金流出且标的同向下跌才做空。小资金的优势是转身快，不是逆势接刀。',
+      en: 'Follow broad money pressure and participation; only trade with both flow and price agreeing.',
+    },
+    score: capitalFollow,
+  },
+  {
+    id: 'antiQuant',
+    family: 'derivatives',
+    name: { zh: '反量化狙击', en: 'Anti-quant hunt' },
+    explain: {
+      zh: '当多头/空头极度拥挤，价格又插针扫过最明显的止损位后收回，说明这一下是冲着止损去的：做收回方向，不做第一根破位。若拥挤多头在拉升后留长上影，则视为派发。',
+      en: 'Fade the stop-run reclaim after a wick through the obvious level; treat an upper wick after crowded longs as distribution.',
+    },
+    score: antiQuant,
+  },
+  {
     id: 'chan',
     family: 'structure',
     name: { zh: '缠论买点', en: 'Chan points' },
@@ -294,11 +369,11 @@ function normalizeScore(result) {
 
 /** How much each rule is trusted in each regime (0 = ignore, 1 = full). */
 export const AFFINITY = {
-  trendUp: { trend: 1, breakout: 0.75, reversion: 0.15, shock: 0.3, funding: 0.55, event: 0.5, chan: 0.85 },
-  trendDown: { trend: 1, breakout: 0.75, reversion: 0.15, shock: 0.3, funding: 0.55, event: 0.5, chan: 0.85 },
-  range: { trend: 0.25, breakout: 0.45, reversion: 1, shock: 0.2, funding: 0.5, event: 0.4, chan: 0.7 },
-  squeeze: { trend: 0.2, breakout: 1, reversion: 0.45, shock: 0.25, funding: 0.5, event: 0.6, chan: 0.6 },
-  shock: { trend: 0.35, breakout: 0.3, reversion: 0.3, shock: 1, funding: 0.7, event: 0.85, chan: 0.5 },
+  trendUp: { trend: 1, breakout: 0.75, reversion: 0.15, shock: 0.3, funding: 0.55, event: 0.5, capital: 0.85, antiQuant: 0.55, chan: 0.85 },
+  trendDown: { trend: 1, breakout: 0.75, reversion: 0.15, shock: 0.3, funding: 0.55, event: 0.5, capital: 0.85, antiQuant: 0.55, chan: 0.85 },
+  range: { trend: 0.25, breakout: 0.45, reversion: 1, shock: 0.2, funding: 0.5, event: 0.4, capital: 0.55, antiQuant: 0.7, chan: 0.7 },
+  squeeze: { trend: 0.2, breakout: 1, reversion: 0.45, shock: 0.25, funding: 0.5, event: 0.6, capital: 0.6, antiQuant: 0.9, chan: 0.6 },
+  shock: { trend: 0.35, breakout: 0.3, reversion: 0.3, shock: 1, funding: 0.7, event: 0.85, capital: 0.65, antiQuant: 0.95, chan: 0.5 },
 }
 
 /**

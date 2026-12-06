@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
 process.env.D01_STATE_DIR = mkdtempSync(join(tmpdir(), 'd01-events-'))
-const { saveEvent, listEvents, eventTensions, eventView, removeEvent } = await import('../packages/d01-quant/quant/world/events.js')
+const { saveEvent, listEvents, eventTensions, eventView, removeEvent, extractNewsEvents, confirmEvents, eventBias } = await import('../packages/d01-quant/quant/world/events.js')
 
 test('event requires actor, action and at least one asset', () => {
   assert.throws(() => saveEvent({ actor: '美联储', action: '降息' }), /标的/)
@@ -28,4 +28,19 @@ test('event view counts only confirmed into tensions', () => {
   assert.equal(view.total, 2)
   assert.equal(view.confirmed, 1)
   assert.ok(view.explanation.includes('价格是目标'))
+})
+
+
+test('news extraction creates a deduped draft and only confirmed events bias a symbol', () => {
+  const first = extractNewsEvents([{ title: '英伟达宣布 500 亿美元回购计划', content: '公司批准回购，利好半导体。', source: 'jin10', at: '2026-12-06T10:00:00+08:00' }], { limit: 5 })
+  assert.equal(first.created, 1)
+  const item = first.items[0]
+  assert.equal(item.actor, '英伟达')
+  assert.equal(item.confirmed, false)
+  assert.equal(eventBias('NVDAUSDT').score, null)
+  const confirmed = confirmEvents([item.id])
+  assert.equal(confirmed.confirmed, 1)
+  assert.ok(eventBias('NVDAUSDT').score > 0)
+  const second = extractNewsEvents([{ title: '英伟达宣布 500 亿美元回购计划', content: '公司批准回购，利好半导体。', source: 'jin10', at: '2026-12-06T10:00:00+08:00' }], { limit: 5 })
+  assert.equal(second.created, 0)
 })
