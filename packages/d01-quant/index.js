@@ -54,6 +54,8 @@ import { currentWorldScore, worldView } from './quant/world/index.js'
 import { brainView } from './quant/world/brain.js'
 import { listTraces as listStrategyTraces, rollbackTrace as rollbackStrategyTrace, saveTrace as saveStrategyTrace } from './quant/world/strategy-evolve.js'
 import { loadSectors } from './quant/world/sources.js'
+import { loadJin10News } from './quant/world/news.js'
+import { loadBlockBeats } from './quant/world/blockbeats.js'
 import { loadWorldOverride, saveWorldOverride } from './quant/world/profile.js'
 import { autotrainStatus, checkpointAutotrain, progressOf, setAutoSession, startAutotrain, stopAutotrain } from './quant/autotrain.js'
 import { listInbox, inboxSummary, scanQuoteGaps, resolveInboxTask } from './quant/world/inbox.js'
@@ -284,8 +286,8 @@ export function apply(ctx) {
         for (const item of result.created ?? []) {
           pushMessage({
             category: item.kind === 'policy' ? 'policy' : 'actor',
-            title: `新${item.kind === 'policy' ? '政策' : '人物'}剧本待确认 · ${item.actor}`,
-            body: `${item.action} · ${item.impact === 'bullish' ? '偏多' : item.impact === 'bearish' ? '偏空' : '中性'} · ${item.headline ?? ''}`,
+            title: `剧本已自动建档 · ${item.actor}`,
+            body: `${item.action} · ${item.impact === 'bullish' ? '偏多' : item.impact === 'bearish' ? '偏空' : '中性'} · ${item.headline ?? ''}（已自动确认）`,
             meta: { draftId: item.id },
             action: { type: 'open-panel', view: 'world' },
             dedupeKey: `draft:${item.id}`,
@@ -300,6 +302,42 @@ export function apply(ctx) {
     timer = setInterval(() => { void run() }, 30 * 60 * 1000)
     return () => { if (timer) clearInterval(timer) }
   }, 'd01-quant: actor draft scan')
+
+  // 新闻事件后台自动入库：启动 30 秒后首扫，此后每 5 分钟。
+  // 抽取后立即自动确认并打标；只有新增才推消息，避免刷屏。
+  let newsScanBusy = false
+  const autoIngestNews = async () => {
+    if (newsScanBusy) return { scanned: 0, created: 0, skipped: 0, busy: true }
+    newsScanBusy = true
+    try {
+      const [jin, bb] = await Promise.all([
+        loadJin10News().catch(() => []),
+        loadBlockBeats().catch(() => null),
+      ])
+      const news = [
+        ...(Array.isArray(bb?.news) ? bb.news : []),
+        ...(Array.isArray(jin) ? jin : []),
+      ]
+      const result = ingestNewsEvents(news)
+      if (result.created > 0) {
+        pushMessage({
+          category: 'policy',
+          title: `实时事件自动入库 · ${result.created} 条`,
+          body: '已自动确认并打标，可在事件页删除不需要的条目。',
+          action: { type: 'open-panel', view: 'events' },
+          dedupeKey: `events-auto:${new Date().toISOString().slice(0, 13)}`,
+        })
+      }
+      return result
+    } catch { return { scanned: 0, created: 0, skipped: 0, error: true } }
+    finally { newsScanBusy = false }
+  }
+  ctx.effect(() => {
+    let timer = null
+    const first = setTimeout(() => { void autoIngestNews() }, 30 * 1000)
+    timer = setInterval(() => { void autoIngestNews() }, 5 * 60 * 1000)
+    return () => { clearTimeout(first); if (timer) clearInterval(timer) }
+  }, 'd01-quant: news event auto ingest')
 
   ctx.effect(() => {
     const disposers = []
@@ -674,6 +712,7 @@ export function apply(ctx) {
       logEvent({ kind: 'world', action: 'events-scan', status: 'ok', note: `扫描 ${result.scanned} 条，新增 ${result.created} 条` })
       return { ok: true, ...result, view: eventView() }
     }, 'POST')
+    endpoint('world/events/auto-scan', async () => ({ ok: true, ...(await autoIngestNews()), view: eventView() }), 'POST')
     endpoint('world/events/confirm', async (url, req) => {
       const body = await readJson(req)
       const result = confirmEvents(body.ids ?? [])
