@@ -1027,7 +1027,9 @@ export function apply(ctx) {
     }, 'POST')
 
     endpoint('start', async (url) => {
-      const plan = await capitalPlan({ force: true })
+      // Use the cached venue balance so the button responds immediately; the
+      // panel can force a refresh separately when keys/venue change.
+      const plan = await capitalPlan({ force: false })
       const paper = loadState()
       const paperStart = Number(paper.startEquity ?? PAPER_DEFAULTS.startEquity)
       // 「按总资金做仓位」只有在账本本金就是这个数时才成立，否则 1% 会被算在旧本金上。

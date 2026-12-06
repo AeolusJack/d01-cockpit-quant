@@ -9,6 +9,12 @@
   --dsw-alias-label-tertiary: #9aa1ad;
   --dsw-alias-bg-l1: #ffffff;
   --dsw-alias-bg-l2: #f6f7f9;
+  --dsw-alias-bg-base: #ffffff;
+  --dsw-alias-bg-layer-1: #ffffff;
+  --dsw-alias-bg-layer-2: #f6f7f9;
+  --dsw-alias-bg-layer-3: #eef1f5;
+  --dsw-alias-font-mono: ui-monospace, SFMono-Regular, Menlo, monospace;
+  --dsw-alias-state-error-primary: #e5484d;
   --dsw-alias-state-warn-primary: #d9a636;
   --d01-up: #e5484d;
   --d01-down: #30a46c;

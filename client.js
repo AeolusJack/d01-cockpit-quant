@@ -1803,8 +1803,8 @@ window.__ModuleLoader__.load({
       return target
     }
 
-    async function readJson(url) {
-      const response = await fetch(url, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(25000) })
+    async function readJson(url, timeout = 30000) {
+      const response = await fetch(url, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(timeout) })
       if (!response.ok) throw new Error(`${response.status} ${response.statusText}`)
       return response.json()
     }
@@ -1847,6 +1847,7 @@ function createStore(initial) {
       error: null,
       loading: true,
       confirmStop: false,
+      actionBusy: null,
       config: null,
       settingsOpen: false,
       settingsModal: false,
@@ -2381,6 +2382,8 @@ function createStore(initial) {
     }
 
     async function startRun() {
+      if (store.get().actionBusy) return
+      store.patch({ actionBusy: 'start', error: null })
       const form = store.get().form
       const query = new URLSearchParams({
         profit: String(form.profit),
@@ -2390,11 +2393,13 @@ function createStore(initial) {
       })
       if (store.get().extreme) query.set('extreme', '1')
       try {
-        await readJson(`${API}/start?${query.toString()}`)
+        await readJson(`${API}/start?${query.toString()}`, 90000)
         store.patch({ coachOpen: false })
         await loadAll({ tick: true })
       } catch (error) {
         store.patch({ error: String(error?.message ?? error) })
+      } finally {
+        store.patch({ actionBusy: null })
       }
     }
 
@@ -2525,12 +2530,16 @@ function createStore(initial) {
     }
 
     async function stopRun() {
+      if (store.get().actionBusy) return
+      store.patch({ actionBusy: 'stop', error: null })
       try {
-        await readJson(`${API}/stop?reason=manual`)
+        await readJson(`${API}/stop?reason=manual`, 90000)
         store.patch({ confirmStop: false })
         await loadAll({ tick: false })
       } catch (error) {
         store.patch({ error: String(error?.message ?? error) })
+      } finally {
+        store.patch({ actionBusy: null })
       }
     }
 
@@ -2625,15 +2634,30 @@ function createStore(initial) {
     }
 
     function HelpTip({ text }) {
+      const [tip, setTip] = useState(null)
+      const show = event => {
+        const rect = event.currentTarget.getBoundingClientRect()
+        setTip({ x: rect.left + rect.width / 2, y: rect.bottom + 8 })
+      }
+      const hide = () => setTip(null)
       return h('span', {
-        title: text,
-        style: { display: 'inline-flex', width: 13, height: 13, alignItems: 'center', justifyContent: 'center', borderRadius: 7, border: `1px solid ${LINE}`, color: MUTED, fontSize: 8.5, cursor: 'help', flexShrink: 0 },
-      }, '?')
+        onMouseEnter: show, onMouseLeave: hide, onFocus: show, onBlur: hide,
+        tabIndex: 0, role: 'note', 'aria-label': text,
+        style: { display: 'inline-flex', width: 13, height: 13, alignItems: 'center', justifyContent: 'center', borderRadius: 7, border: `1px solid ${LINE}`, color: MUTED, fontSize: 8.5, cursor: 'help', flexShrink: 0, position: 'relative' },
+      }, '?',
+        tip ? h('span', {
+          style: {
+            position: 'fixed', left: Math.min(tip.x, (typeof window !== 'undefined' ? window.innerWidth : 1200) - 300), top: tip.y, zIndex: 99999,
+            width: 270, transform: 'translateX(-50%)', background: '#1f2329', color: '#fff', border: '1px solid rgba(255,255,255,.12)',
+            borderRadius: 7, padding: '7px 9px', fontSize: 10, lineHeight: 1.6, fontWeight: 400, textAlign: 'left',
+            boxShadow: '0 10px 30px rgba(15,23,42,.22)', pointerEvents: 'none', whiteSpace: 'normal',
+          },
+        }, text) : null)
     }
 
     function Stat({ label, value, color, bold, hint }) {
-      const head = h('span', { style: { fontSize: 9.5, color: MUTED, cursor: hint ? 'help' : 'default' }, title: hint ?? undefined },
-        hint ? `${label} ?` : label)
+      const head = h('span', { style: { fontSize: 9.5, color: MUTED, cursor: hint ? 'help' : 'default', display: 'inline-flex', gap: 3, alignItems: 'center' } },
+        label, hint ? h(HelpTip, { text: hint }) : null)
       return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 1, minWidth: 56 } },
         head,
         h('span', { style: { fontSize: 13, fontWeight: bold ?? 600, color: color ?? INK, fontVariantNumeric: 'tabular-nums' } }, value),
@@ -6988,7 +7012,7 @@ function createStore(initial) {
               key: row.code,
               title: `${row.name} ${fmtPct(row.pct)} · 净流入 ${fmtMoney(row.netFlow)}`,
               style: {
-                position: 'absolute', left: `${(x / 10).toFixed(3)}%`, top: `${(y / 5.6).toFixed(3)}%`, width: `${(w / 10).toFixed(3)}%`, height: `${(tileH / 5.6).toFixed(3)}%`,
+                position: 'absolute', left: `calc(${(x / 10).toFixed(3)}% + 1px)`, top: `calc(${(y / 5.6).toFixed(3)}% + 1px)`, width: `calc(${(w / 10).toFixed(3)}% - 2px)`, height: `calc(${(tileH / 5.6).toFixed(3)}% - 2px)`,
                 padding: 3, boxSizing: 'border-box', border: '1px solid rgba(255,255,255,.78)', borderRadius: 4, overflow: 'hidden', boxShadow: 'inset 0 0 0 1px rgba(31,35,41,.035)',
                 background: row.pct == null ? 'var(--dsw-alias-bg-layer-2)' : row.pct > 0 ? 'rgba(229,72,77,.20)' : row.pct < 0 ? 'rgba(48,164,108,.20)' : 'var(--dsw-alias-bg-layer-2)',
               },
