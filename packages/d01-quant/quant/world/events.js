@@ -29,6 +29,25 @@ export function listEvents() {
   return readAll().sort((a, b) => String(b.updatedAt ?? '').localeCompare(String(a.updatedAt ?? '')))
 }
 
+function deriveTags(item = {}) {
+  const tags = []
+  const add = value => { const text = String(value ?? '').trim(); if (text && !tags.includes(text)) tags.push(text) }
+  add({ liquidity: '流动性', policy: '政策', geopolitics: '地缘', industry: '行业', company: '公司' }[item.layer] ?? item.layer)
+  add(item.actor)
+  add({ bullish: '偏多', bearish: '偏空', neutral: '中性' }[item.direction] ?? '中性')
+  add(item.horizon)
+  for (const asset of (item.assets ?? []).slice(0, 3)) add(asset)
+  if (item.autoRule) add('自动')
+  if (item.source && item.source !== 'manual') add(item.source)
+  return tags.slice(0, 10)
+}
+
+function normalizeTags(input, clean) {
+  const raw = Array.isArray(input) ? input : []
+  const tags = raw.map(value => String(value ?? '').trim()).filter(Boolean).slice(0, 10)
+  return tags.length ? [...new Set(tags)] : deriveTags(clean)
+}
+
 export function saveEvent(input = {}) {
   const now = new Date().toISOString()
   const id = String(input.id ?? `ev_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`)
@@ -50,13 +69,15 @@ export function saveEvent(input = {}) {
     sourceAt: input.sourceAt ? String(input.sourceAt).slice(0, 40) : null,
     dedupeKey: input.dedupeKey ? String(input.dedupeKey).slice(0, 240) : null,
     autoRule: input.autoRule ?? null,
-    confirmed: Boolean(input.confirmed),
-    confirmedBy: input.confirmedBy ?? (input.confirmed ? 'human' : null),
-    confirmedAt: input.confirmedAt ?? (input.confirmed ? now : null),
+    tags: [],
+    confirmed: input.confirmed === false ? false : true,
+    confirmedBy: input.confirmedBy ?? (input.confirmed === false ? null : input.autoRule ? 'auto:rule' : 'auto'),
+    confirmedAt: input.confirmedAt ?? (input.confirmed === false ? null : now),
     updatedAt: now,
   }
   if (!clean.actor || !clean.action) throw new Error('actor 与 action 必填')
   if (!clean.assets.length) throw new Error('至少写一个影响标的')
+  clean.tags = normalizeTags(input.tags, clean)
   const list = readAll().filter(item => item.id !== id)
   list.push(clean)
   writeAll(list)
@@ -93,12 +114,29 @@ export function eventTensions(list = readAll()) {
   })
 }
 
+export function autoConfirmAutoEvents() {
+  const list = readAll()
+  let changed = 0
+  for (const item of list) {
+    if (item.confirmed || (!item.autoRule && item.source === 'manual')) continue
+    item.confirmed = true
+    item.confirmedBy = 'auto:migration'
+    item.confirmedAt = item.confirmedAt ?? new Date().toISOString()
+    item.tags = normalizeTags(item.tags, item)
+    changed += 1
+  }
+  if (changed) writeAll(list)
+  return changed
+}
+
 export function eventView(list = readAll()) {
+  autoConfirmAutoEvents()
+  const current = readAll()
   return {
-    events: list,
-    tensions: eventTensions(list),
-    total: list.length,
-    confirmed: list.filter(item => item.confirmed).length,
+    events: current,
+    tensions: eventTensions(current),
+    total: current.length,
+    confirmed: current.filter(item => item.confirmed).length,
     explanation: '价格是目标，事件与指标是手段。先定层级与时间范围，再看短长张力是否背离：短空长多常是洗盘，短多长空常是诱多。',
   }
 }
@@ -201,13 +239,15 @@ export function extractNewsEvents(news, { limit = 12, existing = readAll() } = {
       visibility: /匿名|未公开|私下|秘密/.test(text) ? 'stealth' : 'public',
       stage: /已|宣布|正式|发生|落地/.test(text) ? 'shock' : /消化|回撤|反弹/.test(text) ? 'absorption' : 'setup',
       expectedVol: /暴涨|暴跌|飙升|跳水/.test(text) ? 1.6 : /大涨|大跌/.test(text) ? 1.3 : 1,
-      note: `自动抽取：${title.slice(0, 180)}；需人工确认后才计入张力。`,
+      note: `自动抽取：${title.slice(0, 180)}；已自动确认并打标，可在事件清单删除。`,
       title: title.slice(0, 160),
       source: row.source === 'blockbeats' ? '律动' : row.source === 'jin10' ? '金十' : '新闻',
       sourceAt: row.at ?? null,
       dedupeKey,
       autoRule: 'news-rule-v1',
-      confirmed: false,
+      confirmed: true,
+      confirmedBy: 'auto:rule',
+      confirmedAt: new Date().toISOString(),
     }
     const saved = saveEvent(item)
     known.add(dedupeKey)

@@ -16,11 +16,13 @@ test('scenario requires a falsifiable trigger and invalidation', () => {
   assert.throws(() => saveScenario({ actor: '美联储', action: '降息', trigger: '', invalidation: '' }), /trigger/)
 })
 
-test('unconfirmed scenarios stay out of the dials', () => {
-  saveScenario({ actor: 'OPEC', action: '减产', trigger: '会议声明减产', invalidation: '会议无减产', probability: 0.9, impact: 'bullish', kind: 'policy', confirmed: false })
+test('scenarios auto-confirm and enter the dials immediately', () => {
+  const item = saveScenario({ actor: 'OPEC', action: '减产', trigger: '会议声明减产', invalidation: '会议无减产', probability: 0.9, impact: 'bullish', kind: 'policy', confirmed: false })
   const dials = scenarioDials(listScenarios())
-  assert.equal(dials.confirmed, 0)
-  assert.equal(dials.policy, null)
+  assert.equal(dials.confirmed, 1)
+  assert.ok(dials.policy > 0)
+  assert.ok(item.tags.includes('自动') === false)
+  removeScenario(item.id)
 })
 
 test('confirmed policy and actor scenarios produce signed dials', () => {
@@ -31,7 +33,7 @@ test('confirmed policy and actor scenarios produce signed dials', () => {
   assert.ok(dials.actors < 0)
   assert.equal(dials.confirmed, 2)
   removeScenario(policy.id)
-  assert.equal(listScenarios().length, 2)
+  assert.equal(listScenarios().length, 1)
 })
 
 test('world score maps to strategic risk budget', () => {

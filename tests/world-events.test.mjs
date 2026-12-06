@@ -31,16 +31,18 @@ test('event view counts only confirmed into tensions', () => {
 })
 
 
-test('news extraction creates a deduped draft and only confirmed events bias a symbol', () => {
+test('news extraction auto-confirms, tags and dedupes an event', () => {
   const first = extractNewsEvents([{ title: '英伟达宣布 500 亿美元回购计划', content: '公司批准回购，利好半导体。', source: 'jin10', at: '2026-12-06T10:00:00+08:00' }], { limit: 5 })
   assert.equal(first.created, 1)
   const item = first.items[0]
   assert.equal(item.actor, '英伟达')
-  assert.equal(item.confirmed, false)
-  assert.equal(eventBias('NVDAUSDT').score, null)
-  const confirmed = confirmEvents([item.id])
-  assert.equal(confirmed.confirmed, 1)
+  assert.equal(item.confirmed, true)
+  assert.equal(item.confirmedBy, 'auto:rule')
+  assert.ok(item.tags.includes('自动'))
   assert.ok(eventBias('NVDAUSDT').score > 0)
+  const confirmed = confirmEvents([item.id])
+  assert.equal(confirmed.confirmed, 0)
   const second = extractNewsEvents([{ title: '英伟达宣布 500 亿美元回购计划', content: '公司批准回购，利好半导体。', source: 'jin10', at: '2026-12-06T10:00:00+08:00' }], { limit: 5 })
   assert.equal(second.created, 0)
+  removeEvent(item.id)
 })

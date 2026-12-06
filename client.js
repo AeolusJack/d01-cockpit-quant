@@ -6385,7 +6385,7 @@ function createStore(initial) {
         setDraft(empty)
       }
       const rows = items ?? []
-      return h(CollapseSection, { title: '世界剧本', hint: '政策 / 人物 / 公司：概率、触发、失效，人工确认后才进拨盘' },
+      return h(CollapseSection, { title: '世界剧本', hint: '自动分析、自动确认、自动打标；不需要的剧本直接删除即可' },
         h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(150px,1fr))', gap: 5 } },
           field('角色', text('actor', '如 美联储 / 特朗普 / OPEC')),
           field('类型', h('select', { value: draft.kind, onChange: event => setDraft(prev => ({ ...prev, kind: event.target.value })), style: { fontSize: 9 } },
@@ -6403,7 +6403,7 @@ function createStore(initial) {
         h('div', { style: { display: 'flex', gap: 6, marginTop: 5, alignItems: 'center' } },
           h(Chip, { onClick: () => { if (!saving) void submit() } }, saving ? '保存中…' : '加入剧本'),
           error ? h('span', { style: { fontSize: 8, color: DOWN } }, error) : null,
-          h('span', { style: { fontSize: 8, color: MUTED } }, '未确认的剧本只做草稿，不参与世界分。')),
+          h('span', { style: { fontSize: 8, color: MUTED } }, '新剧本自动确认并进入世界分；删除即可人工干预。')),
         rows.length ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4, marginTop: 6 } },
           rows.slice(0, seen).map(item => h('div', { key: item.id, style: { border: `1px solid ${LINE}`, borderRadius: 6, padding: '5px 7px', fontSize: 9 } },
             h('div', { style: { display: 'flex', gap: 6, alignItems: 'center' } },
@@ -6419,6 +6419,8 @@ function createStore(initial) {
               h('label', { style: { marginLeft: 'auto', display: 'flex', gap: 3, alignItems: 'center', color: MUTED } },
                 h('input', { type: 'checkbox', checked: Boolean(item.confirmed), onChange: event => { void save({ ...item, confirmed: event.target.checked }) } }), '确认'),
               h(Chip, { onClick: async () => { await postJson('world/scenarios/delete', { id: item.id }); await onChange?.() } }, '删除')),
+            h('div', { style: { display: 'flex', gap: 4, flexWrap: 'wrap', marginTop: 3 } },
+              (item.tags ?? []).slice(0, 7).map(tag => h('span', { key: tag, style: { fontSize: 7.5, color: MUTED, border: `1px solid ${LINE}`, borderRadius: 6, padding: '0 4px' } }, `#${tag}`))),
             h('div', { style: { color: MUTED, marginTop: 2 } }, `触发：${item.trigger} · 失效：${item.invalidation} · 标的：${(item.assets ?? []).join(', ') || '—'}`))),
           rows.length > seen ? h('div', { style: { marginTop: 5 } }, h(Chip, { onClick: () => setSeen(prev => prev + 8) }, `加载更多（${rows.length - seen}）`)) : null) : h('div', { style: { fontSize: 8, color: MUTED, marginTop: 5 } }, '还没有剧本。先写一条可证伪的，再用模拟盘验证。'))
     }
@@ -6451,7 +6453,7 @@ function createStore(initial) {
         try {
           const result = await postJson('world/events/scan', {})
           setData(result.view ?? data)
-          setNotice(`扫描 ${result.scanned ?? 0} 条，新增 ${result.created ?? 0} 条草稿；请勾选后批量确认。`)
+          setNotice(`扫描 ${result.scanned ?? 0} 条，新增 ${result.created ?? 0} 条（已自动确认并打标）；可在清单删除不需要的。`)
         } catch (err) { setError(String(err?.message ?? err)) } finally { setScanning(false) }
       }
       const toggleSelect = id => setSelected(prev => prev.includes(id) ? prev.filter(v => v !== id) : [...prev, id])
@@ -6530,6 +6532,9 @@ function createStore(initial) {
                 h('label', { style: { display: 'flex', gap: 3, alignItems: 'center', color: MUTED } },
                   h('input', { type: 'checkbox', checked: Boolean(item.confirmed), onChange: async event => { await postJson('world/events/save', { ...item, confirmed: event.target.checked }); await load() } }), '确认'),
                 h(Chip, { onClick: async () => { await postJson('world/events/delete', { id: item.id }); await load() } }, '删除')),
+              h('div', { style: { display: 'flex', gap: 4, flexWrap: 'wrap', marginTop: 3, alignItems: 'center' } },
+                h('span', { style: { fontSize: 7.5, color: item.confirmed ? UP : WARN } }, item.confirmed ? '已自动确认' : '待确认'),
+                (item.tags ?? []).slice(0, 7).map(tag => h('span', { key: tag, style: { fontSize: 7.5, color: MUTED, border: `1px solid ${LINE}`, borderRadius: 6, padding: '0 4px' } }, `#${tag}`))),
               h('div', { style: { color: MUTED, marginTop: 2 } }, `${item.source && item.source !== 'manual' ? `${item.source} · ` : ''}标的：${(item.assets ?? []).join(', ')}${item.title ? ` · ${item.title}` : ''}${item.note ? ` · ${item.note}` : ''}`))),
             (data.events ?? []).length > eventSeen ? h('div', { style: { marginTop: 4 } }, h(Chip, { onClick: () => setEventSeen(prev => prev + 10) }, `加载更多（${(data.events ?? []).length - eventSeen}）`)) : null) : h('div', { style: { fontSize: 8.5, color: MUTED } }, '还没有事件。')))
     }

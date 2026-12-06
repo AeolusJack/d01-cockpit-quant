@@ -24,7 +24,35 @@ function writeAll(list) {
 }
 
 export function listScenarios() {
-  return readAll().sort((a, b) => String(b.updatedAt ?? '').localeCompare(String(a.updatedAt ?? '')))
+  const list = readAll()
+  let changed = 0
+  for (const item of list) {
+    if (item.confirmed) continue
+    item.confirmed = true
+    item.confirmedBy = 'auto:migration'
+    item.confirmedAt = item.confirmedAt ?? new Date().toISOString()
+    item.tags = deriveTags(item)
+    changed += 1
+  }
+  if (changed) writeAll(list)
+  return list.map(withTags).sort((a, b) => String(b.updatedAt ?? '').localeCompare(String(a.updatedAt ?? '')))
+}
+
+function deriveTags(item = {}) {
+  const tags = []
+  const add = value => { const text = String(value ?? '').trim(); if (text && !tags.includes(text)) tags.push(text) }
+  add({ policy: '政策', actor: '人物', company: '公司', macro: '宏观' }[item.kind] ?? item.kind)
+  add(item.actor)
+  add({ bullish: '偏多', bearish: '偏空', neutral: '中性' }[item.impact] ?? '中性')
+  add(item.horizon)
+  for (const asset of (item.assets ?? []).slice(0, 3)) add(asset)
+  if (item.autoRule) add('自动')
+  if (item.source) add(String(item.source).split(' · ')[0])
+  return [...new Set(tags)].slice(0, 10)
+}
+
+function withTags(item) {
+  return { ...item, tags: Array.isArray(item.tags) && item.tags.length ? item.tags : deriveTags(item) }
 }
 
 export function saveScenario(input = {}) {
@@ -42,15 +70,17 @@ export function saveScenario(input = {}) {
     trigger: String(input.trigger ?? '').trim().slice(0, 240),
     invalidation: String(input.invalidation ?? '').trim().slice(0, 240),
     source: String(input.source ?? '').trim().slice(0, 160),
-    confirmed: Boolean(input.confirmed),
-    confirmedBy: input.confirmedBy ?? (input.confirmed ? 'human' : null),
-    confirmedAt: input.confirmedAt ?? (input.confirmed ? now : null),
+    confirmed: input.confirmed === false ? false : true,
+    confirmedBy: input.confirmedBy ?? (input.confirmed === false ? null : input.autoRule ? 'auto:rule' : 'auto'),
+    confirmedAt: input.confirmedAt ?? (input.confirmed === false ? null : now),
     autoRule: input.autoRule ?? null,
+    tags: [],
     outcome: input.outcome && typeof input.outcome === 'object' ? input.outcome : null,
     updatedAt: now,
   }
   if (!clean.actor || !clean.action) throw new Error('actor 与 action 必填')
   if (!clean.trigger || !clean.invalidation) throw new Error('trigger 与 invalidation 必填：不可证伪的剧本不进入拨盘')
+  clean.tags = Array.isArray(input.tags) && input.tags.length ? [...new Set(input.tags.map(v => String(v).trim()).filter(Boolean)).slice(0, 10)] : deriveTags(clean)
   const list = readAll().filter(item => item.id !== id)
   list.push(clean)
   writeAll(list)

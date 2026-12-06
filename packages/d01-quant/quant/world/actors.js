@@ -138,7 +138,7 @@ export async function scanActorDrafts({ force = false } = {}) {
   })
   if (created.length) save([...current, ...created])
   lastError = llmError
-  const auto = autoConfirmDrafts()
+  const auto = autoConfirmDrafts({ force: true })
   return { created, scanned: news.length, llm: Boolean(llmDrafts.length), llmError, auto }
 }
 
@@ -162,7 +162,7 @@ export function autoConfirmDrafts({ now = Date.now(), force = false } = {}) {
     const ageHours = Math.max(0, (now - Date.parse(draft.createdAt ?? new Date(now).toISOString())) / 3600000)
     const influence = influenceOf(draft)
     const ttl = influence >= 0.75 ? 4 : influence >= 0.55 ? 12 : 24
-    if ((ageHours >= ttl && influence >= 0.6) || (force && influence >= 0.6)) {
+    if (force || (ageHours >= ttl && influence >= 0.6)) {
       const scenario = saveScenario({ ...draft, confirmed: true, confirmedBy: 'auto', confirmedAt: new Date(now).toISOString(), autoRule: `影响力 ${influence} · 超时 ${ttl}h 自动确认` })
       confirmed.push({ id: draft.id, actor: draft.actor, influence, scenarioId: scenario.id })
     } else if (ageHours >= 24) {
