@@ -12,7 +12,7 @@ import { backtest } from '../backtest.js'
 import { perpBars, ashareBars } from '../bars.js'
 import { defOf } from '../engine.js'
 import { loadConfig, publicConfig } from '../config.js'
-import { request as netRequest } from '../../net.js'
+import { completeJson } from '../llm.js'
 import {
   getExperience, insertExperience, updateExperience, listExperiences, getEvent,
   insertExperiment, getExperiment, listExperiments, sha, metaGet, metaSet, upsertNode, upsertEdge, memoryDb, insertEvent,
@@ -346,37 +346,13 @@ export async function metaPropose({ db = memoryDb(), config = loadConfig(), metr
     '不要声称因果；每条必须给出 scope（key/regime）、可复现的检验方向与风险提示。',
     '格式：{"items":[{"title":"","hypothesis":"","scope":{"key":""},"testSpec":{"key":"","transformMode":"normal"},"reason":""}]}',
   ].join('\n')
-  let text
+  let parsed
   try {
-    text = await netRequest(`${String(config.llm.baseUrl).replace(/\/$/, '')}/chat/completions`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${config.llm.apiKey}` },
-      body: JSON.stringify({
-        model: config.llm.model || 'deepseek-chat',
-        temperature: 0.3,
-        max_tokens: 1200,
-        response_format: { type: 'json_object' },
-        messages: [{ role: 'system', content: prompt }, { role: 'user', content: JSON.stringify(brief) }],
-      }),
-      timeout: 60000,
-      useProxy: true,
-    })
+    parsed = await completeJson({ system: prompt, user: JSON.stringify(brief), maxTokens: 16000 })
   } catch (error) {
     return { ok: false, error: `Meta Brain 请求失败：${String(error?.message ?? error)}` }
   }
-  let parsed
-  try {
-    parsed = JSON.parse(String(text))
-  } catch {
-    return { ok: false, error: 'Meta Brain 返回不是 JSON' }
-  }
-  const content = parsed?.choices?.[0]?.message?.content
-  let items = []
-  try {
-    items = JSON.parse(content)?.items ?? []
-  } catch {
-    items = []
-  }
+  const items = Array.isArray(parsed?.items) ? parsed.items : []
   const created = []
   for (const item of items.slice(0, 3)) {
     const title = String(item?.title ?? '').trim()

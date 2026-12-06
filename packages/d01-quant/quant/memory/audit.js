@@ -9,7 +9,7 @@
  */
 import { createHash } from 'node:crypto'
 import { memoryDb } from './store.js'
-import { request as netRequest } from '../../net.js'
+import { completeJson } from '../llm.js'
 
 const RULES = {
   snapshot_instruments_missing: { severity: 'critical', label: '快照缺少标的数组', fixable: false },
@@ -381,22 +381,11 @@ export async function autoFixAudit(db, { config = null, limit = 30, useLlm = tru
   if (useLlm && remaining.length && config?.llm?.enabled && config?.llm?.apiKey && config?.llm?.baseUrl) {
     try {
       const brief = remaining.map(row => ({ id: row.id, rule: row.rule, severity: row.severity, message: row.message, event: row.event_id, instrument: row.instrument, suggested: parse(row.patch, {}) }))
-      const response = await netRequest(`${String(config.llm.baseUrl).replace(/\/$/, '')}/chat/completions`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${config.llm.apiKey}` },
-        body: JSON.stringify({
-          model: config.llm.model || 'deepseek-chat',
-          temperature: 0.1,
-          response_format: { type: 'json_object' },
-          messages: [
-            { role: 'system', content: '你是量化数据审计员。只输出 JSON：{"fixes":[{"id":"审计id","patch":{...},"note":"理由"}]}。只允许修正 action/direction/conviction/evidence/price/lastBarTs/side；不能编造行情，不能改 run_id。无法确定的条目不要输出。' },
-            { role: 'user', content: JSON.stringify(brief) },
-          ],
-        }),
-        timeout: 30000,
+      const parsed = await completeJson({
+        system: '你是量化数据审计员。只输出 JSON：{"fixes":[{"id":"审计id","patch":{...},"note":"理由"}]}。只允许修正 action/direction/conviction/evidence/price/lastBarTs/side；不能编造行情，不能改 run_id。无法确定的条目不要输出。',
+        user: JSON.stringify(brief),
+        maxTokens: 16000,
       })
-      const content = response?.choices?.[0]?.message?.content
-      const parsed = typeof content === 'string' ? JSON.parse(content.replace(/^```(?:json)?/i, '').replace(/```$/, '').trim()) : null
       for (const fix of parsed?.fixes ?? []) {
         const target = remaining.find(row => row.id === fix.id)
         if (!target) continue

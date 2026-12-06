@@ -2435,6 +2435,7 @@ function createStore(initial) {
           h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap' } },
             h(Field, { label: 'Base URL' }, h(TextInput, { value: llm.baseUrl, width: 160, onCommit: value => { void saveSettings({ llmBaseUrl: value }) } })),
             h(Field, { label: t('settings.llmModel') }, h(TextInput, { value: llm.model, width: 110, onCommit: value => { void saveSettings({ llmModel: value }) } })),
+            h(Field, { label: '备用模型' }, h(TextInput, { value: llm.fallbackModel ?? 'deepseek-chat', width: 110, onCommit: value => { void saveSettings({ llmFallbackModel: value }) } })),
             h(Field, { label: 'Key' }, h(TextInput, { placeholder: llm.hasKey ? '••••••' : 'sk-...', password: true, width: 120, onCommit: value => { void saveSettings({ llmKey: value }) } })),
           ),
           h('div', { style: { display: 'flex', gap: 5, alignItems: 'center', flexWrap: 'wrap' } },

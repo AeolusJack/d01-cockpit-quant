@@ -48,14 +48,14 @@ const SYSTEM = [
   '6) capital 是你的钱：本金、每笔风险、可承受回撤、杠杆都是给定的。仓位上限不是你能改的，但你要用它们判断「现在这套打法是浪费本金还是在增值」。',
   '7) past 是最近几轮的真实收场与「计划 vs 实际」。如果多数轮次没跑完计划时间就停，说明周期或风控本身有问题，这比单笔对错更值得指出；如果上一轮的 lastCall 判断被行情否定，先承认，再决定这一轮要不要更保守。',
   '',
-  '内部按这个顺序想（不要输出思考过程）：',
+  '内部快速判断（不要输出思考过程，不要写长篇推理）：',
   '① 今天的边际资金是谁？增量（稳定币、ETF 代理、新开户）还是存量对倒、杠杆推动？',
   '② 谁现在在做错？追高的散户、被套的杠杆多头、被逼的空头、还是抢跑的机构？',
   '③ 如果我是对手盘，最省力的收割方式是什么？需要什么样的走势才能触发它？',
   '④ 我手上的仓位和这一轮的进度，最怕哪种走法？',
   '⑤ 反证：出现什么，就说明我上面这套看法是错的？',
   '',
-  '输出严格 JSON，不要多余文字：',
+  '输出严格 JSON，不要多余文字。JSON 字段就是最终结论，不能用思考代替回答：',
   '{',
   '  "stance": "risk-on | neutral | risk-off",',
   '  "conviction": 0 到 1 的小数（你对这套判断的把握，不是行情幅度）,',
@@ -73,6 +73,24 @@ const SYSTEM = [
   '  "note": "≤50字：给操作者的一句话，说人话"',
   '}',
 ].join('\n')
+
+
+const JSON_CONTRACT = [
+  '输出契约（最高优先级）：',
+  '- 你只输出一个 JSON 对象，不要输出 reasoning_content、思考过程、分析、Markdown 代码围栏或任何前后解释。',
+  '- 第一个字符必须是 {，最后一个字符必须是 }；对象必须完整闭合。',
+  '- 即使信息不足或没有优势，也必须按给定 schema 给出保守结论（neutral、低 conviction、空数组、0 调整），不能只思考不回答。',
+  '- 不要复述输入，不要写“让我想想”“首先/其次”；直接给结论字段。',
+  '- 所有字符串字段使用简体中文，短句，不换行。',
+].join('\n')
+
+function extractJsonObject(text) {
+  const raw = String(text ?? '').trim()
+  const start = raw.indexOf('{')
+  const end = raw.lastIndexOf('}')
+  if (start < 0 || end <= start) return null
+  try { return JSON.parse(raw.slice(start, end + 1)) } catch { return null }
+}
 
 function styleLine(style) {
   return STYLES[style] ?? STYLES.balanced
@@ -252,6 +270,123 @@ function audit(result) {
   }
 }
 
+
+/**
+ * One JSON-only chat call shared by the brain, coach, audit and actors.
+ * Reasoning models can burn the whole budget on `reasoning_content`; this
+ * helper budgets for that, parses JSON out of either field, retries with a
+ * larger budget, then falls back to a non-reasoning model when configured.
+ */
+export async function requestJson({
+  config = loadConfig(),
+  system = '',
+  user = '',
+  maxTokens = 16000,
+  temperature = 0.2,
+  timeout = null,
+} = {}) {
+  const cfg = config?.llm ?? {}
+  const model = cfg.model || 'deepseek-chat'
+  const isReasoner = /reasoner|r1|think|flash|v4/i.test(model)
+  const cap = isReasoner ? 64000 : 8192
+  const configured = Number(cfg.maxTokens) || 0
+  let budget = Math.max(8000, Math.min(cap, Number(maxTokens) || configured || (isReasoner ? 16000 : 6000)))
+  const wait = Math.max(60000, Number(timeout ?? cfg.timeoutMs ?? 120000))
+  const problems = []
+  let lastReasoning = 0
+
+  async function call(useModel, tokens, extra = '') {
+    const body = JSON.stringify({
+      model: useModel,
+      temperature,
+      max_tokens: tokens,
+      response_format: { type: 'json_object' },
+      messages: [
+        { role: 'system', content: system },
+        { role: 'user', content: `${user}${extra}` },
+      ],
+    })
+    const raw = await netRequest(`${String(cfg.baseUrl ?? '').replace(/\/$/, '')}/chat/completions`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${cfg.apiKey}` },
+      body,
+      timeout: wait,
+      useProxy: true,
+    })
+    const payload = typeof raw === 'string' ? JSON.parse(raw) : raw
+    const choice = payload?.choices?.[0] ?? null
+    const content = String(choice?.message?.content ?? '')
+    const reasoning = String(choice?.message?.reasoning_content ?? '')
+    lastReasoning = reasoning.length
+    return { payload, choice, content, reasoning, tokens, model: useModel }
+  }
+
+  for (let attempt = 0; attempt < 3; attempt += 1) {
+    const extra = attempt === 0
+      ? ''
+      : '\n\n上一次回答没有给出完整 JSON（只有思考或被截断）。这次停止思考，直接输出一个完整、闭合的 JSON 对象。'
+    let r
+    try {
+      r = await call(model, budget, extra)
+    } catch (error) {
+      problems.push(`${model}@${budget}: ${String(error?.message ?? error).slice(0, 160)}`)
+      budget = Math.min(cap, budget * 2)
+      continue
+    }
+    // Some providers put the JSON into reasoning_content and leave content empty.
+    let candidate = r.content.trim()
+    if (!candidate && r.reasoning.trim()) {
+      const fromReasoning = extractJsonObject(r.reasoning)
+      if (fromReasoning) candidate = JSON.stringify(fromReasoning)
+    }
+    if (candidate) {
+      try {
+        const parsed = parseJson(candidate)
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          return {
+            json: parsed,
+            meta: {
+              model: r.model,
+              finish: r.choice?.finish_reason ?? null,
+              maxTokens: r.tokens,
+              reasoningChars: r.reasoning.length,
+              usage: r.payload?.usage ?? null,
+            },
+          }
+        }
+      } catch (error) {
+        problems.push(`${r.model}@${r.tokens}: ${String(error?.message ?? error).slice(0, 160)}`)
+      }
+    } else {
+      problems.push(`${r.model}@${r.tokens}: 空 content${r.reasoning ? `，reasoning ${r.reasoning.length} 字` : ''}`)
+    }
+    if (r.tokens < cap) budget = Math.min(cap, r.tokens * 2)
+    else break
+  }
+
+  const fallback = String(cfg.fallbackModel ?? '').trim() || (isReasoner ? 'deepseek-chat' : '')
+  if (fallback && fallback !== model) {
+    const tokens = Math.max(8000, Math.min(8192, budget))
+    try {
+      const r = await call(fallback, tokens, '\n\n请直接输出结论 JSON，不要输出任何思考过程。')
+      const candidate = r.content.trim() || (r.reasoning.trim() ? JSON.stringify(extractJsonObject(r.reasoning) ?? '') : '')
+      if (candidate) {
+        const parsed = parseJson(candidate)
+        if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+          return {
+            json: parsed,
+            meta: { model: r.model, finish: r.choice?.finish_reason ?? null, maxTokens: r.tokens, reasoningChars: r.reasoning.length, usage: r.payload?.usage ?? null },
+          }
+        }
+      }
+      problems.push(`${fallback}: 仍然没有 JSON`)
+    } catch (error) {
+      problems.push(`${fallback}: ${String(error?.message ?? error).slice(0, 160)}`)
+    }
+  }
+  throw new Error(`模型没有给出 JSON 结论（${problems.join(' | ')}；最后 reasoning ${lastReasoning} 字）。已自动加倍预算并尝试降级模型，仍失败。`)
+}
+
 /**
  * Ask the brain once. Never throws: a failed call leaves the engine running on
  * pure quant rules and the operator sees the error in the run log.
@@ -265,73 +400,36 @@ export async function consult({ instruments = [], summary = null, session = null
   } catch (error) {
     return { ok: false, error: `上下文采集失败：${String(error?.message ?? error)}`, latencyMs: Date.now() - startedAt }
   }
-  const url = `${String(config.llm.baseUrl ?? '').replace(/\/$/, '')}/chat/completions`
-  // Reasoning models spend most of the budget thinking, so both knobs are floors
-  // rather than the old 900 tokens / 25 seconds, which returned an empty content.
-  const timeout = Math.max(60000, Number(config.llm.timeoutMs ?? 90000))
-  let maxTokens = Math.max(1600, Number(config.llm.maxTokens ?? 3000))
-
-  async function askOnce() {
-    const body = JSON.stringify({
-      model: config.llm.model || 'deepseek-chat',
-      temperature: 0.35,
-      max_tokens: maxTokens,
-      response_format: { type: 'json_object' },
-      messages: [
-        { role: 'system', content: `${SYSTEM}\n\n当前风格设定：${styleLine(config.llm.style)}` },
-        { role: 'user', content: `触发原因：${reason}\n\n盘面简报：\n${JSON.stringify(brief)}` },
-      ],
-    })
-    const text = await netRequest(url, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${config.llm.apiKey}` },
-      body,
-      timeout,
-      useProxy: true,
-    })
-    const payload = JSON.parse(String(text))
-    const choice = payload?.choices?.[0] ?? null
-    return {
-      payload,
-      finish: choice?.finish_reason ?? null,
-      content: String(choice?.message?.content ?? ''),
-      reasoning: String(choice?.message?.reasoning_content ?? ''),
-    }
-  }
+  const result = await requestJson({
+    config,
+    system: `${SYSTEM}\n\n${JSON_CONTRACT}`,
+    user: `触发原因：${reason}\n\n盘面简报：\n${JSON.stringify(brief)}`,
+    maxTokens: Math.max(16000, Number(config.llm.maxTokens ?? 16000)),
+    temperature: 0.35,
+  }).catch(error => ({ error }))
 
   try {
-    let attempt = await askOnce()
-    if ((attempt.finish === 'length' || !attempt.content.trim()) && maxTokens < 8000) {
-      maxTokens = Math.min(8000, maxTokens * 2)
-      attempt = await askOnce()
-    }
-    if (!attempt.content.trim()) {
-      throw new Error(
-        attempt.reasoning
-          ? `模型只写了思考过程（${attempt.reasoning.length} 字）就结束了，没有给结论；把 max_tokens 调大或换非推理模型`
-          : `模型返回空回答（finish_reason=${attempt.finish ?? 'unknown'}，max_tokens=${maxTokens}）`,
-      )
-    }
-    const parsed = parseJson(attempt.content)
+    if (result.error) throw result.error
+    const parsed = result.json
     const shaped = sanitize(parsed, config)
     const answer = {
       ok: true,
       at: Date.now(),
       latencyMs: Date.now() - startedAt,
-      model: attempt.payload?.model ?? config.llm.model,
-      usage: attempt.payload?.usage ?? null,
-      finishReason: attempt.finish,
-      maxTokens,
+      model: result.meta.model ?? config.llm.model,
+      usage: result.meta.usage ?? null,
+      finishReason: result.meta.finish,
+      maxTokens: result.meta.maxTokens,
+      reasoningChars: result.meta.reasoningChars ?? 0,
       reason,
       briefChars: JSON.stringify(brief).length,
       ...shaped,
-      // The old one-shot test route speaks in bias terms; keep it working.
       bias: shaped.stance,
     }
     audit({ ...answer, brief })
     return answer
   } catch (error) {
-    const failure = { ok: false, at: Date.now(), latencyMs: Date.now() - startedAt, error: String(error?.message ?? error), reason, maxTokens }
+    const failure = { ok: false, at: Date.now(), latencyMs: Date.now() - startedAt, error: String(error?.message ?? error), reason, maxTokens: result?.meta?.maxTokens ?? null, reasoningChars: result?.meta?.reasoningChars ?? null }
     audit({ ...failure, brief })
     return failure
   }
@@ -344,27 +442,10 @@ export const decide = consult
  * 通用 JSON 补全：给剧本分析、数据补全等“非交易决策”场景复用同一套
  * config.llm（baseUrl / apiKey / model），避免各处再读一套模型设置。
  */
-export async function completeJson({ system = '只输出严格 JSON，不要解释。', user = '', maxTokens = 1600 } = {}) {
+export async function completeJson({ system = '只输出严格 JSON，不要解释。', user = '', maxTokens = 16000 } = {}) {
   const config = loadConfig()
   if (!brainReady(config)) throw new Error('LLM 未启用或缺少 apiKey，请在量化设置里配置模型')
-  const base = { model: config.llm.model || 'deepseek-chat', temperature: 0.2, response_format: { type: 'json_object' }, messages: [{ role: 'system', content: system }, { role: 'user', content: user }] }
-  let lastText = ''
-  let budget = Math.max(800, Number(maxTokens) || 1600)
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    const response = await netRequest(`${String(config.llm.baseUrl).replace(/\/$/, '')}/chat/completions`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${config.llm.apiKey}` },
-      body: JSON.stringify({ ...base, max_tokens: budget }),
-      timeout: Math.max(60000, Number(config.llm.timeoutMs ?? 90000)),
-      useProxy: true,
-    })
-    const body = typeof response === 'string' ? JSON.parse(response) : response
-    const text = body?.choices?.[0]?.message?.content ?? ''
-    lastText = String(text)
-    const match = lastText.match(/\{[\s\S]*\}/)
-    if (match) return JSON.parse(match[0])
-    // 推理型模型可能把预算耗在 reasoning 上，内容为空；加倍预算再要一次。
-    budget = Math.min(8000, budget * 2)
-  }
-  throw new Error(`模型没有返回 JSON：${lastText.slice(0, 160) || '（空内容）'}`)
+  const result = await requestJson({ config, system: `${system}\n\n${JSON_CONTRACT}`, user, maxTokens })
+  return result.json
 }
+

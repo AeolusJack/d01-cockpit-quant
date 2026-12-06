@@ -821,13 +821,14 @@ export function apply(ctx) {
       }
       if (params.has('llmEnabled') || params.has('llmInterval') || params.has('llmBaseUrl') || params.has('llmModel') || params.has('llmKey') || params.has('llmMaxTweak')
         || params.has('llmStyle') || params.has('llmAllowGate') || params.has('llmAllowFreeze') || params.has('llmAllowTrail') || params.has('llmMaxCalls')
-        || params.has('llmKeepAudit') || params.has('llmAuditMax')) {
+        || params.has('llmFallbackModel') || params.has('llmKeepAudit') || params.has('llmAuditMax')) {
         const current = loadConfig().llm
         patch.llm = {
           enabled: params.has('llmEnabled') ? params.get('llmEnabled') === '1' : current.enabled,
           intervalMin: Number.isFinite(num(params.get('llmInterval'))) ? num(params.get('llmInterval')) : current.intervalMin,
           baseUrl: params.get('llmBaseUrl') || current.baseUrl,
           model: params.get('llmModel') || current.model,
+          fallbackModel: params.get('llmFallbackModel') || current.fallbackModel || 'deepseek-chat',
           apiKey: params.get('llmKey') || current.apiKey,
           maxTweak: Number.isFinite(num(params.get('llmMaxTweak'))) ? num(params.get('llmMaxTweak')) : current.maxTweak,
           style: ['balanced', 'contrarian', 'trend'].includes(params.get('llmStyle')) ? params.get('llmStyle') : current.style,

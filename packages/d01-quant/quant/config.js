@@ -85,8 +85,9 @@ export const CONFIG_DEFAULTS = {
     maxTweak: 0.3,
     // Reasoning models spend most of the budget thinking before they answer; on
     // 900 tokens they returned an empty content and looked like a JSON failure.
-    maxTokens: 3000,
-    timeoutMs: 90000,
+    maxTokens: 16000,
+    timeoutMs: 180000,
+    fallbackModel: 'deepseek-chat',
     // Keep a trace of every verdict so a later review can ask "was the brain
     // right, and did we follow it". Off means the run leaves no files behind.
     keepAudit: true,
@@ -211,8 +212,9 @@ export function loadConfig() {
     const llm = merged.llm ?? {}
     merged.llm = {
       ...llm,
-      maxTokens: Number(llm.maxTokens) > 0 ? llm.maxTokens : 3000,
-      timeoutMs: Number(llm.timeoutMs) >= 60000 ? llm.timeoutMs : 90000,
+      maxTokens: Math.max(16000, Number(llm.maxTokens) || 0),
+      timeoutMs: Math.max(180000, Number(llm.timeoutMs) || 0),
+      fallbackModel: llm.fallbackModel || 'deepseek-chat',
     }
     merged.configVersion = 8
     try {
@@ -231,6 +233,22 @@ export function loadConfig() {
       auditMax: Number(llm.auditMax) > 0 ? llm.auditMax : 200,
     }
     merged.configVersion = 9
+    try {
+      writeRaw(merged)
+    } catch {
+      /* keep the in-memory migration even if the write fails */
+    }
+  }
+  // v10: reasoning models need room for reasoning_content before they emit JSON.
+  if ((raw.configVersion ?? 1) < 10) {
+    const llm = merged.llm ?? {}
+    merged.llm = {
+      ...llm,
+      maxTokens: Math.max(16000, Number(llm.maxTokens) || 0),
+      timeoutMs: Math.max(180000, Number(llm.timeoutMs) || 0),
+      fallbackModel: llm.fallbackModel || 'deepseek-chat',
+    }
+    merged.configVersion = 10
     try {
       writeRaw(merged)
     } catch {

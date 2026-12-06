@@ -17,7 +17,7 @@
  */
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
-import { request } from '../net.js'
+import { completeJson } from './llm.js'
 import { archiveDir, getSession as archivedSession, listSessions } from './archive.js'
 import { loadConfig, saveConfig } from './config.js'
 import { listNotes, addNote } from './notes.js'
@@ -225,31 +225,15 @@ export async function suggest({ limits = {}, config = loadConfig() } = {}) {
     return { ok: false, error: '还没有可用的历史：至少跑完一轮、或写几条笔记之后再让 AI 复盘', digest: { chars: bundle.chars, runs: 0, notes: bundle.notes, trades: bundle.trades } }
   }
   try {
-    const text = await request(`${String(config.llm.baseUrl).replace(/\/$/, '')}/chat/completions`, {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${config.llm.apiKey}` },
-      body: JSON.stringify({
-        model: config.llm.model || 'deepseek-chat',
-        temperature: 0.2,
-        max_tokens: 1200,
-        response_format: { type: 'json_object' },
-        messages: [
-          { role: 'system', content: SYSTEM },
-          { role: 'user', content: bundle.text },
-        ],
-      }),
-      timeout: Math.max(20000, Number(config.llm.timeoutMs ?? 25000)),
-      useProxy: true,
-    })
-    const payload = JSON.parse(String(text))
-    const suggestion = sanitize(parseJson(payload?.choices?.[0]?.message?.content ?? ''))
+    const parsed = await completeJson({ system: SYSTEM, user: bundle.text, maxTokens: 16000 })
+    const suggestion = sanitize(parsed)
     const id = String(Date.now())
     const record = {
       id,
       at: id,
       ok: true,
-      model: payload?.model ?? config.llm.model,
-      usage: payload?.usage ?? null,
+      model: config.llm.model,
+      usage: null,
       latencyMs: Date.now() - startedAt,
       digest: { chars: bundle.chars, runs: bundle.runs, notes: bundle.notes, trades: bundle.trades, trimmed: bundle.trimmed },
       ...suggestion,
