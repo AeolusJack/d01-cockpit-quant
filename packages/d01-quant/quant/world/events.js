@@ -118,12 +118,15 @@ export function autoConfirmAutoEvents() {
   const list = readAll()
   let changed = 0
   for (const item of list) {
-    if (item.confirmed || (!item.autoRule && item.source === 'manual')) continue
-    item.confirmed = true
-    item.confirmedBy = 'auto:migration'
-    item.confirmedAt = item.confirmedAt ?? new Date().toISOString()
-    item.tags = normalizeTags(item.tags, item)
-    changed += 1
+    let dirty = false
+    if (!Array.isArray(item.tags) || !item.tags.length) { item.tags = deriveTags(item); dirty = true }
+    if (!item.confirmed && (item.autoRule || item.source !== 'manual')) {
+      item.confirmed = true
+      item.confirmedBy = 'auto:migration'
+      item.confirmedAt = item.confirmedAt ?? new Date().toISOString()
+      dirty = true
+    }
+    if (dirty) changed += 1
   }
   if (changed) writeAll(list)
   return changed
