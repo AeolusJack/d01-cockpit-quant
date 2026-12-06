@@ -4693,7 +4693,6 @@ function createStore(initial) {
       const [error, setError] = useState(null)
       const [eventSeen, setEventSeen] = useState(20)
       const [scanning, setScanning] = useState(false)
-      const [selected, setSelected] = useState([])
       const [notice, setNotice] = useState(null)
       const [draft, setDraft] = useState({ layer: 'policy', horizon: '1-3m', actor: '', action: '', assets: '', direction: 'neutral', probability: 0.5, visibility: 'public', stage: 'setup', note: '' })
       const load = useCallback(async () => {
@@ -4719,22 +4718,6 @@ function createStore(initial) {
           setNotice(`扫描 ${result.scanned ?? 0} 条，新增 ${result.created ?? 0} 条（已自动确认并打标）；可在清单删除不需要的。`)
         } catch (err) { setError(String(err?.message ?? err)) } finally { setScanning(false) }
       }
-      const toggleSelect = id => setSelected(prev => prev.includes(id) ? prev.filter(v => v !== id) : [...prev, id])
-      const confirmSelected = async () => {
-        if (!selected.length) return
-        try {
-          const result = await postJson('world/events/confirm', { ids: selected })
-          setData(result.view ?? data); setSelected([]); setNotice(`已确认 ${result.confirmed ?? 0} 条，进入张力与策略。`)
-        } catch (err) { setError(String(err?.message ?? err)) }
-      }
-      const confirmAllDrafts = async () => {
-        const ids = (data.events ?? []).filter(item => !item.confirmed).map(item => item.id)
-        if (!ids.length) { setNotice('没有未确认草稿。'); return }
-        try {
-          const result = await postJson('world/events/confirm', { ids })
-          setData(result.view ?? data); setSelected([]); setNotice(`已确认 ${result.confirmed ?? 0} 条草稿。`)
-        } catch (err) { setError(String(err?.message ?? err)) }
-      }
       if (!data) return h(Section, { title: '事件透镜' }, h('div', { style: { fontSize: 9, color: MUTED } }, error || '正在读取事件…'))
       const tensions = data.tensions ?? []
       return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
@@ -4750,8 +4733,7 @@ function createStore(initial) {
           h('div', { style: { fontSize: 9, color: MUTED, lineHeight: 1.7 } }, data.explanation),
           h('div', { style: { display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', marginTop: 6 } },
             h(Chip, { onClick: () => { void scanNews() } }, scanning ? '扫描中…' : '自动分析新闻'),
-            h(Chip, { onClick: () => { void confirmSelected() }, disabled: !selected.length }, `确认所选 ${selected.length || ''}`),
-            h(Chip, { onClick: () => { void confirmAllDrafts() } }, '全部确认草稿'),
+            h('span', { style: { fontSize: 8.5, color: MUTED } }, '扫描后自动确认并打标；不需要的在清单删除。'),
             notice ? h('span', { style: { fontSize: 8.5, color: MUTED } }, notice) : null),
           h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(220px,1fr))', gap: 6, marginTop: 6 } },
             tensions.length ? tensions.map(row => h('div', { key: row.asset, style: { border: `1px solid ${LINE}`, borderRadius: 8, padding: '7px 9px' } },
@@ -4767,7 +4749,7 @@ function createStore(initial) {
                     h('div', { style: { position: 'absolute', left: value == null ? '50%' : value >= 0 ? '50%' : `${50 - width}%`, width: value == null ? 1 : `${width}%`, height: '100%', background: value == null ? MUTED : value >= 0 ? UP : DOWN, borderRadius: 3 } })),
                   h('span', { style: { width: 34, textAlign: 'right', fontVariantNumeric: 'tabular-nums' } }, value == null ? '—' : Number(value).toFixed(2)))
               }))) : h('div', { style: { fontSize: 9, color: MUTED } }, '还没有已确认事件。')),
-          h('div', { style: { fontSize: 8.5, color: MUTED, marginTop: 6 } }, `已确认 ${data.confirmed} / ${data.total} 条；未确认只做草稿，不进入张力。`)),
+          h('div', { style: { fontSize: 8.5, color: MUTED, marginTop: 6 } }, `已自动确认 ${data.confirmed} / ${data.total} 条；全部进入张力，删除即可人工干预。`)),
         h(Section, { title: '录入事件', hint: '先写谁、想达到什么价格、用什么事件、影响哪个时间范围' },
           h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(150px,1fr))', gap: 6 } },
             field('层级', pick('layer', [['liquidity', '流动性'], ['policy', '政策'], ['geopolitics', '地缘'], ['industry', '行业'], ['company', '公司']])),
@@ -4790,8 +4772,6 @@ function createStore(initial) {
                 h('span', { style: { fontWeight: 600 } }, `${item.actor} · ${item.action}`),
                 h('span', { style: { color: item.direction === 'bullish' ? UP : item.direction === 'bearish' ? DOWN : MUTED } }, `${item.direction} ${Math.round(item.probability * 100)}%`),
                 h('span', { style: { color: MUTED } }, `${item.layer} · ${item.horizon} · ${item.visibility} · ${item.stage}`),
-                h('label', { style: { display: 'flex', gap: 3, alignItems: 'center', color: MUTED } },
-                  h('input', { type: 'checkbox', checked: selected.includes(item.id), onChange: () => toggleSelect(item.id) }), '选'),
                 h('span', { style: { fontSize: 8, color: item.confirmed ? UP : WARN, border: `1px solid ${LINE}`, borderRadius: 7, padding: '0 4px' } }, item.confirmed ? '自动确认' : '待确认'),
                 h(Chip, { onClick: async () => { await postJson('world/events/delete', { id: item.id }); await load() } }, '删除')),
               h('div', { style: { display: 'flex', gap: 4, flexWrap: 'wrap', marginTop: 3, alignItems: 'center' } },
