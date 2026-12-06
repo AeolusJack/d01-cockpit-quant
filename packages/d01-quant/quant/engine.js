@@ -576,11 +576,13 @@ async function buildSnapshot({ tick = false } = {}) {
     const training = autotrainRisk(state.equity)
     const trainingScale = training.enabled ? Number(training.riskScale ?? 1) : 1
     const sessionRisk = sessionInfo('us').riskMult
-    sizing.riskPerTrade = Number((sizing.riskPerTrade * worldScale * trainingScale * sessionRisk).toFixed(6))
+    const sniperRisk = lastGood()?.market?.flow?.sniperRisk ?? null
+    const sniperScale = sniperRisk === '高' ? 0.7 : 1
+    sizing.riskPerTrade = Number((sizing.riskPerTrade * worldScale * trainingScale * sessionRisk * sniperScale).toFixed(6))
     for (const [key, value] of Object.entries(profile?.symbolBias ?? {})) sizing.bias[key] = Number(((sizing.bias[key] ?? 1) * value).toFixed(6))
     const worldBlock = Boolean(profile?.blockOpen) || strategicScale(worldScore).block
     const entryThreshold = Number(profile?.threshold ?? 0.24)
-    coreSummary = { ...coreSummary, world: worldScore, worldScale, worldBlock, sessionRisk, profile: profile ? { mode: profile.mode, direction: profile.direction, threshold: profile.threshold, weights: profile.weights, reliability: profile.reliability } : null }
+    coreSummary = { ...coreSummary, world: worldScore, worldScale, worldBlock, sessionRisk, sniperRisk, sniperScale, profile: profile ? { mode: profile.mode, direction: profile.direction, threshold: profile.threshold, weights: profile.weights, reliability: profile.reliability } : null }
     const result = paper.step(state, updates, { threshold: entryThreshold, fees: config.fees, trail: scaleTrail(config.exitPolicy?.trail ?? null, overlay?.trailBias), sizing, blockOpen: coreGate.blockOpen || worldBlock })
     for (const gate of coreGate.gates) {
       const stamp = `${gate.key}:${gate.action}`
