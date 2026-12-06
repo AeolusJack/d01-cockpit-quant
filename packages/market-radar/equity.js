@@ -528,7 +528,7 @@ async function loadFeed() {
     try {
       const feed = await Promise.race([
         run(),
-        new Promise((_, reject) => setTimeout(() => reject(new Error('provider timeout 8s')), 8000)),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('provider timeout 30s')), 30000)),
       ])
       if (!feed.coins.length && !feed.stocks.length) throw new Error('empty universe')
       return { name, feed }
@@ -538,6 +538,8 @@ async function loadFeed() {
     }
   }
   // 并行探源：国内网络里 Binance 常整段不可达，顺序等待会把 502 拖到 20 秒。
+  // 30s 上限是为了接住 25 秒才到的 Gate.io 慢源：晚到的成功结果仍会写入
+  // last-good，下一次页面刷新就能直接命中。
   const results = await Promise.all(order.map(settle))
   const winner = results.find(Boolean)
   if (winner) return { ...winner.feed, errors: [...errors, `provider=${winner.name}`] }
