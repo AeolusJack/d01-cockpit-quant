@@ -16,6 +16,7 @@ const APP = resolve(HERE, '..')
 const ROOT = resolve(APP, '..', '..')
 const RUNTIME = join(APP, 'runtime')
 const PACKAGE_DIR = join(RUNTIME, 'packages', 'd01-quant')
+const MARKET_DIR = join(RUNTIME, 'packages', 'market-radar')
 
 async function firstExisting(paths) {
   for (const path of paths) {
@@ -50,6 +51,15 @@ const fakeCtx = {
       return () => routes.delete(route.path)
     },
   },
+}
+
+const marketEntry = await firstExisting([
+  join(MARKET_DIR, 'index.js'),
+  join(ROOT, 'packages', 'market-radar', 'index.js'),
+])
+if (marketEntry) {
+  const market = await import(pathToFileURL(marketEntry).href)
+  market.apply(fakeCtx)
 }
 
 const host = await import(pathToFileURL(hostEntry).href)

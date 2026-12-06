@@ -52,12 +52,12 @@ body {
   border-radius: 8px;
   display: grid;
   place-items: center;
-  background: linear-gradient(145deg, #6f87ff, #4d6bfe);
+  background: #1f2329;
   color: #fff;
   font-size: 11px;
   font-weight: 800;
   letter-spacing: -.4px;
-  box-shadow: 0 4px 12px rgba(77,107,254,.28);
+  box-shadow: 0 4px 12px rgba(15,23,42,.22);
 }
 .brand-title {
   font-size: 12.5px;

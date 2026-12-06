@@ -1,26 +1,25 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
   <defs>
-    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#0b1220"/>
-      <stop offset=".55" stop-color="#111c32"/>
-      <stop offset="1" stop-color="#1b2a4a"/>
+    <linearGradient id="cream" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#fbf9f4"/>
+      <stop offset=".55" stop-color="#f3efe6"/>
+      <stop offset="1" stop-color="#e9e2d5"/>
     </linearGradient>
     <linearGradient id="tile" x1="0" y1="0" x2="1" y2="1">
-      <stop offset="0" stop-color="#6f87ff"/>
-      <stop offset=".55" stop-color="#3b6dff"/>
-      <stop offset="1" stop-color="#1d4ed8"/>
+      <stop offset="0" stop-color="#2a3038"/>
+      <stop offset="1" stop-color="#14181e"/>
     </linearGradient>
-    <radialGradient id="glow" cx=".5" cy=".28" r=".7">
-      <stop offset="0" stop-color="#5b8cff" stop-opacity=".28"/>
-      <stop offset="1" stop-color="#5b8cff" stop-opacity="0"/>
-    </radialGradient>
+    <filter id="shadow" x="-30%" y="-30%" width="160%" height="160%">
+      <feDropShadow dx="0" dy="18" stdDeviation="24" flood-color="#1f2329" flood-opacity=".18"/>
+    </filter>
   </defs>
-  <rect x="24" y="24" width="976" height="976" rx="224" fill="url(#bg)"/>
-  <rect x="24" y="24" width="976" height="976" rx="224" fill="url(#glow)"/>
-  <rect x="43" y="43" width="938" height="938" rx="206" fill="none" stroke="#ffffff" stroke-opacity=".08" stroke-width="2"/>
-  <path d="M250 730c96-74 166-74 262-8s166 66 262-8" fill="none" stroke="#5b8cff" stroke-opacity=".22" stroke-width="10" stroke-linecap="round"/>
-  <rect x="326" y="292" width="372" height="372" rx="104" fill="url(#tile)"/>
-  <rect x="326" y="292" width="372" height="372" rx="104" fill="none" stroke="#ffffff" stroke-opacity=".22" stroke-width="3"/>
+  <rect x="24" y="24" width="976" height="976" rx="224" fill="url(#cream)"/>
+  <rect x="43" y="43" width="938" height="938" rx="206" fill="none" stroke="#1f2329" stroke-opacity=".06" stroke-width="2"/>
+  <g filter="url(#shadow)">
+    <rect x="326" y="292" width="372" height="372" rx="104" fill="url(#tile)"/>
+    <rect x="326" y="292" width="372" height="372" rx="104" fill="none" stroke="#ffffff" stroke-opacity=".08" stroke-width="2"/>
+  </g>
   <text x="512" y="540" text-anchor="middle" font-family="Helvetica Neue, Arial, sans-serif" font-size="154" font-weight="800" fill="#ffffff" letter-spacing="-7">D1</text>
-  <text x="512" y="744" text-anchor="middle" font-family="Helvetica Neue, Arial, sans-serif" font-size="44" font-weight="600" fill="#a9b8d8" letter-spacing="4">COCKPIT</text>
+  <text x="512" y="742" text-anchor="middle" font-family="Helvetica Neue, Arial, sans-serif" font-size="42" font-weight="650" fill="#6b6253" letter-spacing="5">COCKPIT</text>
+  <path d="M252 792c84-38 150-38 260-8s176 30 260-8" fill="none" stroke="#1f2329" stroke-opacity=".10" stroke-width="8" stroke-linecap="round"/>
 </svg>
