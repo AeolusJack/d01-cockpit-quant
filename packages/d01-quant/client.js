@@ -112,6 +112,7 @@ function createStore(initial) {
       confirmStop: false,
       config: null,
       settingsOpen: false,
+      settingsModal: false,
       venueCheck: null,
       llmCheck: null,
       brainAudits: null,
@@ -519,6 +520,7 @@ function createStore(initial) {
       try {
         const data = await readJson(`${API}/config?${query.toString()}`)
         store.patch({ config: data.config ?? null, busy: null, error: null })
+        window.dispatchEvent(new Event('d01:config'))
       } catch (error) {
         store.patch({ error: String(error?.message ?? error), busy: null })
       }
@@ -2120,9 +2122,9 @@ function createStore(initial) {
       return h('input', { ...shared, defaultValue: value ?? '', onBlur: event => onCommit(event.target.value) })
     }
 
-    function SettingsCard({ state, t }) {
+    function SettingsCard({ state, t, embedded = false }) {
       const config = state.config ?? {}
-      const open = Boolean(state.settingsOpen)
+      const open = embedded || Boolean(state.settingsOpen)
       const busy = state.busy
       const margin = config.margin ?? { mode: 'isolated', leverage: 2 }
       const fees = config.fees ?? { takerBps: 4, slippageBps: 2, fundingAware: true }
@@ -2172,7 +2174,7 @@ function createStore(initial) {
         next.add(code)
         void saveSettings({ universe: [...next].join(',') }, 'universe')
       }
-      const header = h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+      const header = embedded ? null : h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
         h('span', { style: { fontSize: 12.5, fontWeight: 650, color: INK } }, t('settings.title')),
         h('span', { style: { fontSize: 9.5, color: MUTED } }, t('settings.hint')),
         busy ? h('span', { style: { fontSize: 9.5, color: BRAND } }, t('settings.saving')) : null,
@@ -2180,7 +2182,7 @@ function createStore(initial) {
           h(Chip, { onClick: () => store.patch({ settingsOpen: !open }) }, open ? t('settings.collapse') : t('settings.expand')),
         ),
       )
-      if (!open) {
+      if (!open && !embedded) {
         return h('section', {
           style: { border: `1px solid ${LINE}`, borderRadius: 10, padding: '8px 10px', display: 'flex', flexDirection: 'column', gap: 6 },
         }, header, h('div', { style: { display: 'flex', gap: 10, flexWrap: 'wrap', fontSize: 9.5, color: MUTED } },
@@ -5368,7 +5370,7 @@ function createStore(initial) {
               h(AccountCard, { state, t }),
               state.review ? h(ReviewCard, { review: state.review, t }) : h(SignalTable, { state, t })),
             state.review ? h(SignalTable, { state, t }) : null,
-            h(SettingsCard, { state, t }),
+            h('div', { style: { fontSize: 9.5, color: MUTED, border: `1px dashed ${LINE}`, borderRadius: 8, padding: '7px 9px' } }, '设置已移到右上角齿轮：菜单、专业/极简、AI 模型、交易所和交易参数都在那里。'),
             h(ExecutionTable, { state, t }),
             h(StrategyCard, { state, t })))
     }
@@ -5678,28 +5680,135 @@ function createStore(initial) {
       )
     }
 
+    function GearIcon() {
+      return h('svg', { width: 14, height: 14, viewBox: '0 0 24 24', fill: 'none', 'aria-hidden': true },
+        h('path', { d: 'M12 8.2a3.8 3.8 0 1 0 0 7.6 3.8 3.8 0 0 0 0-7.6Z', stroke: 'currentColor', strokeWidth: 1.7 }),
+        h('path', { d: 'M19.4 13.5a7.8 7.8 0 0 0 0-3l1.7-1.3-1.8-3.1-2 .8a7.8 7.8 0 0 0-2.6-1.5L14.4 3h-3.6l-.3 2.4a7.8 7.8 0 0 0-2.6 1.5l-2-.8-1.8 3.1 1.7 1.3a7.8 7.8 0 0 0 0 3l-1.7 1.3 1.8 3.1 2-.8a7.8 7.8 0 0 0 2.6 1.5l.3 2.4h3.6l.3-2.4a7.8 7.8 0 0 0 2.6-1.5l2 .8 1.8-3.1-1.7-1.3Z', stroke: 'currentColor', strokeWidth: 1.5, strokeLinejoin: 'round' }))
+    }
+
+    function SettingsModal({ state, t }) {
+      const [tab, setTab] = useState('display')
+      useEffect(() => {
+        const onKey = event => { if (event.key === 'Escape') store.patch({ settingsModal: false }) }
+        window.addEventListener('keydown', onKey)
+        return () => window.removeEventListener('keydown', onKey)
+      }, [])
+      const config = state.config ?? {}
+      const ui = config.ui ?? {}
+      const mode = ui.mode ?? 'pro'
+      const chosen = Array.isArray(ui.tabs) && ui.tabs.length ? ui.tabs : ['desk', 'basis', 'world', 'events', 'traces', 'brain', 'coach', 'ashare', 'research', 'notes', 'rules', 'archive', 'tactical', 'evolution']
+      const chosenTop = Array.isArray(ui.top) && ui.top.length ? ui.top : ['cockpit', 'market', 'quant', 'research', 'agent']
+      const allTabs = [
+        ['desk', '运行台'], ['basis', '决策依据'], ['world', '全球'], ['events', '事件'], ['traces', '轨迹'],
+        ['brain', '经验云'], ['coach', '辅助开仓'], ['ashare', 'A股筛选'], ['research', '方法'],
+        ['notes', '交易笔记'], ['rules', '策略库'], ['archive', '历史库'], ['tactical', '盘面策略'], ['evolution', '演化'],
+      ]
+      const allTop = [['cockpit', '驾驶舱'], ['market', '行情'], ['quant', '量化'], ['research', '研究'], ['agent', '智能体']]
+      const setMode = (next) => { void saveSettings({ uiMode: next, uiTabs: next === 'custom' ? chosen.join(',') : chosen.join(','), uiTop: chosenTop.join(',') }) }
+      const toggleTab = (id) => {
+        const next = chosen.includes(id) ? chosen.filter(item => item !== id) : [...chosen, id]
+        if (!next.length) return
+        void saveSettings({ uiMode: 'custom', uiTabs: next.join(','), uiTop: chosenTop.join(',') })
+      }
+      const toggleTop = (id) => {
+        const next = chosenTop.includes(id) ? chosenTop.filter(item => item !== id) : [...chosenTop, id]
+        if (!next.length) return
+        void saveSettings({ uiMode: 'custom', uiTabs: chosen.join(','), uiTop: next.join(',') })
+      }
+      const menu = [['display', '显示与菜单'], ['trading', '交易与模型'], ['security', '安全与说明']]
+      return h('div', {
+        style: { position: 'fixed', inset: 0, zIndex: 100000, background: 'rgba(10,12,18,.42)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20 },
+        onMouseDown: event => { if (event.target === event.currentTarget) store.patch({ settingsModal: false }) },
+      },
+      h('div', { style: { width: 'min(980px,96vw)', height: 'min(760px,92vh)', background: 'var(--dsw-alias-bg-layer-1, #fff)', border: `1px solid ${LINE}`, borderRadius: 16, boxShadow: '0 24px 70px rgba(0,0,0,.28)', display: 'flex', overflow: 'hidden' } },
+        h('div', { style: { width: 184, flexShrink: 0, borderRight: `1px solid ${LINE}`, padding: '14px 10px', display: 'flex', flexDirection: 'column', gap: 4, background: 'var(--dsw-alias-bg-layer-2)' } },
+          h('div', { style: { display: 'flex', alignItems: 'center', gap: 7, padding: '2px 8px 10px' } },
+            h('span', { style: { width: 26, height: 26, borderRadius: 8, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', background: BRAND, color: '#fff' } }, h(GearIcon)),
+            h('div', null, h('div', { style: { fontSize: 12, fontWeight: 750 } }, '设置'), h('div', { style: { fontSize: 8.5, color: MUTED } }, '整个插件前端'))),
+          ...menu.map(([id, label]) => h('button', {
+            key: id, type: 'button', onClick: () => setTab(id),
+            style: { textAlign: 'left', padding: '8px 10px', borderRadius: 8, border: 'none', background: tab === id ? `${BRAND}16` : 'transparent', color: tab === id ? BRAND : INK, fontSize: 10.5, fontWeight: tab === id ? 700 : 500, cursor: 'pointer' },
+          }, label)),
+          h('div', { style: { marginTop: 'auto', fontSize: 8.5, color: MUTED, lineHeight: 1.6, padding: '8px 6px' } }, '快捷键：Esc 关闭。所有设置在保存时写入本机 config.json。')),
+        h('div', { style: { flex: 1, minWidth: 0, display: 'flex', flexDirection: 'column' } },
+          h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, padding: '12px 16px', borderBottom: `1px solid ${LINE}` } },
+            h('span', { style: { fontSize: 14, fontWeight: 750 } }, menu.find(([id]) => id === tab)?.[1] ?? '设置'),
+            state.busy ? h('span', { style: { fontSize: 9, color: MUTED } }, '保存中…') : null,
+            h('button', { type: 'button', onClick: () => store.patch({ settingsModal: false }), style: { marginLeft: 'auto', border: `1px solid ${LINE}`, background: 'transparent', color: MUTED, borderRadius: 8, padding: '4px 9px', cursor: 'pointer', fontSize: 10 } }, '关闭')),
+          h('div', { style: { flex: 1, overflowY: 'auto', padding: 16 } },
+            tab === 'display'
+              ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 14 } },
+                h('div', { style: { fontSize: 10, color: MUTED, lineHeight: 1.7 } }, '专业/极简/自定义会同时作用于插件顶部菜单（驾驶舱/行情/量化/研究/智能体）和内部页签。自定义可以逐项勾选。'),
+                h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(3,1fr)', gap: 8 } },
+                  [['pro', '专业', '全部菜单和诊断页'], ['simple', '极简', '只看盘、决策、经验与辅助'], ['custom', '自定义', '逐项选择顶部与内部页签']].map(([id, label, body]) => h('button', {
+                    key: id, type: 'button', onClick: () => setMode(id),
+                    style: { textAlign: 'left', padding: 12, borderRadius: 10, border: `1px solid ${mode === id ? BRAND : LINE}`, background: mode === id ? `${BRAND}0d` : 'transparent', cursor: 'pointer', color: INK },
+                  }, h('div', { style: { fontSize: 11.5, fontWeight: 700, color: mode === id ? BRAND : INK } }, label), h('div', { style: { fontSize: 9, color: MUTED, marginTop: 3, lineHeight: 1.5 } }, body)))),
+                h('div', null,
+                  h('div', { style: { fontSize: 11, fontWeight: 700, marginBottom: 5 } }, '顶部菜单'),
+                  h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap' } }, allTop.map(([id, label]) => h(Chip, { key: id, active: chosenTop.includes(id), onClick: () => toggleTop(id) }, label)))),
+                h('div', null,
+                  h('div', { style: { fontSize: 11, fontWeight: 700, marginBottom: 5 } }, '内部页签'),
+                  h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap' } }, allTabs.map(([id, label]) => h(Chip, { key: id, active: chosen.includes(id), onClick: () => toggleTab(id) }, label)))),
+                h('div', { style: { display: 'flex', alignItems: 'center', gap: 8 } },
+                  h('button', { type: 'button', onClick: () => { void saveSettings({ uiMode: 'pro', uiTabs: allTabs.map(([id]) => id).join(','), uiTop: allTop.map(([id]) => id).join(',') }) }, style: { fontSize: 9, border: `1px solid ${LINE}`, background: 'transparent', color: MUTED, borderRadius: 7, padding: '4px 8px', cursor: 'pointer' } }, '恢复默认菜单'),
+                  h('span', { style: { fontSize: 9, color: MUTED } }, '取消“运行台”会阻止清空；隐藏当前页会自动切到第一个可见页。')))
+              : tab === 'trading'
+                ? h(SettingsCard, { state, t, embedded: true })
+                : h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10, fontSize: 10, lineHeight: 1.8, color: MUTED } },
+                  h('div', { style: { fontSize: 13, fontWeight: 700, color: INK } }, '安全边界'),
+                  h('div', null, '· 交易所密钥只存本机 quant/state/config.json，不写入 Git、不发给模型。'),
+                  h('div', null, '· AI 模型只给盘面解释/研究，不直接改实盘仓位和杠杆；实盘下单仍受风控与模拟盘开关约束。'),
+                  h('div', null, '· 设置里的“反向/影子”是执行模式，不是预测；影子只观察，不新开仓。'),
+                  h('div', null, '· 所有改动都会记录到归档/审计；可随时切回专业或恢复默认菜单。'),
+                  h('div', { style: { marginTop: 6, fontSize: 9 } }, '当前版本：见右上角版本号；配置文件：~/.dsh/d01-quant/state/config.json。'))),
+        )),
+      )
+    }
+
     function Panel({ t, locale }) {
       const state = useStore()
       const session = state.session ?? {}
       const running = session.status === 'running'
       useEffect(() => {
+        const ui = state.config?.ui ?? {}
+        if (ui.mode === 'pro') return
+        const allowed = ui.mode === 'simple'
+          ? ['desk', 'basis', 'world', 'brain', 'coach', 'ashare', 'research', 'notes']
+          : (Array.isArray(ui.tabs) && ui.tabs.length ? ui.tabs : null)
+        if (!allowed || allowed.includes(state.view)) return
+        store.patch({ view: allowed[0] })
+      }, [state.view, state.config])
+
+      useEffect(() => {
         const onView = event => {
           const view = event?.detail?.view
           if (view) store.patch({ view })
         }
+        const onKey = event => {
+          if ((event.metaKey || event.ctrlKey) && event.key === ',') {
+            event.preventDefault()
+            store.patch({ settingsModal: true })
+          }
+        }
         window.addEventListener('d01:view', onView)
-        return () => window.removeEventListener('d01:view', onView)
+        window.addEventListener('keydown', onKey)
+        return () => {
+          window.removeEventListener('d01:view', onView)
+          window.removeEventListener('keydown', onKey)
+        }
       }, [])
       return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10, padding: '10px 12px 16px', overflowY: 'auto', height: '100%' } },
         h('div', { style: { display: 'flex', alignItems: 'center', gap: 8 } },
           h('span', { style: { fontSize: 9.5, color: MUTED } }, t('panel.subtitle')),
           running ? h('span', { style: { fontSize: 9.5, color: UP } }, `● ${t('status.running')}`) : null,
           h('div', { style: { marginLeft: 'auto', display: 'flex', gap: 6, alignItems: 'center' } },
-            h(Chip, { active: !(state.config?.ui?.mode === 'simple'), onClick: () => { void saveSettings({ uiMode: 'pro' }) } }, '专业'),
-            h(Chip, { active: state.config?.ui?.mode === 'simple', onClick: () => { void saveSettings({ uiMode: 'simple' }) } }, '极简'),
-            h(HelpTip, { text: '专业显示全部页签；极简只保留看盘、决策、全球、经验云、辅助开仓、A股和笔记。切换会保存到本机配置。' }),
+            h(HelpTip, { text: '在“设置 → 显示与菜单”里切换专业/极简/自定义；可逐项选择顶部菜单和内部页签。' }),
             ...(() => {
-              const simple = state.config?.ui?.mode === 'simple'
+              const ui = state.config?.ui ?? {}
+              const mode = ui.mode ?? 'pro'
+              const simpleList = ['desk', 'basis', 'world', 'brain', 'coach', 'ashare', 'research', 'notes']
+              const customList = Array.isArray(ui.tabs) && ui.tabs.length ? ui.tabs : null
               const views = [
                 { id: 'desk', label: t('view.desk') },
                 { id: 'basis', label: '决策依据' },
@@ -5715,7 +5824,19 @@ function createStore(initial) {
                 { id: 'archive', label: t('view.archive') },
                 { id: 'tactical', label: '盘面策略' },
                 { id: 'evolution', label: t('view.evolution') },
-              ].filter(view => !simple || ['desk', 'basis', 'world', 'brain', 'coach', 'ashare', 'research', 'notes'].includes(view.id))
+              ].filter(view => mode === 'pro' || (mode === 'simple' ? simpleList.includes(view.id) : (customList ? customList.includes(view.id) : true)))
+              if (views.length && !views.some(view => view.id === state.view)) {
+                return views.map(view => h(Chip, {
+                  key: view.id, active: view.id === views[0].id,
+                  onClick: () => {
+                    store.patch({ view: view.id })
+                    if (view.id === 'notes' && !store.get().notes) void loadNotes()
+                    if (view.id === 'rules' && !store.get().rules) void loadRules()
+                    if (view.id === 'archive' && !store.get().archive) void loadArchive()
+                    if (view.id === 'evolution' && !store.get().evolution.graph) void loadEvolution()
+                  },
+                }, view.label))
+              }
               return views.map(view => h(Chip, {
                 key: view.id, active: state.view === view.id,
                 onClick: () => {
@@ -5729,6 +5850,12 @@ function createStore(initial) {
             })(),
             state.error ? h('span', { style: { fontSize: 9.5, color: DOWN, maxWidth: 260, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, state.error) : null,
             h(InboxButton, { t }),
+            h('button', {
+              type: 'button',
+              title: '设置（菜单、AI 模型、交易所、交易参数）',
+              onClick: () => store.patch({ settingsModal: true }),
+              style: { display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 9, padding: '3px 8px', borderRadius: 7, border: `1px solid ${LINE}`, background: 'transparent', color: MUTED, cursor: 'pointer' },
+            }, h(GearIcon), '设置'),
             h(SuiteVersion, { t }),
             h(Chip, { onClick: () => { void loadAll({ tick: running }) } }, t('panel.refresh'))),
         ),
@@ -5759,6 +5886,7 @@ function createStore(initial) {
             : state.view === 'rules'
               ? h(LibraryView, { state, t })
               : h(DeskView, { state, t, running }),
+        state.settingsModal ? h(SettingsModal, { state, t }) : null,
         h('div', { style: { fontSize: 9.5, color: MUTED, textAlign: 'center', paddingTop: 2 } }, t('panel.footer')),
         h(CoachPanel, { state, t }),
       )

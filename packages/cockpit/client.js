@@ -1152,10 +1152,23 @@ window.__ModuleLoader__.load({
       const [researchKey, setResearchKey] = useState('BTCUSDT')
       const [dragging, setDragging] = useState(false)
       const [narrow, setNarrow] = useState(false)
+      const [uiConfig, setUiConfig] = useState(null)
       const bodyRef = useRef(null)
       const shellRef = useRef(null)
 
       const setView = (v) => { setViewState(v); writePref({ view: v }) }
+
+      useEffect(() => {
+        let alive = true
+        const load = () => {
+          void readJson(`${QUANT_API}/config`).then((data) => {
+            if (alive) setUiConfig(data?.config?.ui ?? {})
+          }).catch(() => {})
+        }
+        load()
+        window.addEventListener('d01:config', load)
+        return () => { alive = false; window.removeEventListener('d01:config', load) }
+      }, [])
 
       // Anything outside the panel can steer the view through the shared pref
       // (the ¥/$ card in the sidebar foot does); follow it live.
@@ -1261,6 +1274,17 @@ window.__ModuleLoader__.load({
       const marketOpen = market?.session?.state === 'open' || market?.session?.state === 'break'
       const staleCount = market?.stale ?? 0
 
+      const topAllowed = (key) => {
+        if (!uiConfig) return true
+        if (uiConfig.mode === 'simple') return ['cockpit', 'market', 'quant'].includes(key)
+        if (uiConfig.mode === 'custom' && Array.isArray(uiConfig.top) && uiConfig.top.length) return uiConfig.top.includes(key)
+        return true
+      }
+
+      useEffect(() => {
+        if (uiConfig && !topAllowed(view)) setViewState('cockpit')
+      }, [uiConfig, view])
+
       const navChip = (key, label) => h('span', {
         onClick: () => setView(key),
         style: {
@@ -1335,11 +1359,11 @@ window.__ModuleLoader__.load({
               style: { fontSize: 11.5, color: MUTED, textDecoration: 'none', padding: '3px 8px', cursor: 'pointer', flexShrink: 0 },
             }, t('cockpit.community'))
             : null,
-          navChip('cockpit', t('cockpit.view.cockpit')),
-          navChip('market', t('cockpit.view.market')),
-          navChip('quant', t('cockpit.view.quant')),
-          navChip('research', t('cockpit.view.research')),
-          navChip('agent', t('cockpit.view.agent'))),
+          topAllowed('cockpit') ? navChip('cockpit', t('cockpit.view.cockpit')) : null,
+          topAllowed('market') ? navChip('market', t('cockpit.view.market')) : null,
+          topAllowed('quant') ? navChip('quant', t('cockpit.view.quant')) : null,
+          topAllowed('research') ? navChip('research', t('cockpit.view.research')) : null,
+          topAllowed('agent') ? navChip('agent', t('cockpit.view.agent')) : null),
       )
 
       let body

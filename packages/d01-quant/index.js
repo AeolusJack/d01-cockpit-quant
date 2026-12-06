@@ -790,8 +790,17 @@ export function apply(ctx) {
           fundingAware: params.has('fundingAware') ? params.get('fundingAware') === '1' : current.fundingAware,
         }
       }
-      if (params.has('uiMode')) {
-        patch.ui = { ...loadConfig().ui, mode: params.get('uiMode') === 'simple' ? 'simple' : 'pro' }
+      if (params.has('uiMode') || params.has('uiTabs') || params.has('uiTop')) {
+        const current = loadConfig().ui ?? {}
+        const rawMode = params.get('uiMode')
+        const mode = ['simple', 'pro', 'custom'].includes(rawMode) ? rawMode : (current.mode ?? 'pro')
+        const list = key => String(params.get(key) ?? '').split(',').map(item => item.trim()).filter(Boolean).slice(0, 30)
+        patch.ui = {
+          ...current,
+          mode,
+          ...(params.has('uiTabs') ? { tabs: list('uiTabs') } : {}),
+          ...(params.has('uiTop') ? { top: list('uiTop') } : {}),
+        }
       }
       if (params.has('universe')) {
         const list = String(params.get('universe') ?? '').split(',').map(item => item.trim().toUpperCase()).filter(Boolean)
