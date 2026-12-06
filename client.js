@@ -6524,7 +6524,8 @@ function createStore(initial) {
         void load(); const timer = setInterval(() => { void load() }, 60000)
         return () => { live = false; clearInterval(timer) }
       }, [])
-      return count ? h(Chip, { onClick: () => store.patch({ view: 'world' }), title: '有待人工确认的数据' }, `待确认 ${count}`) : null
+      if (!count) return h('span', { style: { display: 'inline-block', minWidth: 72, height: 22 } })
+      return h(Chip, { onClick: () => store.patch({ view: 'world' }), title: '有待人工确认的数据' }, `待确认 ${count}`)
     }
 
     function WorldInbox({ t, inbox, onChange }) {
@@ -9340,7 +9341,7 @@ function createStore(initial) {
       useEffect(() => {
         let live = true
         setLoading(true)
-        setData(null)
+        setData(prev => prev ? { ...prev, items: [] } : prev)
         setError(null)
         const load = async () => {
           try {
@@ -9428,14 +9429,16 @@ function createStore(initial) {
           : null))
       const tabs = MESSAGE_CATEGORIES.map(([id, label]) => h('button', {
         key: id, onClick: () => setTab(id),
-        style: { border: `1px solid ${tab === id ? BRAND : LINE}`, background: tab === id ? BRAND : 'transparent', color: tab === id ? '#fff' : MUTED, borderRadius: 999, padding: '3px 10px', fontSize: 10, cursor: 'pointer' },
-      }, `${label}${id !== 'all' && summary.byCategory?.[id] ? ` ${summary.byCategory[id]}` : ''}`))
-      const header = h('div', { style: { display: 'flex', alignItems: 'center', gap: 10 } },
-        h('div', { style: { fontSize: 16, fontWeight: 700 } }, '消息中心'),
+        style: { border: `1px solid ${tab === id ? BRAND : LINE}`, background: tab === id ? BRAND : 'transparent', color: tab === id ? '#fff' : MUTED, borderRadius: 999, padding: '3px 10px', fontSize: 10, cursor: 'pointer', flexShrink: 0, whiteSpace: 'nowrap' },
+      }, label, id !== 'all'
+        ? h('span', { style: { display: 'inline-block', minWidth: 18, textAlign: 'right', opacity: summary.byCategory?.[id] ? 1 : 0 } }, summary.byCategory?.[id] ?? 0)
+        : null))
+      const header = h('div', { style: { display: 'flex', alignItems: 'center', gap: 10, minHeight: 30, flexShrink: 0 } },
+        h('div', { style: { fontSize: 16, fontWeight: 700, minWidth: 76 } }, '消息中心'),
         h('span', { style: { fontSize: 10, color: MUTED } }, `未读 ${summary.unread} · 共 ${summary.total ?? 0}`),
         latest?.meta?.roundPnl != null
           ? h('span', { style: { marginLeft: 'auto', fontSize: 11, fontWeight: 700, color: latest.meta.roundPnl >= 0 ? UP : DOWN } }, `本轮 ${latest.meta.roundPnl >= 0 ? '+' : ''}${Number(latest.meta.roundPnl).toFixed(2)} U`)
-          : h('span', { style: { marginLeft: 'auto' } }),
+          : h('span', { marginLeft: 'auto', minWidth: 120 }),
         h('button', {
           onClick: () => { void readAll() },
           disabled: readAllBusy || !summary.unread,
@@ -9444,10 +9447,10 @@ function createStore(initial) {
         h('button', { onClick: onClose, style: { border: 'none', background: 'transparent', color: MUTED, fontSize: 18, cursor: 'pointer' } }, '×'))
       const panel = h('div', {
         onClick: event => event.stopPropagation(),
-        style: { width: 'min(780px,94vw)', height: 'min(690px,86vh)', maxHeight: '86vh', display: 'flex', flexDirection: 'column', background: 'var(--dsw-alias-bg-layer-1, #fff)', color: INK, borderRadius: 14, border: `1px solid ${LINE}`, boxShadow: '0 24px 80px rgba(0,0,0,.35)', padding: 16, overflow: 'hidden' },
+        style: { width: 'min(780px,94vw)', height: 'min(690px,86vh)', maxHeight: '86vh', display: 'flex', flexDirection: 'column', background: 'var(--dsw-alias-bg-layer-1, #fff)', color: INK, borderRadius: 14, border: `1px solid ${LINE}`, boxShadow: '0 24px 80px rgba(0,0,0,.35)', padding: 16, overflow: 'hidden', boxSizing: 'border-box' },
       },
         h('div', { style: { flexShrink: 0 } }, header),
-        h('div', { style: { display: 'flex', gap: 6, marginTop: 12, flexWrap: 'wrap', flexShrink: 0 } }, tabs),
+        h('div', { style: { display: 'flex', gap: 6, marginTop: 12, flexWrap: 'nowrap', overflowX: 'auto', flexShrink: 0, paddingBottom: 2 } }, tabs),
         error ? h('div', { style: { color: DOWN, fontSize: 10, marginTop: 10, flexShrink: 0 } }, error) : null,
         h('div', { style: { flex: 1, minHeight: 0, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 6, marginTop: 12, paddingRight: 2 } },
           loading ? h('div', { style: { fontSize: 11, color: MUTED, padding: 20, textAlign: 'center' } }, '读取中…')

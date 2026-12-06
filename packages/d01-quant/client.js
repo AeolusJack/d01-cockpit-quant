@@ -4787,7 +4787,8 @@ function createStore(initial) {
         void load(); const timer = setInterval(() => { void load() }, 60000)
         return () => { live = false; clearInterval(timer) }
       }, [])
-      return count ? h(Chip, { onClick: () => store.patch({ view: 'world' }), title: '有待人工确认的数据' }, `待确认 ${count}`) : null
+      if (!count) return h('span', { style: { display: 'inline-block', minWidth: 72, height: 22 } })
+      return h(Chip, { onClick: () => store.patch({ view: 'world' }), title: '有待人工确认的数据' }, `待确认 ${count}`)
     }
 
     function WorldInbox({ t, inbox, onChange }) {
