@@ -26,15 +26,22 @@ function save(items) {
 }
 function id() { return `msg_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}` }
 
-export function listMessages(limit = 100, offset = 0) {
-  return load().filter(item => !item.archived).sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt))).slice(Math.max(0, offset), Math.max(0, offset) + Math.max(1, limit))
+export function listMessages(limit = 100, offset = 0, { category = null, unread = false } = {}) {
+  let rows = load().filter(item => !item.archived)
+  if (category) rows = rows.filter(item => item.category === category)
+  if (unread) rows = rows.filter(item => !item.read)
+  return rows.sort((a, b) => String(b.createdAt).localeCompare(String(a.createdAt))).slice(Math.max(0, offset), Math.max(0, offset) + Math.max(1, limit))
 }
 export function messagesSummary() {
-  const items = load()
+  const items = load().filter(item => !item.archived)
   const unread = items.filter(item => !item.read)
   const byCategory = {}
-  for (const category of CATEGORIES) byCategory[category.id] = unread.filter(item => item.category === category.id).length
-  return { unread: unread.length, total: items.length, byCategory }
+  const byCategoryTotal = {}
+  for (const category of CATEGORIES) {
+    byCategory[category.id] = unread.filter(item => item.category === category.id).length
+    byCategoryTotal[category.id] = items.filter(item => item.category === category.id).length
+  }
+  return { unread: unread.length, total: items.length, byCategory, byCategoryTotal }
 }
 export function pushMessage({ category = 'system', title, body = '', meta = null, action = null, dedupeKey = null } = {}) {
   if (!CATEGORIES.some(item => item.id === category)) category = 'system'

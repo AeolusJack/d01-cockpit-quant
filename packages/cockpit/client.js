@@ -721,18 +721,26 @@ window.__ModuleLoader__.load({
       const [error, setError] = useState(null)
       const [hasMore, setHasMore] = useState(false)
       const [moreBusy, setMoreBusy] = useState(false)
+      const [loading, setLoading] = useState(true)
+      const [readAllBusy, setReadAllBusy] = useState(false)
       useEffect(() => {
         let live = true
+        setLoading(true)
+        setData(null)
+        setError(null)
         const load = async () => {
           try {
-            const response = await fetch(`${QUANT_API}/messages?limit=20&offset=0`, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(15000) })
+            const params = new URLSearchParams({ limit: '20', offset: '0' })
+            if (tab !== 'all') params.set('category', tab)
+            const response = await fetch(`${QUANT_API}/messages?${params}`, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(15000) })
             if (!response.ok) throw new Error(`${response.status} ${response.statusText}`)
             const body = await response.json()
             if (live) { setData(body); setHasMore(Boolean(body.hasMore)); setError(null) }
           } catch (err) { if (live) setError(String(err?.message ?? err)) }
+          finally { if (live) setLoading(false) }
         }
         void load(); return () => { live = false }
-      }, [])
+      }, [tab])
       useEffect(() => {
         const onKey = event => { if (event.key === 'Escape') onClose() }
         window.addEventListener('keydown', onKey)
@@ -741,22 +749,39 @@ window.__ModuleLoader__.load({
       const more = async () => {
         setMoreBusy(true)
         try {
-          const response = await fetch(`${QUANT_API}/messages?limit=20&offset=${data?.items?.length ?? 0}`, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(15000) })
+          const params = new URLSearchParams({ limit: '20', offset: String(data?.items?.length ?? 0) })
+          if (tab !== 'all') params.set('category', tab)
+          const response = await fetch(`${QUANT_API}/messages?${params}`, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(15000) })
           const body = await response.json()
           setData(prev => prev ? { ...prev, items: [...prev.items, ...(body.items ?? [])], summary: body.summary ?? prev.summary } : prev)
           setHasMore(Boolean(body.hasMore))
         } catch { /* keep current */ } finally { setMoreBusy(false) }
       }
       const read = async id => {
+        const target = (data?.items ?? []).find(item => item.id === id)
         try {
           await fetch(`${QUANT_API}/messages/read`, { method: 'POST', headers: { 'content-type': 'text/plain;charset=UTF-8' }, body: JSON.stringify({ id }), signal: AbortSignal.timeout(8000) })
         } catch { /* best effort */ }
-        setData(prev => prev ? { ...prev, items: prev.items.map(item => item.id === id ? { ...item, read: true } : item) } : prev)
+        setData(prev => {
+          if (!prev) return prev
+          const items = prev.items.map(item => item.id === id ? { ...item, read: true } : item)
+          const wasUnread = target && !target.read
+          const byCategory = { ...(prev.summary?.byCategory ?? {}) }
+          if (wasUnread && target?.category) byCategory[target.category] = Math.max(0, (byCategory[target.category] ?? 1) - 1)
+          return { ...prev, items, summary: { ...prev.summary, unread: wasUnread ? Math.max(0, (prev.summary?.unread ?? 1) - 1) : prev.summary?.unread, byCategory } }
+        })
+      }
+      const readAll = async () => {
+        setReadAllBusy(true)
+        try {
+          await fetch(`${QUANT_API}/messages/read`, { method: 'POST', headers: { 'content-type': 'text/plain;charset=UTF-8' }, body: JSON.stringify({}), signal: AbortSignal.timeout(10000) })
+          setData(prev => prev ? { ...prev, items: prev.items.map(item => ({ ...item, read: true })), summary: { ...prev.summary, unread: 0, byCategory: {} } } : prev)
+        } catch { /* best effort */ } finally { setReadAllBusy(false) }
       }
       const act = async item => {
         await read(item.id)
         try { await fetch(`${QUANT_API}/messages/archive`, { method: 'POST', headers: { 'content-type': 'text/plain;charset=UTF-8' }, body: JSON.stringify({ id: item.id }), signal: AbortSignal.timeout(8000) }) } catch { /* 归档失败不阻断跳转 */ }
-        setData(prev => prev ? { ...prev, items: prev.items.filter(entry => entry.id !== item.id), summary: { ...prev.summary, unread: Math.max(0, (prev.summary?.unread ?? 1) - (item.read ? 0 : 1)) } } : prev)
+        setData(prev => prev ? { ...prev, items: prev.items.filter(entry => entry.id !== item.id), summary: { ...prev.summary, total: Math.max(0, (prev.summary?.total ?? 1) - 1) } } : prev)
         onClose()
         try { openPanel?.(PANEL_ID) } catch { /* layout may be unavailable */ }
         const view = item.action?.view || (item.category === 'position' ? 'desk' : 'world')
@@ -793,21 +818,28 @@ window.__ModuleLoader__.load({
       }, `${label}${id !== 'all' && summary.byCategory?.[id] ? ` ${summary.byCategory[id]}` : ''}`))
       const header = h('div', { style: { display: 'flex', alignItems: 'center', gap: 10 } },
         h('div', { style: { fontSize: 16, fontWeight: 700 } }, '消息中心'),
-        h('span', { style: { fontSize: 10, color: MUTED } }, `未读 ${summary.unread} · 共 ${data?.items?.length ?? 0}`),
+        h('span', { style: { fontSize: 10, color: MUTED } }, `未读 ${summary.unread} · 共 ${summary.total ?? 0}`),
         latest?.meta?.roundPnl != null
           ? h('span', { style: { marginLeft: 'auto', fontSize: 11, fontWeight: 700, color: latest.meta.roundPnl >= 0 ? UP : DOWN } }, `本轮 ${latest.meta.roundPnl >= 0 ? '+' : ''}${Number(latest.meta.roundPnl).toFixed(2)} U`)
           : h('span', { style: { marginLeft: 'auto' } }),
+        h('button', {
+          onClick: () => { void readAll() },
+          disabled: readAllBusy || !summary.unread,
+          style: { border: `1px solid ${LINE}`, background: 'transparent', color: summary.unread ? INK : MUTED, borderRadius: 6, padding: '3px 9px', fontSize: 9.5, cursor: summary.unread ? 'pointer' : 'default' },
+        }, readAllBusy ? '处理中…' : '全部已读'),
         h('button', { onClick: onClose, style: { border: 'none', background: 'transparent', color: MUTED, fontSize: 18, cursor: 'pointer' } }, '×'))
       const panel = h('div', {
         onClick: event => event.stopPropagation(),
-        style: { width: 'min(760px,92vw)', maxHeight: '84vh', overflow: 'auto', background: 'var(--dsw-alias-bg-layer-1, #fff)', color: INK, borderRadius: 14, border: `1px solid ${LINE}`, boxShadow: '0 24px 80px rgba(0,0,0,.35)', padding: 16 },
+        style: { width: 'min(780px,94vw)', height: 'min(690px,86vh)', maxHeight: '86vh', display: 'flex', flexDirection: 'column', background: 'var(--dsw-alias-bg-layer-1, #fff)', color: INK, borderRadius: 14, border: `1px solid ${LINE}`, boxShadow: '0 24px 80px rgba(0,0,0,.35)', padding: 16, overflow: 'hidden' },
       },
-        header,
-        h('div', { style: { display: 'flex', gap: 6, marginTop: 12, flexWrap: 'wrap' } }, tabs),
-        error ? h('div', { style: { color: DOWN, fontSize: 10, marginTop: 10 } }, error) : null,
-        h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6, marginTop: 12 } },
-          cards.length ? cards : h('div', { style: { fontSize: 11, color: MUTED, padding: 20, textAlign: 'center' } }, '这一类还没有消息。'),
-          hasMore ? h('button', { onClick: more, disabled: moreBusy, style: { marginTop: 4, border: `1px solid ${LINE}`, background: 'transparent', color: MUTED, borderRadius: 6, padding: '5px 12px', fontSize: 10, cursor: 'pointer' } }, moreBusy ? '加载中…' : '加载更多') : null))
+        h('div', { style: { flexShrink: 0 } }, header),
+        h('div', { style: { display: 'flex', gap: 6, marginTop: 12, flexWrap: 'wrap', flexShrink: 0 } }, tabs),
+        error ? h('div', { style: { color: DOWN, fontSize: 10, marginTop: 10, flexShrink: 0 } }, error) : null,
+        h('div', { style: { flex: 1, minHeight: 0, overflowY: 'auto', display: 'flex', flexDirection: 'column', gap: 6, marginTop: 12, paddingRight: 2 } },
+          loading ? h('div', { style: { fontSize: 11, color: MUTED, padding: 20, textAlign: 'center' } }, '读取中…')
+            : cards.length ? cards
+              : h('div', { style: { fontSize: 11, color: MUTED, padding: 20, textAlign: 'center' } }, '这一类还没有消息。'),
+          hasMore ? h('button', { onClick: more, disabled: moreBusy, style: { marginTop: 4, border: `1px solid ${LINE}`, background: 'transparent', color: MUTED, borderRadius: 6, padding: '5px 12px', fontSize: 10, cursor: 'pointer', flexShrink: 0 } }, moreBusy ? '加载中…' : '加载更多') : null))
       return h('div', {
         style: { position: 'fixed', inset: 0, zIndex: 10000, background: 'rgba(12,14,18,.45)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 24 },
         onClick: onClose,

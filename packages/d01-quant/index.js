@@ -652,7 +652,13 @@ export function apply(ctx) {
     }, 'POST')
     endpoint('world/actors/discard', async (url, req) => { const body = await readJson(req); discardActorDraft(body.id); return { ok: true } }, 'POST')
     endpoint('world/actors/auto-confirm', async () => ({ ok: true, ...autoConfirmDrafts({ force: true }) }), 'POST')
-    endpoint('messages', async url => { const limit = Math.min(100, Math.max(1, Number(url.searchParams.get('limit') ?? 20))); const offset = Math.max(0, Number(url.searchParams.get('offset') ?? 0)); return { ok: true, items: listMessages(limit, offset), summary: messagesSummary(), limit, offset, hasMore: listMessages(limit + 1, offset).length > limit } })
+    endpoint('messages', async url => {
+      const limit = Math.min(200, Math.max(1, Number(url.searchParams.get('limit') ?? 20)))
+      const offset = Math.max(0, Number(url.searchParams.get('offset') ?? 0))
+      const category = url.searchParams.get('category') ?? null
+      const unread = url.searchParams.get('unread') === '1'
+      return { ok: true, items: listMessages(limit, offset, { category, unread }), summary: messagesSummary(), limit, offset, category, hasMore: listMessages(limit + 1, offset, { category, unread }).length > limit }
+    })
     endpoint('messages/read', async (url, req) => { const body = await readJson(req); return { ok: true, summary: body.id ? markRead(body.id) : markAllRead() } }, 'POST')
     endpoint('messages/archive', async (url, req) => archiveMessage((await readJson(req)).id), 'POST')
     endpoint('world/strategy/traces', async () => listStrategyTraces())
