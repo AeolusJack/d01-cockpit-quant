@@ -603,7 +603,7 @@ export function apply(ctx) {
     endpoint('world/actors', async () => ({ ok: true, items: listActorDrafts(), summary: actorDraftSummary() }))
     endpoint('world/actors/scan', async () => {
       const result = await scanActorDrafts({ force: true })
-      for (const item of result.created ?? []) pushMessage({ category: item.kind === 'policy' ? 'policy' : 'actor', title: `新${item.kind === 'policy' ? '政策' : '人物'}剧本待确认 · ${item.actor}`, body: `${item.action} · ${item.headline ?? ''}`, meta: { draftId: item.id }, action: { type: 'open-panel', view: 'world' }, dedupeKey: `draft:${item.id}` })
+      for (const item of result.created ?? []) pushMessage({ category: item.kind === 'policy' ? 'policy' : 'actor', title: `剧本已自动建档 · ${item.actor}`, body: `${item.action} · ${item.headline ?? ''}`, meta: { draftId: item.id }, action: { type: 'open-panel', view: 'world' }, dedupeKey: `draft:${item.id}` })
       return { ok: true, ...result, summary: actorDraftSummary() }
     }, 'POST')
     endpoint('world/actors/confirm', async (url, req) => {
@@ -613,7 +613,7 @@ export function apply(ctx) {
       return { ok: true, scenario }
     }, 'POST')
     endpoint('world/actors/discard', async (url, req) => { const body = await readJson(req); discardActorDraft(body.id); return { ok: true } }, 'POST')
-    endpoint('world/actors/auto-confirm', async () => ({ ok: true, ...autoConfirmDrafts() }), 'POST')
+    endpoint('world/actors/auto-confirm', async () => ({ ok: true, ...autoConfirmDrafts({ force: true }) }), 'POST')
     endpoint('messages', async url => { const limit = Math.min(100, Math.max(1, Number(url.searchParams.get('limit') ?? 20))); const offset = Math.max(0, Number(url.searchParams.get('offset') ?? 0)); return { ok: true, items: listMessages(limit, offset), summary: messagesSummary(), limit, offset, hasMore: listMessages(limit + 1, offset).length > limit } })
     endpoint('messages/read', async (url, req) => { const body = await readJson(req); return { ok: true, summary: body.id ? markRead(body.id) : markAllRead() } }, 'POST')
     endpoint('messages/archive', async (url, req) => archiveMessage((await readJson(req)).id), 'POST')

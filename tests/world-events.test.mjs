@@ -22,11 +22,11 @@ test('short shock plus long bull reads as manufactured panic', () => {
   assert.equal(listEvents().length, 1)
 })
 
-test('event view counts only confirmed into tensions', () => {
+test('event view auto-confirms manual events too', () => {
   saveEvent({ layer: 'company', horizon: '1-3m', actor: '某公司', action: '回购', assets: ['NVDA'], direction: 'bullish', probability: 0.6, confirmed: false })
   const view = eventView()
   assert.equal(view.total, 2)
-  assert.equal(view.confirmed, 1)
+  assert.equal(view.confirmed, 2)
   assert.ok(view.explanation.includes('价格是目标'))
 })
 

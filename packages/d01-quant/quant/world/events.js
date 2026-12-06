@@ -120,7 +120,7 @@ export function autoConfirmAutoEvents() {
   for (const item of list) {
     let dirty = false
     if (!Array.isArray(item.tags) || !item.tags.length) { item.tags = deriveTags(item); dirty = true }
-    if (!item.confirmed && (item.autoRule || item.source !== 'manual')) {
+    if (!item.confirmed) {
       item.confirmed = true
       item.confirmedBy = 'auto:migration'
       item.confirmedAt = item.confirmedAt ?? new Date().toISOString()
