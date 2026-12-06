@@ -7,7 +7,9 @@
   "scripts": {
     "build:web": "node build.mjs",
     "start": "npm run build:web && env -u ELECTRON_RUN_AS_NODE electron .",
-    "package": "npm run build:web && electron-packager . \"D-01 Cockpit\" --platform=darwin --arch=x64 --out=dist --overwrite --icon=build/icon.icns --app-bundle-id=com.d01.cockpit --app-version=1.0.0 --electron-zip-dir=electron-zip --ignore='^/dist' --ignore='^/electron-zip' --ignore='^/build/icon.iconset' --ignore='^/build/icon.png' --ignore='^/build/icon-1024.png'"
+    "package": "npm run build:web && electron-packager . \"D-01 Cockpit\" --platform=darwin --arch=universal --out=dist --overwrite --icon=build/icon.icns --app-bundle-id=com.d01.cockpit --app-version=1.0.0 --electron-zip-dir=electron-zip --ignore='^/dist' --ignore='^/electron-zip' --ignore='^/build/icon.iconset' --ignore='^/build/icon.png' --ignore='^/build/icon-1024.png'",
+    "package:x64": "npm run build:web && electron-packager . \"D-01 Cockpit\" --platform=darwin --arch=x64 --out=dist --overwrite --icon=build/icon.icns --app-bundle-id=com.d01.cockpit --app-version=1.0.0 --electron-zip-dir=electron-zip --ignore='^/dist' --ignore='^/electron-zip' --ignore='^/build/icon.iconset' --ignore='^/build/icon.png' --ignore='^/build/icon-1024.png'",
+    "package:universal": "npm run build:web && electron-packager . \"D-01 Cockpit\" --platform=darwin --arch=universal --out=dist --overwrite --icon=build/icon.icns --app-bundle-id=com.d01.cockpit --app-version=1.0.0 --electron-zip-dir=electron-zip --ignore='^/dist' --ignore='^/electron-zip' --ignore='^/build/icon.iconset' --ignore='^/build/icon.png' --ignore='^/build/icon-1024.png'"
   },
   "devDependencies": {
     "electron": "^38.7.2",

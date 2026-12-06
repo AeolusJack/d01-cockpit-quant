@@ -31,10 +31,11 @@ not depend on GitHub at package time:
 ```bash
 cd apps/desktop
 npm run package
-open "dist/D-01 Cockpit-darwin-x64/D-01 Cockpit.app"
+open "dist/D-01 Cockpit-darwin-universal/D-01 Cockpit.app"
 ```
 
-The app is ad-hoc signed and meant for local use. It is not notarized.
+The default package is a universal app (x86_64 + arm64) for Intel and Apple
+Silicon Macs. The app is ad-hoc signed and meant for local use. It is not notarized.
 
 ## State and single-writer lock
 
