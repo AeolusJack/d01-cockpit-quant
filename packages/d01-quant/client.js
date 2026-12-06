@@ -5887,6 +5887,12 @@ function createStore(initial) {
               ? h(LibraryView, { state, t })
               : h(DeskView, { state, t, running }),
         state.settingsModal ? h(SettingsModal, { state, t }) : null,
+        h('button', {
+          type: 'button',
+          title: '设置（菜单、AI 模型、交易所、交易参数）',
+          onClick: () => store.patch({ settingsModal: true }),
+          style: { position: 'fixed', right: 22, bottom: 76, zIndex: 99999, width: 42, height: 42, borderRadius: '50%', border: '1px solid rgba(255,255,255,.25)', background: BRAND, color: '#fff', boxShadow: '0 8px 24px rgba(0,0,0,.25)', cursor: 'pointer', display: 'inline-flex', alignItems: 'center', justifyContent: 'center' },
+        }, h(GearIcon)),
         h('div', { style: { fontSize: 9.5, color: MUTED, textAlign: 'center', paddingTop: 2 } }, t('panel.footer')),
         h(CoachPanel, { state, t }),
       )
