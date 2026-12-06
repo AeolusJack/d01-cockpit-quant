@@ -751,8 +751,16 @@ function shapeTicker(row) {
 }
 
 /** Every USDT spot pair with enough turnover to matter, plus the majors. */
+const CRYPTO_BOARD_SYMBOLS = [
+  'BTCUSDT','ETHUSDT','SOLUSDT','BNBUSDT','XRPUSDT','DOGEUSDT','ADAUSDT','AVAXUSDT','LINKUSDT','DOTUSDT',
+  'TRXUSDT','TONUSDT','SHIBUSDT','LTCUSDT','BCHUSDT','UNIUSDT','ATOMUSDT','ETCUSDT','FILUSDT','APTUSDT',
+  'ARBUSDT','OPUSDT','SUIUSDT','NEARUSDT','INJUSDT','SEIUSDT','TIAUSDT','PEPEUSDT','WIFUSDT','ORDIUSDT',
+  'AAVEUSDT','MKRUSDT','RUNEUSDT','FETUSDT','RENDERUSDT','JUPUSDT','PYTHUSDT','STRKUSDT','WUSDT','ENAUSDT',
+]
+
 async function cryptoBoard() {
-  const rows = await readJson('https://data-api.binance.vision/api/v3/ticker/24hr', { timeout: 12000 })
+  const symbols = encodeURIComponent(JSON.stringify(CRYPTO_BOARD_SYMBOLS))
+  const rows = await readJson(`https://data-api.binance.vision/api/v3/ticker/24hr?symbols=${symbols}`, { timeout: 8000 })
   const tickers = []
   for (const row of rows) {
     const symbol = String(row.symbol ?? '')
@@ -931,13 +939,19 @@ async function cryptoKlines(symbol, interval, limit) {
 
 /** Build the whole crypto payload. */
 export async function cryptoSnapshot() {
+  // Optional panels must never hold the board hostage: a slow Coinlore/DefiLlama
+  // request used to make /crypto take 20s and surface as a client timeout.
+  const optional = promise => Promise.race([
+    promise.catch(() => null),
+    new Promise(resolve => setTimeout(() => resolve(null), 5000)),
+  ])
   const [board, global, fear, stables, chains, top] = await Promise.all([
     cached('crypto.board', 15000, cryptoBoard),
-    cached('crypto.global', 120000, cryptoGlobal).catch(() => null),
-    cached('crypto.fear', 600000, cryptoFearGreed).catch(() => null),
-    cached('crypto.stables', 900000, cryptoStables).catch(() => null),
-    cached('crypto.chains', 900000, cryptoChains).catch(() => null),
-    cached('crypto.top', 600000, cryptoTop).catch(() => null),
+    optional(cached('crypto.global', 120000, cryptoGlobal)),
+    optional(cached('crypto.fear', 600000, cryptoFearGreed)),
+    optional(cached('crypto.stables', 900000, cryptoStables)),
+    optional(cached('crypto.chains', 900000, cryptoChains)),
+    optional(cached('crypto.top', 600000, cryptoTop)),
   ])
 
   const [btc, eth] = MAJORS.map(symbol => board.tickers.find(ticker => ticker.symbol === symbol) ?? null)

@@ -2074,14 +2074,7 @@ function createStore(initial) {
     /** Small circled "?" whose tooltip explains the setting next to it. */
     function Hint({ text }) {
       if (!text) return null
-      return h('span', {
-        title: text,
-        style: {
-          display: 'inline-flex', alignItems: 'center', justifyContent: 'center',
-          width: 11, height: 11, borderRadius: '50%', border: `1px solid ${LINE}`,
-          fontSize: 8, lineHeight: 1, color: MUTED, cursor: 'help', flex: '0 0 auto',
-        },
-      }, '?')
+      return h(HelpTip, { text })
     }
 
     /**
