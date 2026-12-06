@@ -523,15 +523,24 @@ async function loadFeed() {
   // MARKET_RADAR_PERPS=okx 可以强行指定行情源顺序，方便在受限网络里跳过被墙的那家。
   const pinned = String(process.env.MARKET_RADAR_PERPS ?? '').split(',').map(item => item.trim().toLowerCase()).filter(item => PROVIDER_LABEL[item])
   const order = pinned.length ? [...pinned, ...['binance', 'okx', 'gate'].filter(name => !pinned.includes(name))] : ['binance', 'okx', 'gate']
-  for (const name of order) {
+  const settle = async name => {
+    const run = name === 'binance' ? binanceFeed : name === 'okx' ? okxFeed : gateFeed
     try {
-      const feed = name === 'binance' ? await binanceFeed() : name === 'okx' ? await okxFeed() : await gateFeed()
+      const feed = await Promise.race([
+        run(),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('provider timeout 8s')), 8000)),
+      ])
       if (!feed.coins.length && !feed.stocks.length) throw new Error('empty universe')
-      return { ...feed, errors }
+      return { name, feed }
     } catch (error) {
       errors.push(`${PROVIDER_LABEL[name]}: ${String(error?.message ?? error).replace(/\s+/g, ' ').slice(0, 140)}`)
+      return null
     }
   }
+  // 并行探源：国内网络里 Binance 常整段不可达，顺序等待会把 502 拖到 20 秒。
+  const results = await Promise.all(order.map(settle))
+  const winner = results.find(Boolean)
+  if (winner) return { ...winner.feed, errors: [...errors, `provider=${winner.name}`] }
   throw new Error(`合约行情源全部不可用（${errors.join(' / ')}）`)
 }
 

@@ -29,6 +29,7 @@ import { BUNDLE, REPO, installedVersion, versionState } from './update.js'
 import { createSourceState } from './source-state.js'
 
 /** Last good payloads, so an upstream outage never turns a panel blank. */
+const refreshing = new Map()
 const CACHE_DIR = process.env.D01_CACHE_DIR || join(homedir(), '.dsh', 'd01-market-radar', 'cache')
 const CACHE_MAX_AGE_MS = 6 * 60 * 60 * 1000
 
@@ -151,10 +152,30 @@ async function cached(key, ttl, loader) {
   const entry = cacheStore.get(key) ?? {}
   cacheStore.set(key, entry)
   if (entry.value !== undefined && now - entry.at < ttl) return entry.value
-  if (entry.pending) return entry.pending
+  if (entry.pending) return entry.value !== undefined ? entry.value : entry.pending
   if (sourceState.isOpen(sourceId, now)) {
     if (entry.value !== undefined) return entry.value
     throw new Error(`upstream ${sourceId} is circuit-open`)
+  }
+  // Stale-while-revalidate: a slow upstream must not freeze the whole page when
+  // we already have a recent snapshot. Refresh in the background and serve it.
+  if (entry.value !== undefined) {
+    entry.pending = (async () => {
+      try {
+        const value = await loader()
+        entry.value = value
+        entry.at = Date.now()
+        entry.ttl = ttl
+        sourceState.recordSuccess(sourceId)
+        return value
+      } catch (error) {
+        sourceState.recordFailure(sourceId)
+        return entry.value
+      } finally {
+        entry.pending = undefined
+      }
+    })()
+    return entry.value
   }
   entry.pending = (async () => {
     try {
@@ -1046,6 +1067,28 @@ function registerRoutes(ctx) {
       const url = new URL(req.url ?? '/', 'http://localhost')
       // 查询串进缓存名：klines?key=BTC 与 klines?key=NOPE 是两份数据，不能互相顶替。
       const cacheKey = method === 'GET' ? `${suffix}${url.search}` : null
+      // Serve a recent last-good snapshot immediately and refresh behind it.
+      // A blocked upstream otherwise turns a 1-minute-old cache into a 25s wait / 502.
+      if (cacheKey) {
+        const last = await readLastGood(cacheKey)
+        if (last && Date.now() - last.at < 10 * 60 * 1000) {
+          json(res, 200, {
+            ...last.value,
+            stale: { at: last.at, ageMs: Date.now() - last.at, reason: 'cache-hit' },
+          })
+          if (!refreshing.has(cacheKey)) {
+            refreshing.set(cacheKey, (async () => {
+              try {
+                const fresh = await load(url)
+                await writeLastGood(cacheKey, fresh)
+              } catch { /* keep serving the cached snapshot */ } finally {
+                refreshing.delete(cacheKey)
+              }
+            })())
+          }
+          return
+        }
+      }
       try {
         const payload = await load(url)
         if (cacheKey) void writeLastGood(cacheKey, payload)
