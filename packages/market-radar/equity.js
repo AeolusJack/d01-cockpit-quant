@@ -371,8 +371,8 @@ function toMap(list, keyFn) {
 async function binanceFeed() {
   const [info, tickerList, premiumList] = await Promise.all([
     cached('fapi.exchangeInfo', 600000, () => json(`${FAPI}/fapi/v1/exchangeInfo`, { timeout: 20000 })),
-    cached('fapi.ticker24', 15000, () => json(`${FAPI}/fapi/v1/ticker/24hr`, { timeout: 15000 })),
-    cached('fapi.premium', 15000, () => json(`${FAPI}/fapi/v1/premiumIndex`, { timeout: 15000 })),
+    cached('fapi.ticker24', 15000, () => json(`${FAPI}/fapi/v1/ticker/24hr`, { timeout: 30000 })),
+    cached('fapi.premium', 15000, () => json(`${FAPI}/fapi/v1/premiumIndex`, { timeout: 30000 })),
   ])
   const stocks = []
   const coins = []
@@ -418,8 +418,8 @@ async function binanceFeed() {
 /** OKX 公开接口不需要密钥：一条 tickers 就够把 12 个主流币永续的价量拿全。 */
 async function okxFeed() {
   const [tickerBody, oiBody] = await Promise.all([
-    cached('okx.swapTickers', 15000, () => json(`${OKX}/api/v5/market/tickers?instType=SWAP`, { timeout: 15000 })),
-    cached('okx.openInterest', 60000, () => json(`${OKX}/api/v5/public/open-interest?instType=SWAP`, { timeout: 15000 }).catch(() => null)),
+    cached('okx.swapTickers', 15000, () => json(`${OKX}/api/v5/market/tickers?instType=SWAP`, { timeout: 30000 })),
+    cached('okx.openInterest', 60000, () => json(`${OKX}/api/v5/public/open-interest?instType=SWAP`, { timeout: 30000 }).catch(() => null)),
   ])
   const live = new Map()
   for (const item of Array.isArray(tickerBody?.data) ? tickerBody.data : []) {
@@ -481,7 +481,7 @@ async function okxFeed() {
 
 /** Gate.io 是第三顺位：它把资金费率、标记价、持仓量都放在同一条 tickers 里，字段最全。 */
 async function gateFeed() {
-  const list = await cached('gate.futuresTickers', 15000, () => json(`${GATE}/api/v4/futures/usdt/tickers`, { timeout: 15000 }))
+  const list = await cached('gate.futuresTickers', 15000, () => json(`${GATE}/api/v4/futures/usdt/tickers`, { timeout: 30000 }))
   const rows = (Array.isArray(list) ? list : []).filter(row => String(row?.contract ?? '').endsWith('_USDT') && CRYPTO_KEYS.includes(String(row.contract).replace('_', '')))
   if (!rows.length) throw new Error('no USDT perps in response')
   const tickers = new Map()
@@ -811,35 +811,47 @@ async function klines(symbol, interval, limit) {
   const safeLimit = clamp(Math.round(limit ?? 200), 20, 400)
   return cached(`perp.klines.${symbol}.${safeInterval}.${safeLimit}`, 30000, async () => {
     const errors = []
-    try {
-      const raw = await json(`${FAPI}/fapi/v1/klines?symbol=${symbol}&interval=${safeInterval}&limit=${safeLimit}`, { timeout: 15000 })
-      const list = (Array.isArray(raw) ? raw : []).map(item => [num(item[0]), num(item[1]), num(item[2]), num(item[3]), num(item[4]), num(item[5])])
-      if (list.length) return list
-      errors.push('Binance: empty')
-    } catch (error) {
-      errors.push(`Binance: ${String(error?.message ?? error).slice(0, 80)}`)
-    }
-    try {
-      const body = await json(`${OKX}/api/v5/market/candles?instId=${okxSwapId(symbol)}&bar=${OKX_BAR[safeInterval] ?? '1H'}&limit=${safeLimit}`, { timeout: 15000 })
-      const list = (Array.isArray(body?.data) ? body.data : [])
-        .map(item => [num(item[0]), num(item[1]), num(item[2]), num(item[3]), num(item[4]), num(item[5])])
-        .sort((a, b) => a[0] - b[0])
-      if (list.length) return list
-      errors.push('OKX: empty')
-    } catch (error) {
-      errors.push(`OKX: ${String(error?.message ?? error).slice(0, 80)}`)
-    }
-    try {
-      const raw = await json(`${GATE}/api/v4/futures/usdt/candles?contract=${gateContract(symbol)}&interval=${safeInterval}&limit=${safeLimit}`, { timeout: 15000 })
-      const list = (Array.isArray(raw) ? raw : [])
-        .map(item => [num(item.t) * 1000, num(item.o), num(item.h), num(item.l), num(item.c), num(item.v)])
-        .sort((a, b) => a[0] - b[0])
-      if (list.length) return list
-      errors.push('Gate.io: empty')
-    } catch (error) {
-      errors.push(`Gate.io: ${String(error?.message ?? error).slice(0, 80)}`)
-    }
-    throw new Error(`no candles for ${symbol} (${errors.join(' / ')})`)
+    const attempts = [
+      {
+        name: 'Binance',
+        run: async () => {
+          const raw = await json(`${FAPI}/fapi/v1/klines?symbol=${symbol}&interval=${safeInterval}&limit=${safeLimit}`, { timeout: 30000 })
+          return (Array.isArray(raw) ? raw : []).map(item => [num(item[0]), num(item[1]), num(item[2]), num(item[3]), num(item[4]), num(item[5])])
+        },
+      },
+      {
+        name: 'OKX',
+        run: async () => {
+          const body = await json(`${OKX}/api/v5/market/candles?instId=${okxSwapId(symbol)}&bar=${OKX_BAR[safeInterval] ?? '1H'}&limit=${safeLimit}`, { timeout: 30000 })
+          return (Array.isArray(body?.data) ? body.data : [])
+            .map(item => [num(item[0]), num(item[1]), num(item[2]), num(item[3]), num(item[4]), num(item[5])])
+            .sort((a, b) => a[0] - b[0])
+        },
+      },
+      {
+        name: 'Gate.io',
+        run: async () => {
+          const raw = await json(`${GATE}/api/v4/futures/usdt/candles?contract=${gateContract(symbol)}&interval=${safeInterval}&limit=${safeLimit}`, { timeout: 30000 })
+          return (Array.isArray(raw) ? raw : [])
+            .map(item => [num(item.t) * 1000, num(item.o), num(item.h), num(item.l), num(item.c), num(item.v)])
+            .sort((a, b) => a[0] - b[0])
+        },
+      },
+    ]
+    // 并行探源：K 线是走势预测的入口，顺序等待三家会把首次打开拖到 45 秒。
+    return await new Promise((resolve, reject) => {
+      let pending = attempts.length
+      for (const attempt of attempts) {
+        attempt.run().then(list => {
+          if (list.length) resolve(list)
+          else { errors.push(`${attempt.name}: empty`); pending -= 1; if (!pending) reject(new Error(`no candles for ${symbol} (${errors.join(' / ')})`)) }
+        }).catch(error => {
+          errors.push(`${attempt.name}: ${String(error?.message ?? error).slice(0, 80)}`)
+          pending -= 1
+          if (!pending) reject(new Error(`no candles for ${symbol} (${errors.join(' / ')})`))
+        })
+      }
+    })
   })
 }
 
@@ -1023,11 +1035,21 @@ export async function equitySnapshot() {
 }
 
 /** 股票与主流币共用同一套查询：先找美股合约，再找主流币永续。 */
+const CURATED_META = CURATED.trim().split('\n').map(line => {
+  const [key, name, sector] = line.split('|')
+  return { key, name, sector, symbol: `${key}USDT`, type: 'STOCK' }
+})
+
 async function metaOf(key) {
   const wanted = String(key).toUpperCase()
+  const bare = wanted.endsWith('USDT') ? wanted.slice(0, -4) : wanted
+  // 本地静态目录先命中：行情上游被墙时，预测至少还能用 K 线源继续，
+  // 而不是连标的代码都解析不出来。
+  const local = CURATED_META.find(row => row.key === wanted || row.symbol === wanted)
+    ?? CURATED_META.find(row => row.key === bare || row.symbol === `${bare}USDT`)
+  if (local) return local
   const [stockRows, coinRows] = await Promise.all([tradifiMeta(), cryptoMeta()])
   const all = [...stockRows, ...coinRows]
-  const bare = wanted.endsWith('USDT') ? wanted.slice(0, -4) : wanted
   return all.find(row => row.key === wanted || row.symbol === wanted)
     ?? all.find(row => row.key === bare || row.symbol === `${bare}USDT`)
     ?? null
@@ -1076,7 +1098,14 @@ export async function equityForecast(key, interval = '1h') {
   const momentum6 = closes.length > 6 ? ((price - closes[closes.length - 7]) / closes[closes.length - 7]) * 100 : null
   const momentum24 = closes.length > 24 ? ((price - closes[closes.length - 25]) / closes[closes.length - 25]) * 100 : null
 
-  const [oi, ls, tickMap, premMap] = await Promise.all([openInterest(meta.symbol), longShort(meta.symbol), tickers(), premiums()])
+  // 走势预测的核心是 K 线与技术指标；OI/多空比/合约 ticker 属于增强项，
+  // 上游被墙时不能让整个预测 502。
+  const [oi, ls, tickMap, premMap] = await Promise.all([
+    openInterest(meta.symbol).catch(() => null),
+    longShort(meta.symbol).catch(() => null),
+    tickers().catch(() => new Map()),
+    premiums().catch(() => new Map()),
+  ])
   const tick = tickMap.get(meta.symbol)
   const prem = premMap.get(meta.symbol)
   const funding = num(prem?.lastFundingRate)
