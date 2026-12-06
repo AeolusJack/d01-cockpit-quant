@@ -5246,13 +5246,13 @@ function createStore(initial) {
         h(Section, { title: '全球热力图', hint: '面积=权重 · 颜色=涨跌强度 · 点格子看解释' },
           h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(12,minmax(0,1fr))', gridAutoRows: '48px', gap: 4 } }, cells)),
         h(CollapseSection, { title: '行业板块热力图', hint: '面积=资金净流入强度 · 颜色=当日涨跌幅；全部行业一次铺开，点格子看名称/涨跌/净流入', defaultOpen: true },
-          (data.sectors ?? []).length ? h('div', { style: { position: 'relative', width: '100%', height: 560, background: 'var(--dsw-alias-bg-layer-2)', borderRadius: 8, overflow: 'hidden' } },
+          (data.sectors ?? []).length ? h('div', { style: { position: 'relative', width: '100%', height: 560, background: '#fff', borderRadius: 8, overflow: 'hidden' } },
             treemapLayout(data.sectors).map(({ row, x, y, w, h: tileH }) => h('div', {
               key: row.code,
               title: `${row.name} ${fmtPct(row.pct)} · 净流入 ${fmtMoney(row.netFlow)}`,
               style: {
                 position: 'absolute', left: `${(x / 10).toFixed(3)}%`, top: `${(y / 5.6).toFixed(3)}%`, width: `${(w / 10).toFixed(3)}%`, height: `${(tileH / 5.6).toFixed(3)}%`,
-                padding: 3, boxSizing: 'border-box', border: '1px solid var(--dsw-alias-bg-layer-1)', borderRadius: 4, overflow: 'hidden',
+                padding: 3, boxSizing: 'border-box', border: '1px solid rgba(255,255,255,.78)', borderRadius: 4, overflow: 'hidden', boxShadow: 'inset 0 0 0 1px rgba(31,35,41,.035)',
                 background: row.pct == null ? 'var(--dsw-alias-bg-layer-2)' : row.pct > 0 ? 'rgba(229,72,77,.20)' : row.pct < 0 ? 'rgba(48,164,108,.20)' : 'var(--dsw-alias-bg-layer-2)',
               },
             },
