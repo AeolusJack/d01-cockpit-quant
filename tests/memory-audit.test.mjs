@@ -135,6 +135,20 @@ test('river rolls up a local day with orders and still keeps drill-down samples'
   assert.match(day.summary, /平仓/)
 })
 
+test('river spans every day even when one day has more than the old 2000-event cap', () => {
+  const dayA = Date.now() - 2 * 86400000
+  const dayB = Date.now() - 86400000
+  for (let i = 0; i < 2005; i += 1) {
+    event('decision', { key: 'RIVUSDT', action: 'wait', direction: 'flat', conviction: 0.2, price: 1, evidence: [] }, { runId: 'run-river-cap', instrument: 'RIVUSDT', occurredAt: dayA + i })
+  }
+  event('decision', { key: 'RIVUSDT', action: 'wait', direction: 'flat', conviction: 0.2, price: 1, evidence: [] }, { runId: 'run-river-cap', instrument: 'RIVUSDT', occurredAt: dayB })
+  const result = query.river(db, { from: dayA - 1000, to: dayB + 1000 })
+  const labels = result.days.map(day => day.day)
+  assert.equal(labels.length, 2)
+  assert.ok(result.days[0].decisions >= 2005)
+  assert.ok(result.days[1].decisions >= 1)
+})
+
 test('audit groups one rule into a readable card and supports human ignore', () => {
   for (let i = 0; i < 3; i += 1) {
     event('decision', { key: 'BTCUSDT', action: 'wait', direction: 'flat', conviction: 0.2, price: 1, evidence: [] }, { runId: 'run-audit-group', instrument: 'BTCUSDT' })

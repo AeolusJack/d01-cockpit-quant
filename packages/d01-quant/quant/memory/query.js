@@ -119,7 +119,7 @@ export function summarize(event) {
 export function river(db, { from, to } = {}) {
   const end = Number(to ?? Date.now())
   const start = Number(from ?? end - 30 * 86400000)
-  const events = listEvents(db, { from: start, to: end, limit: 5000, order: 'asc' }).events
+  const daySql = "strftime('%Y-%m-%d', occurred_at / 1000, 'unixepoch', 'localtime')"
   const days = new Map()
   const runs = new Map()
   const dayKey = ts => {
@@ -127,6 +127,24 @@ export function river(db, { from, to } = {}) {
     const pad = value => String(value).padStart(2, '0')
     return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
   }
+  // River 只需要“计数 + 逐日本身”，不能把所有 tick 快照读进内存：
+  // 旧实现固定 limit 5000 且按时间升序，30 天时只能拿到最早的一天。
+  const counts = db.prepare(`SELECT ${daySql} AS day, COUNT(*) AS n FROM memory_events WHERE occurred_at >= ? AND occurred_at <= ? GROUP BY day ORDER BY day`).all(start, end)
+  for (const row of counts) {
+    days.set(row.day, {
+      day: row.day, events: row.n, decisions: 0, opens: 0, trades: 0, wins: 0, losses: 0,
+      pnl: 0, fees: 0, equityStart: null, equity: null, runs: new Set(), instruments: new Set(),
+      actions: {}, orders: [], decisionSamples: [],
+    })
+  }
+  const events = listEvents(db, {
+    from: start,
+    to: end,
+    types: ['decision', 'execution.order', 'session.start', 'session.stop', 'review', 'risk.action'],
+    limit: 50000,
+    maxLimit: 50000,
+    order: 'asc',
+  }).events
   for (const event of events) {
     const day = dayKey(event.occurredAt)
     const bucket = days.get(day) ?? {
@@ -134,7 +152,6 @@ export function river(db, { from, to } = {}) {
       pnl: 0, fees: 0, equityStart: null, equity: null, runs: new Set(), instruments: new Set(),
       actions: {}, orders: [], decisionSamples: [],
     }
-    bucket.events += 1
     if (event.runId) bucket.runs.add(event.runId)
     const p = event.payload ?? {}
     if (event.type === 'decision') {
@@ -166,22 +183,36 @@ export function river(db, { from, to } = {}) {
         })
       }
     }
-    if (event.type === 'market.snapshot' && p.equity != null) {
-      if (bucket.equityStart == null) bucket.equityStart = p.equity
-      bucket.equity = p.equity
-    }
     days.set(day, bucket)
-
+  }
+  // 权益只取快照里的 equity 字段，不再拉整包 payload。
+  const equityRows = db.prepare(`SELECT occurred_at, run_id, json_extract(payload, '$.equity') AS equity FROM memory_events WHERE type = 'market.snapshot' AND occurred_at >= ? AND occurred_at <= ? ORDER BY occurred_at ASC`).all(start, end)
+  const runEquity = new Map()
+  for (const row of equityRows) {
+    if (row.equity == null) continue
+    const equity = Number(row.equity)
+    if (!Number.isFinite(equity)) continue
+    const day = dayKey(row.occurred_at)
+    const bucket = days.get(day)
+    if (bucket) {
+      if (bucket.equityStart == null) bucket.equityStart = equity
+      bucket.equity = equity
+    }
+    if (row.run_id) runEquity.set(row.run_id, equity)
+  }
+  const bounds = db.prepare('SELECT run_id, MIN(occurred_at) AS start, MAX(occurred_at) AS end FROM memory_events WHERE run_id IS NOT NULL AND occurred_at >= ? AND occurred_at <= ? GROUP BY run_id').all(start, end)
+  for (const row of bounds) {
+    runs.set(row.run_id, { runId: row.run_id, start: row.start, end: row.end, status: 'running', decisions: 0, trades: 0, pnl: 0, equityEnd: runEquity.get(row.run_id) ?? null })
+  }
+  for (const event of events) {
     if (!event.runId) continue
-    const run = runs.get(event.runId) ?? { runId: event.runId, start: event.occurredAt, end: event.occurredAt, status: 'running', decisions: 0, trades: 0, pnl: 0, equityEnd: null }
-    run.start = Math.min(run.start, event.occurredAt)
-    run.end = Math.max(run.end, event.occurredAt)
+    const run = runs.get(event.runId)
+    if (!run) continue
+    const p = event.payload ?? {}
     if (event.type === 'decision') run.decisions += 1
     if (event.type === 'execution.order' && p.action === 'close') { run.trades += 1; run.pnl += Number(p.pnl) || 0 }
     if (event.type === 'session.stop') { run.status = 'stopped'; run.pnl = p.pnl ?? run.pnl }
-    if (event.type === 'market.snapshot') run.equityEnd = p.equity ?? run.equityEnd
     if (event.type === 'review') run.status = 'reviewed'
-    runs.set(event.runId, run)
   }
   return {
     from: start,
@@ -190,12 +221,15 @@ export function river(db, { from, to } = {}) {
       ...bucket,
       runs: [...bucket.runs],
       instruments: [...bucket.instruments],
-      winRate: bucket.trades ? Math.round((bucket.wins / bucket.trades) * 1000) / 10 : null,
+      winRate: bucket.trades ? Number(((bucket.wins / bucket.trades) * 100).toFixed(1)) : null,
       pnl: Math.round(bucket.pnl * 100) / 100,
+      equityPct: bucket.equityStart && bucket.equity != null ? Number((((bucket.equity - bucket.equityStart) / bucket.equityStart) * 100).toFixed(2)) : null,
       summary: `${bucket.decisions} 决策 · ${bucket.opens} 开仓 · ${bucket.trades} 平仓${bucket.trades ? ` · 盈亏 ${Math.round(bucket.pnl * 100) / 100}` : ''}`,
     })),
-    runs: [...runs.values()].sort((a, b) => a.start - b.start),
+    runs: [...runs.values()].sort((a, b) => b.start - a.start),
+    total: events.length,
   }
+
 }
 
 export function graph(db, options = {}) {
@@ -286,7 +320,7 @@ export function summary(db) {
 export function researchExport(db, options = {}) {
   const from = Number(options.from ?? 0)
   const to = Number(options.to ?? Date.now())
-  const events = listEvents(db, { from, to, limit: 2000, order: 'asc' }).events
+  const events = listEvents(db, { from, to, limit: 50000, maxLimit: 50000, order: 'asc' }).events
   const experiences = listExperiences(db, { limit: 200 })
   const experiments = listExperiments(db, { limit: 200 })
   const scenarios = listScenarios(db, { limit: 100 })

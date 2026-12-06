@@ -361,7 +361,8 @@ export function listEvents(db, options = {}) {
     const like = `%${options.q}%`
     args.push(like, like, like, like)
   }
-  const limit = Math.min(2000, Math.max(1, Number(options.limit ?? 200)))
+  const ceiling = Math.min(200000, Math.max(1, Number(options.maxLimit ?? 2000)))
+  const limit = Math.min(ceiling, Math.max(1, Number(options.limit ?? 200)))
   const offset = Math.max(0, Number(options.offset ?? 0))
   const sql = `SELECT * FROM memory_events ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY occurred_at ${options.order === 'asc' ? 'ASC' : 'DESC'}, persist_seq DESC LIMIT ? OFFSET ?`
   const total = db.prepare(`SELECT COUNT(*) AS n FROM memory_events ${where.length ? `WHERE ${where.join(' AND ')}` : ''}`).get(...args).n
