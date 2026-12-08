@@ -1695,6 +1695,10 @@ function createStore(initial) {
                 h(Chip, { key: id, active: mode === id, onClick: () => setMode(id) }, label))),
               h(Chip, { key: 'refresh', onClick: () => { void loadAll({ tick: true }) } }, '刷新盘面')]),
       },
+      snapshot.reconcile?.ok === false
+        ? h('div', { style: { marginBottom: 7, fontSize: 9.5, color: '#b91c1c', background: '#fef2f2', border: '1px solid #fecaca', borderRadius: 7, padding: '5px 8px' } },
+          `实盘对账不一致：账面缺失 ${snapshot.reconcile.missing?.length ?? 0} · 交易所多出 ${snapshot.reconcile.extra?.length ?? 0} · 方向相反 ${snapshot.reconcile.flipped?.length ?? 0}。已暂停新开仓，请核对交易所持仓。`)
+        : null,
       h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 7 } },
         markets.length
           ? markets.map(([id, bucket]) => h('span', {

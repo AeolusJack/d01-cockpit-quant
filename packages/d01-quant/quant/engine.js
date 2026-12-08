@@ -28,6 +28,7 @@ import { readFileSync, writeFileSync } from 'node:fs'
 import { stateDir } from './paths.js'
 import { kindOf as notifyKind, notify } from './notify.js'
 import { marketOrder } from './venue.js'
+import { check as reconcileLive } from './reconcile.js'
 import { captureTick } from './memory/capture.js'
 import { gateFor, structuredCore } from './memory/core.js'
 import { currentWorldProfile, currentWorldScore, strategicScale } from './world/index.js'
@@ -329,6 +330,7 @@ const coreLogged = new Map()
 // 否则页面每次轮询都会把 core 显示成 null。
 let lastCoreSummary = null
 let lastCoreBuildAt = 0
+let reconcileState = { ok: true, checkedAt: 0 }
 let lastError = null
 
 /** Log label: the real venue once armed, otherwise the paper book. */
@@ -614,7 +616,7 @@ async function buildSnapshot({ tick = false } = {}) {
     const fastTraining = Boolean(loadConfig().training?.fast)
     const entryThreshold = Number(profile?.threshold ?? 0.24) - (fastTraining ? 0.02 : 0)
     coreSummary = { ...coreSummary, world: worldScore, worldScale, worldBlock, sessionRisk, sniperRisk, sniperScale, profile: profile ? { mode: profile.mode, direction: profile.direction, threshold: profile.threshold, weights: profile.weights, reliability: profile.reliability } : null }
-    const result = paper.step(state, updates, { threshold: entryThreshold, fees: config.fees, trail: scaleTrail(config.exitPolicy?.trail ?? null, overlay?.trailBias), sizing, blockOpen: coreGate.blockOpen, blockAll: worldBlock })
+    const result = paper.step(state, updates, { threshold: entryThreshold, fees: config.fees, trail: scaleTrail(config.exitPolicy?.trail ?? null, overlay?.trailBias), sizing, blockOpen: coreGate.blockOpen, blockAll: worldBlock || reconcileState.ok === false })
     for (const gate of coreGate.gates) {
       const stamp = `${gate.key}:${gate.action}`
       if (Date.now() - (coreLogged.get(stamp) ?? 0) < 10 * 60 * 1000) continue
@@ -645,6 +647,18 @@ async function buildSnapshot({ tick = false } = {}) {
     events = result.events
     current = result.state
     paper.saveState(current)
+    if (venueInfo().live && Date.now() - (reconcileState.checkedAt ?? 0) > 60000) {
+      try {
+        const next = await reconcileLive(current.positions ?? {})
+        if (next.ok === false && reconcileState.ok !== false) {
+          logEvent({ kind: 'risk', action: 'reconcile', status: 'blocked', venue: venueInfo().venue, reason: '账面与交易所持仓不一致，已暂停新开仓', missing: next.missing, extra: next.extra, flipped: next.flipped })
+          pushMessage({ category: 'risk', title: '实盘对账不一致 · 已暂停新开仓', body: `账面缺失 ${next.missing?.length ?? 0} · 多出 ${next.extra?.length ?? 0} · 方向相反 ${next.flipped?.length ?? 0}，请核对交易所持仓。`, meta: { diff: next }, action: { type: 'open-panel', view: 'desk' } })
+        }
+        reconcileState = next
+      } catch (error) {
+        reconcileState = { ok: null, error: String(error?.message ?? error).slice(0, 160), checkedAt: Date.now() }
+      }
+    }
     try { recordAutotrain({ equity: current.equity, closed: result.events ?? [], trades: current.trades ?? [], openPositions: Object.values(current.positions ?? {}) }) } catch { /* 训练状态写入失败不影响交易 */ }
     for (const trail of result.trails ?? []) {
       logEvent({
@@ -1068,6 +1082,7 @@ async function buildSnapshot({ tick = false } = {}) {
     frozenUntil: Math.max(Date.now() < frozenUntil ? frozenUntil : 0, Date.now() < brainFrozenUntil ? brainFrozenUntil : 0) || null,
     frozenBy: Date.now() < frozenUntil ? 'risk' : Date.now() < brainFrozenUntil ? 'brain' : null,
     venue: venueInfo(),
+    reconcile: reconcileState,
     config: publicConfig(),
     risk,
     core: coreSummary ?? lastCoreSummary,
