@@ -53,6 +53,7 @@ export function currentWorldScore() { return lastWorldScore }
 export function currentWorldProfile() { return lastProfile }
 
 function num(value) {
+  if (value == null || value === '') return null
   const n = Number(value)
   return Number.isFinite(n) ? n : null
 }
@@ -105,13 +106,21 @@ function snapshotRows(snapshot) {
   return rows
 }
 
-export function outlookFor(worldScore, risk, liquidity, knownCount = 0) {
-  const directionOf = (value, positive = '偏多', negative = '偏空') => value == null ? '未知' : value > 0.15 ? positive : value < -0.15 ? negative : '震荡'
-  const longBias = risk != null && liquidity != null ? (risk + liquidity) / 2 : null
+export function outlookFor({ risk, breadth, trend126, policy, valuation = null, scenarios = [] }) {
+  function forecast(horizon, tag, features, threshold, basis) {
+    const known = Object.values(features).filter(Number.isFinite)
+    const score = avg(known)
+    const calibration = scenarioCalibration(scenarios.filter(row => row.horizon === tag))
+    return { horizon, features, calibration, basis, score,
+      direction: score == null ? '未知' : score > threshold ? '偏多' : score < -threshold ? '偏空' : '震荡',
+      coverage: known.length / Object.keys(features).length,
+      confidence: null }
+  }
   return {
-    short: { horizon: '1–3 个月', direction: directionOf(worldScore), confidence: Math.round((Math.max(0, knownCount) / 6) * 100) / 100, basis: '风险偏好 + 流动性 + 市场宽度' },
-    long: { horizon: '6–12 个月', direction: longBias == null ? '未知' : longBias > 0.15 ? '偏多' : longBias < -0.15 ? '偏空' : '区间', confidence: risk != null || liquidity != null ? 0.5 : 0, basis: '风险偏好 + 流动性；估值/政策灯未接入前只给区间' },
-    invalidation: ['世界分回到 0 附近', '市场宽度由正转负', '流动性由松转紧'],
+    short: forecast('1–3 个月', '1-3m', { risk, breadth }, 0.15, '风险偏好与市场宽度'),
+    long: forecast('6–12 个月', '6-12m', { trend126, policy, valuation }, 0.10,
+      `126 日趋势 · 政策${policy == null ? '未知' : '有剧本'} · 估值${valuation == null ? '未知' : '有数据'}`),
+    invalidation: ['短期市场宽度反转', '长期日线趋势反转或政策剧本失效'],
   }
 }
 
@@ -161,15 +170,18 @@ export async function worldView({ includeSectors = true, force = false } = {}) {
   const riskRaw = avg([spx?.pct, ndx?.pct].filter(v => v != null))
   const risk = riskRaw == null ? null : clamp(riskRaw / 2)
   const liquidity = avg([tlt?.pct != null ? tlt.pct : null, uup?.pct != null ? -uup.pct : null].filter(v => v != null))
-  const items = snapshot?.instruments ?? []
+  const items = (snapshot?.instruments ?? []).filter(row => Number.isFinite(row.pct24) && (!row.dataQuality || row.dataQuality === 'live'))
   const up = items.filter(row => Number(row.pct24) > 0).length
   const breadth = items.length >= 6 ? (up / items.length) * 2 - 1 : null
   const known = [risk, liquidity, breadth].filter(v => v != null)
   const worldScore = known.length >= 2 ? avg(known) : null
   lastWorldScore = worldScore
   const capitulation = (breadth != null && risk != null && breadth < -0.35 && risk < 0.1) ? -0.8 : null
-  const outlook = outlookFor(worldScore, risk, liquidity, known.length)
-  const scenarioView = scenarioDials(listScenarios())
+  const scenarios = listScenarios()
+  const scenarioView = scenarioDials(scenarios)
+  const trend126 = avg(items.map(row => row.trend126).filter(Number.isFinite).map(Math.sign))
+  const policy = scenarioDials(scenarios.filter(row => row.horizon === '6-12m' && !row.outcome)).policy
+  const outlook = outlookFor({ risk, breadth, trend126, policy, scenarios })
   const bottomLights = [
     { id: 'valuation', label: '估值', value: null, note: '指数 PE 分位待接入' },
     { id: 'policy', label: '政策', value: scenarioView.policy, note: scenarioView.policy == null ? '没有已确认政策剧本' : `${scenarioView.policyCount} 条政策/宏观剧本合成` },
@@ -195,7 +207,7 @@ export async function worldView({ includeSectors = true, force = false } = {}) {
     { id: 'policy', label: '政策', value: scenarioView.policy, note: scenarioView.policy == null ? '没有已确认政策剧本' : `${scenarioView.policyCount} 条政策/宏观剧本合成` },
     { id: 'actors', label: '人物/地缘', value: scenarioView.actors, note: scenarioView.actors == null ? '没有已确认人物剧本' : `${scenarioView.actorCount} 条人物/公司剧本合成` },
     { id: 'notes', label: '笔记', value: noteView.score, note: noteView.total ? `${noteView.total} 条笔记 · 明确偏多 ${noteView.bull} / 偏空 ${noteView.bear}` : '还没有笔记；在交易笔记里记一条并打 #偏多/#偏空' },
-    { id: 'flow', label: '资金博弈', value: flow.score, note: flow.score == null ? flow.note : `${flow.side} · 大资金 ${flow.bigMoney}% · 宽度 ${flow.breadth == null ? '—' : Math.round(flow.breadth * 100) + '%'}` },
+    { id: 'flow', label: '资金博弈', value: flow.score, note: flow.score == null ? flow.note : `${flow.side} · 成交额代理 ${flow.bigMoney ?? '未知'}% · 宽度 ${flow.breadth == null ? '—' : Math.round(flow.breadth * 100) + '%'}` },
   ]
   const calendar = calendarView()
   const linkage = await linkageView()
@@ -203,7 +215,7 @@ export async function worldView({ includeSectors = true, force = false } = {}) {
   const linkageScore = linkageRisk(linkage, Number.isFinite(dollarPct) ? dollarPct : null)
   // Calendar and cross-market linkage tilt the strategic gate a little. They
   // never change exits; they only shift new-entry risk budget.
-  lastWorldScore = clamp((worldScore == null ? 0 : worldScore) + (calendar.score ?? 0) * 0.15 + linkageScore * 0.2 + (flow.score ?? 0) * 0.12)
+  lastWorldScore = worldScore == null ? null : clamp(worldScore + (calendar.score ?? 0) * 0.15 + linkageScore * 0.2 + (flow.score ?? 0) * 0.12)
   const profile = buildStrategyProfile({ worldScore, dials, calibration: scenarioCalibration(), notes: noteView, override: loadWorldOverride() })
   const registry = strategyProfile()
   lastProfile = profile

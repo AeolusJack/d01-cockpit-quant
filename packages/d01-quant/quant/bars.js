@@ -170,18 +170,24 @@ const num = value => {
 const shape = row => [num(row[0]), num(row[1]), num(row[2]), num(row[3]), num(row[4]), num(row[5] ?? 0)]
 
 /** Binance error bodies arrive as JSON with a non-2xx status; keep the message short. */
-function binanceRows(raw) {
+function binanceRows(raw, source) {
   if (!Array.isArray(raw)) {
     const message = raw && typeof raw === 'object' ? `${raw.code ?? ''} ${raw.msg ?? ''}`.trim() : 'unexpected payload'
     throw new Error(`binance klines failed: ${message || 'unknown'}`)
   }
-  return raw.map(shape).filter(row => row[0] !== null && row[4] !== null)
+  return raw.map(row => {
+    const bar = shape(row)
+    const quote = row[7] == null ? null : num(row[7])
+    const buy = row[10] == null ? null : num(row[10])
+    if (quote != null && buy != null && buy >= 0 && buy <= quote) bar.push({ source, quote, buy })
+    return bar
+  }).filter(row => row[0] !== null && row[4] !== null)
 }
 
 async function binancePage(base, symbol, interval, limit, endTime) {
   const url = `${base}/api/v3/klines?symbol=${symbol}&interval=${interval}&limit=${Math.min(1000, limit)}`
     + (endTime ? `&endTime=${endTime}` : '')
-  const rows = binanceRows(await json(url, { timeout: 15000, useProxy: base === FAPI }))
+  const rows = binanceRows(await json(url, { timeout: 15000, useProxy: base === FAPI }), base === FAPI ? 'binance-perp' : 'binance-spot')
   return rows
 }
 
@@ -214,7 +220,7 @@ export async function perpBars(symbol, interval = '1h', limit = 400, { endTime =
           ? `${base}/fapi/v1/klines?symbol=${symbol}&interval=${interval}&limit=${Math.min(perCall, limit - out.length)}`
           : `${base}/api/v3/klines?symbol=${symbol}&interval=${interval}&limit=${Math.min(perCall, limit - out.length)}`
         const url = path + (cursor ? `&endTime=${cursor}` : '')
-        const rows = binanceRows(await json(url, { timeout: 15000, useProxy }))
+        const rows = binanceRows(await json(url, { timeout: 15000, useProxy }), base === FAPI ? 'binance-perp' : 'binance-spot')
         if (!rows.length) break
         out.unshift(...rows)
         if (rows.length < 200) break
@@ -321,4 +327,15 @@ export async function perpMeta(symbol) {
     }
     return map
   })
+}
+
+/** Rolling quote-volume delta over 24 consecutive completed hourly bars. */
+export function hourlyFlow(rows, now = Date.now()) {
+  const hour = 3600000
+  const window = rows.filter(row => row[0] + hour <= now).slice(-24)
+  const source = window[0]?.[6]?.source
+  if (!source || window.length !== 24 || now - window.at(-1)[0] >= 2 * hour) return null
+  if (!window.every((row, i) => row[6]?.source === source && row[0] === window[0][0] + i * hour)) return null
+  return { source, at: window.at(-1)[0] + hour, turnover: window.reduce((n, row) => n + row[6].quote, 0),
+    cvd: window.reduce((n, row) => n + 2 * row[6].buy - row[6].quote, 0) }
 }

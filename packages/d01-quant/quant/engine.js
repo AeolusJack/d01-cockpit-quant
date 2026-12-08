@@ -159,10 +159,13 @@ let frozenUntil = 0
 /** Funding / crowding inputs for the derivatives strategies. */
 async function derivatives() {
   return cached('q.deriv', 45000, async () => {
-    const [premiums, ...ratioRows] = await Promise.all([
+    const symbols = ['BTCUSDT', 'ETHUSDT']
+    const [premiums, oiRows, ...ratioRows] = await Promise.all([
       json('https://fapi.binance.com/fapi/v1/premiumIndex', { useProxy: true, timeout: 12000 }).catch(() => []),
-      ...['BTCUSDT', 'ETHUSDT'].map(symbol => json(
-        `https://futures/data/globalLongShortAccountRatio?symbol=${symbol}&period=1h&limit=1`,
+      Promise.all(symbols.map(symbol => json(`https://fapi.binance.com/fapi/v1/openInterest?symbol=${symbol}`,
+        { useProxy: true, timeout: 12000 }).catch(() => null))),
+      ...symbols.map(symbol => json(
+        `https://fapi.binance.com/futures/data/globalLongShortAccountRatio?symbol=${symbol}&period=1h&limit=1`,
         { useProxy: true, timeout: 12000 },
       ).catch(() => [])),
     ])
@@ -170,7 +173,7 @@ async function derivatives() {
     const premium = new Map()
     for (const row of Array.isArray(premiums) ? premiums : []) {
       const rate = Number(row?.lastFundingRate)
-      if (row?.symbol && Number.isFinite(rate)) funding.set(row.symbol, rate * 3 * 365 * 100)
+      if (row?.symbol && row.lastFundingRate != null && Number.isFinite(rate)) funding.set(row.symbol, rate * 3 * 365 * 100)
       const mark = Number(row?.markPrice)
       const index = Number(row?.indexPrice)
       if (row?.symbol && mark > 0 && index > 0) premium.set(row.symbol, Number((((mark - index) / index) * 10000).toFixed(2)))
@@ -182,7 +185,8 @@ async function derivatives() {
       const value = Number(row?.longAccount)
       if (Number.isFinite(value)) ratio.set(symbol, value)
     })
-    return { funding, ratio, premium }
+    const oi = new Map(oiRows.filter(row => row?.openInterest != null && Number.isFinite(Number(row.openInterest))).map(row => [row.symbol, Number(row.openInterest)]))
+    return { funding, ratio, premium, oi }
   })
 }
 
@@ -222,8 +226,8 @@ export async function evaluate(def, deriv, extra = [], overlay = null, tuning = 
     const apr = deriv.funding.get(def.symbol)
     const longRatio = deriv.ratio.get(def.symbol)
     const premiumBps = deriv.premium?.get(def.symbol)
-    if (apr === undefined && longRatio === undefined && premiumBps === undefined) return undefined
-    return { fundingApr: apr ?? null, longRatio: longRatio ?? null, premiumBps: premiumBps ?? null, pricePct: features.ret24 ?? 0 }
+    const openInterest = deriv.oi?.get(def.symbol)
+    return { openInterest, fundingApr: apr ?? null, longRatio: longRatio ?? null, premiumBps: premiumBps ?? null, pricePct: features.ret24 ?? 0 }
   })()
   const regime = describeRegime(fast, slow, { breadth: null }, def.key)
   const tRegime = clock()
@@ -254,6 +258,8 @@ export async function evaluate(def, deriv, extra = [], overlay = null, tuning = 
   const tCombine = clock()
   const lastSlow = slow?.[slow.length - 1] ?? null
   return {
+    tape: def.market === 'cn' ? null : bars.hourlyFlow(fast),
+    trend126: slow?.length >= 128 && slow.at(-128)[4] > 0 ? slow.at(-2)[4] / slow.at(-128)[4] - 1 : null,
     key: def.key,
     label: def.label,
     session: marketSession,

@@ -40,7 +40,8 @@ test('big-money proxy accepts engine pct24 snapshots', () => {
     { key: 'C', pct24: -1, extras: { pricePct: -1 } },
   ] })
   assert.equal(view.breadth, 0.667)
-  assert.equal(view.side, '多头主导')
+  assert.equal(view.bigMoney, null)
+  assert.equal(view.side, '多头扩散')
   assert.ok(view.score > 0)
 })
 

@@ -44,13 +44,14 @@ test('world score maps to strategic risk budget', () => {
 })
 
 test('outlook turns dials into horizons and invalidation', () => {
-  const bullish = outlookFor(0.4, 0.3, 0.2, 3)
-  assert.equal(bullish.short.direction, '偏多')
-  assert.equal(bullish.long.direction, '偏多')
-  assert.equal(bullish.short.confidence, 0.5)
-  assert.ok(bullish.invalidation.length >= 2)
-  assert.equal(outlookFor(null, null, null, 0).short.direction, '未知')
-  assert.equal(outlookFor(-0.4, -0.3, -0.2, 2).long.direction, '偏空')
+  const mixed = outlookFor({ risk: 0.4, breadth: 0.3, trend126: -0.5, policy: null })
+  assert.equal(mixed.short.direction, '偏多')
+  assert.equal(mixed.long.direction, '偏空')
+  assert.equal(mixed.long.features.valuation, null)
+  assert.equal(mixed.long.coverage, 1 / 3)
+  assert.ok(mixed.invalidation.length >= 2)
+  assert.equal(outlookFor({ risk: 1 }).long.direction, '未知')
+  assert.equal(outlookFor({}).short.direction, '未知')
 })
 
 test('confirmed scenario outcomes produce Brier and accuracy', () => {
@@ -113,4 +114,16 @@ test('a profitable archived combination matches its regime', () => {
   assert.ok(matched)
   assert.ok(matched.conditions.regimes.trendUp >= 1)
   assert.equal(matchStrategy('squeeze'), null)
+})
+
+test('venue CVD requires 24 consecutive completed hourly quote-volume observations', async () => {
+  const { hourlyFlow } = await import('../packages/d01-quant/quant/bars.js')
+  const hour = 3600000
+  const rows = Array.from({ length: 25 }, (_, i) => [i * hour, 1, 1, 1, 1, 1, { source: 'binance-perp', quote: 40, buy: 30 }])
+  const tape = hourlyFlow(rows, 24 * hour + 3000)
+  assert.equal(tape.cvd, 480)
+  assert.equal(tape.turnover, 960)
+  rows[5][6].source = 'binance-spot'
+  assert.equal(hourlyFlow(rows, 24 * hour + 3000), null)
+  assert.equal(hourlyFlow(rows, 33 * hour), null)
 })
