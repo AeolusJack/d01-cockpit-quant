@@ -14,3 +14,25 @@ test('flow separates observed breadth from inferred turnover pressure', () => {
   assert.equal(view.openInterestCoverage, 1)
   assert.ok(view.confidence > 0.5 && view.confidence <= 0.95)
 })
+
+test('unknown coverage and negative turnover cannot become observed flow', () => {
+  const view = flowView({ instruments: [
+    { key: 'A', pct: -1, turnover: -200 },
+    { key: 'B', pct: 3, turnover: 100 },
+    { key: 'C', pct: ' ' },
+  ] })
+  assert.equal(view.bigMoney, 3)
+  assert.equal(view.breadth, 0.5)
+  const noVolume = flowView({ instruments: [{ key: 'A', pct: 1 }] })
+  assert.equal(noVolume.evidence.find(row => row.id === 'turnover').kind, 'unavailable')
+})
+
+test('CVD rejects incomplete or impossible quote-volume pairs', async () => {
+  const { hourlyFlow } = await import('../packages/d01-quant/quant/bars.js')
+  const hour = 3600000
+  for (const invalid of [{ quote: null }, { buy: 60 }, { buy: -1 }, { quote: Infinity }]) {
+    const rows = Array.from({ length: 24 }, (_, i) => [i * hour, 1, 1, 1, 1, 1, { source: 'fixture', quote: 50, buy: 10 }])
+    Object.assign(rows[5][6], invalid)
+    assert.equal(hourlyFlow(rows, 24 * hour), null)
+  }
+})

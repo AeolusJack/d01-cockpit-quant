@@ -335,7 +335,9 @@ export function hourlyFlow(rows, now = Date.now()) {
   const window = rows.filter(row => row[0] + hour <= now).slice(-24)
   const source = window[0]?.[6]?.source
   if (!source || window.length !== 24 || now - window.at(-1)[0] >= 2 * hour) return null
-  if (!window.every((row, i) => row[6]?.source === source && row[0] === window[0][0] + i * hour)) return null
+  if (!window.every((row, i) => row[6]?.source === source && row[0] === window[0][0] + i * hour
+    && Number.isFinite(row[6].quote) && Number.isFinite(row[6].buy)
+    && row[6].buy >= 0 && row[6].buy <= row[6].quote)) return null
   return { source, at: window.at(-1)[0] + hour, turnover: window.reduce((n, row) => n + row[6].quote, 0),
     cvd: window.reduce((n, row) => n + 2 * row[6].buy - row[6].quote, 0) }
 }

@@ -6,12 +6,12 @@
  */
 import { sessionInfo } from './session.js'
 
-const num = (v, d = 0) => v != null && v !== '' && Number.isFinite(Number(v)) ? Number(v) : d
-const pctOf = item => num(item?.pct ?? item?.pct24 ?? item?.quote?.pct ?? item?.price?.pct ?? item?.signal?.pct)
+const num = (v, d = 0) => (typeof v === 'number' || typeof v === 'string' && v.trim() !== '') && Number.isFinite(Number(v)) ? Number(v) : d
+const pctOf = item => num(item?.pct ?? item?.pct24 ?? item?.quote?.pct ?? item?.price?.pct ?? item?.signal?.pct, null)
 
 export function flowView(snapshot = null) {
   const list = (Array.isArray(snapshot?.instruments) ? snapshot.instruments : [])
-    .filter(item => Number.isFinite(Number(item?.pct ?? item?.pct24 ?? item?.quote?.pct ?? item?.price?.pct ?? item?.signal?.pct)))
+    .filter(item => pctOf(item) != null)
   if (!list.length) {
     return { score: null, side: '未知', breadth: null, bigMoney: null, leaders: [], laggards: [], sniperRisk: null, note: '没有可用行情，资金博弈因子暂不参与。' }
   }
@@ -27,9 +27,10 @@ export function flowView(snapshot = null) {
   }))
   const advancers = rows.filter(row => row.pct > 0).length
   const breadth = advancers / rows.length
-  const totalTurnover = rows.reduce((sum, row) => sum + Math.abs(row.turnover), 0)
+  const turnoverRows = rows.filter(row => row.turnover > 0)
+  const totalTurnover = turnoverRows.reduce((sum, row) => sum + row.turnover, 0)
   const bigMoney = totalTurnover
-    ? rows.reduce((sum, row) => sum + row.pct * Math.abs(row.turnover), 0) / totalTurnover
+    ? turnoverRows.reduce((sum, row) => sum + row.pct * row.turnover, 0) / totalTurnover
     : null
   const leaders = [...rows].sort((a, b) => b.pct - a.pct).slice(0, 5)
   const laggards = [...rows].sort((a, b) => a.pct - b.pct).slice(0, 5)
@@ -44,11 +45,10 @@ export function flowView(snapshot = null) {
   const score = Math.max(-1, Math.min(1, (bigMoney / 3) * 0.6 + (breadth * 2 - 1) * 0.4))
   const fundingRows = rows.filter(row => row.fundingApr != null)
   const oiRows = rows.filter(row => row.openInterest != null)
-  const turnoverRows = rows.filter(row => row.turnover > 0)
   const fundingAvg = fundingRows.length ? fundingRows.reduce((sum, row) => sum + row.fundingApr, 0) / fundingRows.length : null
   const evidence = [
     { id: 'breadth', label: '上涨占比', kind: 'observed', value: Number(breadth.toFixed(3)), unit: 'ratio', coverage: `${advancers}/${rows.length}` },
-    { id: 'turnover', label: '成交额加权涨跌', kind: 'inferred', value: bigMoney == null ? null : Number(bigMoney.toFixed(2)), unit: '%', coverage: `${turnoverRows.length}/${rows.length}`, note: '由公开成交额与涨跌幅推算，不是真实主动买卖盘' },
+    { id: 'turnover', label: '成交额加权涨跌', kind: bigMoney == null ? 'unavailable' : 'inferred', value: bigMoney == null ? null : Number(bigMoney.toFixed(2)), unit: '%', coverage: `${turnoverRows.length}/${rows.length}`, note: '由公开成交额与涨跌幅推算，不是真实主动买卖盘' },
     { id: 'funding', label: '资金费均值', kind: fundingAvg == null ? 'unavailable' : 'observed', value: fundingAvg == null ? null : Number(fundingAvg.toFixed(3)), unit: '%年化', coverage: `${fundingRows.length}/${rows.length}` },
     { id: 'openInterest', label: '持仓量覆盖', kind: oiRows.length ? 'observed' : 'unavailable', value: oiRows.length || null, unit: '标的', coverage: `${oiRows.length}/${rows.length}` },
     { id: 'cvd', label: '24h 主动买卖差额', kind: rows.some(row => row.tape) ? 'observed' : 'unavailable',
@@ -59,9 +59,9 @@ export function flowView(snapshot = null) {
   ]
   const confidence = Number(Math.min(0.95, 0.35 + 0.35 * (turnoverRows.length / rows.length) + 0.25 * Math.min(1, rows.length / 18)).toFixed(2))
   const note = side === '多头主导'
-    ? '大资金集中在上涨标的，跟随强势，但注意追高。'
+    ? '成交额加权涨幅为正，上涨标的占多数。'
     : side === '空头主导'
-      ? '大资金集中在下跌标的，反弹是减仓机会，不接飞刀。'
+      ? '成交额加权涨幅为负，下跌标的占多数。'
       : side === '多头扩散'
         ? '上涨面扩散但龙头不集中，适合轮动，不适合追单。'
         : side === '空头扩散'
