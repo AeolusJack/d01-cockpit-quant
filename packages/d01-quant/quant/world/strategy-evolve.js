@@ -29,7 +29,9 @@ function save(state) {
   mkdirSync(dirname(FILE), { recursive: true })
   state.library = (state.library ?? []).slice(-50)
   matchCache = { at: 0, library: [] }
-  writeFileSync(FILE, JSON.stringify({ ...state, updatedAt: new Date().toISOString() }, null, 2))
+  const tmp = `${FILE}.tmp`
+  writeFileSync(tmp, JSON.stringify({ ...state, updatedAt: new Date().toISOString() }, null, 2))
+  renameSync(tmp, FILE)
   return state
 }
 
@@ -189,7 +191,9 @@ export function saveTrace({ reason = '手动保存', source = 'manual', context 
   traces.unshift(trace)
   traces = traces.slice(0, 40)
   mkdirSync(dirname(TRACE_FILE), { recursive: true })
-  writeFileSync(TRACE_FILE, JSON.stringify(traces, null, 2))
+  const tmp = `${TRACE_FILE}.tmp`
+  writeFileSync(tmp, JSON.stringify(traces, null, 2))
+  renameSync(tmp, TRACE_FILE)
   return trace
 }
 

@@ -7,6 +7,7 @@
 import { memoryDb } from './memory/store.js'
 import { loadConfig } from './config.js'
 import { listCandidates, listTraces, strategyProfile } from './world/strategy-evolve.js'
+import { listScenarios } from './world/scenarios.js'
 
 function safePayload(value) {
   try { return JSON.parse(value ?? '{}') } catch { return {} }
@@ -36,6 +37,7 @@ export function knowledgeCore({ db = memoryDb(), config = loadConfig() } = {}) {
   })()
   const profile = strategyProfile()
   const traces = listTraces()
+  const scenarios = (() => { try { return listScenarios() } catch { return [] } })()
   const candidates = listCandidates()
   const categories = [
     {
@@ -49,9 +51,9 @@ export function knowledgeCore({ db = memoryDb(), config = loadConfig() } = {}) {
       items: experiences,
     },
     {
-      id: 'scenarios', label: '情景', count: count("SELECT COUNT(*) AS n FROM memory_events WHERE type = 'scenario'"),
+      id: 'scenarios', label: '情景', count: scenarios.length,
       note: '带触发/失效条件的未来分支，不是事实。',
-      items: latest("SELECT * FROM memory_events WHERE type = 'scenario' ORDER BY occurred_at DESC LIMIT 5"),
+      items: scenarios.slice(0, 5).map(item => ({ id: item.id, at: item.createdAt, label: item.actor, status: item.status, summary: item.action })),
     },
     {
       id: 'procedures', label: '程序', count: Object.keys(config.strategies?.weights ?? {}).length,
