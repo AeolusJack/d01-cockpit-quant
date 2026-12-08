@@ -63,10 +63,20 @@ function statsFrom(trades) {
  *           extras?: object, step?: number, fees?: object, trail?: object,
  *           strategies?: { disabled?: string[], weights?: Record<string, number> } }} options
  */
+export function fundingCostPct(side, bars, fundingBps8h = 0, intervalMinutes = 60) {
+  const sign = side === 'long' ? 1 : -1
+  const hours = Math.max(0, Number(bars) || 0) * Math.max(1, Number(intervalMinutes) || 60) / 60
+  // Positive funding is paid by longs and received by shorts.
+  return -sign * (Math.max(0, Number(fundingBps8h) || 0) / 100) * (hours / 8)
+}
+
 export function backtest(candles, options = {}) {
   const warmup = options.warmup ?? 120
   const threshold = options.threshold ?? 0.24
   const stride = Math.max(1, options.step ?? 1)
+  const startIndex = Math.max(warmup, Number(options.startIndex ?? warmup))
+  const fundingBps8h = Math.max(0, Number(options.fees?.fundingBps8h ?? options.fundingBps8h ?? 0) || 0)
+  const intervalMinutes = Math.max(1, Number(options.intervalMinutes ?? 60) || 60)
   const useChan = options.chan === true
   const extras = options.extras ?? undefined
   const disabled = new Set((options.strategies?.disabled ?? []).map(String))
@@ -91,7 +101,8 @@ export function backtest(candles, options = {}) {
     const sign = open.side === 'long' ? 1 : -1
     const gross = ((price - open.entry) / open.entry) * 100 * sign
     const costPct = (takerBps * 2 + slippageBps) / 100
-    const pnl = gross - costPct
+    const funding = fundingCostPct(open.side, index - open.index, fundingBps8h, intervalMinutes)
+    const pnl = gross - costPct + funding
     equity += pnl
     const trade = {
       side: open.side,
@@ -101,6 +112,7 @@ export function backtest(candles, options = {}) {
       exitIndex: index,
       bars: index - open.index,
       pnl: Number(pnl.toFixed(3)),
+      funding: Number(funding.toFixed(3)),
       reason,
       regime: open.regime,
       conviction: open.conviction,
@@ -116,7 +128,7 @@ export function backtest(candles, options = {}) {
     open = null
   }
 
-  for (let index = warmup; index < candles.length; index += 1) {
+  for (let index = startIndex; index < candles.length; index += 1) {
     const window = candles.slice(0, index + 1)
     const bar = candles[index]
     if (open) {
@@ -188,9 +200,9 @@ export function backtest(candles, options = {}) {
 
   return {
     key: options.key ?? null,
-    from: candles[warmup]?.[0] ?? null,
+    from: candles[startIndex - 1]?.[0] ?? null,
     to: candles[candles.length - 1]?.[0] ?? null,
-    bars: candles.length - warmup,
+    bars: candles.length - startIndex,
     threshold,
     // What this replay actually shared with the running machine, so the panel
     // can say so instead of implying "same rules" without qualification.
@@ -199,12 +211,12 @@ export function backtest(candles, options = {}) {
       stride,
       chan: useChan,
       transformMode: options.transformMode === 'reverse' ? 'reverse' : 'normal',
-      fees: { takerBps, slippageBps },
+      fees: { takerBps, slippageBps, fundingBps8h, intervalMinutes },
       trail: trailCfg,
       disabled: [...disabled],
       weights,
       singlePosition: true,
-      fundingAware: false,
+      fundingAware: fundingBps8h > 0,
       brainOverlay: false,
     },
     trailEvents: trailEvents.length,

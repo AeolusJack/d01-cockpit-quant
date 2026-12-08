@@ -180,3 +180,59 @@ export function reaction(assessment) {
   if (assessment.action === 'lock') return { kind: 'lock', portion: 0.5, reason: 'risk-positive' }
   return { kind: 'notify', reason: 'risk-positive' }
 }
+
+/**
+ * Independent portfolio risk kernel.
+ */
+const kernelNum = (v, d = 0) => Number.isFinite(Number(v)) ? Number(v) : d
+export const PORTFOLIO_DEFAULTS = {
+  maxPortfolioNotionalPct: 150,
+  maxHeatPct: 8,
+  maxPositions: 12,
+  maxPerMarket: 8,
+  maxSameSide: 10,
+}
+function marketOf(position) {
+  return position.market ?? (String(position.key).includes('USDT') ? 'crypto' : 'other')
+}
+export function portfolioRisk({ equity = 0, positions = [], config = {} } = {}) {
+  const limits = { ...PORTFOLIO_DEFAULTS, ...(config.risk ?? {}) }
+  const rows = (Array.isArray(positions) ? positions : []).filter(Boolean)
+  const eq = Math.max(0, kernelNum(equity))
+  let notional = 0
+  let heat = 0
+  let unrealized = 0
+  const byMarket = {}
+  const bySide = { long: 0, short: 0 }
+  for (const position of rows) {
+    const price = kernelNum(position.price ?? position.mark ?? position.entry)
+    const qty = Math.abs(kernelNum(position.qty))
+    const value = Math.abs(kernelNum(position.notional, price * qty))
+    notional += value
+    unrealized += kernelNum(position.unrealized)
+    const entry = kernelNum(position.entry, price)
+    const stop = kernelNum(position.stop, entry)
+    heat += Math.abs(entry - stop) * qty
+    const market = marketOf(position)
+    byMarket[market] = (byMarket[market] ?? 0) + 1
+    const side = position.side === 'short' ? 'short' : 'long'
+    bySide[side] += 1
+  }
+  const notionalPct = eq > 0 ? (notional / eq) * 100 : null
+  const heatPct = eq > 0 ? (heat / eq) * 100 : null
+  const reasons = []
+  if (notionalPct != null && notionalPct > Number(limits.maxPortfolioNotionalPct)) reasons.push(`组合名义敞口 ${notionalPct.toFixed(0)}% > ${limits.maxPortfolioNotionalPct}%`)
+  if (heatPct != null && heatPct > Number(limits.maxHeatPct)) reasons.push(`组合止损热 ${heatPct.toFixed(1)}% > ${limits.maxHeatPct}%`)
+  if (rows.length >= Number(limits.maxPositions)) reasons.push(`持仓数 ${rows.length} ≥ ${limits.maxPositions}`)
+  const crowded = Object.entries(byMarket).find(([, count]) => count > Number(limits.maxPerMarket))
+  if (crowded) reasons.push(`${crowded[0]} 持仓 ${crowded[1]} > ${limits.maxPerMarket}`)
+  const sideCrowded = Object.entries(bySide).find(([, count]) => count > Number(limits.maxSameSide))
+  if (sideCrowded) reasons.push(`${sideCrowded[0]} 方向 ${sideCrowded[1]} > ${limits.maxSameSide}`)
+  return {
+    ok: reasons.length === 0, block: reasons.length > 0,
+    scale: heatPct != null && heatPct > Number(limits.maxHeatPct) * 0.75 ? 0.5 : 1,
+    equity: eq, notional: Number(notional.toFixed(2)), notionalPct: notionalPct == null ? null : Number(notionalPct.toFixed(1)),
+    heat: Number(heat.toFixed(2)), heatPct: heatPct == null ? null : Number(heatPct.toFixed(1)),
+    unrealized: Number(unrealized.toFixed(2)), positions: rows.length, byMarket, bySide, limits, reasons,
+  }
+}

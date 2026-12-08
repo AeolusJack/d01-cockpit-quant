@@ -8,13 +8,17 @@
  * - stop/target only move after 20 closed trades;
  * - every accepted change is written to strategy-profiles.json with context.
  */
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { loadConfig, saveConfig } from '../config.js'
 
 const FILE = join(process.env.D01_STATE_DIR ?? join(homedir(), '.dsh', 'd01-quant', 'state'), 'strategy-profiles.json')
 const TRACE_FILE = join(process.env.D01_STATE_DIR ?? join(homedir(), '.dsh', 'd01-quant', 'state'), 'strategy-traces.json')
+const CANDIDATE_FILE = join(process.env.D01_STATE_DIR ?? join(homedir(), '.dsh', 'd01-quant', 'state'), 'strategy-candidates.json')
+const MIN_WEIGHT_SAMPLE = 20
+const MIN_PROMOTE_SAMPLE = 50
+const VALIDATION_SHARE = 0.3
 const clamp = (v, min, max) => Math.max(min, Math.min(max, Number(v) || 0))
 const num = (v, d = 0) => Number.isFinite(Number(v)) ? Number(v) : d
 
@@ -55,11 +59,10 @@ export function evolveFromJournal({ journal = [], context = {} } = {}) {
   const weights = { ...(config.strategies?.weights ?? {}) }
   const changes = []
   for (const [id, group] of groups) {
-    if (group.length < 5) continue
+    if (group.length < MIN_WEIGHT_SAMPLE) continue
     const stats = statsOf(group)
     const avg = stats.pnl / stats.n
-    // Scale the nudge by sample confidence and average PnL, capped at 8%.
-    const confidence = Math.min(1, group.length / 20)
+    const confidence = Math.min(1, group.length / 40)
     const raw = clamp(avg > 0 ? 0.05 : -0.05, -0.08, 0.08) * confidence
     if (!raw) continue
     const before = num(weights[id], 1)
@@ -70,39 +73,92 @@ export function evolveFromJournal({ journal = [], context = {} } = {}) {
   const total = statsOf(rows)
   const tuning = { ...(config.strategies?.tuning ?? { stopMultiple: 1.35, targetMultiple: 2.1 }) }
   const tuningBefore = { ...tuning }
-  if (rows.length >= 20) {
-    // Wider stops when losses dominate; wider targets when payoff is good.
+  if (rows.length >= MIN_PROMOTE_SAMPLE) {
     const lossRate = 1 - (total.winRate ?? 50) / 100
     const pf = total.profitFactor ?? 1
     tuning.stopMultiple = Number(clamp(num(tuning.stopMultiple, 1.35) + (lossRate - 0.45) * 0.15, 0.9, 2.2).toFixed(2))
     tuning.targetMultiple = Number(clamp(num(tuning.targetMultiple, 2.1) + ((total.winRate ?? 50) - 50) / 100 * 0.3 + (pf - 1) * 0.08, 1.2, 4).toFixed(2))
   }
 
-  if (changes.length) saveConfig({ strategies: { weights, tuning } })
-  const state = load()
-  state.weights = weights
-  state.tuning = tuning
-  state.stats = total
-  if (total.n >= 20 && total.pnl > 0) {
-    const date = new Date().toISOString().slice(0, 10)
-    const regimeCounts = {}
-    for (const row of rows) regimeCounts[row.regime ?? 'unknown'] = (regimeCounts[row.regime ?? 'unknown'] ?? 0) + 1
-    const id = `sp_${date}_${Object.keys(regimeCounts)[0] ?? 'mixed'}`
-    if (!state.library.some(item => item.id === id)) {
-      state.library.unshift({
-        id, createdAt: new Date().toISOString(), name: `训练验证组合 ${date}`,
-        weights: { ...weights }, tuning: { ...tuning }, stats: total,
-        sample: total.n, winRate: total.winRate, profitFactor: total.profitFactor,
-        conditions: { regimes: regimeCounts, calendar: context.calendar?.score ?? null, linkageCorr: context.linkage?.sameDayCorr ?? null, dollarRisk: context.dollarRisk ?? null },
-        summary: `训练 ${total.n} 笔，净盈亏 ${total.pnl.toFixed(0)}，胜率 ${total.winRate ?? '—'}%，盈亏比 ${total.profitFactor ?? '—'}；止损 ${tuning.stopMultiple}×ATR，止盈 ${tuning.targetMultiple}×ATR。`,
-      })
-    }
-  }
+  // Chronological out-of-sample gate: the proposal is computed on the older
+  // portion and only promoted when the newest slice is also profitable.
+  const ordered = [...rows].sort((a, b) => String(a.at ?? a.closedAt ?? '').localeCompare(String(b.at ?? b.closedAt ?? '')))
+  const split = Math.max(0, Math.floor(ordered.length * (1 - VALIDATION_SHARE)))
+  const train = ordered.slice(0, split)
+  const validation = ordered.slice(split)
+  const validationStats = statsOf(validation)
+  const eligible = rows.length >= MIN_PROMOTE_SAMPLE && validation.length >= 10 && Number(validationStats.pnl) > 0 && Number(validationStats.winRate ?? 0) >= 45
   const tuningChanged = tuning.stopMultiple !== tuningBefore.stopMultiple || tuning.targetMultiple !== tuningBefore.targetMultiple
-  if (changes.length || tuningChanged) {
-    saveTrace({ reason: '训练反馈自动调参', source: 'training', context, plans: [] })
+  const id = `cand_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`
+  const candidate = {
+    id,
+    createdAt: new Date().toISOString(),
+    status: eligible ? 'champion' : 'candidate',
+    sample: total.n,
+    trainSample: train.length,
+    validationSample: validation.length,
+    stats: total,
+    validation: validationStats,
+    changes,
+    weights: { ...weights },
+    tuning: { ...tuning },
+    context: {
+      regimes: Object.fromEntries([...new Set(rows.map(row => row.regime ?? 'unknown'))].map(regime => [regime, rows.filter(row => (row.regime ?? 'unknown') === regime).length])),
+      calendar: context.calendar?.score ?? null,
+      linkageCorr: context.linkage?.sameDayCorr ?? null,
+      dollarRisk: context.dollarRisk ?? null,
+    },
+    reason: eligible ? '样本外验证通过，自动晋级' : `样本/验证不足（总 ${total.n}，验证 ${validation.length}，验证盈亏 ${validationStats.pnl}）`,
+  }
+  saveCandidates([candidate, ...loadCandidates()].slice(0, 60))
+
+  const state = load()
+  state.stats = total
+  state.candidate = candidate
+  if (eligible && (changes.length || tuningChanged)) {
+    saveConfig({ strategies: { weights, tuning } })
+    state.weights = weights
+    state.tuning = tuning
+    if (total.n >= MIN_PROMOTE_SAMPLE && total.pnl > 0) {
+      const date = new Date().toISOString().slice(0, 10)
+      const regimeCounts = candidate.context.regimes
+      const archiveId = `sp_${date}_${Object.keys(regimeCounts)[0] ?? 'mixed'}`
+      if (!state.library.some(item => item.id === archiveId)) {
+        state.library.unshift({
+          id: archiveId, createdAt: new Date().toISOString(), name: `训练验证组合 ${date}`,
+          weights: { ...weights }, tuning: { ...tuning }, stats: total,
+          sample: total.n, winRate: total.winRate, profitFactor: total.profitFactor,
+          conditions: candidate.context,
+          summary: `训练 ${total.n} 笔，样本外 ${validation.length} 笔净盈亏 ${validationStats.pnl.toFixed(0)}；止损 ${tuning.stopMultiple}×ATR，止盈 ${tuning.targetMultiple}×ATR。`,
+        })
+      }
+    }
+    saveTrace({ reason: '样本外验证通过，自动晋级', source: 'training', context, plans: [] })
   }
   return save(state)
+}
+
+/** Champion–Challenger archive: candidates never mutate live weights until promoted. */
+function loadCandidates() {
+  try { return JSON.parse(readFileSync(CANDIDATE_FILE, 'utf8')) } catch { return [] }
+}
+function saveCandidates(rows) {
+  mkdirSync(dirname(CANDIDATE_FILE), { recursive: true })
+  const tmp = `${CANDIDATE_FILE}.tmp`
+  writeFileSync(tmp, JSON.stringify(rows.slice(0, 60), null, 2))
+  renameSync(tmp, CANDIDATE_FILE)
+}
+export function listCandidates() { return loadCandidates() }
+export function promoteCandidate(id) {
+  const rows = loadCandidates()
+  const candidate = rows.find(row => row.id === id)
+  if (!candidate) throw new Error('candidate not found')
+  saveConfig({ strategies: { weights: candidate.weights, tuning: candidate.tuning } })
+  candidate.status = 'champion'
+  candidate.promotedAt = new Date().toISOString()
+  saveCandidates(rows)
+  saveTrace({ reason: `人工晋级候选 ${id}`, source: 'promotion', plans: [] })
+  return candidate
 }
 
 /** A trace is both a parameter snapshot and the plans that were live when it

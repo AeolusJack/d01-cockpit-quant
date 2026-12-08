@@ -82,9 +82,20 @@ test('calendar surfaces the Two Sessions within 60 days', () => {
   assert.ok(events.some(event => event.name === '中国两会'))
 })
 
-test('training feedback raises a profitable strategy weight in small steps', () => {
+test('small samples create a candidate without touching live weights', () => {
   const journal = Array.from({ length: 6 }, (_, index) => ({ pnl: 20, strategyIds: ['trend'], regime: 'trendUp', at: `2026-11-3${index}` }))
+  const before = strategyProfile().weights.trend
   const result = evolveFromJournal({ journal })
+  assert.equal(result.weights.trend, undefined)
+  assert.equal(result.candidate.status, 'candidate')
+  assert.equal(result.candidate.sample, 6)
+  assert.equal(strategyProfile().weights.trend, before)
+})
+
+test('60 trades with a profitable holdout promote the candidate', () => {
+  const journal = Array.from({ length: 60 }, (_, index) => ({ pnl: 25, strategyIds: ['trend'], regime: 'trendUp', at: new Date(Date.UTC(2026, 0, 1 + index)).toISOString() }))
+  const result = evolveFromJournal({ journal })
+  assert.equal(result.candidate.status, 'champion')
   assert.ok(result.weights.trend > 1)
   assert.ok(result.weights.trend <= 1.08)
   assert.equal(strategyProfile().weights.trend, result.weights.trend)
@@ -98,8 +109,6 @@ test('strategy trace records plans and can roll back', () => {
 })
 
 test('a profitable archived combination matches its regime', () => {
-  const journal = Array.from({ length: 20 }, (_, index) => ({ pnl: 25, strategyIds: ['trend'], regime: 'trendUp', at: `2026-11-${String(index + 1).padStart(2, '0')}` }))
-  evolveFromJournal({ journal })
   const matched = matchStrategy('trendUp')
   assert.ok(matched)
   assert.ok(matched.conditions.regimes.trendUp >= 1)

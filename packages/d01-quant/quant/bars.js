@@ -203,22 +203,22 @@ export async function cryptoBars(symbol, interval = '1h', limit = 500) {
 }
 
 /** USDⓈ-M perpetual (crypto or TradFi equity): needs the proxy in restricted regions. */
-export async function perpBars(symbol, interval = '1h', limit = 400) {
-  const key = `q.bars.perp.${symbol}.${interval}.${limit}`
+export async function perpBars(symbol, interval = '1h', limit = 400, { endTime = null } = {}) {
+  const key = `q.bars.perp.${symbol}.${interval}.${limit}.${endTime ?? 'latest'}`
   return cached(key, 60000, () => withLastGood(key, async () => {
     const page = async (base, useProxy, perCall) => {
       const out = []
-      let endTime = null
+      let cursor = endTime
       while (out.length < limit) {
         const path = base === FAPI
           ? `${base}/fapi/v1/klines?symbol=${symbol}&interval=${interval}&limit=${Math.min(perCall, limit - out.length)}`
           : `${base}/api/v3/klines?symbol=${symbol}&interval=${interval}&limit=${Math.min(perCall, limit - out.length)}`
-        const url = path + (endTime ? `&endTime=${endTime}` : '')
+        const url = path + (cursor ? `&endTime=${cursor}` : '')
         const rows = binanceRows(await json(url, { timeout: 15000, useProxy }))
         if (!rows.length) break
         out.unshift(...rows)
         if (rows.length < 200) break
-        endTime = rows[0][0] - 1
+        cursor = rows[0][0] - 1
       }
       return out.slice(-limit)
     }

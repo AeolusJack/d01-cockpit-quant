@@ -382,3 +382,17 @@ export async function fundingRate(key) {
     return null
   }
 }
+
+/** Read one order by exchange id. Used to confirm market fills explicitly. */
+export async function orderStatus(key, orderId) {
+  const params = new URLSearchParams({ instId: instIdOf(key), ordId: String(orderId) })
+  const rows = await signed('GET', `/api/v5/trade/order?${params.toString()}`)
+  const row = rows[0] ?? {}
+  return {
+    status: row.state ?? 'unknown',
+    filledQty: num(row.accFillSz, 0) ?? 0,
+    avgPrice: num(row.avgPx, 0) ?? 0,
+    orderId: row.ordId ?? orderId,
+    raw: row,
+  }
+}

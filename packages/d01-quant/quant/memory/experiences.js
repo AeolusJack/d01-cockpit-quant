@@ -78,18 +78,19 @@ export function transitionExperience(id, status, { approvedBy = null, note = nul
   return { ok: true, experience: updated }
 }
 
-function loadBarsFor(key, limit = 500, config = loadConfig()) {
+function loadBarsFor(key, limit = 500, config = loadConfig(), endTime = null) {
   const def = defOf(key)
   const bars = def.market === 'cn'
     ? ashareBars(def.secid ?? def.key, Math.min(400, limit), 101)
-    : perpBars(def.symbol ?? key, '1h', Math.min(500, limit))
+    : perpBars(def.symbol ?? key, '1h', Math.min(1500, limit), { endTime })
   return Promise.resolve(bars).then(candles => ({ def, candles }))
 }
 
-function runVersion(def, config, candles, transformMode) {
+function runVersion(def, config, candles, transformMode, startIndex = null) {
   return backtest(candles, {
     key: def.key,
     warmup: 150,
+    startIndex: startIndex ?? undefined,
     step: 1,
     threshold: def.market === 'cn' ? 0.18 : 0.24,
     chan: def.market === 'cn',
@@ -259,15 +260,22 @@ export async function counterfactual(eventId, { db = memoryDb(), days = 30 } = {
   if (event.type !== 'decision') return { ok: false, error: '只支持对 decision 事件做反事实比较' }
   const key = event.instrument
   const config = loadConfig()
+  const asOf = Number(event.occurredAt) || Date.now()
+  const horizonMs = Math.max(1, Number(days)) * 86400000
   let loaded
   try {
-    loaded = await loadBarsFor(key, 400, config)
+    // Load enough history for warmup and the full post-decision horizon, ending
+    // at the horizon rather than "today". The simulation is then started at the
+    // decision bar, so bars after the decision are never used to choose it.
+    loaded = await loadBarsFor(key, 1500, config, asOf + horizonMs)
   } catch (error) {
     return { ok: false, error: `K 线获取失败：${String(error?.message ?? error)}` }
   }
   const { def, candles } = loaded
-  const normal = runVersion(def, config, candles, 'normal')
-  const reverse = runVersion(def, config, candles, 'reverse')
+  const startIndex = Math.max(0, candles.findIndex(candle => Number(candle.ts ?? candle[0]) >= asOf))
+  if (!candles.length || startIndex >= candles.length) return { ok: false, error: '原决策时点没有可用 K 线' }
+  const normal = runVersion(def, config, candles, 'normal', startIndex)
+  const reverse = runVersion(def, config, candles, 'reverse', startIndex)
   const comparison = compareVersions(normal, reverse, 4)
   const experimentId = `cf:${sha(`${eventId}|${Date.now()}`, 12)}`
   const experiment = insertExperiment(db, {
@@ -275,7 +283,7 @@ export async function counterfactual(eventId, { db = memoryDb(), days = 30 } = {
     experienceId: null,
     baseline: { hypothesis: `反事实：${event.payload?.direction ?? '—'} ${event.instrument} 若反向执行，结果是否更好？` },
     status: 'completed',
-    dataset: { key: def.key, market: def.market, candles: candles.length, from: normal.from, to: normal.to, asOf: Date.now(), days, eventId },
+    dataset: { key: def.key, market: def.market, candles: candles.length, from: normal.from, to: normal.to, asOf, startIndex, days, eventId },
     metrics: { normal: summaryOf(normal), reverse: summaryOf(reverse), sample: comparison.sample, verdict: comparison.verdict },
     note: comparison.verdict.reason,
     config: { eventId },
@@ -285,7 +293,7 @@ export async function counterfactual(eventId, { db = memoryDb(), days = 30 } = {
     eventId,
     decision: { action: event.payload?.action, direction: event.payload?.direction, time: event.occurredAt },
     experiment,
-    caveat: '反事实使用同一段 K 线与相同费用口径，只回答“镜像执行是否更好”，不等于当时真实可得收益；未执行分支同列。',
+    caveat: '反事实从原决策 K 线开始，窗口截止到决策后 N 天，开仓判断不使用未来 K 线；仍不等于当时真实可得收益。',
   }
 }
 

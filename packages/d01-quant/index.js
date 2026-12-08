@@ -62,6 +62,7 @@ import { loadWorldOverride, saveWorldOverride } from './quant/world/profile.js'
 import { autotrainStatus, checkpointAutotrain, progressOf, setAutoSession, startAutotrain, stopAutotrain } from './quant/autotrain.js'
 import { listInbox, inboxSummary, scanQuoteGaps, resolveInboxTask } from './quant/world/inbox.js'
 import { listMessages, messagesSummary, markAllRead, markRead, pushMessage } from './quant/messages.js'
+import { knowledgeCore } from './quant/knowledge.js'
 import { actorDraftSummary, autoConfirmDrafts, confirmActorDraft, discardActorDraft, listActorDrafts, scanActorDrafts } from './quant/world/actors.js'
 import { saveManualQuotes } from './quant/world/sources.js'
 import { saveEvent, removeEvent, eventView, ingestNewsEvents, confirmEvents } from './quant/world/events.js'
@@ -391,6 +392,8 @@ export function apply(ctx) {
         lock: lockStatus(),
       }
     })
+
+    endpoint('knowledge', async () => knowledgeCore())
 
     endpoint('capabilities', async () => CAPABILITIES)
 

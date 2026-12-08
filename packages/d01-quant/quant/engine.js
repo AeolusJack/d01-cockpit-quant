@@ -16,18 +16,18 @@ import { evaluateHolding } from './holding-policy.js'
 import { summarizeDecision } from './decision.js'
 import * as paper from './paper.js'
 import { PERP_DEFAULTS, describeBook } from './portfolio.js'
-import { logDecision, logEvent, recentEvents, venueInfo } from './execution.js'
+import { logDecision, logEvent, recentEvents, venueInfo, recordOrder, updateOrder } from './execution.js'
 import { userStrategies } from './user.js'
 import { buildReview, getSession, markEquity, noteOpen, noteTrade, progressOf, resume as resumeSession, saveReview, stop as stopSession, syncOpens } from './session.js'
 import { listSizingPlans, recordEquity as archiveEquity, recordSizingPlan, recordSession } from './archive.js'
 import { loadConfig, publicConfig, universeOf } from './config.js'
-import { assess as assessRisk, reaction as riskReaction } from './risk.js'
+import { assess as assessRisk, reaction as riskReaction, portfolioRisk } from './risk.js'
 import { brainDue, brainReady, consult as brainConsult } from './llm.js'
 import { join } from 'node:path'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { stateDir } from './paths.js'
 import { kindOf as notifyKind, notify } from './notify.js'
-import { marketOrder } from './venue.js'
+import { marketOrder, orderStatus as binanceOrderStatus } from './venue.js'
 import { check as reconcileLive } from './reconcile.js'
 import { captureTick } from './memory/capture.js'
 import { gateFor, structuredCore } from './memory/core.js'
@@ -39,7 +39,7 @@ import { flowView } from './world/flow.js'
 import { eventBias, listEvents } from './world/events.js'
 import { autotrainRisk, recordAutotrain } from './autotrain.js'
 import { memoryDb } from './memory/store.js'
-import { marketOrder as okxMarketOrder, applySettings as okxApplySettings, test as okxTest } from './venue-okx.js'
+import { marketOrder as okxMarketOrder, applySettings as okxApplySettings, test as okxTest, orderStatus as okxOrderStatus } from './venue-okx.js'
 import { cached, json } from '../net.js'
 import { pushMessage } from './messages.js'
 
@@ -326,11 +326,13 @@ export async function evaluate(def, deriv, extra = [], overlay = null, tuning = 
 
 let lastSnapshot = null
 const coreLogged = new Map()
+const opportunityLogged = new Set()
 // /snapshot 以 tick=false 重建视图时不会重新跑核心闸门；保留最近一次结果，
 // 否则页面每次轮询都会把 core 显示成 null。
 let lastCoreSummary = null
 let lastCoreBuildAt = 0
 let reconcileState = { ok: true, checkedAt: 0 }
+let forceReconcile = false
 let lastError = null
 
 /** Log label: the real venue once armed, otherwise the paper book. */
@@ -394,15 +396,48 @@ async function mirrorOrder({ position, side, qty, reduceOnly, reason }) {
     return null
   }
   const clientOrderId = `d01${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`
+  const base = { clientOrderId, key: position.key, label: position.label, side, qty, reduceOnly, venue, reason, price: position.lastPrice ?? position.entry }
+  recordOrder({ ...base, status: 'intent' })
   try {
+    recordOrder({ ...base, status: 'sent' })
     const order = venue === 'okx'
       ? await okxMarketOrder({ key: position.key, side, qty, reduceOnly, clientOrderId })
       : await marketOrder({ symbol: position.key, side, qty, reduceOnly, clientOrderId })
-    logEvent({ kind: 'order', key: position.key, label: position.label, side, qty, price: position.lastPrice ?? position.entry, status: order?.ok === false ? 'rejected' : 'sent', venue, reason, orderId: order?.orderId ?? null, clientOrderId, error: order?.error ?? null })
-    return order
+    if (order?.ok === false || order?.error) {
+      recordOrder({ ...base, status: 'rejected', orderId: order?.orderId ?? null, error: order?.error ?? 'venue rejected' })
+      logEvent({ kind: 'order', ...base, status: 'rejected', orderId: order?.orderId ?? null, error: order?.error ?? 'venue rejected' })
+      return { ...order, ok: false }
+    }
+    recordOrder({ ...base, status: 'acked', orderId: order?.orderId ?? null })
+    // A market order normally fills immediately; never call a submitted order
+    // "filled" without asking the venue.
+    let status = 'unknown'
+    try {
+      for (let i = 0; i < 3; i += 1) {
+        if (i) await new Promise(resolve => setTimeout(resolve, 350))
+        const check = venue === 'okx'
+          ? await okxOrderStatus(position.key, order.orderId)
+          : await binanceOrderStatus(position.key, order.orderId)
+        status = String(check?.status ?? 'unknown').toLowerCase()
+        if (/filled|partially_filled/.test(status)) break
+        if (/rejected|canceled|expired/.test(status)) break
+      }
+    } catch (error) {
+      status = 'unknown'
+    }
+    if (/rejected|canceled|expired/.test(status)) {
+      recordOrder({ ...base, status: 'rejected', orderId: order?.orderId ?? null, error: `venue status ${status}` })
+      logEvent({ kind: 'order', ...base, status: 'rejected', orderId: order?.orderId ?? null, error: `venue status ${status}` })
+      return { ...order, ok: false, status }
+    }
+    const filled = /filled|partially_filled/.test(status)
+    recordOrder({ ...base, status: filled ? 'filled' : 'unknown', orderId: order?.orderId ?? null, venueStatus: status })
+    logEvent({ kind: 'order', ...base, status: filled ? 'filled' : 'unknown', orderId: order?.orderId ?? null, venueStatus: status })
+    return { ...order, ok: true, filled, status }
   } catch (error) {
-    logEvent({ kind: 'order', key: position.key, label: position.label, side, qty, status: 'rejected', venue, reason, error: String(error?.message ?? error) })
-    return null
+    recordOrder({ ...base, status: 'rejected', error: String(error?.message ?? error) })
+    logEvent({ kind: 'order', ...base, status: 'rejected', error: String(error?.message ?? error) })
+    return { ok: false, error: String(error?.message ?? error) }
   }
 }
 
@@ -610,13 +645,16 @@ async function buildSnapshot({ tick = false } = {}) {
     const sessionRisk = sessionInfo('us').riskMult
     const sniperRisk = lastGood()?.market?.flow?.sniperRisk ?? null
     const sniperScale = sniperRisk === '高' ? 0.7 : 1
-    sizing.riskPerTrade = Number((sizing.riskPerTrade * worldScale * trainingScale * sessionRisk * sniperScale).toFixed(6))
+    // Account-level kernel: per-trade sizing is not enough when several
+    // positions share a market/direction or the book's stop heat is too high.
+    const portfolio = portfolioRisk({ equity: state.equity, positions: Object.values(state.positions ?? {}), config })
+    sizing.riskPerTrade = Number((sizing.riskPerTrade * worldScale * trainingScale * sessionRisk * sniperScale * portfolio.scale).toFixed(6))
     for (const [key, value] of Object.entries(profile?.symbolBias ?? {})) sizing.bias[key] = Number(((sizing.bias[key] ?? 1) * value).toFixed(6))
     const worldBlock = Boolean(profile?.blockOpen) || strategicScale(worldScore).block
     const fastTraining = Boolean(loadConfig().training?.fast)
     const entryThreshold = Number(profile?.threshold ?? 0.24) - (fastTraining ? 0.02 : 0)
-    coreSummary = { ...coreSummary, world: worldScore, worldScale, worldBlock, sessionRisk, sniperRisk, sniperScale, profile: profile ? { mode: profile.mode, direction: profile.direction, threshold: profile.threshold, weights: profile.weights, reliability: profile.reliability } : null }
-    const result = paper.step(state, updates, { threshold: entryThreshold, fees: config.fees, trail: scaleTrail(config.exitPolicy?.trail ?? null, overlay?.trailBias), sizing, blockOpen: coreGate.blockOpen, blockAll: worldBlock || reconcileState.ok === false })
+    coreSummary = { ...coreSummary, world: worldScore, worldScale, worldBlock, sessionRisk, sniperRisk, sniperScale, portfolio, profile: profile ? { mode: profile.mode, direction: profile.direction, threshold: profile.threshold, weights: profile.weights, reliability: profile.reliability } : null }
+    const result = paper.step(state, updates, { threshold: entryThreshold, fees: config.fees, trail: scaleTrail(config.exitPolicy?.trail ?? null, overlay?.trailBias), sizing, blockOpen: coreGate.blockOpen, blockAll: worldBlock || portfolio.block || forceReconcile || reconcileState.ok === false })
     for (const gate of coreGate.gates) {
       const stamp = `${gate.key}:${gate.action}`
       if (Date.now() - (coreLogged.get(stamp) ?? 0) < 10 * 60 * 1000) continue
@@ -655,6 +693,7 @@ async function buildSnapshot({ tick = false } = {}) {
           pushMessage({ category: 'risk', title: '实盘对账不一致 · 已暂停新开仓', body: `账面缺失 ${next.missing?.length ?? 0} · 多出 ${next.extra?.length ?? 0} · 方向相反 ${next.flipped?.length ?? 0}，请核对交易所持仓。`, meta: { diff: next }, action: { type: 'open-panel', view: 'desk' } })
         }
         reconcileState = next
+        if (next.ok === true) forceReconcile = false
       } catch (error) {
         reconcileState = { ok: null, error: String(error?.message ?? error).slice(0, 160), checkedAt: Date.now() }
       }
@@ -674,6 +713,31 @@ async function buildSnapshot({ tick = false } = {}) {
       })
     }
     const opened = Object.keys(current.positions).filter(key => !beforeKeys.has(key))
+    // Un-executed opportunities are memory too. Record the candidate and why it
+    // did not become a position, at most once per symbol per hour.
+    const attempted = (updates ?? []).filter(update => update.direction && Number(update.conviction) >= entryThreshold)
+    for (const candidate of attempted) {
+      if (current.positions[candidate.key] || opened.includes(candidate.key)) continue
+      const stamp = `${candidate.key}:${new Date().toISOString().slice(0, 13)}`
+      if (opportunityLogged.has(stamp)) continue
+      opportunityLogged.add(stamp)
+      const reason = blockAll ? (portfolio.block ? `risk-kernel: ${portfolio.reasons.join('；')}` : 'world/reconcile block') : '仓位/资金约束或未触发'
+      logDecision({
+        key: candidate.key,
+        label: candidate.label,
+        action: 'not_executed',
+        status: 'blocked',
+        direction: candidate.direction,
+        conviction: candidate.conviction,
+        threshold: entryThreshold,
+        price: candidate.price,
+        stop: candidate.stop,
+        target1: candidate.target1,
+        strategyIds: candidate.strategyIds ?? [],
+        reason,
+        evidence: { quality: candidate.dataQuality ?? null, world: worldScore, portfolio: { ok: portfolio.ok, reasons: portfolio.reasons } },
+      })
+    }
     for (const key of opened) {
       const position = current.positions[key]
       const openedItem = instruments.find(item => item.key === key)
@@ -732,7 +796,21 @@ async function buildSnapshot({ tick = false } = {}) {
           takeProfit: position.target1 ?? null,
         })
       } catch { /* history is best effort */ }
-      await mirrorOrder({ position, side: position.side === 'long' ? 'BUY' : 'SELL', qty: position.qty, reduceOnly: false, reason: 'entry' })
+      const mirrored = await mirrorOrder({ position, side: position.side === 'long' ? 'BUY' : 'SELL', qty: position.qty, reduceOnly: false, reason: 'entry' })
+      if (mirrored?.ok === false) {
+        // The exchange rejected the entry: remove the paper position instead of
+        // letting the strategy believe it holds exposure that does not exist.
+        forceReconcile = true
+        try {
+          if (current.positions[key]) {
+            current.equity += Number(current.positions[key].entryFee ?? 0)
+            delete current.positions[key]
+            paper.saveState(current)
+          }
+        } catch { /* the reconcile guard still blocks new entries */ }
+        continue
+      }
+      if (mirrored?.filled === false) forceReconcile = true
       noteOpen()
     }
     for (const event of events) {
@@ -761,7 +839,11 @@ async function buildSnapshot({ tick = false } = {}) {
         meta: { key: event.key, pnl: event.pnl, equity: state.equity, roundPnl: Number((state.equity - state.startEquity).toFixed(2)) },
         action: { type: 'open-panel', view: 'desk' },
       })
-      await mirrorOrder({ position: { key: event.key, label: event.label, lastPrice: event.exit }, side: event.side === 'long' ? 'SELL' : 'BUY', qty: event.qty, reduceOnly: true, reason: event.reason })
+      const closed = await mirrorOrder({ position: { key: event.key, label: event.label, lastPrice: event.exit }, side: event.side === 'long' ? 'SELL' : 'BUY', qty: event.qty, reduceOnly: true, reason: event.reason })
+      if (closed?.ok === false || closed?.filled === false) {
+        forceReconcile = true
+        logEvent({ kind: 'risk', action: 'reconcile', status: 'needed', key: event.key, reason: '平仓订单未确认成交，已暂停新开仓' })
+      }
       void pushTradeNotice(event)
     }
     const seen = new Map()

@@ -198,3 +198,15 @@ export async function test() {
     return { venue: 'binance', ok: false, error: String(error?.message ?? error), latencyMs: Date.now() - startedAt }
   }
 }
+
+/** Read one order by exchange id. Used to confirm market fills explicitly. */
+export async function orderStatus(symbol, orderId) {
+  const row = await signed('GET', '/fapi/v1/order', { symbol, orderId: String(orderId) })
+  return {
+    status: row?.status ?? 'unknown',
+    filledQty: Number(row?.executedQty ?? 0),
+    avgPrice: Number(row?.avgPrice ?? 0),
+    orderId: row?.orderId ?? orderId,
+    raw: row,
+  }
+}

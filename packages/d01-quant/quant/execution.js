@@ -94,3 +94,45 @@ export function venueInfo() {
 export function logDecision(event) {
   return logEvent({ kind: 'decision', ...event })
 }
+
+// ---------------------------------------------------------------------------
+// Live order ledger
+//
+// `execution.json` is the human-readable event log. The order ledger is the
+// machine state: every intent gets a clientOrderId before it leaves the
+// process, and every status transition is persisted so a restart can see
+// "sent but never confirmed" instead of silently treating it as filled.
+// ---------------------------------------------------------------------------
+const ORDER_FILE = join(STATE_DIR, 'orders.json')
+const ORDER_LIMIT = 500
+
+export function recentOrders(limit = 50) {
+  const file = readJson(ORDER_FILE, { orders: [] })
+  return (file.orders ?? []).slice(0, Math.max(1, limit))
+}
+
+export function orderByClientId(clientOrderId) {
+  return recentOrders(ORDER_LIMIT).find(order => order.clientOrderId === clientOrderId) ?? null
+}
+
+export function recordOrder(order) {
+  const file = readJson(ORDER_FILE, { orders: [] })
+  const now = Date.now()
+  const existing = (file.orders ?? []).find(row => row.clientOrderId === order.clientOrderId)
+  const entry = {
+    ...existing,
+    ...order,
+    createdAt: existing?.createdAt ?? now,
+    updatedAt: now,
+    history: [...(existing?.history ?? []), { at: now, status: order.status }].slice(-20),
+  }
+  const orders = [entry, ...(file.orders ?? []).filter(row => row.clientOrderId !== entry.clientOrderId)].slice(0, ORDER_LIMIT)
+  writeJson(ORDER_FILE, { orders, updatedAt: now })
+  return entry
+}
+
+export function updateOrder(clientOrderId, patch) {
+  const existing = orderByClientId(clientOrderId)
+  if (!existing) return null
+  return recordOrder({ ...existing, ...patch, clientOrderId })
+}
