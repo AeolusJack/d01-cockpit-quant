@@ -310,16 +310,17 @@ export function step(state, updates, { threshold = PAPER_DEFAULTS.threshold, ts 
     const override = sizing?.overrides?.[update.key] ?? null
     const perp = { ...PERP_DEFAULTS, ...(sizing?.perp ?? {}), ...(override?.perp ?? {}) }
     const grossUsed = Object.values(state.positions).reduce((sum, held) => sum + Math.abs(Number(held.notional) || 0), 0)
+    const stopDistance = Math.abs(entryPrice - stopPrice)
     const plan = sizeEntry({
       equity: state.equity,
       price: update.price,
-      stopDistance: update.stopDistance,
+      stopDistance,
       perp,
       leverage: override?.leverage ?? perp.leverage ?? PAPER_DEFAULTS.maxLeverage,
       regime: update.regime ?? null,
       openCount: Object.keys(state.positions).length,
       grossUsed,
-      riskRoom: sizing?.limits ? entryRoom(state.equity, Object.values(state.positions), update, sizing.limits, sizing.correlations) : Infinity,
+      riskRoom: sizing?.limits ? entryRoom(state.equity, Object.values(state.positions), { ...update, stopDistance }, sizing.limits, sizing.correlations) : Infinity,
       riskPerTrade: override?.riskPerTrade ?? sizing?.riskPerTrade ?? PAPER_DEFAULTS.riskPerTrade,
       maxPositions: PAPER_DEFAULTS.maxPositions,
       maxLeverage: PAPER_DEFAULTS.maxLeverage,
@@ -354,7 +355,7 @@ export function step(state, updates, { threshold = PAPER_DEFAULTS.threshold, ts 
       stop: update.stop,
       target1: update.target1,
       target2: update.target2,
-      stopDistance: update.stopDistance,
+      stopDistance,
       openedAt: ts,
       lastFundingAt: ts,
       accruedFunding: 0,

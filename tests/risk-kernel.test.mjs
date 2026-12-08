@@ -41,3 +41,13 @@ test('overlapping same-factor and correlated positions consume candidate budget 
   assert.equal(entryRoom(1000, held, { ...candidate, direction: 'short' }, {}, matrix), 40)
   assert.deepEqual(correlations([rows[0], { ...rows[1], hourlyReturns: series.slice(0, 23) }]), {})
 })
+
+test('unknown equity, stop or risk limits block additional exposure', () => {
+  const position = { key: 'test', side: 'long', entry: 100, lastPrice: 120, stop: 108, qty: 1, notional: 100 }
+  for (const equity of [null, 0, -1, Infinity]) assert.equal(portfolioRisk({ equity }).ok, false)
+  assert.equal(portfolioRisk({ equity: 1000, positions: [{ ...position, stop: null }] }).ok, false)
+  assert.equal(portfolioRisk({ equity: 1000, config: { risk: { maxHeatPct: 'unknown' } } }).ok, false)
+  const book = portfolioRisk({ equity: 1000, positions: [position] })
+  assert.equal(book.notional, 120)
+  assert.equal(book.heat, 12)
+})

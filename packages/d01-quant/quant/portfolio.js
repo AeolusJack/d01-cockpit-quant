@@ -138,10 +138,10 @@ export function describeBook(state, marks = {}, { equity, perp = PERP_DEFAULTS, 
  * one wins, and the tape's regime multiplies the risk budget before that.
  */
 export function sizeEntry({ equity, price, stopDistance, perp = PERP_DEFAULTS, leverage, regime, openCount = 0, grossUsed = 0, riskPerTrade = 0.01, maxPositions = 6, maxLeverage = 1.5, bias = 1, source = 'auto', riskRoom = Infinity }) {
-  const eq = Math.max(1, num(equity))
+  const eq = num(equity)
   const entry = num(price)
   const stop = Math.abs(num(stopDistance))
-  if (!(entry > 0) || !(stop > 0)) return { qty: 0, reason: 'bad-input' }
+  if (!(eq > 0) || !(entry > 0) || !(stop > 0)) return { qty: 0, reason: 'bad-input' }
   if (openCount >= maxPositions) return { qty: 0, reason: 'max-positions' }
   const L = Math.max(1, num(leverage, num(perp.leverage, 1)))
   const factor = regimeFactor(regime)
@@ -167,7 +167,8 @@ export function sizeEntry({ equity, price, stopDistance, perp = PERP_DEFAULTS, l
   // for tiny bankrolls, while keeping the normal 25 U floor for real books.
   const configuredMin = num(perp.minNotional, PERP_DEFAULTS.minNotional)
   const minNotional = eq < 100 ? Math.min(configuredMin, 0.5) : configuredMin
-  if (!(qty > 0) || qty * entry < minNotional) return { qty: 0, reason: 'below-min-notional' }
+  qty = Math.floor(qty * 1e8) / 1e8
+  if (!Number.isFinite(qty) || !(qty > 0) || qty * entry < minNotional) return { qty: 0, reason: 'below-min-notional' }
   return {
     qty: round(qty, 8),
     notional: round(qty * entry, 2),
@@ -181,7 +182,7 @@ export function sizeEntry({ equity, price, stopDistance, perp = PERP_DEFAULTS, l
     riskCap: round(riskBudget, 2),
     symbolCap: round(symbolNotionalCap, 2),
     grossCap: round(grossRoom, 2),
-    explain: explainSizing({ qty: round(qty, 8), entry, riskBudget, symbolNotionalCap, grossRoom, cappedBy, factor, biasFactor, L }),
+    explain: explainSizing({ qty, entry, stopDistance: stop, riskBudget, symbolNotionalCap, grossRoom, cappedBy, factor, biasFactor, L }),
   }
 }
 
@@ -191,12 +192,12 @@ const CAP_LABELS = {
 }
 
 /** One-line, human readable trace of how a size was chosen. */
-export function explainSizing({ qty, entry, riskBudget, symbolNotionalCap, grossRoom, cappedBy, factor, biasFactor, L }) {
+export function explainSizing({ qty, entry, stopDistance, riskBudget, symbolNotionalCap, grossRoom, cappedBy, factor, biasFactor, L }) {
   const parts = []
   parts.push(`风险预算 ${round(riskBudget, 2)} U`)
   if (biasFactor !== 1) parts.push(`人工/模型系数 ×${round(biasFactor, 2)}`)
   if (factor !== 1) parts.push(`行情系数 ×${round(factor, 2)}`)
-  parts.push(`止损距离 ${round(entry / Math.max(qty, 1e-9), 4)}`)
+  parts.push(`止损距离 ${round(stopDistance, 4)}`)
   parts.push(`手数 ${round(qty, 7)}`)
   parts.push(`名义 ${round(qty * entry, 2)} U（${round(L, 2)}x）`)
   if (cappedBy) parts.push(`${CAP_LABELS[cappedBy] ?? cappedBy}命中（上限 ${round(cappedBy === 'symbol-cap' ? symbolNotionalCap : grossRoom, 2)} U）`)

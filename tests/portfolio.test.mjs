@@ -77,3 +77,9 @@ test('sizing never exceeds the risk budget, the symbol cap or the gross cap', ()
   assert.ok(squeezed.regimeFactor < 0.5)
   assert.ok(squeezed.qty < riskCase.qty)
 })
+
+test('zero equity and quantity rounding cannot expand a risk budget', () => {
+  const args = { equity: 0, price: 10, stopDistance: 1, riskPerTrade: 1, regime: 'bull', perp: { maxSymbolPct: 1, minNotional: 0 } }
+  assert.equal(sizeEntry(args).qty, 0)
+  assert.ok(sizeEntry({ ...args, equity: 1000, riskRoom: 3.000000009 }).qty <= 3.000000009)
+})
