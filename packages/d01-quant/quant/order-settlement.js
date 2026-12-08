@@ -142,9 +142,12 @@ export async function submitProposal(state, request, fees, info = venueInfo(), a
     const acked = updateOrder(clientOrderId, { status: 'acked', orderId: ack.orderId })
     return await refresh(state, acked, adapter, info)
   } catch (error) {
+    const missing = /51603|Order does not exist/i.test(String(error?.message ?? ''))
     updateOrder(clientOrderId, error.code === 'D01_PRE_DISPATCH'
       ? { status: 'canceled', reservedNotional: 0, error: '提交授权失效' }
-      : { status: 'unknown' })
+      : missing
+        ? { status: 'canceled', reservedNotional: 0, error: 'OKX 无此订单，已自动关闭' }
+        : { status: 'unknown', error: String(error?.message ?? error) })
     return null
   }
 }
