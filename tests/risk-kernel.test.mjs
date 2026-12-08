@@ -27,3 +27,17 @@ test('risk kernel passes a small uncrowded book and scales near the heat limit',
   })
   assert.equal(warm.scale, 0.5)
 })
+
+test('overlapping same-factor and correlated positions consume candidate budget once', async () => {
+  const { correlations, entryRoom } = await import('../packages/d01-quant/quant/risk.js')
+  const series = Array.from({ length: 30 }, (_, i) => [i, Math.sin(i)])
+  const rows = ['A', 'B'].map(key => ({ key, hourlyReturns: series, dataQuality: 'live' }))
+  const matrix = correlations(rows)
+  assert.ok(matrix.A.B > 0.999)
+  const held = [{ key: 'A', market: 'us', side: 'long', qty: 1, entry: 100, stop: 75 }]
+  const candidate = { key: 'B', market: 'crypto', direction: 'long', price: 100, stopDistance: 5 }
+  assert.equal(entryRoom(1000, held, candidate, {}, matrix), 15)
+  assert.equal(entryRoom(1000, held, { ...candidate, market: 'us' }), 15)
+  assert.equal(entryRoom(1000, held, { ...candidate, direction: 'short' }, {}, matrix), 40)
+  assert.deepEqual(correlations([rows[0], { ...rows[1], hourlyReturns: series.slice(0, 23) }]), {})
+})

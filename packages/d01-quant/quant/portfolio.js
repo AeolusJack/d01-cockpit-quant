@@ -137,7 +137,7 @@ export function describeBook(state, marks = {}, { equity, perp = PERP_DEFAULTS, 
  * the budget), then the per-symbol margin cap, then the gross cap. The tightest
  * one wins, and the tape's regime multiplies the risk budget before that.
  */
-export function sizeEntry({ equity, price, stopDistance, perp = PERP_DEFAULTS, leverage, regime, openCount = 0, grossUsed = 0, riskPerTrade = 0.01, maxPositions = 6, maxLeverage = 1.5, bias = 1, source = 'auto' }) {
+export function sizeEntry({ equity, price, stopDistance, perp = PERP_DEFAULTS, leverage, regime, openCount = 0, grossUsed = 0, riskPerTrade = 0.01, maxPositions = 6, maxLeverage = 1.5, bias = 1, source = 'auto', riskRoom = Infinity }) {
   const eq = Math.max(1, num(equity))
   const entry = num(price)
   const stop = Math.abs(num(stopDistance))
@@ -146,7 +146,7 @@ export function sizeEntry({ equity, price, stopDistance, perp = PERP_DEFAULTS, l
   const L = Math.max(1, num(leverage, num(perp.leverage, 1)))
   const factor = regimeFactor(regime)
   const biasFactor = Math.max(0, Math.min(3, num(bias, 1)))
-  const riskBudget = eq * num(riskPerTrade, 0.01) * factor * biasFactor
+  const riskBudget = Math.min(riskRoom, eq * num(riskPerTrade, 0.01) * factor * biasFactor)
   let qty = riskBudget / stop
   const symbolMarginCap = eq * num(perp.maxSymbolPct, PERP_DEFAULTS.maxSymbolPct)
   const symbolNotionalCap = symbolMarginCap * L

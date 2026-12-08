@@ -236,3 +236,50 @@ export function portfolioRisk({ equity = 0, positions = [], config = {} } = {}) 
     unrealized: Number(unrealized.toFixed(2)), positions: rows.length, byMarket, bySide, limits, reasons,
   }
 }
+
+/** Pearson correlation of overlapping completed hourly returns only. */
+export function correlations(instruments) {
+  const result = {}
+  const rows = instruments.filter(row => row.dataQuality === 'live' && row.hourlyReturns?.length)
+  for (const [i, left] of rows.entries()) {
+    const leftReturns = new Map(left.hourlyReturns)
+    for (const right of rows.slice(i + 1)) {
+      const pairs = right.hourlyReturns.filter(([at]) => leftReturns.has(at))
+      if (pairs.length < 24) continue
+      const x = pairs.map(([at]) => leftReturns.get(at))
+      const y = pairs.map(([, value]) => value)
+      const mean = values => values.reduce((sum, value) => sum + value, 0) / values.length
+      const mx = mean(x), my = mean(y)
+      let covariance = 0, vx = 0, vy = 0
+      for (let j = 0; j < x.length; j++) {
+        covariance += (x[j] - mx) * (y[j] - my)
+        vx += (x[j] - mx) ** 2
+        vy += (y[j] - my) ** 2
+      }
+      if (!(vx > 0 && vy > 0)) continue
+      const r = Math.max(-1, Math.min(1, covariance / Math.sqrt(vx * vy)))
+      ;(result[left.key] ??= {})[right.key] = r
+      ;(result[right.key] ??= {})[left.key] = r
+    }
+  }
+  return result
+}
+
+/** Remaining stop-loss dollars available to this candidate. */
+export function entryRoom(equity, positions, candidate, limits = {}, matrix = {}) {
+  const book = portfolioRisk({ equity, positions, config: { risk: limits } })
+  const market = marketOf(candidate)
+  const side = candidate.direction
+  if (book.block || (book.byMarket[market] ?? 0) >= book.limits.maxPerMarket || book.bySide[side] >= book.limits.maxSameSide) return 0
+  let sharedHeat = 0
+  for (const held of positions) {
+    const sameSide = held.side === side
+    const r = matrix[candidate.key]?.[held.key]
+    const sameFactor = (limits.factors?.[held.key] ?? marketOf(held)) === (limits.factors?.[candidate.key] ?? market)
+    const overlap = sameFactor && sameSide ? 1 : Math.max(0, (r ?? 0) * (sameSide ? 1 : -1))
+    sharedHeat += overlap * Math.abs(held.entry - held.stop) * held.qty
+  }
+  return Math.max(0, Math.min(equity * (limits.maxFactorHeatPct ?? 4) / 100 - sharedHeat,
+    equity * book.limits.maxHeatPct / 100 - book.heat,
+    (equity * book.limits.maxPortfolioNotionalPct / 100 - book.notional) * candidate.stopDistance / candidate.price))
+}

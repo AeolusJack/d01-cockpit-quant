@@ -14,6 +14,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import { stateDir } from './paths.js'
+import { entryRoom } from './risk.js'
 import { PERP_DEFAULTS, sizeEntry } from './portfolio.js'
 
 const STATE_DIR = stateDir()
@@ -310,6 +311,7 @@ export function step(state, updates, { threshold = PAPER_DEFAULTS.threshold, ts 
       regime: update.regime ?? null,
       openCount: Object.keys(state.positions).length,
       grossUsed,
+      riskRoom: sizing?.limits ? entryRoom(state.equity, Object.values(state.positions), update, sizing.limits, sizing.correlations) : Infinity,
       riskPerTrade: override?.riskPerTrade ?? sizing?.riskPerTrade ?? PAPER_DEFAULTS.riskPerTrade,
       maxPositions: PAPER_DEFAULTS.maxPositions,
       maxLeverage: PAPER_DEFAULTS.maxLeverage,
@@ -327,6 +329,7 @@ export function step(state, updates, { threshold = PAPER_DEFAULTS.threshold, ts 
     state.positions[update.key] = {
       key: update.key,
       label: update.label,
+      market: update.market,
       side: update.direction,
       entry: update.price,
       qty,

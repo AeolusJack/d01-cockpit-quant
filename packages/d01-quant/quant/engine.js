@@ -21,7 +21,7 @@ import { userStrategies } from './user.js'
 import { buildReview, getSession, markEquity, noteOpen, noteTrade, progressOf, resume as resumeSession, saveReview, stop as stopSession, syncOpens } from './session.js'
 import { listSizingPlans, recordEquity as archiveEquity, recordSizingPlan, recordSession } from './archive.js'
 import { loadConfig, publicConfig, universeOf } from './config.js'
-import { assess as assessRisk, reaction as riskReaction, portfolioRisk } from './risk.js'
+import { assess as assessRisk, reaction as riskReaction, correlations, portfolioRisk } from './risk.js'
 import { brainDue, brainReady, consult as brainConsult } from './llm.js'
 import { join } from 'node:path'
 import { readFileSync, writeFileSync } from 'node:fs'
@@ -258,6 +258,9 @@ export async function evaluate(def, deriv, extra = [], overlay = null, tuning = 
   const tCombine = clock()
   const lastSlow = slow?.[slow.length - 1] ?? null
   return {
+    hourlyReturns: def.market === 'cn' ? [] : fast.slice(-50, -1).flatMap((bar, i, window) =>
+      i && bar[0] - window[i - 1][0] === 3600000 && window[i - 1][4] > 0 && bar[4] > 0
+        ? [[bar[0], Math.log(bar[4] / window[i - 1][4])]] : []),
     tape: def.market === 'cn' ? null : bars.hourlyFlow(fast),
     trend126: slow?.length >= 128 && slow.at(-128)[4] > 0 ? slow.at(-2)[4] / slow.at(-128)[4] - 1 : null,
     key: def.key,
@@ -560,6 +563,7 @@ async function buildSnapshot({ tick = false } = {}) {
         return {
           key: item.key,
           label: item.label,
+          market: item.market,
           price: item.price,
           high: item.lastBar?.high ?? item.price,
           low: item.lastBar?.low ?? item.price,
@@ -586,6 +590,7 @@ async function buildSnapshot({ tick = false } = {}) {
       try { structuredCore(memoryDb(), { from: Date.now() - 30 * 86400000 }) } catch { /* keep previous core */ }
     }
     const sizing = {
+      limits: config.risk ?? {}, correlations: correlations(instruments),
       perp: {
         ...PERP_DEFAULTS,
         ...(config.sizing ?? {}),
