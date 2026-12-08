@@ -110,3 +110,12 @@ test('paper limits use the decision quote and a locked down market retains a lon
   assert.equal(trade.costs.entryFee, Number((qty * 0.1).toFixed(2)))
   assert.equal(trade.costs.fundingKind, 'unknown')
 })
+
+test('initialize manual capital only on a book without exposure or realised history', () => {
+  const book = paper.resetState(100000)
+  const plan = { source: 'manual', equity: 1000 }
+  assert.equal(paper.canInitializeCapital(book, plan), true)
+  assert.equal(paper.canInitializeCapital({ ...book, positions: { BTC: { qty: 1 } } }, plan), false)
+  assert.equal(paper.canInitializeCapital({ ...book, trades: [{ pnl: 0 }] }, plan), false)
+  assert.equal(paper.canInitializeCapital({ ...book, orderCheckpoints: { pending: { qty: 0 } } }, plan), false)
+})

@@ -12,7 +12,7 @@
 import { snapshot as quantSnapshot, setError as setQuantError, catalogOf, recoverExecution, closePaper, lastGood, resumeIfNeeded, UNIVERSE } from './quant/engine.js'
 import { backtest as runBacktestSeries } from './quant/backtest.js'
 import { ashareBars, perpBars } from './quant/bars.js'
-import { PAPER_DEFAULTS, loadState, resetState as resetPaperState, summarise } from './quant/paper.js'
+import { PAPER_DEFAULTS, canInitializeCapital, loadState, resetState as resetPaperState, summarise } from './quant/paper.js'
 import { capitalPlan, venueCapital } from './quant/capital.js'
 import { historyDefaults } from './quant/defaults.js'
 import { logEvent, recentEvents, venueInfo, pendingOrders } from './quant/execution.js'
@@ -1000,7 +1000,7 @@ export function apply(ctx) {
       const paper = loadState()
       const paperStart = Number(paper.startEquity ?? PAPER_DEFAULTS.startEquity)
       // 「按总资金做仓位」只有在账本本金就是这个数时才成立，否则 1% 会被算在旧本金上。
-      if (!Object.keys(paper.positions ?? {}).length && !pendingOrders().length && plan.source === 'venue' && (!(paperStart > 0) || Math.abs(paperStart - plan.equity) / plan.equity > 0.02)) {
+      if (getSession().status !== 'running' && canInitializeCapital(paper, plan) && !pendingOrders().length) {
         resetPaperState(plan.equity)
         logEvent({ kind: 'capital', action: 'resize', status: 'ok', note: `本金 ${paperStart} → ${plan.equity} U（${plan.note}）` })
       }

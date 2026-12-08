@@ -91,6 +91,12 @@ export function saveState(state) {
   return payload
 }
 
+export function canInitializeCapital(book, plan) {
+  if (!(plan.equity > 0) || book.startEquity === plan.equity) return false
+  if (Object.keys(book.positions).length || book.trades.length || Object.keys(book.orderCheckpoints ?? {}).length) return false
+  return book.equity === book.startEquity && book.curve.every(point => point.equity === book.startEquity)
+}
+
 export function resetState(startEquity = PAPER_DEFAULTS.startEquity) {
   const state = blankState(Number(startEquity) > 0 ? Number(startEquity) : PAPER_DEFAULTS.startEquity)
   saveState(state)
