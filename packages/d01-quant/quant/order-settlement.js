@@ -42,6 +42,7 @@ function settle(book, order, report) {
       const cost = deltaFee
       state.equity -= cost
       state.positions[key] = { ...order.position, ...held, clientOrderId: id, qty, entry: report.avgPrice, lastPrice: price,
+        stopDistance: Math.abs(report.avgPrice - order.position.stop), actualStopRisk: Math.abs(report.avgPrice - order.position.stop) * qty,
         entryRates: { feeBps: ((prev.fee ?? 0) + cost) * 10000 / value, slippageBps: 0 }, notional: value, margin: value / (order.position.leverage || 1), entryFee: (held?.entryFee ?? 0) + cost }
     }
   }

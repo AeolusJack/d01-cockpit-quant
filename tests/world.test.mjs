@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync } from 'node:fs'
+import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -93,13 +93,14 @@ test('small samples create a candidate without touching live weights', () => {
   assert.equal(strategyProfile().weights.trend, before)
 })
 
-test('60 trades with a profitable holdout promote the candidate', () => {
+test('60 profitable incumbent trades cannot validate or promote a challenger', () => {
   const journal = Array.from({ length: 60 }, (_, index) => ({ pnl: 25, strategyIds: ['trend'], regime: 'trendUp', at: new Date(Date.UTC(2026, 0, 1 + index)).toISOString() }))
   const result = evolveFromJournal({ journal })
-  assert.equal(result.candidate.status, 'champion')
-  assert.ok(result.weights.trend > 1)
-  assert.ok(result.weights.trend <= 1.08)
-  assert.equal(strategyProfile().weights.trend, result.weights.trend)
+  assert.equal(result.candidate.status, 'candidate')
+  assert.equal(result.candidate.validationSample, 0)
+  assert.ok(result.candidate.weights.trend > 1)
+  assert.equal(strategyProfile().weights.trend, undefined)
+  assert.equal(evolveFromJournal({ journal }).candidate.id, result.candidate.id)
 })
 
 test('strategy trace records plans and can roll back', () => {
@@ -110,6 +111,7 @@ test('strategy trace records plans and can roll back', () => {
 })
 
 test('a profitable archived combination matches its regime', () => {
+  writeFileSync(join(root, 'strategy-profiles.json'), JSON.stringify({ library: [{ conditions: { regimes: { trendUp: 20 } }, winRate: 60 }] }))
   const matched = matchStrategy('trendUp')
   assert.ok(matched)
   assert.ok(matched.conditions.regimes.trendUp >= 1)

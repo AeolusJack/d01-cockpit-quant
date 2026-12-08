@@ -231,6 +231,7 @@ export function step(state, updates, { threshold = PAPER_DEFAULTS.threshold, ts 
   const events = []
   const trails = []
   for (const update of updates) {
+    if (update.dataQuality != null && update.dataQuality !== 'live') continue
     const position = state.positions[update.key]
     if (position) {
       // Funding settles every 8h on Binance; accruing it proportionally keeps the
@@ -294,31 +295,31 @@ export function step(state, updates, { threshold = PAPER_DEFAULTS.threshold, ts 
       continue
     }
     if (!canExecute(update, update.direction === 'long', true)) continue
-    if (!update.direction || update.conviction < threshold) continue
-    if (update.dataQuality && update.dataQuality !== 'live') continue
+    if (!Number.isFinite(state.equity) || state.equity <= 0 || !['long','short'].includes(update.direction) || !Number.isFinite(update.conviction) || update.conviction < threshold) continue
     if (blockAll || blockOpen === true || (blockOpen && blockOpen.has?.(update.key))) continue
     if (Object.keys(state.positions).length >= PAPER_DEFAULTS.maxPositions) continue
     if (!(update.stopDistance > 0) || !Number.isFinite(update.price) || update.price <= 0) continue
     const entryPrice = Number(update.price)
     const stopPrice = Number(update.stop)
     const targetPrice = Number(update.target1)
-    if (!Number.isFinite(stopPrice) || !Number.isFinite(targetPrice)) continue
+    if (!(stopPrice > 0 && targetPrice > 0) || !Number.isFinite(stopPrice) || !Number.isFinite(targetPrice)) continue
     if (update.direction === 'long' ? !(stopPrice < entryPrice && targetPrice > entryPrice) : !(stopPrice > entryPrice && targetPrice < entryPrice)) continue
     // Risk first, then the per-symbol margin cap, then the gross cap; the tape's
     // regime scales the risk budget before any of that (see portfolio.js).
+    const stopDistance = Math.abs(entryPrice - stopPrice)
     const override = sizing?.overrides?.[update.key] ?? null
     const perp = { ...PERP_DEFAULTS, ...(sizing?.perp ?? {}), ...(override?.perp ?? {}) }
     const grossUsed = Object.values(state.positions).reduce((sum, held) => sum + Math.abs(Number(held.notional) || 0), 0)
     const plan = sizeEntry({
       equity: state.equity,
       price: update.price,
-      stopDistance: update.stopDistance,
+      stopDistance,
       perp,
       leverage: override?.leverage ?? perp.leverage ?? PAPER_DEFAULTS.maxLeverage,
       regime: update.regime ?? null,
       openCount: Object.keys(state.positions).length,
       grossUsed,
-      riskRoom: sizing?.limits ? entryRoom(state.equity, Object.values(state.positions), update, sizing.limits, sizing.correlations) : Infinity,
+      riskRoom: sizing?.limits ? entryRoom(state.equity, Object.values(state.positions), { ...update, stopDistance }, sizing.limits, sizing.correlations) : Infinity,
       riskPerTrade: override?.riskPerTrade ?? sizing?.riskPerTrade ?? PAPER_DEFAULTS.riskPerTrade,
       maxPositions: PAPER_DEFAULTS.maxPositions,
       maxLeverage: PAPER_DEFAULTS.maxLeverage,
@@ -353,7 +354,7 @@ export function step(state, updates, { threshold = PAPER_DEFAULTS.threshold, ts 
       stop: update.stop,
       target1: update.target1,
       target2: update.target2,
-      stopDistance: update.stopDistance,
+      stopDistance,
       openedAt: ts,
       lastFundingAt: ts,
       accruedFunding: 0,

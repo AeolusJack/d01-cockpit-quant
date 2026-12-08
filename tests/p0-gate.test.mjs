@@ -76,3 +76,25 @@ test('cached or degraded bars do not enter a new position', () => {
   const allowed = paper.step(live, [update({ dataQuality: 'live' })], {})
   assert.equal(Object.keys(allowed.state.positions).length, 1)
 })
+
+test('degraded quotes cannot close or trail an existing position', () => {
+  const state = fresh()
+  paper.step(state, [update()])
+  const before = structuredClone(state.positions)
+  paper.step(state, [update({ price: 70, low: 70, dataQuality: 'degraded' })])
+  assert.deepEqual(state.positions, before)
+})
+
+test('zero equity and nonpositive protective prices reject entry', () => {
+  for (const [equity, stop] of [[0, 95], [10000, -1]]) {
+    const state = fresh()
+    state.equity = equity
+    paper.step(state, [update({ stop })])
+    assert.deepEqual(state.positions, {})
+  }
+})
+
+test('shadow and unknown transform modes carry no entry direction', () => {
+  for (const mode of ['shadow','invalid']) assert.equal(engine.entryDirection('long', mode), null)
+  assert.equal(engine.entryDirection('long', 'reverse'), 'short')
+})

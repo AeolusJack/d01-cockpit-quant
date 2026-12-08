@@ -499,9 +499,20 @@ export function snapshot({ tick = false } = {}) {
   })
 }
 
+export function entryDirection(raw, mode) {
+  if (!['long', 'short'].includes(raw)) return null
+  if (mode === 'reverse') return reverseDirection(raw)
+  return mode === 'normal' ? raw : null
+}
+
 async function buildSnapshot({ tick = false } = {}) {
   const startedAt = globalThis.performance?.now?.() ?? Date.now()
   const config = loadConfig()
+  const initialRun = getSession().runId
+  const validRun = () => {
+    const session = getSession()
+    return session.status === 'running' && session.runId === initialRun && JSON.stringify(config) === JSON.stringify(loadConfig())
+  }
   const active = universeOf(config)
   const defs = active.map(defOf).filter(Boolean)
   const deriv = await derivatives().catch(() => ({ funding: new Map(), ratio: new Map(), premium: new Map() }))
@@ -510,7 +521,7 @@ async function buildSnapshot({ tick = false } = {}) {
   // ---- the brain's last verdict, applied to this evaluation ---------------
   // A fresh answer lands at the end of a tick and takes effect on the next one,
   // so a slow model call can never block the trading loop.
-  const overlay = llmState.last
+  const overlay = Date.now() - llmState.lastAt < 2 * (config.llm?.intervalMin ?? 15) * 60000 ? llmState.last : null
 
   // 资金博弈与已确认事件是“世界 → 资金 → 事件 → 策略”的接口：
   // 每次 tick 只算一次全市场 flow，再按标的取事件 bias，避免 18 个标的重复读盘。
@@ -549,7 +560,7 @@ async function buildSnapshot({ tick = false } = {}) {
 
   // Strategy transform (spec 21.1): `reverse` flips entry direction only; the
   // exits, holds and risk guards authored into the strategy still apply.
-  const transformMode = config.strategy_runtime?.transform_mode === 'reverse' ? 'reverse' : 'normal'
+  const transformMode = config.strategy_runtime?.transform_mode ?? 'normal'
 
   if (tick && live && instruments.length) {
     const frozen = Date.now() < frozenUntil || Date.now() < brainFrozenUntil
@@ -559,7 +570,7 @@ async function buildSnapshot({ tick = false } = {}) {
         const raw = item.signal.direction
         // `flat` is not an entry, so it stays out of the book either way; a
         // reversed run only flips actual entries (long ↔ short).
-        const direction = raw === 'flat' || transformMode === 'shadow' ? null : (transformMode === 'reverse' ? reverseDirection(raw) : raw)
+        const direction = entryDirection(raw, transformMode)
         return {
           key: item.key,
           label: item.label,
@@ -574,7 +585,7 @@ async function buildSnapshot({ tick = false } = {}) {
           // While frozen the engine keeps managing open positions but takes no new
           // entries: dropping `direction` is enough, paper.step only opens on it.
           direction: frozen ? null : direction,
-          dataQuality: item.dataQuality ?? 'live',
+          dataQuality: item.dataQuality ?? 'unknown',
           ...exitPlanFor(item.plan, item.price, raw, direction),
           fundingApr: item.extras?.fundingApr ?? null,
         }
@@ -632,7 +643,7 @@ async function buildSnapshot({ tick = false } = {}) {
       }
     }
     const proposals = armed ? [] : null
-    const blockAll = worldBlock || portfolio.block || recovery.blocked || (armed && reconcileState.ok !== true)
+    const blockAll = !validRun() || worldBlock || portfolio.block || recovery.blocked || (armed && reconcileState.ok !== true)
     const result = paper.step(state, updates, { threshold: entryThreshold, fees: config.fees, trail: scaleTrail(config.exitPolicy?.trail ?? null, overlay?.trailBias), sizing, blockOpen: coreGate.blockOpen, blockAll, proposals })
     for (const gate of coreGate.gates) {
       const stamp = `${gate.key}:${gate.action}`
@@ -662,7 +673,7 @@ async function buildSnapshot({ tick = false } = {}) {
       }
     }
     for (const request of proposals ?? []) {
-      if (!request.reduceOnly && getSession().status !== 'running') continue
+      if (!request.reduceOnly && !validRun()) continue
       const trade = await submitProposal(state, request, config.fees)
       if (trade) result.events.push(trade)
     }
@@ -692,6 +703,7 @@ async function buildSnapshot({ tick = false } = {}) {
       const stamp = `${candidate.key}:${new Date().toISOString().slice(0, 13)}`
       if (opportunityLogged.has(stamp)) continue
       opportunityLogged.add(stamp)
+      if (opportunityLogged.size > 2048) opportunityLogged.delete(opportunityLogged.values().next().value)
       const reason = blockAll ? (portfolio.block ? `risk-kernel: ${portfolio.reasons.join('；')}` : 'world/reconcile block') : '仓位/资金约束或未触发'
       logDecision({
         key: candidate.key,

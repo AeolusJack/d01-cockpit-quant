@@ -229,13 +229,17 @@ export async function perpBars(symbol, interval = '1h', limit = 400, { endTime =
       return out.slice(-limit)
     }
     try {
-      return await page(FAPI, true, 1500)
+      const rows = await page(FAPI, true, 1500)
+      degraded.delete(key)
+      return rows
     } catch (error) {
       // A geo block on fapi is the common failure; the spot mirror of the same
       // symbol carries the same tape for crypto, so try it before the disk cache.
       if (/USDT$/.test(symbol)) {
         try {
-          return await page(VISION, false, 1000)
+          const rows = await page(VISION, false, 1000)
+          degraded.set(key, { at: Date.now(), reason: '现货替代永续，仅供研究' })
+          return rows
         } catch {
           // crypto mirror miss; an equity name may still be reachable below
         }

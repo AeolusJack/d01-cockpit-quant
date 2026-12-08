@@ -10,6 +10,7 @@ import { positions as binancePositions } from './venue.js'
 import { venueInfo } from './execution.js'
 
 export function diffPositions(local = {}, remote = []) {
+  if (!Array.isArray(remote) || remote.some(row => !row || !(row.key ?? row.symbol))) return { ok: false, error: '无效的持仓响应', missing: [], extra: [], flipped: [], quantities: [] }
   const localRows = Object.entries(local).map(([key, position]) => ({ key, side: position.side, qty: position.qty }))
   const remoteRows = remote.map(row => ({
     qty: Object.hasOwn(row, 'baseQty') ? row.baseQty : Math.abs(row.amt),
@@ -26,7 +27,7 @@ export function diffPositions(local = {}, remote = []) {
   })
   const quantities = localRows.filter(row => {
     const other = remoteMap.get(row.key)
-    return other && row.qty != null && (!Number.isFinite(other.qty) || Math.abs(row.qty - other.qty) > Math.max(1e-12, row.qty * 1e-8))
+    return other && (!Number.isFinite(row.qty) || row.qty <= 0 || !(other.qty > 0) || !Number.isFinite(other.qty) || Math.abs(row.qty - other.qty) > Math.max(1e-12, row.qty * 1e-8))
   })
   return { quantities, ok: remoteRows.length === remoteMap.size && !quantities.length && missing.length === 0 && extra.length === 0 && flipped.length === 0, missing, extra, flipped }
 }

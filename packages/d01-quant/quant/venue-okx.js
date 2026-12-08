@@ -128,7 +128,8 @@ async function signedCall(method, path, payload, simulatedOverride) {
     throw new Error(`okx http ${res.status}: ${String(res.text ?? '').slice(0, 120)}`)
   }
   if (body.code !== '0') throw okxError(body.code, body.msg, simulated)
-  return { rows: body.data ?? [], simulated, status: res.status }
+  if (!Array.isArray(body.data)) throw new Error('缺少 OKX 响应数据')
+  return { rows: body.data, simulated, status: res.status }
 }
 
 async function signed(method, path, payload) {
@@ -142,7 +143,7 @@ export async function instruments() {
   const body = await pub('/api/v5/public/instruments?instType=SWAP')
   const map = new Map()
   for (const row of body.data ?? []) {
-    if (row.state !== 'live') continue
+    if (row.state !== 'live' || row.ctType !== 'linear' || row.instId !== row.ctValCcy + '-USDT-SWAP') continue
     map.set(row.instId, {
       instId: row.instId,
       ctVal: num(row.ctVal, null),
@@ -234,6 +235,7 @@ export async function balance() {
 
 export async function positions() {
   const rows = await signed('GET', '/api/v5/account/positions?instType=SWAP')
+  if (rows.some(row => !row?.instId || row.pos == null || row.pos === '' || !Number.isFinite(Number(row.pos)))) throw new Error('无效的 OKX 持仓')
   const specs = rows.length ? await instruments() : new Map()
   return rows
     .filter(row => num(row.pos, 0))

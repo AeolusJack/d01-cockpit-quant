@@ -116,7 +116,7 @@ export async function marketOrder({ symbol, side, qty, reduceOnly = false, close
 
 export async function positions() {
   const list = await signed('GET', '/fapi/v2/positionRisk')
-  if (!Array.isArray(list)) return []
+  if (!Array.isArray(list) || list.some(row => !row?.symbol || row.positionAmt == null || row.positionAmt === '' || !Number.isFinite(Number(row.positionAmt)))) throw new Error('无效的持仓响应')
   return list
     .filter(item => Number(item.positionAmt) !== 0)
     .map(item => ({

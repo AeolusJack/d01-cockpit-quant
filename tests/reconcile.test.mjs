@@ -24,6 +24,11 @@ test('opposite sides are flagged', () => {
   assert.equal(diff.flipped.length, 1)
 })
 
-test('matching side and key agree', () => {
-  assert.equal(diffPositions({ BTCUSDT: { side: 'long' } }, [{ key: 'BTCUSDT', side: 'long' }]).ok, true)
+test('matching side, key and valid quantity agree', () => {
+  assert.equal(diffPositions({ BTCUSDT: { side: 'long', qty: 1 } }, [{ key: 'BTCUSDT', side: 'long', amt: 1 }]).ok, true)
+})
+
+test('invalid or missing quantities and unidentified remote rows fail closed', () => {
+  assert.equal(diffPositions({ A: {side:'long'} }, [{key:'A', side:'long'}]).ok, false)
+  assert.equal(diffPositions({}, [{}]).ok, false)
 })
