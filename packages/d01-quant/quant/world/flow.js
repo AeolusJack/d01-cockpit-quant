@@ -49,7 +49,7 @@ export function flowView(snapshot = null) {
   const evidence = [
     { id: 'breadth', label: '上涨占比', kind: 'observed', value: Number(breadth.toFixed(3)), unit: 'ratio', coverage: `${advancers}/${rows.length}` },
     { id: 'turnover', label: '成交额加权涨跌', kind: 'inferred', value: bigMoney == null ? null : Number(bigMoney.toFixed(2)), unit: '%', coverage: `${turnoverRows.length}/${rows.length}`, note: '由公开成交额与涨跌幅推算，不是真实主动买卖盘' },
-    { id: 'funding', label: '资金费均值', kind: fundingAvg == null ? 'unavailable' : 'observed', value: fundingAvg == null ? null : Number(fundingAvg.toFixed(3)), unit: '%年化', coverage: `${fundingRows.length}/${rows.length}` },
+    { id: 'funding', label: '按最近结算周期折算的资金费年化均值', kind: fundingAvg == null ? 'unavailable' : 'inferred', value: fundingAvg == null ? null : Number(fundingAvg.toFixed(3)), unit: '%年化', coverage: `${fundingRows.length}/${rows.length}` },
     { id: 'openInterest', label: '持仓量覆盖', kind: oiRows.length ? 'observed' : 'unavailable', value: oiRows.length || null, unit: '标的', coverage: `${oiRows.length}/${rows.length}` },
     { id: 'cvd', label: '24h 主动买卖差额', kind: rows.some(row => row.tape) ? 'observed' : 'unavailable',
       values: rows.filter(row => row.tape).map(row => ({ key: row.key, ...row.tape })), unit: 'USDT' },

@@ -20,3 +20,16 @@ export function usableMark(item, venue, now = Date.now()) {
       || evidence.barStart > now || now - evidence.barStart >= 7200000) return false
   return !venue.live || evidence.source === ({ binance: 'binance-perp', okx: 'okx-swap' })[venue.venue]
 }
+
+// The venue reports settlements. The annualized rate assumes the most recently
+// observed interval and rate repeat. It is never an account cash movement.
+export function fundingEvidence(symbol, rows, now = Date.now()) {
+  if (!Array.isArray(rows) || rows.length !== 2 || !rows.every(r => r?.symbol === symbol)) return null
+  const [a, b] = rows
+  const at = Number(b.fundingTime)
+  const interval = at - Number(a.fundingTime)
+  const rate = b.fundingRate == null || b.fundingRate === '' ? NaN : Number(b.fundingRate)
+  if (![at, interval, rate].every(Number.isFinite) || interval <= 0 || interval > 86410000 || at > now || now - at > interval * 1.5) return null
+  return { symbol, source: 'binance-perp', at, intervalMs: interval, rate, kind: 'observed',
+    annualizedPct: rate * 365 * 86400000 / interval * 100, annualizedKind: 'inferred' }
+}

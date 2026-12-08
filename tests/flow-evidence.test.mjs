@@ -24,3 +24,12 @@ test('spot fallback cannot populate perp CVD and sparse windows stay unknown', a
   assert.equal(rows[1].perp, null)
   assert.equal(rows[2].spot, null)
 })
+
+test('funding uses the reported settlement interval, with stale and missing rates unknown', async () => {
+  const { fundingEvidence } = await import('../packages/d01-quant/quant/bar-evidence.js')
+  const h = 3600000
+  const rows = [1, 5].map(n => ({ symbol: 'T', fundingTime: n*h, fundingRate: '0.001' }))
+  assert.equal(fundingEvidence('T',rows,5*h).annualizedPct,219)
+  assert.equal(fundingEvidence('T',rows,15*h),null)
+  assert.equal(fundingEvidence('T',[rows[0], {...rows[1], fundingRate:null}],5*h),null)
+})

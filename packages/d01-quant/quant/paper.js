@@ -239,7 +239,7 @@ export function step(state, updates, { threshold = PAPER_DEFAULTS.threshold, ts 
       if (!proposals && (position.clientOrderId || position.accountFingerprint)) continue
       // Funding settles every 8h on Binance; accruing it proportionally keeps the
       // simulated PnL honest for positions held across a settlement window.
-      if (useFunding && Number.isFinite(update.fundingApr)) {
+      if (!proposals && useFunding && Number.isFinite(update.fundingApr)) {
         const hours = Math.max(0, (ts - (position.lastFundingAt ?? position.openedAt)) / 3600000)
         const directional = position.side === 'long' ? 1 : -1
         const payment = -directional * (update.fundingApr / 100) * (position.notional ?? 0) * (hours / 8760)

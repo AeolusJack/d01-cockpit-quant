@@ -6,7 +6,7 @@
  * right now, why (per-rule contributions), what would the ticket look like,
  * how is the account doing, what risk is on, and what the LLM overlay said.
  */
-import { barEvidence, usableMark } from './bar-evidence.js'
+import { barEvidence, usableMark, fundingEvidence } from './bar-evidence.js'
 import * as bars from './bars.js'
 import { featureSet } from './indicators.js'
 import { describeRegime } from './regime.js'
@@ -161,20 +161,25 @@ let frozenUntil = 0
 async function derivatives() {
   return cached('q.deriv', 45000, async () => {
     const symbols = ['BTCUSDT', 'ETHUSDT']
-    const [premiums, oiRows, ...ratioRows] = await Promise.all([
+    const [premiums, oiRows, settlements, ...ratioRows] = await Promise.all([
       json('https://fapi.binance.com/fapi/v1/premiumIndex', { useProxy: true, timeout: 12000 }).catch(() => []),
       Promise.all(symbols.map(symbol => json(`https://fapi.binance.com/fapi/v1/openInterest?symbol=${symbol}`,
         { useProxy: true, timeout: 12000 }).catch(() => null))),
+      Promise.all(symbols.map(symbol => cached('settlement.' + symbol, 300000, () =>
+        json(`https://fapi.binance.com/fapi/v1/fundingRate?symbol=${symbol}&limit=2`, { useProxy: true, timeout: 12000 })).catch(() => []))),
       ...symbols.map(symbol => json(
         `https://fapi.binance.com/futures/data/globalLongShortAccountRatio?symbol=${symbol}&period=1h&limit=1`,
         { useProxy: true, timeout: 12000 },
       ).catch(() => [])),
     ])
     const funding = new Map()
+    const fundingRecords = new Map()
+    for (const [i, symbol] of symbols.entries()) {
+      const record = fundingEvidence(symbol, settlements[i])
+      if (record) { funding.set(symbol, record.annualizedPct); fundingRecords.set(symbol, record) }
+    }
     const premium = new Map()
     for (const row of Array.isArray(premiums) ? premiums : []) {
-      const rate = Number(row?.lastFundingRate)
-      if (row?.symbol && row.lastFundingRate != null && Number.isFinite(rate)) funding.set(row.symbol, rate * 3 * 365 * 100)
       const mark = Number(row?.markPrice)
       const index = Number(row?.indexPrice)
       if (row?.symbol && mark > 0 && index > 0) premium.set(row.symbol, Number((((mark - index) / index) * 10000).toFixed(2)))
@@ -187,7 +192,7 @@ async function derivatives() {
       if (Number.isFinite(value)) ratio.set(symbol, value)
     })
     const oi = new Map(oiRows.filter(row => row?.openInterest != null && Number.isFinite(Number(row.openInterest))).map(row => [row.symbol, Number(row.openInterest)]))
-    return { funding, ratio, premium, oi }
+    return { funding, fundingRecords, ratio, premium, oi }
   })
 }
 
@@ -228,7 +233,7 @@ export async function evaluate(def, deriv, extra = [], overlay = null, tuning = 
     const longRatio = deriv.ratio.get(def.symbol)
     const premiumBps = deriv.premium?.get(def.symbol)
     const openInterest = deriv.oi?.get(def.symbol)
-    return { openInterest, fundingApr: apr ?? null, longRatio: longRatio ?? null, premiumBps: premiumBps ?? null, pricePct: features.ret24 ?? 0 }
+    return { openInterest, fundingRecord: deriv.fundingRecords?.get(def.symbol) ?? null, fundingApr: apr ?? null, longRatio: longRatio ?? null, premiumBps: premiumBps ?? null, pricePct: features.ret24 ?? 0 }
   })()
   const regime = describeRegime(fast, slow, { breadth: null }, def.key)
   const tRegime = clock()

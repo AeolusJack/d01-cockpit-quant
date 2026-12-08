@@ -36,7 +36,9 @@ function settle(book, order, report) {
     if (order.reduceOnly) {
       if (!held || held.side !== order.position.side || delta > held.qty * (1 + 1e-10)) throw new Error('平仓成交超过账本余量')
       trade = closeInstrument(state, key, price, order.reason, { portion: Math.min(1, delta / held.qty), fees: { takerBps: deltaFee * 10000 / (value - prev.value), slippageBps: 0 } })
+      trade.costs.entryFeeKind = held.entryFeeKind ?? 'unknown'
       trade.costs.exitFeeKind = observedFees ? 'observed' : 'inferred'
+      trade.costs.feeKind = trade.costs.entryFeeKind === 'observed' && observedFees ? 'observed' : 'inferred'
       trade.clientOrderId = id
       trade.id = id + '-' + qty
     } else {
@@ -45,7 +47,7 @@ function settle(book, order, report) {
       state.equity -= cost
       state.positions[key] = { ...order.position, ...held, clientOrderId: id, accountFingerprint: order.accountFingerprint, qty, entry: report.avgPrice, lastPrice: price,
         stopDistance: Math.abs(report.avgPrice - order.position.stop), actualStopRisk: Math.abs(report.avgPrice - order.position.stop) * qty,
-        entryRates: { feeBps: ((prev.fee ?? 0) + cost) * 10000 / value, slippageBps: 0 }, notional: value, margin: value / (order.position.leverage || 1), entryFee: (held?.entryFee ?? 0) + cost }
+        entryFeeKind: observedFees ? 'observed' : 'inferred', entryRates: { feeBps: ((prev.fee ?? 0) + cost) * 10000 / value, slippageBps: 0 }, notional: value, margin: value / (order.position.leverage || 1), entryFee: (held?.entryFee ?? 0) + cost }
     }
   }
   if (!terminal.has(status)) status = qty > 0 ? 'partially_filled' : ['new', 'live'].includes(status) ? 'acked' : 'unknown'
@@ -54,7 +56,7 @@ function settle(book, order, report) {
   saveState(state)
   Object.assign(book, state)
   const deviation = qty ? (value - qty * order.price) * (order.side === 'BUY' ? 1 : -1) : null
-  updateOrder(id, { status, executionDeviationUsd: deviation, orderId: report.orderId ?? order.orderId, filledQty: qty, fills: report.fills ?? [], avgPrice: qty ? report.avgPrice : null,
+  updateOrder(id, { status, reconciledAt: Date.now(), feeKind: qty ? (observedFees ? 'observed' : 'inferred') : null, executionDeviationUsd: deviation, orderId: report.orderId ?? order.orderId, filledQty: qty, fills: report.fills ?? [], avgPrice: qty ? report.avgPrice : null,
     reservedNotional: terminal.has(status) || order.reduceOnly ? 0 : Math.max(0, order.qty - qty) * order.price })
   if (terminal.has(status)) {
     delete book.orderCheckpoints[id]
