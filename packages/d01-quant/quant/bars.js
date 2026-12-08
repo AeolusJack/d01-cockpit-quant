@@ -334,12 +334,24 @@ export async function perpMeta(symbol) {
 }
 
 /** Rolling quote-volume delta over 24 consecutive completed hourly bars. */
-export function hourlyFlow(rows, now = Date.now()) {
+export function hourlyFlow(rows, now = Date.now(), hours = 24) {
   const hour = 3600000
-  const window = rows.filter(row => row[0] + hour <= now).slice(-24)
+  const window = rows.filter(row => row[0] + hour <= now).slice(-hours)
   const source = window[0]?.[6]?.source
-  if (!source || window.length !== 24 || now - window.at(-1)[0] >= 2 * hour) return null
-  if (!window.every((row, i) => row[6]?.source === source && row[0] === window[0][0] + i * hour)) return null
-  return { source, at: window.at(-1)[0] + hour, turnover: window.reduce((n, row) => n + row[6].quote, 0),
+  if (![1, 4, 24, 168].includes(hours) || !source || window.length !== hours || now - window.at(-1)[0] >= 2 * hour) return null
+  if (!window.every((row, i) => row[6]?.source === source && Number.isFinite(row[6].buy) && Number.isFinite(row[6].quote)
+      && row[6].buy >= 0 && row[6].buy <= row[6].quote && row[0] === window[0][0] + i * hour)) return null
+  return { source, from: window[0][0], at: window.at(-1)[0] + hour, hours, unit: 'USDT', turnover: window.reduce((n, row) => n + row[6].quote, 0),
     cvd: window.reduce((n, row) => n + 2 * row[6].buy - row[6].quote, 0) }
+}
+
+
+export function flowWindows(spot, perp, now = Date.now()) {
+  const series = (rows, source, hours) => {
+    const result = hourlyFlow(rows, now, hours)
+    return result?.source === source ? result : null
+  }
+  return [1, 4, 24, 168].map(hours => ({
+    hours, spot: series(spot, 'binance-spot', hours), perp: series(perp, 'binance-perp', hours),
+  }))
 }

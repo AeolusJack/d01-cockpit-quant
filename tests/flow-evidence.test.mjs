@@ -14,3 +14,13 @@ test('flow separates observed breadth from inferred turnover pressure', () => {
   assert.equal(view.openInterestCoverage, 1)
   assert.ok(view.confidence > 0.5 && view.confidence <= 0.95)
 })
+
+test('spot fallback cannot populate perp CVD and sparse windows stay unknown', async () => {
+  const { flowWindows } = await import('../packages/d01-quant/quant/bars.js')
+  const hour = 3600000
+  const spot = Array.from({ length: 4 }, (_,i) => [i*hour,1,1,1,1,1,{ source:'binance-spot', quote:8, buy:2 }])
+  const rows = flowWindows(spot, spot, 4*hour+5)
+  assert.equal(rows[1].spot.cvd, -16)
+  assert.equal(rows[1].perp, null)
+  assert.equal(rows[2].spot, null)
+})

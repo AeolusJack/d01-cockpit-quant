@@ -11,7 +11,7 @@
  */
 import { snapshot as quantSnapshot, setError as setQuantError, catalogOf, recoverExecution, closePaper, lastGood, resumeIfNeeded, UNIVERSE } from './quant/engine.js'
 import { backtest as runBacktestSeries } from './quant/backtest.js'
-import { ashareBars, perpBars } from './quant/bars.js'
+import { ashareBars, cryptoBars, flowWindows, perpBars } from './quant/bars.js'
 import { PAPER_DEFAULTS, canInitializeCapital, loadState, resetState as resetPaperState, summarise } from './quant/paper.js'
 import { capitalPlan, venueCapital } from './quant/capital.js'
 import { historyDefaults } from './quant/defaults.js'
@@ -1114,6 +1114,13 @@ export function apply(ctx) {
     endpoint('archive/trades', async (url) => ({ trades: tradesOf(url.searchParams.get('day')) }))
 
     endpoint('archive/prune', async () => prune())
+
+    endpoint('research/flow', async url => {
+      const key = url.searchParams.get('key') ?? 'BTCUSDT'
+      if (!['BTCUSDT', 'ETHUSDT'].includes(key)) return { ok: false, error: '缺少可比现货与合约' }
+      const [spot, perp] = await Promise.allSettled([cryptoBars(key, '1h', 170), perpBars(key, '1h', 170)])
+      return { ok: true, key, windows: flowWindows(spot.value ?? [], perp.value ?? []) }
+    })
 
     endpoint('research/replay', async url => {
       const key = url.searchParams.get('key') ?? 'BTCUSDT'

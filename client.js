@@ -7470,6 +7470,7 @@ function createStore(initial) {
       const snap = state.snapshot ?? {}
       const flow = snap.market?.flow ?? {}
       const world = snap.market?.world ?? null
+      const [flowReport, setFlowReport] = useState(null)
       const [report, setReport] = useState(null)
       const [loading, setLoading] = useState(false)
       const [symbol, setSymbol] = useState('BTCUSDT')
@@ -7489,9 +7490,20 @@ function createStore(initial) {
       ]
       return h(Section, { title: '方法与解释', hint: '每个指标先问“它回答什么问题、什么时候失效”，再看数值' },
         h('div', { style: { display: 'flex', alignItems: 'center', gap: 8 } },
-          h('select', { value: symbol, disabled: loading, 'aria-label': '回放合约', onChange: e => { setSymbol(e.target.value); setReport(null) } },
+          h('select', { value: symbol, disabled: loading, 'aria-label': '回放合约', onChange: e => { setSymbol(e.target.value); setReport(null); setFlowReport(null) } },
             ['BTCUSDT', 'ETHUSDT'].map(key => h('option', { key, value: key }, key))),
-          h('button', { type: 'button', disabled: loading, onClick: runStudy }, loading ? '回放中…' : '比较公开小时线回放')),
+          h('button', { type: 'button', disabled: loading, onClick: runStudy }, loading ? '读取中…' : '比较公开小时线回放'),
+          h('button', { type: 'button', disabled: loading, onClick: async () => {
+            setLoading(true)
+            try { setFlowReport(await readJson(`${API}/research/flow?key=${symbol}`, 60000)) }
+            catch (err) { setFlowReport({ error: err.message }) }
+            finally { setLoading(false) }
+          } }, '查看主动买卖差额')),
+        flowReport?.error ? h('p', { role: 'status' }, flowReport.error) : null,
+        flowReport?.windows ? h('div', null,
+          h('small', null, 'Binance · 已收盘小时线 · 主动买入额减主动卖出额（USDT）'),
+          ...flowReport.windows.map(row => h('div', { key: row.hours },
+            `${row.hours}h · 现货 ${row.spot ? Math.round(row.spot.cvd).toLocaleString() : '未知'} · 永续 ${row.perp ? Math.round(row.perp.cvd).toLocaleString() : '未知'} · 截至 ${evTime(row.spot?.at ?? row.perp?.at) || '未知'}`))) : null,
         report?.error ? h('p', { role: 'status' }, report.error) : null,
         report?.manifest ? h('div', null,
           h('p', null, `${report.manifest.source} · ${evTime(report.manifest.firstDecision)} — ${evTime(report.manifest.endExclusive)} · 共 ${report.manifest.bars} 根，预热 ${report.manifest.warmup} 根`),
