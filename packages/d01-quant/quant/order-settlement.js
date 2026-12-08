@@ -104,7 +104,13 @@ export async function replayOrders(state, info = venueInfo(), adapter = venues[i
     try {
       if (order.status === 'intent') updateOrder(order.clientOrderId, { status: 'canceled', reservedNotional: 0 })
       else await refresh(state, order, adapter, info)
-    } catch { updateOrder(order.clientOrderId, { status: 'unknown' }) }
+    } catch (error) {
+      // OKX 明确返回 51603 表示这笔 clOrdId 在交易所不存在；这是安全清理，
+      // 不是“未知”。否则会永久卡住 recovery 并暂停新开仓。
+      updateOrder(order.clientOrderId, /51603|Order does not exist/i.test(String(error?.message ?? ''))
+        ? { status: 'canceled', reservedNotional: 0, error: 'OKX 无此订单，已自动关闭' }
+        : { status: 'unknown' })
+    }
   }
 }
 
