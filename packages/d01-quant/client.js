@@ -1690,18 +1690,18 @@ function createStore(initial) {
           compact
             ? h(Chip, { onClick: () => store.patch({ view: 'tactical' }) }, '展开盘面策略')
             : [h('span', { key: 'label', style: { fontSize: 8.5, color: MUTED } }, '执行'),
-              h(HelpTip, { key: 'mode-help', text: '正常：按信号方向开仓；反向：把方向反过来，用于验证信号是否长期反向；影子：只记录信号和计划，不下单、不改仓，用来观察策略。' }),
+              h(HelpTip, { key: 'mode-help', text: '正常：按信号方向开仓；反向：把方向反过来，用于验证信号是否长期反向；影子：暂停开仓，已有仓位继续执行保护规则。' }),
               ...([['normal', '正常'], ['reverse', '反向'], ['shadow', '影子']].map(([id, label]) =>
                 h(Chip, { key: id, active: mode === id, onClick: () => setMode(id) }, label))),
               h(Chip, { key: 'refresh', onClick: () => { void loadAll({ tick: true }) } }, '刷新盘面')]),
       },
       snapshot.recovery?.blocked
         ? h('div', { style: { marginBottom: 7, fontSize: 9.5, color: '#92400e', background: '#fffbeb', border: '1px solid #fde68a', borderRadius: 7, padding: '5px 8px' } },
-          `启动检查发现 ${snapshot.recovery.stale} 笔未确认历史订单（${(snapshot.recovery.orders ?? []).join('、')}）。已暂停新开仓，请到交易所核对；确认无持仓后可在订单账本中标记处理。`)
+          `启动检查发现 ${snapshot.recovery.stale} 笔未确认历史订单（${(snapshot.recovery.orders ?? []).join('、')}）。已暂停新开仓，请到交易所核对；等待成交回放与账本核对。`)
         : null,
-      snapshot.reconcile?.ok === false
+      snapshot.venue?.live && snapshot.reconcile?.ok !== true
         ? h('div', { style: { marginBottom: 7, fontSize: 9.5, color: '#b91c1c', background: '#fef2f2', border: '1px solid #fecaca', borderRadius: 7, padding: '5px 8px' } },
-          `实盘对账不一致：账面缺失 ${snapshot.reconcile.missing?.length ?? 0} · 交易所多出 ${snapshot.reconcile.extra?.length ?? 0} · 方向相反 ${snapshot.reconcile.flipped?.length ?? 0}。已暂停新开仓，请核对交易所持仓。`)
+          snapshot.reconcile?.ok == null ? `实盘对账待确认 · ${snapshot.reconcile?.error ?? '等待交易所响应'} · 暂停新开仓` : `实盘对账不一致：账面缺失 ${snapshot.reconcile.missing?.length ?? 0} · 交易所多出 ${snapshot.reconcile.extra?.length ?? 0} · 方向相反 ${snapshot.reconcile.flipped?.length ?? 0}。已暂停新开仓，请核对交易所持仓。`)
         : null,
       h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 7 } },
         markets.length
@@ -1730,7 +1730,7 @@ function createStore(initial) {
             h('span', { style: { fontSize: 8.5, color: MUTED, display: 'flex', gap: 5, flexWrap: 'wrap' } },
               h(RegimeChip, { regime: item.regime, t }),
               h('span', { style: { color: pctColor(item.pct24) } }, fmtPct(item.pct24)),
-              h('span', null, `K线 ${last?.ts ? evTime(last.ts) : '—'}`))),
+              h('span', { title: item.evidence?.reason ?? item.evidence?.source ?? '来源未知' }, `${item.dataQuality === 'live' ? (item.evidence?.closed ? '已收盘' : '形成中') : '行情降级'} · ${last?.ts ? evTime(last.ts) : '时间未知'}`))),
           h(NetBar, { value: net }),
           h('span', { style: { fontSize: 9.5, color: item.signal?.direction === 'long' ? UP : item.signal?.direction === 'short' ? DOWN : MUTED, fontWeight: 600 } }, sideOf(item)),
           h('span', { style: { fontSize: 9, color: MUTED, fontVariantNumeric: 'tabular-nums' } }, `${Math.round(gate * 100)}% · ${Math.round((item.signal?.conviction ?? 0) * 100)}%`),
@@ -1739,7 +1739,7 @@ function createStore(initial) {
               contributions.length ? contributions.map(c => `${c.id} ${c.score > 0 ? '+' : ''}${Number(c.score).toFixed(2)}`).join(' · ') : '无策略贡献'),
             h('span', { style: { fontSize: 8.5, color: MUTED } },
               plan ? `入 ${fmtPrice(plan.entry)} · 损 ${fmtPrice(plan.stop)} · 标 ${fmtPrice(plan.target1)}` : '仅观察，不生成委托'),
-            h('span', { style: { fontSize: 8.5, color: MUTED } }, `${item.source ?? '—'} · ${item.latency?.totalMs ?? '—'}ms`)),
+            h('span', { style: { fontSize: 8.5, color: MUTED } }, `${item.evidence?.source ?? '来源未知'} · ${item.latency?.totalMs ?? '—'}ms`)),
           )
         })),
       compact ? null : h('div', { style: { marginTop: 8, paddingTop: 7, borderTop: `1px dashed ${LINE}`, display: 'flex', flexDirection: 'column', gap: 4 } },
@@ -5735,7 +5735,7 @@ function createStore(initial) {
       const world = snap.market?.world ?? null
       const cards = [
         ['世界分', world == null ? '未计算' : Number(world).toFixed(2), '风险偏好、流动性、市场宽度三项的合成，不是涨跌预测；只用来调风险预算和阈值。'],
-        ['资金博弈', flow.side ?? '未知', `主资金 ${Number(flow.score ?? 0).toFixed(2)} · 宽度 ${Math.round(Number(flow.breadth ?? 0) * 100)}% · 狙击风险 ${flow.sniperRisk ?? '未知'}。小资金跟着资金方向，但不在拥挤末端追。`],
+        ['资金博弈', flow.side ?? '未知', `资金代理分 ${flow.score == null ? '未知' : Number(flow.score).toFixed(2)} · 宽度 ${flow.breadth == null ? '未知' : Math.round(flow.breadth * 100) + '%'} · 狙击风险 ${flow.sniperRisk ?? '未知'}。小资金跟着资金方向，但不在拥挤末端追。`],
         ['事件 vs 剧本', '两层', '剧本=谁可能做什么（人物/概率/触发/失效）；事件=具体动作、价格目标、时间窗口。事件自动确认打标，剧本自动建档，均可手删。'],
         ['经验校准', '按结果加权', '经验必须经过验证才进核心；样本不足显示待验证，不把一次运气当规律。经验云只讲盘面、对错和错在哪。'],
         ['A 股结构', '先阶段后选股', '先判断结构熊/结构牛/抱团/轮动，再决定空仓、等点位或做主线；不把美股/币圈阈值直接套用。'],

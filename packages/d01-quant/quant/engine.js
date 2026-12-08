@@ -559,7 +559,7 @@ async function buildSnapshot({ tick = false } = {}) {
   // have been stopped while it ran. Re-read the session right before any
   // mutation: a tick that began while running must not open positions, apply
   // risk actions, fire the brain or write a review after the run is stopped.
-  const live = tick && getSession().status === 'running'
+  const live = tick && validRun()
 
   // Strategy transform (spec 21.1): `reverse` flips entry direction only; the
   // exits, holds and risk guards authored into the strategy still apply.
@@ -587,6 +587,7 @@ async function buildSnapshot({ tick = false } = {}) {
           strategyIds: (item.signal.contributions ?? []).map(row => row.id).filter(Boolean),
           // While frozen the engine keeps managing open positions but takes no new
           // entries: dropping `direction` is enough, paper.step only opens on it.
+          signalDirection: direction ?? (raw === 'flat' ? null : raw),
           direction: frozen ? null : direction,
           dataQuality: item.dataQuality ?? 'unknown',
           ...exitPlanFor(item.plan, item.price, raw, direction),
@@ -700,20 +701,27 @@ async function buildSnapshot({ tick = false } = {}) {
     const opened = Object.keys(current.positions).filter(key => !beforeKeys.has(key))
     // Un-executed opportunities are memory too. Record the candidate and why it
     // did not become a position, at most once per symbol per hour.
-    const attempted = (updates ?? []).filter(update => update.direction && Number(update.conviction) >= entryThreshold)
+    const attempted = (updates ?? []).filter(update => update.signalDirection && Number(update.conviction) >= entryThreshold)
     for (const candidate of attempted) {
       if (current.positions[candidate.key] || opened.includes(candidate.key)) continue
       const stamp = `${candidate.key}:${new Date().toISOString().slice(0, 13)}`
       if (opportunityLogged.has(stamp)) continue
       opportunityLogged.add(stamp)
       if (opportunityLogged.size > 2048) opportunityLogged.delete(opportunityLogged.values().next().value)
-      const reason = blockAll ? (portfolio.block ? `risk-kernel: ${portfolio.reasons.join('；')}` : 'world/reconcile block') : '仓位/资金约束或未触发'
+      const reasons = [
+        frozen && '风控冻结', transformMode === 'shadow' && '影子观察',
+        !validRun() && '会话或配置已改变', worldBlock && '世界模型闸门',
+        portfolio.block && portfolio.reasons.join('；'), recovery.blocked && '订单待回放',
+        armed && reconcileState.ok !== true && '对账待确认', coreGate.blockOpen?.has(candidate.key) && '标的闸门',
+        candidate.dataQuality !== 'live' && '行情降级',
+      ].filter(Boolean)
+      const reason = reasons.join('；') || '未成交，具体原因待核对'
       logDecision({
         key: candidate.key,
         label: candidate.label,
         action: 'not_executed',
         status: 'blocked',
-        direction: candidate.direction,
+        direction: candidate.signalDirection,
         conviction: candidate.conviction,
         threshold: entryThreshold,
         price: candidate.price,
@@ -840,7 +848,7 @@ async function buildSnapshot({ tick = false } = {}) {
   // next live tick. Shortly before the deadline the operator gets one
   // out-of-band warning (IM / webhook) so they can intervene; if nothing
   // intervenes, the forced close stands.
-  if (tick && live) {
+  if (live && validRun()) {
     const holdingPolicy = config.strategy_runtime?.holding_policy
     const hp = evaluateHolding(Object.values(current.positions ?? {}), holdingPolicy, Date.now())
     for (const item of hp.warn) {
@@ -898,7 +906,7 @@ async function buildSnapshot({ tick = false } = {}) {
     if (item.extras?.premiumBps !== undefined) premiumByKey[item.key] = item.extras.premiumBps
   }
   risk = assessRisk({ instruments, summary, session: sessionBefore, config, extras: { fundingByKey, premiumByKey } })
-  if (live) {
+  if (live && validRun()) {
     const act = riskReaction(risk)
     // De-risking and locking only make sense once; repeat the same cut every tick
     // and the book is drained in a few minutes. Cooldown per action kind.
@@ -960,7 +968,7 @@ async function buildSnapshot({ tick = false } = {}) {
   let session = getSession()
   const fresh = session.review && session.review.sessionStartedAt && session.review.sessionStartedAt === session.startedAt
   let review = fresh ? session.review : null
-  if (live && session.status === 'running') {
+  if (live && validRun()) {
     const outcome = markEquity(summary.equity)
     session = outcome.session ?? getSession()
     if (outcome.stopped) {
@@ -1012,7 +1020,7 @@ async function buildSnapshot({ tick = false } = {}) {
   // This is the passive trigger: nothing is asked before a run starts or after
   // it stops, and the call is fired in the background so a slow model never
   // delays stop-loss checks. The verdict is applied by the next tick.
-  if (live && brainReady(config) && brainDue(llmState, config) && !brainBusy) {
+  if (live && validRun() && brainReady(config) && brainDue(llmState, config) && !brainBusy) {
     brainBusy = true
     llmState.lastAt = Date.now()
     llmState.asked += 1
