@@ -234,7 +234,7 @@ Runtime state lives in the user home directory at `~/.dsh/d01-quant/state/` (ove
 
 - Host side has no build: edit `packages/*/index.js`, reload the plugin row;
 - The browser side is one artifact: edit `packages/<pkg>/client.js` → `node scripts/bundle-client.mjs` → wait for Client HMR;
-- Checks: `npm run check` (bundle --check + node --check) + `npm test` (177 tests);
+- Checks: `npm run check` (bundle --check + node --check) + `npm test` (245 tests);
 - Debug endpoints (read-only, anonymous): `/market-radar/api/health|caps`, `/d01/api/health|snapshot|session|execution|catalog|archive|about|caps`;
 - Release: bump `package.json` `version`, update `CHANGELOG.md`, commit, `git tag vX.Y.Z && git push --tags`, write the GitHub release notes.
 
