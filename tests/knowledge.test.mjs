@@ -35,3 +35,14 @@ test('six physical snapshot tables preserve full rows and roll back as a unit', 
   rollbackKnowledge(second.generation, db)
   assert.equal(knowledgeSnapshot('scenarios', db).items[0].record.trigger, 'original')
 })
+
+test('private research preserves provenance, mixed tags, conflict and version history', async () => {
+  const { importResearch, searchResearch } = await import('../packages/d01-quant/quant/memory/research-library.js')
+  const db = memoryDb()
+  const doc = { source: 'fixture', version: '1', markdown: '### Thesis [U/P]\nResearch sample' }
+  assert.equal(importResearch(db, doc).inserted, 1)
+  assert.equal(importResearch(db, doc).duplicate, true)
+  assert.throws(() => importResearch(db, { ...doc, markdown: 'changed' }), /冲突/)
+  importResearch(db, { ...doc, version: '2', markdown: '### Revision [R]\nResearch counterexample' })
+  assert.deepEqual(searchResearch(db, 'Research').map(row => [row.version, row.tags]), [['2', 'R'], ['1', 'U/P']])
+})
