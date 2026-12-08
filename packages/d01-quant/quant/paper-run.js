@@ -81,7 +81,10 @@ export function runPaper(candles = [], options = {}) {
     const sign = direction === 'long' ? 1 : -1
     const stopDistance = Math.max(features.atr * 1.35, features.price * 0.0025)
     // Same update shape the live engine feeds paper.step.
+    const observation = options.executionByTime?.[bar[0]] ?? {}
     const updates = [{
+      limitPrice: observation.limitPrice, suspended: observation.suspended,
+      lockedLimitUp: observation.lockedLimitUp, lockedLimitDown: observation.lockedLimitDown,
       key,
       label,
       price: features.price,

@@ -124,8 +124,8 @@ function closePosition(state, key, position, price, reason, ts, costs, portion =
   // exit fee + slippage and funding settle here, so the complete round-trip net
   // PnL is gross - totalFees + funding (equivalently pnl - entryCost).
   const entryNotional = Math.abs(position.entry * qty)
-  const entryFee = entryNotional * costs.feeBps / 10000
-  const entrySlippage = entryNotional * costs.slippageBps / 10000
+  const entryFee = entryNotional * (position.entryRates?.feeBps ?? costs.feeBps) / 10000
+  const entrySlippage = entryNotional * (position.entryRates?.slippageBps ?? costs.slippageBps) / 10000
   const exitFee = notional * costs.feeBps / 10000
   const exitSlippage = notional * costs.slippageBps / 10000
   const totalFees = entryFee + exitFee + entrySlippage + exitSlippage
@@ -142,6 +142,7 @@ function closePosition(state, key, position, price, reason, ts, costs, portion =
     fee: Number(exitCost.toFixed(2)),
     funding: Number(funding.toFixed(2)),
     costs: {
+      feeKind: 'inferred', slippageKind: 'inferred', fundingKind: position.fundingEstimated ? 'inferred' : 'unknown',
       entryFee: Number(entryFee.toFixed(2)),
       exitFee: Number(exitFee.toFixed(2)),
       entrySlippage: Number(entrySlippage.toFixed(2)),
@@ -193,6 +194,14 @@ export function closeAll(state, marks = {}, reason = 'session-stop', options = {
   return closed
 }
 
+// A marketable limit is evaluated against the decision quote. A touch
+// earlier in the bar cannot fill an order created at its close.
+function canExecute(update, buy, entry) {
+  if (update.suspended || (buy ? update.lockedLimitUp : update.lockedLimitDown)) return false
+  if (!entry || update.limitPrice == null) return true
+  return update.limitPrice > 0 && (buy ? update.price <= update.limitPrice : update.price >= update.limitPrice)
+}
+
 /**
  * One engine tick.
  * updates: [{ key, label, price, high, low, atr, regime, conviction, direction }]
@@ -223,8 +232,9 @@ export function step(state, updates, { threshold = PAPER_DEFAULTS.threshold, ts 
         const directional = position.side === 'long' ? 1 : -1
         const payment = -directional * (update.fundingApr / 100) * (position.notional ?? 0) * (hours / 8760)
         position.accruedFunding = Number(((position.accruedFunding ?? 0) + payment).toFixed(4))
-        position.lastFundingAt = ts
+        position.fundingEstimated = true
       }
+      position.lastFundingAt = ts
       const sign = position.side === 'long' ? 1 : -1
       const distance = Number(position.stopDistance) > 0 ? Number(position.stopDistance) : null
       if (trailCfg && distance) {
@@ -266,7 +276,7 @@ export function step(state, updates, { threshold = PAPER_DEFAULTS.threshold, ts 
         exit = update.price
         reason = 'flip'
       }
-      if (exit !== null) {
+      if (exit !== null && canExecute(update, position.side !== 'long', false)) {
         if (proposals) proposals.push({ position: { ...position }, qty: position.qty, price: exit, reduceOnly: true, reason })
         else events.push(closePosition(state, update.key, position, exit, reason, ts, costs))
         continue
@@ -275,6 +285,7 @@ export function step(state, updates, { threshold = PAPER_DEFAULTS.threshold, ts 
       position.lastPrice = update.price
       continue
     }
+    if (!canExecute(update, update.direction === 'long', true)) continue
     if (!update.direction || update.conviction < threshold) continue
     if (update.dataQuality && update.dataQuality !== 'live') continue
     if (blockAll || blockOpen === true || (blockOpen && blockOpen.has?.(update.key))) continue
@@ -336,6 +347,7 @@ export function step(state, updates, { threshold = PAPER_DEFAULTS.threshold, ts 
       openedAt: ts,
       lastFundingAt: ts,
       accruedFunding: 0,
+      entryRates: { feeBps: costs.feeBps, slippageBps: costs.slippageBps },
       entryFee: Number(entryCost.toFixed(2)),
       regime: update.regime,
       conviction: update.conviction,
@@ -385,8 +397,8 @@ export function summarise(state, marks = {}) {
   const openPositions = Object.values(state.positions).map(position => ({
     ...position,
     lastPrice: marks[position.key] ?? position.lastPrice ?? position.entry,
-    unrealised: Number((((marks[position.key] ?? position.entry) - position.entry) * position.qty
-      * (position.side === 'long' ? 1 : -1)).toFixed(2)),
+    unrealised: Number((((marks[position.key] ?? position.lastPrice ?? position.entry) - position.entry) * position.qty
+      * (position.side === 'long' ? 1 : -1) + (position.accruedFunding ?? 0)).toFixed(2)),
   }))
   const openPnl = openPositions.reduce((sum, position) => sum + position.unrealised, 0)
   const equity = state.equity + openPnl

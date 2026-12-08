@@ -95,3 +95,18 @@ test('strategy attribution survives open -> close', () => {
   const trade = paper.closeInstrument(state, 'BTCUSDT', 110, 'manual', { ts: 1_010_000 })
   assert.deepEqual(trade.strategyIds, ['trend', 'breakout'])
 })
+
+test('paper limits use the decision quote and a locked down market retains a long', () => {
+  const state = paper.resetState(1000)
+  const update = { key: 'T', price: 100, low: 98, high: 101, conviction: 1, direction: 'long', stopDistance: 5, stop: 95, target1: 110 }
+  for (const constraint of [{ limitPrice: 99 }, { lockedLimitUp: true }, { suspended: true }]) {
+    paper.step(state, [{ ...update, ...constraint }])
+    assert.deepEqual(state.positions, {})
+  }
+  paper.step(state, [{ ...update, limitPrice: 100 }], { fees: { takerBps: 10, slippageBps: 2 } })
+  paper.step(state, [{ ...update, low: 90, lockedLimitDown: true }])
+  const qty = state.positions.T.qty
+  const trade = paper.closeInstrument(state, 'T', 100, 'manual', { fees: { takerBps: 2, slippageBps: 0 } })
+  assert.equal(trade.costs.entryFee, Number((qty * 0.1).toFixed(2)))
+  assert.equal(trade.costs.fundingKind, 'unknown')
+})

@@ -35,7 +35,7 @@ export function settle(state, order, report) {
       const cost = delta * price * Number(order.fees.takerBps) / 10000
       state.equity -= cost
       state.positions[key] = { ...order.position, ...held, clientOrderId: id, qty, entry: report.avgPrice, lastPrice: price,
-        notional: value, margin: value / (order.position.leverage || 1), entryFee: (held?.entryFee ?? 0) + cost }
+        entryRates: { feeBps: Number(order.fees.takerBps), slippageBps: 0 }, notional: value, margin: value / (order.position.leverage || 1), entryFee: (held?.entryFee ?? 0) + cost }
     }
   }
   if (!terminal.has(status)) status = qty > 0 ? 'partially_filled' : ['new', 'live'].includes(status) ? 'acked' : 'unknown'
