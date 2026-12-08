@@ -3302,13 +3302,15 @@ function createStore(initial) {
 
     function evTime(ts) {
       if (!ts) return '—'
-      const date = new Date(Number(ts))
+      const date = new Date(typeof ts === 'number' ? ts : String(ts))
+      if (Number.isNaN(date.getTime())) return '—'
       const pad = value => String(value).padStart(2, '0')
       return `${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`
     }
 
     function evDay(ts) {
-      const date = new Date(Number(ts))
+      const date = new Date(typeof ts === 'number' ? ts : String(ts))
+      if (Number.isNaN(date.getTime())) return '—'
       const pad = value => String(value).padStart(2, '0')
       return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`
     }
