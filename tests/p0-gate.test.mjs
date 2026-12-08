@@ -115,3 +115,13 @@ test('cached snapshot marks must still match the current venue and time', async 
   assert.equal(usableMark(item, { live: true, venue: 'okx' }, 12000), false)
   assert.equal(usableMark(item, { live: false }, 7210000), false)
 })
+
+test('a current mark loss reduces available sizing equity before processing the next symbol', () => {
+  const state = fresh()
+  state.equity = 100
+  state.positions.HELD = { key:'HELD', entry:100, qty:2, side:'long', stop:45, lastPrice:100 }
+  const updates = [update({ key:'NEW' }), update({ key:'HELD', price:50, low:50, high:50, direction:null })]
+  assert.equal(paper.equityOf(state,{ HELD:50 }),0)
+  paper.step(state,updates,{ trail:false })
+  assert.equal(state.positions.NEW,undefined)
+})

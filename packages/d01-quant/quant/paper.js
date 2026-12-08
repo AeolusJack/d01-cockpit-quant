@@ -104,10 +104,20 @@ export function resetState(startEquity = PAPER_DEFAULTS.startEquity) {
 }
 
 /** Mark-to-market equity: cash is not debited, we track margin-style PnL. */
-export function equityOf(state, marks) {
+export function markedBook(state, marks = {}) {
   let equity = state.equity
-  void marks
-  return equity
+  let grossUsed = 0
+  const positions = Object.values(state.positions).map(position => {
+    const mark = marks[position.key] ?? position.lastPrice ?? position.entry
+    equity += (mark - position.entry) * position.qty * (position.side === 'short' ? -1 : 1) + (position.accruedFunding ?? 0)
+    grossUsed += mark * position.qty
+    return { ...position, mark }
+  })
+  return { equity, grossUsed, positions }
+}
+
+export function equityOf(state, marks) {
+  return markedBook(state, marks).equity
 }
 
 /**
@@ -231,6 +241,7 @@ export function step(state, updates, { threshold = PAPER_DEFAULTS.threshold, ts 
     }
   const events = []
   const trails = []
+  const marks = Object.fromEntries(updates.filter(u => (!u.dataQuality || u.dataQuality === 'live') && Number.isFinite(u.price) && u.price > 0).map(u => [u.key, u.price]))
   const foreignBook = !proposals && Object.values(state.positions).some(p => p.clientOrderId || p.accountFingerprint)
   for (const update of updates) {
     if (update.dataQuality != null && update.dataQuality !== 'live') continue
@@ -313,9 +324,9 @@ export function step(state, updates, { threshold = PAPER_DEFAULTS.threshold, ts 
     const stopDistance = Math.abs(entryPrice - stopPrice)
     const override = sizing?.overrides?.[update.key] ?? null
     const perp = { ...PERP_DEFAULTS, ...(sizing?.perp ?? {}), ...(override?.perp ?? {}) }
-    const grossUsed = Object.values(state.positions).reduce((sum, held) => sum + Math.abs(Number(held.notional) || 0), 0)
+    const { equity, grossUsed, positions } = markedBook(state, marks)
     const plan = sizeEntry({
-      equity: state.equity,
+      equity,
       price: update.price,
       stopDistance,
       perp,
@@ -323,7 +334,7 @@ export function step(state, updates, { threshold = PAPER_DEFAULTS.threshold, ts 
       regime: update.regime ?? null,
       openCount: Object.keys(state.positions).length,
       grossUsed,
-      riskRoom: sizing?.limits ? entryRoom(state.equity, Object.values(state.positions), { ...update, stopDistance }, sizing.limits, sizing.correlations) : Infinity,
+      riskRoom: sizing?.limits ? entryRoom(equity, positions, { ...update, stopDistance }, sizing.limits, sizing.correlations) : Infinity,
       riskPerTrade: override?.riskPerTrade ?? sizing?.riskPerTrade ?? PAPER_DEFAULTS.riskPerTrade,
       maxPositions: PAPER_DEFAULTS.maxPositions,
       maxLeverage: PAPER_DEFAULTS.maxLeverage,

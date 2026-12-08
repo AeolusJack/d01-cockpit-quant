@@ -636,7 +636,7 @@ async function buildSnapshot({ tick = false } = {}) {
     const sniperScale = sniperRisk === '高' ? 0.7 : 1
     // Account-level kernel: per-trade sizing is not enough when several
     // positions share a market/direction or the book's stop heat is too high.
-    const portfolio = portfolioRisk({ equity: state.equity, positions: Object.values(state.positions ?? {}), config })
+    const portfolio = portfolioRisk({ ...paper.markedBook(state, marks), config })
     sizing.riskPerTrade = Number((sizing.riskPerTrade * worldScale * trainingScale * sessionRisk * sniperScale * portfolio.scale).toFixed(6))
     for (const [key, value] of Object.entries(profile?.symbolBias ?? {})) sizing.bias[key] = Number(((sizing.bias[key] ?? 1) * value).toFixed(6))
     const worldBlock = Boolean(profile?.blockOpen) || strategicScale(worldScore).block

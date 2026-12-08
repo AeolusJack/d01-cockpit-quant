@@ -71,6 +71,9 @@ import { recordScenarioOutcome } from './quant/world/scenarios.js'
 import { listScenarios as worldScenarios, saveScenario as saveWorldScenario, removeScenario as removeWorldScenario } from './quant/world/scenarios.js'
 import { cacheKeys, proxyInfo } from './net.js'
 import { stateDir } from './quant/paths.js'
+import { sizeEntry, PERP_DEFAULTS } from './quant/portfolio.js'
+import { entryRoom, correlations } from './quant/risk.js'
+import { markedBook } from './quant/paper.js'
 import { replayInWorker } from './quant/replay-report.js'
 import { acquireLock, isLockHeld, lockStatus, releaseLock } from './quant/runtime-lock.js'
 import { createControlPlane } from './quant/agent-control.js'
@@ -549,8 +552,9 @@ export function apply(ctx) {
       const atr = item.features?.atr
       const threshold = item.signal?.threshold
       const net = item.signal?.net
-      const riskPct = loadConfig().sizing?.riskPerTrade ?? PAPER_DEFAULTS.riskPerTrade
-      const equity = loadState().equity
+      const config = loadConfig()
+      const riskPct = config.sizing?.riskPerTrade ?? PAPER_DEFAULTS.riskPerTrade
+      const { equity, grossUsed, positions } = markedBook(loadState(), marksOf())
       const research = { executionAllowed: false, evidence: item.evidence, alternative: '等待下一次合格行情', confidence: null }
       if (item.dataQuality !== 'live' || !(Date.now() - item.evidence?.receivedAt < 120000)
         || ![price, atr, threshold, equity, riskPct].every(v => Number.isFinite(v) && v > 0) || !Number.isFinite(net)) {
@@ -567,7 +571,13 @@ export function apply(ctx) {
       const entry = Math.max(0.01, price - sign * pullback)
       const stop = entry - sign * atr * stopAtr
       const target = entry + sign * Math.abs(entry - stop) * targetR
-      const qty = equity * riskPct / Math.max(0.01, Math.abs(entry - stop))
+      if (!(stop > 0 && target > 0)) return { ok: true, plan: { ...research, key, horizon, action: 'wait', note: '保护价无效', positionPct: null } }
+      const stopDistance = Math.abs(entry - stop)
+      const riskRoom = entryRoom(equity, positions, { key, market: item.market, direction, price: entry, stopDistance }, config.risk, correlations(snap.instruments))
+      const sizing = sizeEntry({ equity, price: entry, stopDistance, riskPerTrade: riskPct, grossUsed, openCount: positions.length,
+        riskRoom, leverage: config.margin?.leverage, perp: { ...PERP_DEFAULTS, ...config.sizing } })
+      const qty = sizing.qty
+      if (!qty) return { ok: true, plan: { ...research, key, horizon, action: 'wait', note: '组合风险或最小名义额限制', positionPct: 0 } }
       const notional = qty * entry
       return {
         ok: true,
