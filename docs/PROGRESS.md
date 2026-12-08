@@ -70,3 +70,14 @@
 ## 测试
 
 `npm test`（`node --test "tests/*.test.mjs"`）覆盖：session 停止状态机、config 密钥掩码、导入导出（公式注入/符号链接/条目上限/策略静态校验）、策略变换、持仓生命周期、成本引擎、runtime 单写者锁、MCP 工具（读面 + 回测执行/反向回放/参数扫描 + 真实账簿纸面回放 + 风险护栏 + 研究笔记 + 控制面 + 提交/读取决策 + 任务认领 + 作业取消）+ JSON-RPC framing、Agent 接管租约状态机、SQLite 持久层、ControlPlane 编排、数据集 manifest、Provider 契约与 RiskGate、paper 往返费用分解、行情源熔断器、持仓策略（到期强平 + 到期前预警）、决策摘要、真实账簿回放。当前 177 项全绿。
+
+## 2026-12-08 本机纸面验收
+
+从 `c8a6f4f` 的 264 项测试开始。Node 24.22.3 下最终运行 `npm run check`、`npm test`（273 项通过，0 跳过）和 `node apps/desktop/build.mjs`。桌面测试使用临时 HOME、独立 D01_STATE_DIR 和空凭据，启动前核对 mode=paper、liveEnabled=false、okx.simulated=true。
+
+- 最终 runtime 的 localhost Host 用 1,000 U 手动本金启动，实际拉到 BTCUSDT、ETHUSDT 的 Binance 永续行情，完成 tick 后停止。此次实时信号没有开仓，交易所订单计数为 0。`/session` 返回 stopped 和权益 1,000 U。Electron 加载了两行行情。[运行台截图](images/paper-runtime-verification.png)
+- 同批 BTC 小时线有 299 根已收盘，预热 120 根，实际回放 179 根，纸面平仓 7 笔，模型手续费与滑点合计 1.51 U。回放没有历史资金费账单。
+- fake venue 覆盖丢失回执、部分开平仓、重复回放、成交明细与累计数量不符，以及撤销、拒绝、过期后的释放。恢复以本地 clientOrderId 查询，按成交 ID、价格和数量核对；有成交的报告须能取得完整明细。旧待定订单缺少原持仓模板或环境标识时继续阻止新开仓。当前每次查询最多读取 OKX 100 条或 Binance 1,000 条成交，超出回执覆盖范围时保持待核对。
+- 中短期使用风险偏好和宽度，长期使用 126 根日线方向、长期政策剧本与估值覆盖。验收约定用 SPX 未来 60 天和 270 天的观察值评分，中性带分别为 ±2% 和 ±5%。同方向的命中率只统计互不重叠窗口，缺少基准观测或样本时显示未知。ETF 净流和清算金额目前缺源。换算资金费和配置滑点属于模型估计。
+- 组合按标的所在市场作为默认因子，可由 risk.factors 指定。相关性至少需要 24 个时间对齐的小时收益率，共享止损风险默认最多占权益 4%。这些是预算假设。
+- 知识快照通过 `node scripts/knowledge-migrate.mjs snapshot` 显式生成；`node scripts/knowledge-migrate.mjs rollback <generation>` 回滚指定的最新一代。六类记录分别存表，旧写入路径继续工作。隔离数据实际生成第 1、2 代，并从第 2 代回滚至第 1 代。`/d01/api/knowledge/snapshot?category=facts&generation=1` 支持按代分页读取。该迁移是时间点副本，跨 SQLite 与 JSON 源的严格一致快照需在源停止写入时制作。
