@@ -1,8 +1,10 @@
 # D-01 · Market & Quant Cockpit
 
-D-01 is a set of DeepSeek Harness plugins: one reads the market, one executes a trading plan with discipline, and both live in a single split-screen cockpit. An MCP server opens the read side and the paper-trading decision flow to external AI.
+D-01 is a set of DeepSeek Harness quant plugins: market reading, disciplined execution, market brain, event and experience evolution, all in one cockpit. An MCP server opens the read side and the paper-trading decision flow to external AI.
 
-Everything runs locally, built on the Node standard library — no third-party dependencies, no build step. Keys, the paper ledger and review data stay on your machine.
+Everything runs locally; the host side uses the Node standard library, and the browser side ships as one bundle. Keys, the paper ledger and review data stay on your machine.
+
+Besides the DSH plugin, the repository also ships a **standalone macOS app** (`D-01 Cockpit.app`) that reuses the same host and UI. See [`docs/DESKTOP-APP.md`](docs/DESKTOP-APP.md).
 
 ![Cockpit split screen](docs/images/market-radar-cn.png)
 
@@ -27,7 +29,7 @@ After install you get one entry in the left sidebar, **D-01 Cockpit · 量化**.
 **Self-check**
 
 1. The left sidebar has exactly one entry: **D-01 Cockpit · 量化**;
-2. The split screen shows market on the left and quant on the right, the divider drags, and the header shows run status and data freshness;
+2. It opens on Cockpit/Quant, the top bar switches five views, and run status / data freshness stay visible;
 3. The version badge in the top-right shows the installed version and prompts when an update is available.
 
 If you only want one panel, install the git sub-directory: `git+https://github.com/AeolusJack/d01-suite.git#path:/packages/market-radar` (or `packages/d01-quant`).
@@ -39,9 +41,31 @@ Plugins → Add plugin → select this repository root. DSH installs it as a lin
 **Environment**
 
 - DSH 1.x (Web GUI)
-- Node 18+; the MCP control plane needs Node ≥ 22.5 (`node:sqlite`)
+- Node ≥ 22.5 (the SQLite memory host uses `node:sqlite`)
 - No npm dependencies, no `pnpm install` needed
 - A local proxy is required if Binance / Eastmoney / Sina are unreachable — see "Network and proxy" below
+
+---
+
+## Standalone macOS app
+
+`apps/desktop/` is an Electron shell, not a second implementation:
+
+- reuses the `packages/d01-quant/index.js` host routes, engine and memory;
+- reuses the root `client.js` Cockpit UI;
+- keeps using `~/.dsh/d01-quant/state`, shared with the DSH plugin;
+- single-writer lock: while D-01 inside DSH is running, the app opens read-only.
+
+```bash
+cd apps/desktop
+npm install
+npm run start       # development
+npm run dmg         # universal .app + DMG
+```
+
+Artifacts land in `apps/desktop/dist/`. Current version **1.0.6**, Intel + Apple Silicon,
+ad-hoc signed and not notarized. Architecture, boot path, build pipeline, security
+boundary and verification checklist: [`docs/DESKTOP-APP.md`](docs/DESKTOP-APP.md).
 
 ---
 
@@ -49,7 +73,7 @@ Plugins → Add plugin → select this repository root. DSH installs it as a lin
 
 ### Cockpit
 
-Market and quant side by side. The divider drags and the ratio is remembered; narrow screens stack vertically. The header keeps the current run status (state + equity) and data freshness (how many sources are stale) visible, and a thin strip above the chart shows the live entry signal with direction and conviction.
+Cockpit puts market, quant, market brain, events and experience under one top navigation. The run desk keeps status, equity, data freshness and the live entry signal visible. The legacy draggable split view is retained as a compatible layout inside Cockpit.
 
 ### D-01 Market
 
@@ -68,6 +92,7 @@ Declare four boundaries for the round first: take-profit %, stop-loss %, duratio
 - **Risk monitor**: stops only when several bad signals coincide; a single breach freezes new entries for 45 minutes.
 - **Market brain**: triggered passively while running, at a set interval, adjusting only four knobs (entry threshold, pause new entries, trailing tightness, per-symbol net-score nudge). It cannot touch positions or leverage, and every judgment is persisted and auditable.
 - **Holding lifecycle**: positions older than the configured maximum send an IM notification first (WeCom / Feishu / Telegram and other connected channels) to give you a window to intervene; without intervention, they are force-closed at the deadline.
+- **Evolution & experience**: trajectory graph, time river, experience cloud, rules and blind spots, experience validation; events and scenarios are auto-extracted, auto-confirmed and manually deletable.
 - **Research lab**: one data fetch, two backtests — normal and reversed — compared side by side; also supports threshold parameter sweeps.
 - **Costs**: every close records the round-trip fee, slippage and funding at fixed-point precision.
 
@@ -132,7 +157,7 @@ Address: 0xfE309e458bbd7227b41197Ea4Aa2E8BF8aEfb50F
 
 ## Version and updates
 
-- The version lives in the root `package.json`; releases are tagged `vX.Y.Z`, history in [CHANGELOG.md](CHANGELOG.md).
+- The version lives in the root `package.json` (currently `3.4.5`); the macOS app version lives in `apps/desktop/package.json` (currently `1.0.6`). Releases are tagged `vX.Y.Z`, history in [CHANGELOG.md](CHANGELOG.md).
 - The badge in the panel's top-right shows the locally installed version, the latest GitHub commit and that commit's `package.json` version. When behind, an Update button appears.
 - Update goes through DSH's `updateBundle`, the same path as manual updates in the plugin manager. The first update pins the install from the branch to a specific commit.
 - Roll back by pinning the spec to that commit: `git+https://github.com/AeolusJack/d01-suite.git#<full commit>`.
@@ -177,7 +202,8 @@ d01-suite/
 ├── README.md / README.en.md / CHANGELOG.md / LICENSE
 ├── compatibility-matrix.json  # DSH/Node/upstream commit matrix
 ├── docs/                      # ARCHITECTURE / DATA-SOURCES / STRATEGY-AUTHORING / PROGRESS / SPEC-GAPS
-├── tests/                     # 177 regression tests
+├── apps/desktop/              # standalone macOS app (Electron, reuses host/UI)
+├── tests/                     # 245 regression tests
 └── packages/
     ├── cockpit/               # cockpit client source (split screen, signal strip, research, agent, about)
     ├── market-radar/          # panel "D-01 Market"

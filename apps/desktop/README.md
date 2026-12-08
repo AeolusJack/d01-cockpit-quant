@@ -1,53 +1,78 @@
 # D-01 Cockpit for macOS
 
-A standalone macOS app for the D-01 private cockpit. It keeps the same host
-routes and the same React panel as the DSH plugin, but runs in its own Electron
-window with a DeepSeek-style light shell.
+D-01 的 macOS 独立应用。它复用 DSH 插件的同一套 Host 与前端，只额外提供
+Electron 窗口、DeepSeek 风格外壳和本地 HTTP 桥接，不维护第二套交易逻辑。
 
-## What it reuses
+- 应用版本：**1.0.6**
+- 插件版本：**3.4.5**（根 `package.json`）
+- 平台：macOS 12+，Intel + Apple Silicon 通用
+- 状态目录：`~/.dsh/d01-quant/state`（与 DSH 插件共享）
 
-- `packages/d01-quant/index.js` — the exact DSH host half (routes, engine, memory)
-- `packages/d01-quant/client.js` — the exact Quant panel
-- `runtime/packages/` — copied at build time into the app bundle
-- `~/.dsh/d01-quant/state` — the same local state directory as DSH
+完整设计、启动链路、安全边界、打包流水线和验证清单见
+[`docs/DESKTOP-APP.md`](../../docs/DESKTOP-APP.md)。
 
-## Run in development
+## 架构
+
+```
+Electron main
+  └─ 127.0.0.1 随机端口 HTTP host
+       ├─ fake ctx (effect/logger/get/webServer)
+       ├─ market-radar.apply(ctx)   # /market-radar/api/*
+       └─ d01-quant.apply(ctx)      # /d01/api/*
+  └─ BrowserWindow
+       └─ shell/index.html
+            ├─ DeepSeek 风格标题栏
+            ├─ ModuleLoader 捕获根 client.js
+            └─ plugin.main (Cockpit)
+```
+
+- `server/server.mjs`：给 DSH Host 一个最小 `ctx`，路由契约与 DSH 内完全一致；
+- `shell/`：React 外壳，负责窗口 chrome 和挂载插件；
+- `electron/main.cjs`：窗口、本地 server 生命周期、外链处理；
+- `build.mjs`：esbuild 打包 shell，并把 Host、`client.js`、`market-radar` 复制进 `runtime/`。
+
+## 开发
 
 ```bash
 cd apps/desktop
 npm install
-npm run build:web
-env -u ELECTRON_RUN_AS_NODE ./node_modules/.bin/electron .
+npm run start
 ```
 
-`ELECTRON_RUN_AS_NODE` is set by some DSH shell sessions; unsetting it is required
-for Electron to start in GUI mode.
+`start` 会先构建 shell，再用 `env -u ELECTRON_RUN_AS_NODE` 启动 Electron。
+DSH 终端可能继承 `ELECTRON_RUN_AS_NODE=1`，不清掉会“进程在、没有窗口”。
 
-## Package the .app
-
-The packaging script uses the local Electron zip in `electron-zip/` so it does
-not depend on GitHub at package time:
+## 打包
 
 ```bash
-cd apps/desktop
-npm run package
-open "dist/D-01 Cockpit-darwin-universal/D-01 Cockpit.app"
+npm run package     # universal .app
+npm run dmg         # universal .app + DMG + 安装说明
 ```
 
-The default package is a universal app (x86_64 + arm64) for Intel and Apple
-Silicon Macs. The app is ad-hoc signed and meant for local use. It is not notarized.
+- 使用 `electron-zip/` 下的本地 Electron 38.7.2，不在打包时访问 GitHub；
+- bundle id：`com.d01.cockpit`；
+- ad-hoc 签名，不公证；
+- DMG 输出到 `apps/desktop/dist/`，安装说明包含只读锁和 502 排查。
 
-## State and single-writer lock
+## 状态与只读锁
 
-Both the DSH plugin and this app use `~/.dsh/d01-quant/state`. D-01 has a
-single-writer lock: if the DSH plugin is already running, the standalone app
-opens **read-only**. Quit/disable D-01 inside DSH, then relaunch the app to trade.
-This prevents two processes from writing the same paper/live book.
+DSH 插件和桌面应用共用 `~/.dsh/d01-quant/state`。D-01 有单写者锁：
 
-## Layout
+- DSH 内的 D-01 正在跑时，桌面应用只读（标题栏会显示“只读 · 另一实例运行中”）；
+- 要交易，先停用/退出 DSH 内的 D-01，再启动桌面应用；
+- 反过来也一样，避免两个进程同时写纸面账本。
 
-- `server/server.mjs` — standalone HTTP host; gives the DSH host half a minimal
-  `ctx.webServer` / `effect` / `logger` context
-- `shell/` — the DeepSeek-style window chrome and React mount
-- `electron/main.cjs` — window + server lifecycle
-- `build.mjs` — bundles the shell and copies the DSH host package into `runtime/`
+## 默认视图
+
+应用首次启动默认进入全宽 `量化`，顶部仍保留
+`驾驶舱 / 行情 / 量化 / 研究 / 智能体`。`行情` 依赖
+`/market-radar/api/*`，因此 Host 必须先挂 `market-radar` 再挂 `d01-quant`。
+
+## 目录
+
+- `server/server.mjs` — 独立 HTTP Host
+- `shell/` — DeepSeek 风格窗口与 React 挂载
+- `electron/main.cjs` — 窗口与 server 生命周期
+- `build.mjs` — shell 构建与 runtime 复制
+- `scripts/make-dmg.sh` — universal app + DMG
+- `build/icon.icns` — 米白底 + 深墨 D1 图标

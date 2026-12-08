@@ -1,8 +1,10 @@
 # D-01 · 行情与量化驾驶舱
 
-D-01 是 DeepSeek Harness 的一组插件：一个负责看盘，一个负责按纪律执行交易计划，两者装进同一个可拖分的双屏里，再通过 MCP 把读盘和纸面决策开放给外部 AI。
+D-01 是 DeepSeek Harness 的一组量化插件：看盘、按纪律执行交易计划、盘面大脑、事件与经验演化，装进同一个驾驶舱；也可以通过 MCP 把读盘和纸面决策开放给外部 AI。
 
-它全部在本地跑，用 Node 标准库实现，没有第三方依赖，也没有构建步骤。密钥、纸面账本和复盘数据都留在你自己的机器上。
+它全部在本地跑，Host 侧用 Node 标准库实现，浏览器侧只有一个打包产物。密钥、纸面账本和复盘数据都留在你自己的机器上。
+
+除 DSH 插件外，仓库还提供 **macOS 独立应用** `D-01 Cockpit.app`，复用同一套 Host 与前端，双击即可打开。设计与打包细节见 [`docs/DESKTOP-APP.md`](docs/DESKTOP-APP.md)。
 
 <img width="1200" height="800" alt="96e100f3-73b1-4957-a470-dcc8ee1dab97" src="https://github.com/user-attachments/assets/a263ef15-f947-438e-b286-4d8267bfa6d3" />
 <img width="1200" height="800" alt="50927c2c-be90-40d4-8e56-12c85f51e3f4" src="https://github.com/user-attachments/assets/5760de86-026f-4997-a117-45a7ced44596" />
@@ -28,7 +30,7 @@ https://github.com/AeolusJack/d01-suite
 **装完自检**
 
 1. 左侧栏只有 **D-01 Cockpit · 量化** 一个入口；
-2. 双屏默认左行情右量化，中缝可拖，顶部有运行状态和数据新鲜度；
+2. 默认进入驾驶舱/量化，顶部可切换五个视图，运行状态和数据新鲜度常驻；
 3. 右上角版本徽标显示当前版本，落后时会提示更新。
 
 如果只想要其中一个面板，可以用 git 子目录安装：`git+https://github.com/AeolusJack/d01-suite.git#path:/packages/market-radar`（量化换成 `packages/d01-quant`）。
@@ -40,9 +42,29 @@ https://github.com/AeolusJack/d01-suite
 **环境**
 
 - DSH 1.x（Web GUI）
-- Node 18+；MCP 控制面需要 Node ≥ 22.5（依赖 `node:sqlite`）
+- Node ≥ 22.5（Host 的 SQLite 记忆依赖 `node:sqlite`）
 - 两个子包都没有 npm 依赖，不需要 `pnpm install`
 - 如果访问不到币安 / 东方财富 / 新浪，需要本机代理，见文末「网络与代理」
+
+---
+
+## macOS 独立应用
+
+`apps/desktop/` 是 D-01 的 Electron 封装，不是第二套业务代码：
+
+- 复用 `packages/d01-quant/index.js` 的 Host 路由、引擎、记忆；
+- 复用根 `client.js` 的 Cockpit 前端；
+- 仍然读写 `~/.dsh/d01-quant/state`，和 DSH 插件共享同一份账本；
+- 单写者锁：DSH 里的 D-01 正在跑时，桌面应用只读。
+
+```bash
+cd apps/desktop
+npm install
+npm run start       # 开发
+npm run dmg         # universal .app + DMG
+```
+
+产物在 `apps/desktop/dist/`。当前版本 **1.0.6**，支持 Intel 与 Apple Silicon，ad-hoc 签名、不公证。完整架构、启动链路、打包流水线、安全边界和验证清单见 [`docs/DESKTOP-APP.md`](docs/DESKTOP-APP.md)。
 
 ---
 
@@ -50,7 +72,7 @@ https://github.com/AeolusJack/d01-suite
 
 ### 驾驶舱
 
-行情和量化并排，左边看图，右边下单。中间那条缝可以拖动，比例会记住；窄屏自动改成上下分屏。顶部常驻本轮运行状态（状态 + 权益）和数据新鲜度（几个源陈旧），行情图上方有一条当前真实开仓信号的窄条，带方向和强度，不用来回切页面找信号。
+驾驶舱把行情、量化、盘面大脑、事件与经验放进同一套顶部导航；运行台常驻本轮状态、权益、数据新鲜度和真实开仓信号。旧的双屏拖分布局作为兼容视图保留，可在驾驶舱内切换。
 
 ### D-01 行情
 
@@ -67,8 +89,9 @@ A股、币圈、合约三个页签，切页才拉数据，每 30 秒刷新一次
 - **执行**：目标驱动的合约交易，持仓、权益、进度、信号、流水都在面板上；停止横幅会直接写出是哪条边界触发的。
 - **移动止损**：浮盈 1R 抬到成本价，1.6R 后按 0.8R 跟随，默认开启，可在配置里改或关。
 - **风险监控**：只在多个坏信号同时出现时停机；单项越线冻结开新仓 45 分钟。
-- **盘面大脑**：跑起来后按间隔被动触发，只调四个旋钮（开仓门槛、暂停开新仓、移动止损松紧、单标的净分微调），碰不到仓位和杠杆，每次判断落盘可审计。
+- **盘面大脑**：跑起来后按间隔被动触发，只调四个旋钮（开仓门槛、暂停开新仓、移动止损松紧、单标的净分微调），碰不到仓位和杠杆，每次判断落盘可审计。所有 AI 判定统一走结构化 JSON 契约，16k 起步预算，支持 reasoning_content 提取与备用模型降级。
 - **持仓生命周期**：超过设定的最长持仓时间会先发 IM 通知（微信/飞书/Telegram 等接入的渠道），给你人工干预的窗口；没有干预则到期强平。
+- **演化与经验**：轨迹图、时间河、经验云、规律与认知盲区、经验验证；事件与剧本自动抽取、自动确认、人工删除干预。
 - **研究实验室**：一次取数跑正向和反向两遍回测，并排对比；也支持 threshold 参数扫描。
 - **成本**：每笔平仓记录往返手续费、滑点、资金费的定点分解，不靠毛盈亏自欺。
 
@@ -114,7 +137,7 @@ node packages/d01-quant/mcp/server.js
 
 ## 版本与更新
 
-- 版本号在仓库根 `package.json`，发布时打 `vX.Y.Z` 标签，历史见 [CHANGELOG.md](CHANGELOG.md)。
+- 版本号在仓库根 `package.json`（当前 `3.4.5`），macOS 应用版本在 `apps/desktop/package.json`（当前 `1.0.6`）；发布时打 `vX.Y.Z` 标签，历史见 [CHANGELOG.md](CHANGELOG.md)。
 - 面板右上角徽标显示本机安装版本、GitHub 最新提交和该提交的版本号，落后时出现「更新」按钮。
 - 更新走 DSH 插件管理器的 `updateBundle`，和插件管理器里的手动更新是同一条路径。第一次更新会把安装从跟随分支钉到具体 commit。
 - 回退：把 spec 钉到目标 commit，如 `git+https://github.com/AeolusJack/d01-suite.git#<完整 commit>`。
@@ -158,8 +181,9 @@ d01-suite/
 ├── icon.svg  locale/{zh,en}.json
 ├── README.md / README.en.md / CHANGELOG.md / LICENSE
 ├── compatibility-matrix.json  # DSH/Node/上游 commit 兼容矩阵
-├── docs/                      # ARCHITECTURE / DATA-SOURCES / STRATEGY-AUTHORING / PROGRESS / SPEC-GAPS
-├── tests/                     # 177 项回归测试
+├── docs/                      # ARCHITECTURE / DATA-SOURCES / DESKTOP-APP / STRATEGY-AUTHORING / PROGRESS
+├── apps/desktop/              # macOS 独立应用（Electron + 复用 Host/Client）
+├── tests/                     # 245 项回归测试
 └── packages/
     ├── cockpit/               # 驾驶舱 Client 源（双屏 + 信号条 + 研究 + 智能体 + 关于）
     ├── market-radar/          # 面板「D-01 行情」
@@ -190,7 +214,8 @@ d01-suite/
 
 - Host 侧没有构建：改 `packages/*/index.js` 后重载插件行；
 - 浏览器侧共用一个产物：改 `packages/<pkg>/client.js` → `node scripts/bundle-client.mjs` → 等 Client HMR 更新；
-- 自检：`npm run check`（bundle --check + node --check）+ `npm test`（177 项）；
+- 桌面应用：`cd apps/desktop && node build.mjs`，再 `npm run dmg`；
+- 自检：`npm run check`（bundle --check + node --check）+ `npm test`（245 项）；
 - 调试接口（只读、匿名）：`/market-radar/api/health|caps`、`/d01/api/health|snapshot|session|execution|catalog|archive|about|caps`；
 - 发版：改 `package.json` 的 `version` + 写 `CHANGELOG.md` → 提交 → `git tag vX.Y.Z && git push --tags` → GitHub 按标签写发布说明。
 
