@@ -11,7 +11,7 @@ const tmp = mkdtempSync(join(tmpdir(), 'd01-accept-'))
 try {
   const state = join(tmp, 'book', 'state')
   mkdirSync(state, { recursive: true })
-  const config = { trading: { venue: 'okx', mode: 'paper', liveEnabled: false, okx: { simulated: true } }, cloud: { enabled: false }, llm: { enabled: false } }
+  const config = { configVersion: 9, universe: ['BTCUSDT','ETHUSDT'], trading: { venue: 'okx', mode: 'paper', liveEnabled: false, okx: { simulated: true } }, cloud: { enabled: false }, llm: { enabled: false } }
   writeFileSync(join(state, 'config.json'), JSON.stringify(config))
   // Preserve the OS runtime only. Exchange variables, proxy credentials and
   // profile-specific settings must never reach the child process.
@@ -20,7 +20,8 @@ try {
     if (process.env[key]) env[key] = process.env[key]
   }
   const files = readdirSync(join(root, 'tests')).filter(name => name.endsWith('.test.mjs')).map(name => join(root, 'tests', name))
-  const args = process.argv.includes('--desktop') ? ['--input-type=module', '-e', `
+  const soak = process.argv.find(arg => arg.startsWith('--soak-minutes='))
+  const args = soak ? ['scripts/paper-soak.mjs', soak.slice('--soak-minutes='.length)] : process.argv.includes('--desktop') ? ['--input-type=module', '-e', `
     const { venueInfo } = await import('./apps/desktop/runtime/packages/d01-quant/quant/execution.js')
     const v = venueInfo()
     if (v.mode !== 'paper' || v.live || v.liveEnabled || v.configured || !v.simulated) throw Error('paper preflight failed')
