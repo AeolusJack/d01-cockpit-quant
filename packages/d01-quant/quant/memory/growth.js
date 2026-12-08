@@ -106,11 +106,27 @@ export function growth(db) {
   const nextProgress = next
     ? Math.round((next.criteria.filter(criterion => criterion.ok).length / next.criteria.length) * 100)
     : 100
+  const evidenceScore = Math.round(Math.min(100,
+    0.35 * Math.min(1, have.events / 1000) * 100
+    + 0.25 * Math.min(1, have.decisions / 1000) * 100
+    + 0.25 * Math.min(1, have.completenessPct / 100) * 100
+    + 0.15 * Math.min(1, have.reviewCoveragePct / 100) * 100))
+  const evaluationScore = Math.round(Math.min(100,
+    0.35 * Math.min(1, have.validated / 8) * 100
+    + 0.25 * Math.min(1, have.experiments / 20) * 100
+    + 0.20 * Math.max(0, Math.min(1, (have.benchmarkDeltaPct + 20) / 40)) * 100
+    + 0.20 * (have.criticalPending === 0 ? 100 : 0)))
   return {
     level,
     name: level ? rows[level - 1].name : '尚未开始',
     motto: level ? rows[level - 1].motto : '让引擎先记下第一笔真实决策',
     score: Math.round((level / 9) * 100),
+    // Evidence and evaluation are deliberately separate: a long journal is not
+    // the same as a validated method.
+    dimensions: {
+      evidence: { score: evidenceScore, label: '记录与证据', events: have.events, decisions: have.decisions, completenessPct: have.completenessPct },
+      evaluation: { score: evaluationScore, label: '验证与修正', experiments: have.experiments, validated: have.validated, benchmarkDeltaPct: have.benchmarkDeltaPct, criticalPending: have.criticalPending },
+    },
     next,
     nextProgress,
     levels: rows,

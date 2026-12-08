@@ -5949,7 +5949,7 @@ function createStore(initial) {
       const cards = [
         {
           label: '成长度', value: growth ? `Lv.${growth.level}` : '—', sub: growth?.name ?? '读取中',
-          hint: growth ? `下一级：${growth.next?.name ?? '已到顶'}（${growth.nextProgress}%）` : '',
+          hint: growth ? `下一级：${growth.next?.name ?? '已到顶'}（${growth.nextProgress}%）· 证据 ${growth.dimensions?.evidence?.score ?? '—'} / 验证 ${growth.dimensions?.evaluation?.score ?? '—'}` : '',
           color: growth?.level >= 6 ? UP : BRAND,
         },
         {
