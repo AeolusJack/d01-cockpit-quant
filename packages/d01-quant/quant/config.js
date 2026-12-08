@@ -106,15 +106,13 @@ export const CONFIG_DEFAULTS = {
   },
   trading: {
     venue: 'okx',                                   // 'okx' | 'binance'
-    // Private install: start on the real venue when keys are present. Without
-    // keys execution falls back to shadow/read-only, so this cannot trade blind.
-    mode: 'live',
-    liveEnabled: true,
+    mode: 'paper',
+    liveEnabled: false,
     testnet: true,
     maxNotionalUsd: 500,
     apiKey: null,
     apiSecret: null,
-    okx: { apiKey: null, apiSecret: null, passphrase: null, simulated: false },
+    okx: { apiKey: null, apiSecret: null, passphrase: null, simulated: true },
   },
   memory: {
     // Private evolution memory. Core correction is on by default: a critical
