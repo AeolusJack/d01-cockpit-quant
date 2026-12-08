@@ -4,23 +4,44 @@ import net from 'node:net'
 import tls from 'node:tls'
 import http from 'node:http'
 import https from 'node:https'
+import { execFileSync } from 'node:child_process'
 
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36'
 
-const PROXY_CANDIDATES = [
-  process.env.MARKET_RADAR_PROXY,
-  process.env.HTTPS_PROXY,
-  process.env.https_proxy,
-  process.env.ALL_PROXY,
-  'http://127.0.0.1:7890',
-  'http://127.0.0.1:7897',
-  'http://127.0.0.1:10809',
-].filter(Boolean)
+// Read the macOS system proxy each time, so changing the VPN/Clash port does
+// not require restarting D-01. Falls back to common ports when scutil is absent.
+function systemProxyCandidates() {
+  const out = []
+  try {
+    const text = execFileSync('scutil', ['--proxy'], { encoding: 'utf8', timeout: 1200 })
+    const host = (text.match(/HTTPProxy\s*:\s*(\S+)/) ?? text.match(/HTTPSProxy\s*:\s*(\S+)/) ?? [])[1]
+    const httpPort = (text.match(/HTTPPort\s*:\s*(\d+)/) ?? [])[1]
+    const httpsPort = (text.match(/HTTPSPort\s*:\s*(\d+)/) ?? [])[1]
+    const socksPort = (text.match(/SOCKSPort\s*:\s*(\d+)/) ?? [])[1]
+    if (host && httpPort) out.push(`http://${host}:${httpPort}`)
+    if (host && httpsPort) out.push(`http://${host}:${httpsPort}`)
+  } catch { /* scutil is macOS-only; ignore elsewhere */ }
+  return out
+}
+
+function proxyCandidates() {
+  return [...new Set([
+    process.env.MARKET_RADAR_PROXY,
+    process.env.HTTPS_PROXY,
+    process.env.https_proxy,
+    process.env.ALL_PROXY,
+    ...systemProxyCandidates(),
+    'http://127.0.0.1:7890',
+    'http://127.0.0.1:7897',
+    'http://127.0.0.1:10809',
+  ].filter(Boolean))]
+}
 
 const state = {
   proxy: null,            // 已验证可用的代理
   probe: null,            // 进行中的探测
   proxyCheckedAt: 0,
+  proxyAt: 0,
   hostDirectFailedAt: new Map(), // host -> ts，直连失败的域名，5 分钟内直接走代理
 }
 
@@ -96,17 +117,22 @@ async function viaProxy(url, { timeout, method, headers, body }) {
 }
 
 async function detectProxy() {
-  if (state.proxy) return state.proxy
+  if (state.proxy && Date.now() - state.proxyAt < 60000) return state.proxy
+  if (state.proxy && Date.now() - state.proxyAt >= 60000) {
+    state.proxy = null
+    state.proxyCheckedAt = 0
+  }
   if (state.probe) return state.probe
-  if (Date.now() - state.proxyCheckedAt < 30000) return null
+  if (Date.now() - state.proxyCheckedAt < 15000) return null
   state.proxyCheckedAt = Date.now()
   state.probe = (async () => {
     try {
-      for (const candidate of PROXY_CANDIDATES) {
+      for (const candidate of proxyCandidates()) {
         try {
-          const socket = await tunnel(candidate, 'fapi.binance.com', 443, 6000)
+          const socket = await tunnel(candidate, 'fapi.binance.com', 443, 4000)
           socket.destroy()
           state.proxy = candidate
+          state.proxyAt = Date.now()
           return candidate
         } catch {
           // 试下一个
@@ -183,6 +209,13 @@ export async function requestRaw(url, {
       return res
     } catch (err) {
       if (how === 'direct') state.hostDirectFailedAt.set(host, Date.now())
+      if (how === 'proxy') {
+        // A VPN port can disappear while the app is running. Force a fresh
+        // discovery next time instead of pinning the dead proxy forever.
+        state.proxy = null
+        state.proxyCheckedAt = 0
+        state.proxyAt = 0
+      }
       errors.push(`${how}: ${err?.message ?? err}`)
     }
   }
