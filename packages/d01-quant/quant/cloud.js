@@ -262,9 +262,16 @@ export async function exportCloud(cloud, { click = 'manual', force = false, push
       git(repoPath, ['commit', '-m', `data: ${createdSnapshot ? `snapshot ${month}` : `latest ${dateKey()}`}${version ? ` (${version})` : ''}`])
       commit = git(repoPath, ['rev-parse', '--short', 'HEAD'])
     }
+    if (createdSnapshot) {
+      try {
+        const snapshotCommit = git(repoPath, ['log', '--format=%H', '-1', '--', `snapshots/${month}`])
+        if (snapshotCommit) git(repoPath, ['tag', '-f', `data-${month}`, snapshotCommit, '-m', `D-01 data snapshot ${month}`])
+      } catch { /* tag is optional */ }
+    }
     if (push && cloud.remote) {
       try {
         git(repoPath, ['push', '-u', 'origin', 'main'])
+        if (createdSnapshot) git(repoPath, ['push', '--tags'])
       } catch (error) {
         pushError = String(error.message)
       }

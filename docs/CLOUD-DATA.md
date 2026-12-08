@@ -29,7 +29,7 @@ D01-Cloud/
   snapshots/2027-01/
 ```
 
-Git 历史本身就是版本；每月首次导出创建 `snapshots/YYYY-MM/`，之后只更新 `latest/`。`auto: true` 时，应用启动/每 6 小时检查一次，当月没有快照就自动导出。
+Git 历史本身就是版本；每月首次导出创建 `snapshots/YYYY-MM/` 并打 `data-YYYY-MM` 标签，之后只更新 `latest/`。`auto: true` 时，应用启动/每 6 小时检查一次，当月没有快照就自动导出。
 
 ## 首次配置
 
