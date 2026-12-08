@@ -6,6 +6,8 @@
  * and webServer.register(). Routes keep the same /d01/api/* contract as the
  * in-DSH panel, so the browser half runs unchanged.
  */
+import { randomUUID } from 'node:crypto'
+import { allowsDesktopRequest } from './access.mjs'
 import { createServer } from 'node:http'
 import { readFile, stat } from 'node:fs/promises'
 import { extname, join, normalize, resolve } from 'node:path'
@@ -91,8 +93,16 @@ function safeJoin(base, requestPath) {
 }
 
 export async function startServer({ port = 0, hostname = '127.0.0.1' } = {}) {
+  if (hostname !== '127.0.0.1') throw new Error('Desktop host requires loopback')
+  const windowToken = randomUUID()
   const server = createServer(async (req, res) => {
     try {
+      const host = hostname + ':' + server.address().port
+      res.setHeader('X-Frame-Options', 'DENY')
+      if (!allowsDesktopRequest(req.headers, host, windowToken)) {
+        res.writeHead(403).end()
+        return
+      }
       const url = new URL(req.url ?? '/', `http://${hostname}`)
       const route = routes.get(url.pathname)
       if (route) {
@@ -140,6 +150,7 @@ export async function startServer({ port = 0, hostname = '127.0.0.1' } = {}) {
   return {
     url: `http://${hostname}:${actualPort}`,
     port: actualPort,
+    windowToken,
     close: async () => {
       for (const dispose of disposers.splice(0)) { try { dispose() } catch { /* noop */ } }
       await new Promise(resolveClose => server.close(resolveClose))

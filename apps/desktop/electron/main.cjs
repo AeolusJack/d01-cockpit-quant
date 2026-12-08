@@ -30,9 +30,20 @@ async function boot() {
       sandbox: false,
     },
   })
+  const origin = serverHandle.url
+  win.webContents.session.webRequest.onBeforeSendHeaders((details, callback) => {
+    const headers = details.requestHeaders
+    if (details.webContentsId === win.webContents.id && new URL(details.url).origin === origin) {
+      headers['x-d01-window'] = serverHandle.windowToken
+    }
+    callback({ requestHeaders: headers })
+  })
+  win.webContents.on('will-navigate', (event, url) => {
+    if (new URL(url).origin !== origin) event.preventDefault()
+  })
   win.webContents.setWindowOpenHandler(({ url }) => {
-    if (url.startsWith('http://127.0.0.1') || url.startsWith('http://localhost')) return { action: 'allow' }
-    shell.openExternal(url)
+    const dest = new URL(url)
+    if (['https:', 'http:'].includes(dest.protocol) && dest.origin !== origin) void shell.openExternal(url)
     return { action: 'deny' }
   })
   mainWindow = win
