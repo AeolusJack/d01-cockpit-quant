@@ -1205,9 +1205,16 @@ window.__ModuleLoader__.load({
 
       useEffect(() => {
         let alive = true
+        let revision = 0
+        const updateSession = event => {
+          revision++
+          setStatus(old => ({ ...old, running: event.detail?.status === 'running' }))
+        }
+        window.addEventListener('d01:session', updateSession)
         const poll = () => {
+          const requested = ++revision
           void readJson(`${QUANT_API}/snapshot`).then((snap) => {
-            if (!alive) return
+            if (!alive || revision !== requested) return
             const signals = (snap?.instruments ?? [])
               .filter((it) => it?.signal && it.signal.direction && it.signal.direction !== 'flat' && !it.signal.vetoed)
               .map((it) => ({ key: it.key, label: it.label ?? it.key, direction: it.signal.direction, conviction: it.signal.conviction ?? null }))
@@ -1235,7 +1242,7 @@ window.__ModuleLoader__.load({
         }
         poll()
         const id = setInterval(poll, 15000)
-        return () => { alive = false; clearInterval(id) }
+        return () => { alive = false; clearInterval(id); window.removeEventListener('d01:session', updateSession) }
       }, [])
 
       useEffect(() => {

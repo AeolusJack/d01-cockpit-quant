@@ -484,10 +484,18 @@ function createStore(initial) {
       void loadBrainAudits()
     }
 
+    let refreshRevision = 0
+    function sessionChanged(session) {
+      refreshRevision++
+      store.patch({ session })
+      window.dispatchEvent(new CustomEvent('d01:session', { detail: { status: session.status } }))
+    }
     async function loadAll({ tick = false } = {}) {
+      const revision = ++refreshRevision
       try {
         const snapshot = await readJson(`${API}/snapshot${tick ? '?tick=1' : ''}`)
         const execution = await readJson(`${API}/execution?limit=30`)
+        if (revision !== refreshRevision) return
         store.patch({
           snapshot,
           execution,
@@ -501,6 +509,7 @@ function createStore(initial) {
           loading: false,
         })
       } catch (error) {
+        if (revision !== refreshRevision) return
         store.patch({ error: String(error?.message ?? error), loading: false })
       }
       const current = store.get()
@@ -671,9 +680,10 @@ function createStore(initial) {
       })
       if (store.get().extreme) query.set('extreme', '1')
       try {
-        await readJson(`${API}/start?${query.toString()}`, 90000)
+        const result = await readJson(`${API}/start?${query.toString()}`, 90000)
+        if (result.session) sessionChanged(result.session)
         store.patch({ coachOpen: false })
-        await loadAll({ tick: true })
+        void loadAll({ tick: true })
       } catch (error) {
         store.patch({ error: String(error?.message ?? error) })
       } finally {
@@ -811,7 +821,8 @@ function createStore(initial) {
       if (store.get().actionBusy) return
       store.patch({ actionBusy: 'stop', error: null })
       try {
-        await readJson(`${API}/stop?reason=manual`, 90000)
+        const result = await readJson(`${API}/stop?reason=manual`, 90000)
+        if (result.session) sessionChanged(result.session)
         store.patch({ confirmStop: false })
         await loadAll({ tick: false })
       } catch (error) {
