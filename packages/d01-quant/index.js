@@ -528,7 +528,7 @@ export function apply(ctx) {
       const atr = item.features?.atr
       const threshold = item.signal?.threshold
       const net = item.signal?.net
-      const riskPct = loadConfig().sizing?.riskPerTrade
+      const riskPct = loadConfig().sizing?.riskPerTrade ?? PAPER_DEFAULTS.riskPerTrade
       const equity = loadState().equity
       const research = { executionAllowed: false, evidence: item.evidence, alternative: '等待下一次合格行情', confidence: null }
       if (item.dataQuality !== 'live' || !(Date.now() - item.evidence?.receivedAt < 120000)

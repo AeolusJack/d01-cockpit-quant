@@ -111,7 +111,7 @@ test('strategy trace records plans and can roll back', () => {
 })
 
 test('a profitable archived combination matches its regime', () => {
-  writeFileSync(join(root, 'strategy-profiles.json'), JSON.stringify({ library: [{ conditions: { regimes: { trendUp: 20 } }, winRate: 60 }] }))
+  writeFileSync(join(root, 'strategy-profiles.json'), JSON.stringify({ library: [{ approved: true, conditions: { regimes: { trendUp: 20 } }, winRate: 60 }] }))
   const matched = matchStrategy('trendUp')
   assert.ok(matched)
   assert.ok(matched.conditions.regimes.trendUp >= 1)
@@ -146,4 +146,16 @@ test('60 and 270 day calls mature independently without overwriting the initial 
     assert.equal(mature.long.validation.accuracy, 1)
     assert.equal(mature.short.validation.sample, 1)
   } finally { db.close() }
+})
+
+test('frozen challenger requires complete unseen venue tape; identical strategies cannot outperform', async () => {
+  const { evaluateCandidate, evaluationWindow } = await import('../packages/d01-quant/quant/world/candidate-evaluation.js')
+  const candidate = { createdAt: new Date(1700000000000).toISOString(), parent: {}, weights: {}, fees: { takerBps: 4, slippageBps: 2 } }
+  const { from, end } = evaluationWindow(candidate)
+  const fixture = Array.from({ length: 318 }, (_,i) => [from+i*3600000,100,102,98,100,10,{source:'binance-perp'}])
+  assert.throws(() => evaluateCandidate(candidate, fixture, end-1))
+  assert.throws(() => evaluateCandidate(candidate, fixture.slice(1), end))
+  const result = evaluateCandidate(candidate, fixture,end)
+  assert.equal(result.net,result.parentNet)
+  assert.equal(result.passed,false)
 })

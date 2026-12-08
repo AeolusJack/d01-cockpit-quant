@@ -8,6 +8,8 @@
  * - stop/target only move after 20 closed trades;
  * - every accepted change is written to strategy-profiles.json with context.
  */
+import { evaluateCandidate, evaluationWindow, evaluationPolicy } from './candidate-evaluation.js'
+import { perpBars } from '../bars.js'
 import { createHash } from 'node:crypto'
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
@@ -82,7 +84,7 @@ export function evolveFromJournal({ journal = [], context = {} } = {}) {
     tuning.targetMultiple = Number(clamp(num(tuning.targetMultiple, 2.1) + ((total.winRate ?? 50) - 50) / 100 * 0.3 + (pf - 1) * 0.08, 1.2, 4).toFixed(2))
   }
 
-  const digest = createHash('sha256').update(JSON.stringify([rows, weights, tuning])).digest('hex')
+  const digest = createHash('sha256').update(JSON.stringify([rows, config.strategies, config.fees, weights, tuning])).digest('hex')
   const id = 'cand_' + digest.slice(0, 24)
   const previous = loadCandidates().find(row => row.id === id)
   if (previous) return { ...load(), candidate: previous }
@@ -91,6 +93,8 @@ export function evolveFromJournal({ journal = [], context = {} } = {}) {
     createdAt: new Date().toISOString(),
     status: 'candidate',
     sample: total.n,
+    parent: config.strategies,
+    fees: { takerBps: config.fees?.takerBps ?? 4, slippageBps: config.fees?.slippageBps ?? 2 },
     trainSample: rows.length,
     validationSample: 0,
     stats: total,
@@ -125,11 +129,29 @@ function saveCandidates(rows) {
   renameSync(tmp, CANDIDATE_FILE)
 }
 export function listCandidates() { return loadCandidates() }
+export async function verifyCandidate(id) {
+  let candidate = loadCandidates().find(row => row.id === id)
+  if (!candidate?.parent) throw Error('候选缺少冻结基线')
+  const { end } = evaluationWindow(candidate)
+  if (Date.now() < end) throw Error('独立验证窗口尚未结束')
+  const bars = await perpBars(evaluationPolicy.key, '1h', evaluationPolicy.warmup + evaluationPolicy.hours, { endTime: end - 1 })
+  const result = evaluateCandidate(candidate, bars)
+  const rows = loadCandidates()
+  candidate = rows.find(row => row.id === id)
+  if (!candidate || candidate.status === 'champion') throw Error('候选状态已变化')
+  candidate.validation = result
+  candidate.validationSample = result.sample
+  candidate.status = result.passed ? 'eligible' : 'insufficient'
+  saveCandidates(rows)
+  return result
+}
+
 export function promoteCandidate(id) {
   const rows = loadCandidates()
   const candidate = rows.find(row => row.id === id)
   if (!candidate) throw new Error('candidate not found')
   if (candidate.validation?.independent !== true || !candidate.validation?.passed) throw new Error('候选缺少独立验证')
+  if (JSON.stringify(loadConfig().strategies) !== JSON.stringify(candidate.parent)) throw Error('当前策略已偏离冻结基线')
   saveConfig({ strategies: { weights: candidate.weights, tuning: candidate.tuning } })
   candidate.status = 'champion'
   candidate.promotedAt = new Date().toISOString()
@@ -194,7 +216,7 @@ let matchCache = { at: 0, library: [] }
 export function matchStrategy(regime) {
   if (Date.now() - matchCache.at > 5000) matchCache = { at: Date.now(), library: load().library ?? [] }
   const library = matchCache.library
-  const candidates = library.filter(item => Number(item.conditions?.regimes?.[regime] ?? 0) > 0)
+  const candidates = library.filter(item => item.approved === true && Number(item.conditions?.regimes?.[regime] ?? 0) > 0)
   if (!candidates.length) return null
   const score = item => (Number(item.winRate ?? 0) / 100) * Math.max(1, Number(item.profitFactor ?? 1)) * Math.min(1, Number(item.sample ?? 0) / 30)
   return candidates.sort((a, b) => score(b) - score(a))[0]
