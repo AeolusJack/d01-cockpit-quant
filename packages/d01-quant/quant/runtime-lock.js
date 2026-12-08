@@ -14,6 +14,7 @@
  * to mutate while another live holder owns the lock.
  */
 import { openSync, writeFileSync, closeSync, readFileSync, rmSync } from 'node:fs'
+import { DatabaseSync } from 'node:sqlite'
 import { join } from 'node:path'
 import { randomUUID } from 'node:crypto'
 import { stateDir } from './paths.js'
@@ -22,6 +23,7 @@ const LOCK_FILE = join(stateDir(), 'runtime.lock')
 const HEARTBEAT_MS = 10_000
 const STALE_MS = 60_000   // a holder that hasn't heartbeated in 60s is dead
 
+let lease = null
 let held = false
 let heartbeat = null
 let bootId = null
@@ -65,7 +67,7 @@ function isStale(lock) {
 
 function startHeartbeat() {
   heartbeat = setInterval(() => {
-    try { writePayload() } catch { /* best effort */ }
+    try { if (isLockHeld()) writePayload() } catch { /* best effort */ }
   }, HEARTBEAT_MS)
   heartbeat.unref?.()
 }
@@ -76,7 +78,29 @@ function startHeartbeat() {
  * @returns {{ acquired: true, stole: boolean } | { acquired: false, holder: object|null }}
  */
 export function acquireLock() {
-  if (held) return { acquired: true, stole: false }
+  if (lease) return { acquired: isLockHeld(), stole: false }
+  // SQLite releases this dedicated write transaction on process death. It
+  // serializes stale-file takeovers without locking any application database.
+  const db = new DatabaseSync(join(stateDir(), 'runtime-lease.sqlite'))
+  try {
+    db.exec('BEGIN IMMEDIATE')
+    lease = db
+  } catch (error) {
+    db.close()
+    if (error.errcode === 5) return { acquired: false, stole: false, holder: readLock() }
+    throw error
+  }
+  try {
+    const result = acquireFile()
+    if (!result.acquired) releaseLock()
+    return result
+  } catch (error) {
+    releaseLock()
+    throw error
+  }
+}
+
+function acquireFile() {
   bootId = randomUUID()
 
   const tryCreate = (stoleStale) => {
@@ -111,19 +135,21 @@ export function acquireLock() {
 
 export function releaseLock() {
   if (heartbeat) { clearInterval(heartbeat); heartbeat = null }
-  if (held) {
+  if (isLockHeld()) {
     try { rmSync(LOCK_FILE, { force: true }) } catch { /* ignore */ }
-    held = false
   }
+  held = false
+  lease?.close()
+  lease = null
   bootId = null
 }
 
 export function isLockHeld() {
-  return held
+  return held && readLock()?.boot_id === bootId
 }
 
 export function lockStatus() {
-  if (held) return { held: true, pid: process.pid, boot_id: bootId }
+  if (isLockHeld()) return { held: true, pid: process.pid, boot_id: bootId }
   const lock = readLock()
   return { held: false, holder: lock ?? null, stale: lock ? isStale(lock) : null }
 }

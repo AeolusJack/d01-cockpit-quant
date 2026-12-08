@@ -220,6 +220,14 @@ function buildBacktest(def, config, bars, step, transformMode) {
   return { ...result, symbol: def.key, market: def.market }
 }
 
+const readOnlyViews = new Set(['health', 'about', 'capabilities', 'session', 'capital', 'knowledge', 'config', 'defaults', 'catalog',
+  'snapshot', 'execution', 'archive', 'archive/session', 'archive/trades', 'messages', 'notes', 'memory/summary', 'autotrain/status'])
+
+function readOnlyRoute(suffix, url) {
+  if (suffix === 'config') return !url.search
+  return readOnlyViews.has(suffix)
+}
+
 export function apply(ctx) {
   // Hand the runtime to the IM bridge; it resolves 'dshIm' lazily on every send,
   // so the load order between D-01 and the IM plugin does not matter.
@@ -242,6 +250,7 @@ export function apply(ctx) {
   ctx.effect(() => {
     let timer = null
     const run = async () => {
+      if (!isLockHeld()) return
       try {
         const result = await scanActorDrafts()
         for (const item of result.created ?? []) {
@@ -268,7 +277,7 @@ export function apply(ctx) {
   // 抽取后立即自动确认并打标；只有新增才推消息，避免刷屏。
   let newsScanBusy = false
   const autoIngestNews = async () => {
-    if (newsScanBusy) return { scanned: 0, created: 0, skipped: 0, busy: true }
+    if (!isLockHeld() || newsScanBusy) return { scanned: 0, created: 0, skipped: 0, busy: true }
     newsScanBusy = true
     try {
       const [jin, bb] = await Promise.all([
@@ -321,6 +330,12 @@ export function apply(ctx) {
               return
             }
             const url = new URL(req.url ?? '/', 'http://localhost')
+            if (!isLockHeld() && (method !== 'GET' || !readOnlyRoute(suffix, url))) {
+              res.statusCode = 423
+              res.setHeader('content-type', 'application/json; charset=utf-8')
+              res.end(JSON.stringify({ ok: false, error: '另一实例持有写入锁' }))
+              return
+            }
             const payload = await load(url, req)
             res.statusCode = 200
             res.setHeader('content-type', 'application/json; charset=utf-8')
@@ -577,7 +592,7 @@ export function apply(ctx) {
     endpoint('world', async () => worldView({ includeSectors: false }))
     endpoint('world-live', async url => worldView({ includeSectors: false, force: url.searchParams.get('force') === '1' }))
     endpoint('world-live/sectors', async () => ({ ok: true, sectors: await (await worldView({ includeSectors: true })).sectors }))
-    setTimeout(() => { void worldView({ includeSectors: false }).catch(() => {}) }, 2000)
+    setTimeout(() => { if (isLockHeld()) void worldView({ includeSectors: false }).catch(() => {}) }, 2000)
     endpoint('world/sectors', async () => {
       let sectors = await loadSectors().catch(() => [])
       if (!sectors.length) sectors = await loadSectors({ force: true }).catch(() => [])
@@ -1849,6 +1864,7 @@ export function apply(ctx) {
   ctx.effect(() => {
     let timer = null
     const run = async () => {
+      if (!isLockHeld()) return
       try {
         const cloud = { ...CLOUD_DEFAULTS, ...(loadConfig().cloud ?? {}) }
         const result = await autoExportIfDue(cloud, PKG.version)
@@ -1892,7 +1908,7 @@ export function apply(ctx) {
     }
     loop.timer = setInterval(() => { void tick() }, 60000)
     loop.timer.unref?.()
-    loop.checkpoint = setInterval(() => { try { checkpointAutotrain() } catch { /* never block the loop */ } }, 30000)
+    loop.checkpoint = setInterval(() => { try { if (isLockHeld()) checkpointAutotrain() } catch { /* never block the loop */ } }, 30000)
     loop.checkpoint.unref?.()
     return () => { if (loop.timer) clearInterval(loop.timer); if (loop.checkpoint) clearInterval(loop.checkpoint) }
   }, 'd01-quant: session loop')
