@@ -107,3 +107,26 @@ test('transport refuses a revoked dispatch before any socket request', async () 
   const { requestRaw } = await import('../packages/d01-quant/net.js')
   await assert.rejects(requestRaw('http://127.0.0.1:1', { beforeSend: () => false, retryTransport: false }), { code: 'D01_PRE_DISPATCH' })
 })
+
+test('recovery after book rename before order update uses the durable fill checkpoint', async () => {
+  const { updateOrder, orderView } = await import('../packages/d01-quant/quant/execution.js')
+  const info = { live: true, venue: 'fixture', simulated: true, accountFingerprint: 'test-crash' }
+  const request = { canSend: () => true, position: { key: 'C', side: 'long', stop: 9 }, qty: 5, price: 10 }
+  let status = 'partially_filled'
+  let sends = 0
+  const adapter = { marketOrder() { sends++; return { orderId: 'crash' } },
+    orderStatus: () => ({ status, filledQty: 2, orderId: 'crash' }), orderFills: () => [{ id:'f', qty:2, price:11, fee:0.5, currency:'USDT' }] }
+  await submitProposal(resetState(1000), request, {}, info, adapter)
+  const [order] = pendingOrders()
+  updateOrder(order.clientOrderId, { status:'sent', filledQty:0, fills:[] })
+  const restored = loadState()
+  await replayOrders(restored,info,adapter)
+  assert.equal(restored.equity,999.5)
+  assert.equal(restored.positions.C.qty,2)
+  assert.equal(orderView(1).rows[0].reservedNotional,30)
+  status = 'canceled'
+  await replayOrders(restored,info,adapter)
+  assert.equal(orderView(1).pending,0)
+  assert.deepEqual(loadState().orderCheckpoints,{})
+  assert.equal(sends,1)
+})

@@ -1935,6 +1935,10 @@ function createStore(initial) {
     function ExecutionTable({ state, t }) {
       const execution = state.execution ?? {}
       const events = execution.events ?? []
+      const [stage, setStage] = useState('')
+      const ledger = execution.orders
+      const labels = { intent: '意图', sent: '已发送', acked: '已受理', unknown: '待核对', partially_filled: '部分成交',
+        filled: '全部成交', rejected: '拒单', canceled: '撤单', expired: '过期' }
       const stamp = (ts) => {
         if (!ts) return '—'
         const date = new Date(ts)
@@ -1972,6 +1976,16 @@ function createStore(initial) {
         hint: t('exec.hint'),
         right: h('span', { style: { fontSize: 9.5, color: MUTED } }, `${t('exec.count')} ${execution.total ?? 0}`),
       },
+      h('details', { style: { padding: '5px 0', fontSize: 11 } },
+        h('summary', null, `交易所订单 · 待确认 ${ledger?.pending ?? '—'} / 共 ${ledger?.total ?? '—'}`),
+        h('select', { value: stage, onChange: e => setStage(e.target.value), 'aria-label': '按订单状态筛选' },
+          h('option', { value: '' }, '全部状态'), ...Object.entries(labels).map(([k,v]) => h('option', { key:k, value:k }, v))),
+        !(ledger?.rows ?? []).some(row => !stage || row.status === stage) ? h('p', null, '当前记录中没有此类订单') : null,
+        ...(ledger?.rows ?? []).filter(row => !stage || row.status === stage).map(row => h('details', { key: row.clientOrderId },
+          h('summary', null, `${row.key} · ${row.venue} · ${labels[row.status] ?? row.status} · 成交 ${row.filledQty ?? '未知'} / ${row.qty}`),
+          h('p', null, `${row.clientOrderId} · ${row.reduceOnly ? '减仓' : '开仓'} · 均价 ${row.avgPrice ?? '未知'} · 预留 ${row.reservedNotional ?? '未知'} USDT`),
+          h('p', null, `成交偏差 ${row.executionDeviationUsd ?? '未知'} USDT · 手续费 ${row.feeKind === 'observed' ? '观测' : row.feeKind === 'inferred' ? '推断' : '未知'} ${row.feeCurrencies?.join('/') ?? ''} · 对账 ${row.reconciledAt ? evTime(row.reconciledAt) : '待核对'}`),
+          h('p', null, (row.history ?? []).map(item => (labels[item.status] ?? item.status) + ' ' + stamp(item.at)).join(' → '))))),
       h('div', { style: { display: 'grid', gridTemplateColumns: '54px minmax(0,1fr) 54px 1fr 70px 52px', gap: 6, fontSize: 9, color: MUTED, padding: '0 4px 3px' } },
         h('span', null, t('exec.time')), h('span', null, t('exec.name')), h('span', null, t('exec.action')),
         h('span', null, t('exec.detail')), h('span', { style: { textAlign: 'right' } }, t('exec.price')), h('span', { style: { textAlign: 'right' } }, t('exec.latency'))),

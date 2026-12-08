@@ -15,7 +15,7 @@ import { ashareBars, cryptoBars, flowWindows, perpBars } from './quant/bars.js'
 import { PAPER_DEFAULTS, canInitializeCapital, loadState, resetState as resetPaperState, summarise } from './quant/paper.js'
 import { capitalPlan, venueCapital } from './quant/capital.js'
 import { historyDefaults } from './quant/defaults.js'
-import { logEvent, recentEvents, venueInfo, pendingOrders } from './quant/execution.js'
+import { logEvent, recentEvents, orderView, venueInfo, pendingOrders } from './quant/execution.js'
 import { getSession, start as startSession, stop as stopSession } from './quant/session.js'
 import { userStrategyInfo } from './quant/user.js'
 import { clearSecrets, isMasked, loadConfig, publicConfig, saveConfig, saveSizing, resetConfig, universeOf, secretsOf } from './quant/config.js'
@@ -1099,7 +1099,7 @@ export function apply(ctx) {
 
     endpoint('execution', async (url) => {
       const limit = Math.min(200, Math.max(1, Number(url.searchParams.get('limit') ?? '40')))
-      return { ...recentEvents(limit), venue: venueInfo(), user: userStrategyInfo(), session: getSession().status, config: publicConfig() }
+      return { ...recentEvents(limit), orders: orderView(limit), venue: venueInfo(), user: userStrategyInfo(), session: getSession().status, config: publicConfig() }
     })
 
     endpoint('catalog', async () => ({ strategies: catalogOf(), paper: paperDefaults() }))

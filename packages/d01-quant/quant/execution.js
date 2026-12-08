@@ -123,6 +123,20 @@ export function recentOrders(limit = 50) {
   return readOrders().slice(0, Math.max(1, limit))
 }
 
+export function orderView(limit = 30) {
+  const rows = readOrders()
+  const pending = rows.filter(row => !finalStates.has(row.status))
+  const visible = [...pending, ...rows.filter(row => finalStates.has(row.status))].slice(0, limit)
+  return {
+    total: rows.length, pending: pending.length,
+    rows: visible.map(({ clientOrderId, key, venue, simulated, status, reduceOnly, qty, filledQty, avgPrice,
+      reservedNotional, executionDeviationUsd, feeKind, fills, history, reconciledAt }) => ({
+      clientOrderId, key, venue, simulated, status, reduceOnly, qty, filledQty, avgPrice, reservedNotional, executionDeviationUsd,
+      feeKind, feeCurrencies: [...new Set((fills ?? []).map(row => row.currency).filter(Boolean))], history, reconciledAt,
+    })),
+  }
+}
+
 export function orderByClientId(clientOrderId) {
   return readOrders().find(order => order.clientOrderId === clientOrderId) ?? null
 }
