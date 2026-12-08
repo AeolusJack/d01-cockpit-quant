@@ -6,7 +6,7 @@
  * right now, why (per-rule contributions), what would the ticket look like,
  * how is the account doing, what risk is on, and what the LLM overlay said.
  */
-import { barEvidence } from './bar-evidence.js'
+import { barEvidence, usableMark } from './bar-evidence.js'
 import * as bars from './bars.js'
 import { featureSet } from './indicators.js'
 import { describeRegime } from './regime.js'
@@ -384,8 +384,9 @@ function pushTradeNotice(event) {
 
 async function closeSelected(state, key, price, reason, options) {
   const position = state.positions[key]
-  if (!position) return null
+  if (!position || !Number.isFinite(price) || price <= 0) return null
   if (venueInfo().live) return submitProposal(state, { position: { ...position }, qty: position.qty * (options.portion ?? 1), price, reason, reduceOnly: true }, options.fees)
+  if (position.clientOrderId || position.accountFingerprint) return null
   return paper.closeInstrument(state, key, price, reason, options)
 }
 
@@ -396,7 +397,8 @@ export function recoverExecution() {
 export function closePaper(keys, reason) {
   return queued(async () => {
     const state = paper.loadState()
-    const marks = Object.fromEntries((lastGood()?.instruments ?? []).map(item => [item.key, item.price]))
+    const venue = venueInfo()
+    const marks = Object.fromEntries((lastGood()?.instruments ?? []).filter(item => usableMark(item, venue)).map(item => [item.key, item.price]))
     return closeEverything(state, marks, loadConfig(), reason, Date.now(), keys)
   })
 }
@@ -405,7 +407,7 @@ async function closeEverything(state, marks, config, reason, ts, keys) {
   const closed = []
   for (const [key, pos] of Object.entries(state.positions)) {
     if (keys && !keys.includes('all') && !keys.includes(key)) continue
-    const trade = await closeSelected(state, key, marks[key] ?? pos.lastPrice ?? pos.entry, reason, { fees: config.fees, ts })
+    const trade = await closeSelected(state, key, marks[key] ?? (venueInfo().live ? pos.lastPrice ?? pos.entry : null), reason, { fees: config.fees, ts })
     if (trade) closed.push(trade)
   }
   for (const trade of closed) {
@@ -541,7 +543,8 @@ async function buildSnapshot({ tick = false } = {}) {
   })
 
   const state = paper.loadState()
-  const armed = venueInfo().live
+  const venue = venueInfo()
+  const armed = venue.live
   if (tick && armed) await replayOrders(state)
   const recovery = recoveryStatus()
   let current = state
@@ -551,7 +554,8 @@ async function buildSnapshot({ tick = false } = {}) {
   const beforeKeys = new Set(Object.keys(state.positions ?? {}))
   let events = []
   const sessionBefore = getSession()
-  const marks = Object.fromEntries(instruments.map(item => [item.key, item.price]))
+  const priced = instruments.filter(item => usableMark(item, venue))
+  const marks = Object.fromEntries(priced.map(item => [item.key, item.price]))
   let risk = null
   let coreSummary = null
 
@@ -589,7 +593,7 @@ async function buildSnapshot({ tick = false } = {}) {
           // entries: dropping `direction` is enough, paper.step only opens on it.
           signalDirection: direction ?? (raw === 'flat' ? null : raw),
           direction: frozen ? null : direction,
-          dataQuality: item.dataQuality ?? 'unknown',
+          dataQuality: usableMark(item, venue) ? 'live' : 'degraded',
           ...exitPlanFor(item.plan, item.price, raw, direction),
           fundingApr: item.extras?.fundingApr ?? null,
         }
@@ -866,7 +870,7 @@ async function buildSnapshot({ tick = false } = {}) {
       }).catch(() => null)
     }
     for (const item of hp.close) {
-      const price = marks[item.key] ?? current.positions[item.key]?.lastPrice ?? current.positions[item.key]?.entry
+      const price = marks[item.key]
       const trade = await closeSelected(current, item.key, price, 'deadline', { fees: config.fees })
       if (!trade) continue
       paper.saveState(current)
@@ -901,11 +905,11 @@ async function buildSnapshot({ tick = false } = {}) {
   // ---- risk monitor: negative pain and positive give-back -----------------
   const fundingByKey = {}
   const premiumByKey = {}
-  for (const item of instruments) {
+  for (const item of priced) {
     if (item.extras?.fundingApr !== undefined) fundingByKey[item.key] = item.extras.fundingApr
     if (item.extras?.premiumBps !== undefined) premiumByKey[item.key] = item.extras.premiumBps
   }
-  risk = assessRisk({ instruments, summary, session: sessionBefore, config, extras: { fundingByKey, premiumByKey } })
+  risk = assessRisk({ instruments: priced, summary, session: sessionBefore, config, extras: { fundingByKey, premiumByKey } })
   if (live && validRun()) {
     const act = riskReaction(risk)
     // De-risking and locking only make sense once; repeat the same cut every tick
@@ -922,7 +926,7 @@ async function buildSnapshot({ tick = false } = {}) {
         : targets.length ? targets.map(item => item.key) : (summary.openPositions ?? []).map(position => position.key)
       let touched = 0
       for (const key of keys) {
-        const price = marks[key] ?? current.positions[key]?.lastPrice ?? current.positions[key]?.entry
+        const price = marks[key]
         const trade = await closeSelected(current, key, price, act.kind === 'lock' ? 'risk-lock' : 'risk-derisk', {
           fees: config.fees,
           portion: act.portion ?? 0.5,

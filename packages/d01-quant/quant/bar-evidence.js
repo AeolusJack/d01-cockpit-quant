@@ -12,3 +12,11 @@ export function barEvidence(def, bar, quality, receivedAt) {
     observedAt: null, availableAt: receivedAt, quality: status, reason, revision: 1,
     closed: Number.isFinite(barStart) && receivedAt >= barStart + 3600000 }
 }
+
+/** A cached snapshot can outlive the freshness classification at receipt. */
+export function usableMark(item, venue, now = Date.now()) {
+  const evidence = item?.evidence
+  if (item?.dataQuality !== 'live' || !Number.isFinite(item.price) || item.price <= 0 || !Number.isFinite(evidence?.barStart)
+      || evidence.barStart > now || now - evidence.barStart >= 7200000) return false
+  return !venue.live || evidence.source === ({ binance: 'binance-perp', okx: 'okx-swap' })[venue.venue]
+}

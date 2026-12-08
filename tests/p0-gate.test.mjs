@@ -98,3 +98,20 @@ test('shadow and unknown transform modes carry no entry direction', () => {
   for (const mode of ['shadow','invalid']) assert.equal(engine.entryDirection('long', mode), null)
   assert.equal(engine.entryDirection('long', 'reverse'), 'short')
 })
+
+test('a marked venue holding cannot be filled or mixed with new paper entries on mode switch', () => {
+  const state = fresh()
+  paper.step(state, [update()])
+  state.positions.BTCUSDT.clientOrderId = 'fixture'
+  const before = structuredClone(state.positions)
+  paper.step(state, [update({ low: 88 }), update({ key: 'OTHER' })])
+  assert.deepEqual(state.positions, before)
+})
+
+test('cached snapshot marks must still match the current venue and time', async () => {
+  const { usableMark } = await import('../packages/d01-quant/quant/bar-evidence.js')
+  const item = { dataQuality: 'live', price: 123, evidence: { source: 'binance-perp', barStart: 10000 } }
+  assert.equal(usableMark(item, { live: true, venue: 'binance' }, 12000), true)
+  assert.equal(usableMark(item, { live: true, venue: 'okx' }, 12000), false)
+  assert.equal(usableMark(item, { live: false }, 7210000), false)
+})

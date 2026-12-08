@@ -231,10 +231,12 @@ export function step(state, updates, { threshold = PAPER_DEFAULTS.threshold, ts 
     }
   const events = []
   const trails = []
+  const foreignBook = !proposals && Object.values(state.positions).some(p => p.clientOrderId || p.accountFingerprint)
   for (const update of updates) {
     if (update.dataQuality != null && update.dataQuality !== 'live') continue
     const position = state.positions[update.key]
     if (position) {
+      if (!proposals && (position.clientOrderId || position.accountFingerprint)) continue
       // Funding settles every 8h on Binance; accruing it proportionally keeps the
       // simulated PnL honest for positions held across a settlement window.
       if (useFunding && Number.isFinite(update.fundingApr)) {
@@ -298,7 +300,7 @@ export function step(state, updates, { threshold = PAPER_DEFAULTS.threshold, ts 
     }
     if (!canExecute(update, update.direction === 'long', true)) continue
     if (!Number.isFinite(state.equity) || state.equity <= 0 || !['long','short'].includes(update.direction) || !Number.isFinite(update.conviction) || update.conviction < threshold) continue
-    if (blockAll || blockOpen === true || (blockOpen && blockOpen.has?.(update.key))) continue
+    if (foreignBook || blockAll || blockOpen === true || (blockOpen && blockOpen.has?.(update.key))) continue
     if (Object.keys(state.positions).length >= PAPER_DEFAULTS.maxPositions) continue
     if (!(update.stopDistance > 0) || !Number.isFinite(update.price) || update.price <= 0) continue
     const entryPrice = Number(update.price)
