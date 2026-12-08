@@ -200,11 +200,11 @@ export async function test() {
 }
 
 /** Read one order by exchange id. Used to confirm market fills explicitly. */
-export async function orderStatus(symbol, orderId) {
-  const row = await signed('GET', '/fapi/v1/order', { symbol, orderId: String(orderId) })
+export async function orderStatus(symbol, orderId, clientOrderId) {
+  const row = await signed('GET', '/fapi/v1/order', { symbol, ...(orderId ? { orderId: String(orderId) } : { origClientOrderId: clientOrderId }) })
   return {
     status: row?.status ?? 'unknown',
-    filledQty: Number(row?.executedQty ?? 0),
+    filledQty: row?.executedQty == null ? null : Number(row.executedQty),
     avgPrice: Number(row?.avgPrice ?? 0),
     orderId: row?.orderId ?? orderId,
     raw: row,

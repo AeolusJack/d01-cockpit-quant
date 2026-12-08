@@ -106,19 +106,26 @@ export function logDecision(event) {
 const ORDER_FILE = join(STATE_DIR, 'orders.json')
 const ORDER_LIMIT = 500
 
+const finalStates = new Set(['filled', 'rejected', 'expired', 'canceled'])
+function readOrders() {
+  if (!existsSync(ORDER_FILE)) return []
+  const rows = JSON.parse(readFileSync(ORDER_FILE, 'utf8')).orders
+  if (!Array.isArray(rows)) throw new Error('订单账本无法解析')
+  return rows
+}
+
 export function recentOrders(limit = 50) {
-  const file = readJson(ORDER_FILE, { orders: [] })
-  return (file.orders ?? []).slice(0, Math.max(1, limit))
+  return readOrders().slice(0, Math.max(1, limit))
 }
 
 export function orderByClientId(clientOrderId) {
-  return recentOrders(ORDER_LIMIT).find(order => order.clientOrderId === clientOrderId) ?? null
+  return readOrders().find(order => order.clientOrderId === clientOrderId) ?? null
 }
 
 /** Orders that left the process but never reached a terminal state. */
 export function pendingOrders({ olderThanMs = 0 } = {}) {
   const cutoff = Date.now() - Math.max(0, Number(olderThanMs) || 0)
-  return recentOrders(ORDER_LIMIT).filter(order => ['sent', 'acked', 'unknown'].includes(order.status) && Number(order.updatedAt ?? 0) <= cutoff)
+  return readOrders().filter(order => !finalStates.has(order.status) && Number(order.updatedAt ?? 0) <= cutoff)
 }
 
 /**
@@ -139,9 +146,9 @@ export function recoverStaleOrders({ olderThanMs = 10 * 60_000 } = {}) {
 }
 
 export function recordOrder(order) {
-  const file = readJson(ORDER_FILE, { orders: [] })
+  const rows = readOrders()
   const now = Date.now()
-  const existing = (file.orders ?? []).find(row => row.clientOrderId === order.clientOrderId)
+  const existing = rows.find(row => row.clientOrderId === order.clientOrderId)
   const entry = {
     ...existing,
     ...order,
@@ -149,8 +156,14 @@ export function recordOrder(order) {
     updatedAt: now,
     history: [...(existing?.history ?? []), { at: now, status: order.status }].slice(-20),
   }
-  const orders = [entry, ...(file.orders ?? []).filter(row => row.clientOrderId !== entry.clientOrderId)].slice(0, ORDER_LIMIT)
+  const orders = [entry, ...rows.filter(row => row.clientOrderId !== entry.clientOrderId)].filter((row, i) => i < ORDER_LIMIT || !finalStates.has(row.status))
   writeJson(ORDER_FILE, { orders, updatedAt: now })
+  if (existing?.status !== entry.status || existing?.filledQty !== entry.filledQty) {
+    try {
+      const { clientOrderId, key, venue, side, qty, price, status, orderId, filledQty, avgPrice, reason } = entry
+      logEvent({ kind: 'order', clientOrderId, key, venue, side, qty, price, status, orderId, filledQty, avgPrice, reason })
+    } catch { /* The order ledger is authoritative. */ }
+  }
   return entry
 }
 

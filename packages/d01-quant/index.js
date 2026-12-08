@@ -9,17 +9,17 @@
  *
  * Routes are anonymous same-origin JSON under /d01/api.
  */
-import { snapshot as quantSnapshot, setError as setQuantError, catalogOf, lastGood, resumeIfNeeded, UNIVERSE } from './quant/engine.js'
+import { snapshot as quantSnapshot, setError as setQuantError, catalogOf, recoverExecution, closePaper, lastGood, resumeIfNeeded, UNIVERSE } from './quant/engine.js'
 import { backtest as runBacktestSeries } from './quant/backtest.js'
 import { ashareBars, perpBars } from './quant/bars.js'
-import { PAPER_DEFAULTS, loadState, resetState as resetPaperState, summarise, closeAll, closeInstrument, saveState } from './quant/paper.js'
+import { PAPER_DEFAULTS, loadState, resetState as resetPaperState, summarise } from './quant/paper.js'
 import { capitalPlan, venueCapital } from './quant/capital.js'
 import { historyDefaults } from './quant/defaults.js'
 import { logEvent, recentEvents, venueInfo } from './quant/execution.js'
 import { getSession, start as startSession, stop as stopSession } from './quant/session.js'
 import { userStrategyInfo } from './quant/user.js'
 import { clearSecrets, isMasked, loadConfig, publicConfig, saveConfig, saveSizing, resetConfig, universeOf, secretsOf } from './quant/config.js'
-import { applySettings, positions as venuePositions, balance as venueBalance, marketOrder, test as venueTest } from './quant/venue.js'
+import { applySettings, positions as venuePositions, balance as venueBalance, test as venueTest } from './quant/venue.js'
 import {
   applySettings as okxApplySettings,
   balance as okxBalance,
@@ -157,49 +157,6 @@ function equityNow() {
   const state = loadState()
   const summary = summarise(state, marksOf())
   return { equity: summary.equity ?? state.equity, summary, state }
-}
-
-async function closePaper(keys, reason) {
-  const state = loadState()
-  const marks = marksOf()
-  const config = loadConfig()
-  const trades = []
-  if (!keys || keys.includes('all')) {
-    trades.push(...closeAll(state, marks, reason, { fees: config.fees }))
-  } else {
-    for (const key of keys) {
-      const price = marks[key] ?? state.positions[key]?.lastPrice ?? state.positions[key]?.entry
-      const trade = closeInstrument(state, key, price, reason, { fees: config.fees })
-      if (trade) trades.push(trade)
-    }
-  }
-  saveState(state)
-  for (const trade of trades) {
-    logEvent({
-      kind: 'trade',
-      action: 'close',
-      key: trade.key,
-      label: trade.label,
-      side: trade.side,
-      qty: trade.qty,
-      price: trade.exit,
-      pnl: trade.pnl,
-      fee: trade.fee,
-      funding: trade.funding,
-      status: 'filled',
-      venue: venueInfo().live ? 'binance' : 'paper',
-      reason: trade.reason,
-      note: `费用 ${trade.fee} · 资金费 ${trade.funding}`,
-    })
-    if (venueInfo().live) {
-      try {
-        await marketOrder({ symbol: trade.key, side: trade.side === 'long' ? 'SELL' : 'BUY', qty: trade.qty, reduceOnly: true })
-      } catch (error) {
-        logEvent({ kind: 'order', key: trade.key, status: 'rejected', venue: 'binance', note: String(error?.message ?? error).slice(0, 160) })
-      }
-    }
-  }
-  return trades
 }
 
 /**
@@ -1892,6 +1849,7 @@ export function apply(ctx) {
 
   // The machine only trades while a session is running; the loop itself is cheap.
   ctx.effect(() => {
+    if (isLockHeld() && venueInfo().live) void recoverExecution().catch(setQuantError)
     const loop = { timer: null, busy: false }
     const tick = async () => {
       if (loop.busy) return

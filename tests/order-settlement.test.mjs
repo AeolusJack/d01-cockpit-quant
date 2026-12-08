@@ -1,0 +1,62 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import { mkdtempSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+process.env.D01_STATE_DIR = mkdtempSync(join(tmpdir(), 'd01-fills-'))
+const { submitProposal, replayOrders } = await import('../packages/d01-quant/quant/order-settlement.js')
+const { resetState, loadState } = await import('../packages/d01-quant/quant/paper.js')
+const { pendingOrders, recentOrders } = await import('../packages/d01-quant/quant/execution.js')
+
+test('lost ack, partial entry and partial exit replay from cumulative venue reports', async () => {
+  const info = { live: true, venue: 'fake', simulated: true }
+  let report
+  let submissions = 0
+  const adapter = {
+    marketOrder() { if (++submissions === 1) throw Error('lost ack'); return { orderId: 'exit' } },
+    orderStatus(key, id, clientId) { assert.ok(id || clientId); return report },
+  }
+  let state = resetState(1000)
+  const position = { key: 'TEST', side: 'long', leverage: 1, qty: 10 }
+  const request = { position, qty: 10, price: 10, reason: 'entry', reduceOnly: false }
+  await submitProposal(state, request, { takerBps: 0 }, info, adapter)
+  assert.equal(pendingOrders()[0].status, 'unknown')
+  report = { status: 'partially_filled', avgPrice: 10, filledQty: 3, orderId: 'entry' }
+  await replayOrders(state, info, adapter)
+  assert.equal(state.positions.TEST.qty, 3)
+  assert.equal(pendingOrders()[0].reservedNotional, 70)
+  state = loadState()
+  await replayOrders(state, info, adapter)
+  assert.equal(state.positions.TEST.qty, 3)
+  report = { ...report, status: 'canceled', avgPrice: 12, filledQty: 5 }
+  await replayOrders(state, info, adapter)
+  assert.equal(state.positions.TEST.entry, 12)
+  assert.equal(recentOrders()[0].reservedNotional, 0)
+  report = { status: 'partially_filled', avgPrice: 14, filledQty: 2 }
+  await submitProposal(state, { ...request, position: state.positions.TEST, qty: 5, reduceOnly: true }, { takerBps: 0 }, info, adapter)
+  assert.equal(state.positions.TEST.qty, 3)
+  state = loadState()
+  await replayOrders(state, info, adapter)
+  assert.equal(state.trades.length, 1)
+  report = { status: 'expired', avgPrice: 15, filledQty: 3 }
+  await replayOrders(state, info, adapter)
+  assert.equal(state.positions.TEST.qty, 2)
+  assert.equal(state.equity, 1009)
+  assert.equal(pendingOrders().length, 0)
+  assert.equal(submissions, 2)
+})
+
+test('terminal zero-fill reports release reservations without booking a position', async () => {
+  const info = { live: true, venue: 'fake', simulated: true }
+  const state = resetState(1000)
+  for (const status of ['rejected', 'canceled', 'expired']) {
+    const adapter = {
+      marketOrder: () => ({ orderId: status }),
+      orderStatus: () => ({ status, filledQty: 0, avgPrice: null }),
+    }
+    await submitProposal(state, { position: { key: 'TEST', side: 'long' }, qty: 1, price: 20, reduceOnly: false }, {}, info, adapter)
+    assert.equal(recentOrders()[0].status, status)
+    assert.equal(recentOrders()[0].reservedNotional, 0)
+    assert.deepEqual(state.positions, {})
+  }
+})

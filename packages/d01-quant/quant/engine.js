@@ -16,7 +16,7 @@ import { evaluateHolding } from './holding-policy.js'
 import { summarizeDecision } from './decision.js'
 import * as paper from './paper.js'
 import { PERP_DEFAULTS, describeBook } from './portfolio.js'
-import { logDecision, logEvent, recentEvents, venueInfo, recordOrder, updateOrder, recoverStaleOrders } from './execution.js'
+import { logDecision, logEvent, recentEvents, venueInfo, pendingOrders } from './execution.js'
 import { userStrategies } from './user.js'
 import { buildReview, getSession, markEquity, noteOpen, noteTrade, progressOf, resume as resumeSession, saveReview, stop as stopSession, syncOpens } from './session.js'
 import { listSizingPlans, recordEquity as archiveEquity, recordSizingPlan, recordSession } from './archive.js'
@@ -27,7 +27,7 @@ import { join } from 'node:path'
 import { readFileSync, writeFileSync } from 'node:fs'
 import { stateDir } from './paths.js'
 import { kindOf as notifyKind, notify } from './notify.js'
-import { marketOrder, orderStatus as binanceOrderStatus } from './venue.js'
+import { submitProposal, replayOrders } from './order-settlement.js'
 import { check as reconcileLive } from './reconcile.js'
 import { captureTick } from './memory/capture.js'
 import { gateFor, structuredCore } from './memory/core.js'
@@ -39,24 +39,12 @@ import { flowView } from './world/flow.js'
 import { eventBias, listEvents } from './world/events.js'
 import { autotrainRisk, recordAutotrain } from './autotrain.js'
 import { memoryDb } from './memory/store.js'
-import { marketOrder as okxMarketOrder, applySettings as okxApplySettings, test as okxTest, orderStatus as okxOrderStatus } from './venue-okx.js'
 import { cached, json } from '../net.js'
 import { pushMessage } from './messages.js'
 
-let bootRecovery = null
-
-/** One-shot, conservative check for orders left in flight by a crash. */
 export function recoveryStatus() {
-  if (!bootRecovery) {
-    const stale = recoverStaleOrders()
-    bootRecovery = { checkedAt: Date.now(), stale: stale.length, blocked: stale.length > 0, orders: stale.slice(0, 5).map(order => order.clientOrderId) }
-  }
-  return bootRecovery
-}
-
-export function clearRecovery() {
-  bootRecovery = { checkedAt: Date.now(), stale: 0, blocked: false, orders: [] }
-  return bootRecovery
+  const pending = pendingOrders()
+  return { checkedAt: Date.now(), stale: pending.length, blocked: pending.length > 0, orders: pending.slice(0, 5).map(order => order.clientOrderId) }
 }
 
 /** Instruments the engine can trade or report on. */
@@ -348,7 +336,6 @@ const opportunityLogged = new Set()
 let lastCoreSummary = null
 let lastCoreBuildAt = 0
 let reconcileState = { ok: true, checkedAt: 0 }
-let forceReconcile = false
 let lastError = null
 
 /** Log label: the real venue once armed, otherwise the paper book. */
@@ -383,88 +370,32 @@ function pushTradeNotice(event) {
   void notify({ title, body, kind, key: `${event.key}:${event.reason}` }).catch(() => null)
 }
 
-/** Mirror a paper action onto the live venue when live trading is armed. */
-async function mirrorOrder({ position, side, qty, reduceOnly, reason }) {
-  const info = venueInfo()
-  if (!info.live) return null
-  const venue = info.venue
-  // The book is sized from paper equity, which can be far larger than a real
-  // account. Refuse anything above the per-order notional cap instead of
-  // letting the exchange reject it later with an unreadable error.
-  const price = Number(position.lastPrice ?? position.entry ?? 0)
-  const notional = Number((Number(qty) * price).toFixed(2))
-  const cap = Number(info.maxNotionalUsd ?? 0)
-  if (!reduceOnly && cap > 0 && notional > cap) {
-    logEvent({
-      kind: 'order',
-      key: position.key,
-      label: position.label,
-      side,
-      qty,
-      price,
-      notional,
-      cap,
-      status: 'rejected',
-      venue,
-      reason,
-      error: `单笔名义额 ${notional} U 超过上限 ${cap} U —— 实盘请把本金改成「跟实盘权益」，或调高 trading.maxNotionalUsd`,
-    })
-    return null
-  }
-  const clientOrderId = `d01${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`
-  const base = { clientOrderId, key: position.key, label: position.label, side, qty, reduceOnly, venue, reason, price: position.lastPrice ?? position.entry }
-  recordOrder({ ...base, status: 'intent' })
-  try {
-    recordOrder({ ...base, status: 'sent' })
-    const order = venue === 'okx'
-      ? await okxMarketOrder({ key: position.key, side, qty, reduceOnly, clientOrderId })
-      : await marketOrder({ symbol: position.key, side, qty, reduceOnly, clientOrderId })
-    if (order?.ok === false || order?.error) {
-      recordOrder({ ...base, status: 'rejected', orderId: order?.orderId ?? null, error: order?.error ?? 'venue rejected' })
-      logEvent({ kind: 'order', ...base, status: 'rejected', orderId: order?.orderId ?? null, error: order?.error ?? 'venue rejected' })
-      return { ...order, ok: false }
-    }
-    recordOrder({ ...base, status: 'acked', orderId: order?.orderId ?? null })
-    // A market order normally fills immediately; never call a submitted order
-    // "filled" without asking the venue.
-    let status = 'unknown'
-    try {
-      for (let i = 0; i < 3; i += 1) {
-        if (i) await new Promise(resolve => setTimeout(resolve, 350))
-        const check = venue === 'okx'
-          ? await okxOrderStatus(position.key, order.orderId)
-          : await binanceOrderStatus(position.key, order.orderId)
-        status = String(check?.status ?? 'unknown').toLowerCase()
-        if (/filled/.test(status) || /partially_filled/.test(status)) break
-        if (/rejected|canceled|expired/.test(status)) break
-      }
-    } catch (error) {
-      status = 'unknown'
-    }
-    if (/rejected|canceled|expired/.test(status)) {
-      recordOrder({ ...base, status: 'rejected', orderId: order?.orderId ?? null, error: `venue status ${status}` })
-      logEvent({ kind: 'order', ...base, status: 'rejected', orderId: order?.orderId ?? null, error: `venue status ${status}` })
-      return { ...order, ok: false, status }
-    }
-    // A partial fill is NOT a full fill. Mirroring the requested quantity here
-    // would create a phantom position; mark it unknown and let the live gate /
-    // reconcile path stop new risk until the venue is checked.
-    const partial = /partially_filled/.test(status)
-    const filled = /filled/.test(status) && !partial
-    const ledgerStatus = filled ? 'filled' : 'unknown'
-    recordOrder({ ...base, status: ledgerStatus, orderId: order?.orderId ?? null, venueStatus: status, partial })
-    logEvent({ kind: 'order', ...base, status: ledgerStatus, orderId: order?.orderId ?? null, venueStatus: status, partial })
-    return { ...order, ok: true, filled, partial, status }
-  } catch (error) {
-    recordOrder({ ...base, status: 'rejected', error: String(error?.message ?? error) })
-    logEvent({ kind: 'order', ...base, status: 'rejected', error: String(error?.message ?? error) })
-    return { ok: false, error: String(error?.message ?? error) }
-  }
+async function closeSelected(state, key, price, reason, options) {
+  const position = state.positions[key]
+  if (!position) return null
+  if (venueInfo().live) return submitProposal(state, { position: { ...position }, qty: position.qty * (options.portion ?? 1), price, reason, reduceOnly: true }, options.fees)
+  return paper.closeInstrument(state, key, price, reason, options)
 }
 
-/** Close everything (paper + live) — used by the exit policy on stop. */
-async function closeEverything(state, marks, config, reason, ts) {
-  const closed = paper.closeAll(state, marks, reason, { fees: config.fees, ts })
+export function recoverExecution() {
+  return queued(() => replayOrders(paper.loadState()))
+}
+
+export function closePaper(keys, reason) {
+  return queued(async () => {
+    const state = paper.loadState()
+    const marks = Object.fromEntries((lastGood()?.instruments ?? []).map(item => [item.key, item.price]))
+    return closeEverything(state, marks, loadConfig(), reason, Date.now(), keys)
+  })
+}
+
+async function closeEverything(state, marks, config, reason, ts, keys) {
+  const closed = []
+  for (const [key, pos] of Object.entries(state.positions)) {
+    if (keys && !keys.includes('all') && !keys.includes(key)) continue
+    const trade = await closeSelected(state, key, marks[key] ?? pos.lastPrice ?? pos.entry, reason, { fees: config.fees, ts })
+    if (trade) closed.push(trade)
+  }
   for (const trade of closed) {
     logEvent({
       kind: 'trade',
@@ -482,7 +413,6 @@ async function closeEverything(state, marks, config, reason, ts) {
       reason,
       note: `${reason} · 费用 ${trade.fee} · 资金费 ${trade.funding}`,
     })
-    await mirrorOrder({ position: { key: trade.key, label: trade.label, lastPrice: trade.exit }, side: trade.side === 'long' ? 'SELL' : 'BUY', qty: trade.qty, reduceOnly: true, reason })
   }
   paper.saveState(state)
   return closed
@@ -563,7 +493,6 @@ export function snapshot({ tick = false } = {}) {
 async function buildSnapshot({ tick = false } = {}) {
   const startedAt = globalThis.performance?.now?.() ?? Date.now()
   const config = loadConfig()
-  const recovery = recoveryStatus()
   const active = universeOf(config)
   const defs = active.map(defOf).filter(Boolean)
   const deriv = await derivatives().catch(() => ({ funding: new Map(), ratio: new Map(), premium: new Map() }))
@@ -589,6 +518,9 @@ async function buildSnapshot({ tick = false } = {}) {
   })
 
   const state = paper.loadState()
+  const armed = venueInfo().live
+  if (tick && armed) await replayOrders(state)
+  const recovery = recoveryStatus()
   let current = state
   // `paper.step` mutates the book in place and hands the same object back, so
   // comparing the result against `state` always says "nothing new" — every
@@ -676,7 +608,21 @@ async function buildSnapshot({ tick = false } = {}) {
     const fastTraining = Boolean(loadConfig().training?.fast)
     const entryThreshold = Number(profile?.threshold ?? 0.24) - (fastTraining ? 0.02 : 0)
     coreSummary = { ...coreSummary, world: worldScore, worldScale, worldBlock, sessionRisk, sniperRisk, sniperScale, portfolio, profile: profile ? { mode: profile.mode, direction: profile.direction, threshold: profile.threshold, weights: profile.weights, reliability: profile.reliability } : null }
-    const result = paper.step(state, updates, { threshold: entryThreshold, fees: config.fees, trail: scaleTrail(config.exitPolicy?.trail ?? null, overlay?.trailBias), sizing, blockOpen: coreGate.blockOpen, blockAll: worldBlock || portfolio.block || recovery.blocked || forceReconcile || reconcileState.ok === false })
+    if (venueInfo().live && (recovery.blocked || Date.now() - (reconcileState.checkedAt ?? 0) > 60000)) {
+      try {
+        const next = await reconcileLive(current.positions ?? {})
+        if (next.ok === false && reconcileState.ok !== false) {
+          logEvent({ kind: 'risk', action: 'reconcile', status: 'blocked', venue: venueInfo().venue, reason: '账面与交易所持仓不一致，已暂停新开仓', missing: next.missing, extra: next.extra, flipped: next.flipped })
+          pushMessage({ category: 'risk', title: '实盘对账不一致 · 已暂停新开仓', body: `账面缺失 ${next.missing?.length ?? 0} · 多出 ${next.extra?.length ?? 0} · 方向相反 ${next.flipped?.length ?? 0}，请核对交易所持仓。`, meta: { diff: next }, action: { type: 'open-panel', view: 'desk' } })
+        }
+        reconcileState = next
+      } catch (error) {
+        reconcileState = { ok: null, error: String(error?.message ?? error).slice(0, 160), checkedAt: Date.now() }
+      }
+    }
+    const proposals = armed ? [] : null
+    const blockAll = worldBlock || portfolio.block || recovery.blocked || (armed && reconcileState.ok !== true)
+    const result = paper.step(state, updates, { threshold: entryThreshold, fees: config.fees, trail: scaleTrail(config.exitPolicy?.trail ?? null, overlay?.trailBias), sizing, blockOpen: coreGate.blockOpen, blockAll, proposals })
     for (const gate of coreGate.gates) {
       const stamp = `${gate.key}:${gate.action}`
       if (Date.now() - (coreLogged.get(stamp) ?? 0) < 10 * 60 * 1000) continue
@@ -704,22 +650,14 @@ async function buildSnapshot({ tick = false } = {}) {
         })
       }
     }
+    for (const request of proposals ?? []) {
+      if (!request.reduceOnly && getSession().status !== 'running') continue
+      const trade = await submitProposal(state, request, config.fees)
+      if (trade) result.events.push(trade)
+    }
     events = result.events
     current = result.state
     paper.saveState(current)
-    if (venueInfo().live && Date.now() - (reconcileState.checkedAt ?? 0) > 60000) {
-      try {
-        const next = await reconcileLive(current.positions ?? {})
-        if (next.ok === false && reconcileState.ok !== false) {
-          logEvent({ kind: 'risk', action: 'reconcile', status: 'blocked', venue: venueInfo().venue, reason: '账面与交易所持仓不一致，已暂停新开仓', missing: next.missing, extra: next.extra, flipped: next.flipped })
-          pushMessage({ category: 'risk', title: '实盘对账不一致 · 已暂停新开仓', body: `账面缺失 ${next.missing?.length ?? 0} · 多出 ${next.extra?.length ?? 0} · 方向相反 ${next.flipped?.length ?? 0}，请核对交易所持仓。`, meta: { diff: next }, action: { type: 'open-panel', view: 'desk' } })
-        }
-        reconcileState = next
-        if (next.ok === true) forceReconcile = false
-      } catch (error) {
-        reconcileState = { ok: null, error: String(error?.message ?? error).slice(0, 160), checkedAt: Date.now() }
-      }
-    }
     try { recordAutotrain({ equity: current.equity, closed: result.events ?? [], trades: current.trades ?? [], openPositions: Object.values(current.positions ?? {}) }) } catch { /* 训练状态写入失败不影响交易 */ }
     for (const trail of result.trails ?? []) {
       logEvent({
@@ -818,21 +756,6 @@ async function buildSnapshot({ tick = false } = {}) {
           takeProfit: position.target1 ?? null,
         })
       } catch { /* history is best effort */ }
-      const mirrored = await mirrorOrder({ position, side: position.side === 'long' ? 'BUY' : 'SELL', qty: position.qty, reduceOnly: false, reason: 'entry' })
-      if (mirrored?.ok === false) {
-        // The exchange rejected the entry: remove the paper position instead of
-        // letting the strategy believe it holds exposure that does not exist.
-        forceReconcile = true
-        try {
-          if (current.positions[key]) {
-            current.equity += Number(current.positions[key].entryFee ?? 0)
-            delete current.positions[key]
-            paper.saveState(current)
-          }
-        } catch { /* the reconcile guard still blocks new entries */ }
-        continue
-      }
-      if (mirrored?.filled === false) forceReconcile = true
       noteOpen()
     }
     for (const event of events) {
@@ -861,11 +784,6 @@ async function buildSnapshot({ tick = false } = {}) {
         meta: { key: event.key, pnl: event.pnl, equity: state.equity, roundPnl: Number((state.equity - state.startEquity).toFixed(2)) },
         action: { type: 'open-panel', view: 'desk' },
       })
-      const closed = await mirrorOrder({ position: { key: event.key, label: event.label, lastPrice: event.exit }, side: event.side === 'long' ? 'SELL' : 'BUY', qty: event.qty, reduceOnly: true, reason: event.reason })
-      if (closed?.ok === false || closed?.filled === false) {
-        forceReconcile = true
-        logEvent({ kind: 'risk', action: 'reconcile', status: 'needed', key: event.key, reason: '平仓订单未确认成交，已暂停新开仓' })
-      }
       void pushTradeNotice(event)
     }
     const seen = new Map()
@@ -915,7 +833,7 @@ async function buildSnapshot({ tick = false } = {}) {
     }
     for (const item of hp.close) {
       const price = marks[item.key] ?? current.positions[item.key]?.lastPrice ?? current.positions[item.key]?.entry
-      const trade = paper.closeInstrument(current, item.key, price, 'deadline', { fees: config.fees })
+      const trade = await closeSelected(current, item.key, price, 'deadline', { fees: config.fees })
       if (!trade) continue
       paper.saveState(current)
       warnedHolds.delete(item.key)
@@ -935,7 +853,6 @@ async function buildSnapshot({ tick = false } = {}) {
         reason: 'deadline',
         note: `持仓到期强平 · 持有 ${Math.round(item.heldMs / 60000)} 分钟`,
       })
-      await mirrorOrder({ position: { key: trade.key, label: trade.label, lastPrice: trade.exit }, side: trade.side === 'long' ? 'SELL' : 'BUY', qty: trade.qty, reduceOnly: true, reason: 'deadline' })
       void pushTradeNotice(trade)
     }
   }
@@ -972,7 +889,7 @@ async function buildSnapshot({ tick = false } = {}) {
       let touched = 0
       for (const key of keys) {
         const price = marks[key] ?? current.positions[key]?.lastPrice ?? current.positions[key]?.entry
-        const trade = paper.closeInstrument(current, key, price, act.kind === 'lock' ? 'risk-lock' : 'risk-derisk', {
+        const trade = await closeSelected(current, key, price, act.kind === 'lock' ? 'risk-lock' : 'risk-derisk', {
           fees: config.fees,
           portion: act.portion ?? 0.5,
         })
@@ -980,7 +897,6 @@ async function buildSnapshot({ tick = false } = {}) {
         touched += 1
         paper.saveState(current)
         logEvent({ kind: 'trade', action: 'close', key, label: trade.label, side: trade.side, qty: trade.qty, price: trade.exit, pnl: trade.pnl, fee: trade.fee, funding: trade.funding, status: 'filled', venue: venueLabel(), reason: trade.reason, note: `风险处置 · 平 ${Math.round((act.portion ?? 0.5) * 100)}%` })
-        await mirrorOrder({ position: { key, label: trade.label, lastPrice: trade.exit }, side: trade.side === 'long' ? 'SELL' : 'BUY', qty: trade.qty, reduceOnly: true, reason: trade.reason })
       }
       if (touched) riskActionAt = Date.now()
       summary = paper.summarise(current, marks)

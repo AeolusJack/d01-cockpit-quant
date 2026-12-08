@@ -143,7 +143,7 @@ export async function instruments() {
     if (row.state !== 'live') continue
     map.set(row.instId, {
       instId: row.instId,
-      ctVal: num(row.ctVal, 1) ?? 1,
+      ctVal: num(row.ctVal, null),
       ccy: row.ctValCcy,
       lotSz: num(row.lotSz, 0.01) ?? 0.01,
       minSz: num(row.minSz, 0.01) ?? 0.01,
@@ -177,7 +177,7 @@ function floorTo(value, step) {
 /** Base units → whole contracts, respecting lotSz and minSz. */
 export async function contractsFor(key, baseQty) {
   const spec = await contractOf(key)
-  if (!spec) return null
+  if (!(spec?.ctVal > 0)) return null
   const raw = Number(baseQty) / spec.ctVal
   const lots = floorTo(raw, spec.lotSz)
   if (!(lots >= spec.minSz)) return null
@@ -232,13 +232,15 @@ export async function balance() {
 
 export async function positions() {
   const rows = await signed('GET', '/api/v5/account/positions?instType=SWAP')
+  const specs = rows.length ? await instruments() : new Map()
   return rows
     .filter(row => num(row.pos, 0))
     .map(row => ({
       symbol: row.instId,
       key: String(row.instId).replace('-USDT-SWAP', 'USDT'),
+      baseQty: specs.get(row.instId)?.ctVal > 0 ? Math.abs(Number(row.pos)) * specs.get(row.instId).ctVal : null,
       amt: num(row.pos, 0) ?? 0,
-      side: num(row.pos, 0) > 0 ? 'long' : 'short',
+      side: ['short', 'long'].includes(row.posSide) ? row.posSide : num(row.pos, 0) > 0 ? 'long' : 'short',
       entryPrice: num(row.avgPx, 0) ?? 0,
       markPrice: num(row.markPx, 0) ?? 0,
       unrealised: num(row.upl, 0) ?? 0,
@@ -384,13 +386,15 @@ export async function fundingRate(key) {
 }
 
 /** Read one order by exchange id. Used to confirm market fills explicitly. */
-export async function orderStatus(key, orderId) {
-  const params = new URLSearchParams({ instId: instIdOf(key), ordId: String(orderId) })
+export async function orderStatus(key, orderId, clientOrderId) {
+  const params = new URLSearchParams({ instId: instIdOf(key), ...(orderId ? { ordId: String(orderId) } : { clOrdId: clientOrderId }) })
   const rows = await signed('GET', `/api/v5/trade/order?${params.toString()}`)
   const row = rows[0] ?? {}
+  const spec = await contractOf(key)
+  if (!(spec?.ctVal > 0)) throw new Error('未知合约面值')
   return {
     status: row.state ?? 'unknown',
-    filledQty: num(row.accFillSz, 0) ?? 0,
+    filledQty: row.accFillSz == null ? null : Number(row.accFillSz) * spec.ctVal,
     avgPrice: num(row.avgPx, 0) ?? 0,
     orderId: row.ordId ?? orderId,
     raw: row,

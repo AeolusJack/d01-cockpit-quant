@@ -109,7 +109,8 @@ export function equityOf(state, marks) {
  */
 function closePosition(state, key, position, price, reason, ts, costs, portion = 1) {
   const sign = position.side === 'long' ? 1 : -1
-  const ratio = Math.min(1, Math.max(0.01, portion))
+  const ratio = Math.min(1, Math.max(0, portion))
+  if (!(ratio > 0)) return null
   const qty = position.qty * ratio
   const gross = (price - position.entry) * qty * sign
   const notional = Math.abs(price * qty)
@@ -160,10 +161,12 @@ function closePosition(state, key, position, price, reason, ts, costs, portion =
   }
   state.trades.push(trade)
   if (state.trades.length > 800) state.trades = state.trades.slice(-800)
-  if (ratio >= 0.999) {
+  if (ratio === 1) {
     delete state.positions[key]
   } else {
-    position.qty = Number((position.qty - qty).toFixed(8))
+    position.qty = position.qty - qty
+    position.margin = (position.margin ?? 0) * (1 - ratio)
+    position.entryFee = (position.entryFee ?? 0) * (1 - ratio)
     position.notional = Number((position.qty * position.entry).toFixed(2))
     position.accruedFunding = Number(((position.accruedFunding ?? 0) - funding).toFixed(4))
   }
@@ -194,7 +197,7 @@ export function closeAll(state, marks = {}, reason = 'session-stop', options = {
  * One engine tick.
  * updates: [{ key, label, price, high, low, atr, regime, conviction, direction }]
  */
-export function step(state, updates, { threshold = PAPER_DEFAULTS.threshold, ts = Date.now(), fees = null, fundingAware = undefined, trail = null, sizing = null, blockOpen = null, blockAll = false } = {}) {
+export function step(state, updates, { threshold = PAPER_DEFAULTS.threshold, ts = Date.now(), fees = null, fundingAware = undefined, trail = null, sizing = null, blockOpen = null, blockAll = false, proposals = null } = {}) {
   const costs = costOf({ fees })
   const useFunding = fundingAware ?? costs.fundingAware
   // Trailing stop is opt-out: once a position is up `beAtR` risk units the stop
@@ -264,7 +267,8 @@ export function step(state, updates, { threshold = PAPER_DEFAULTS.threshold, ts 
         reason = 'flip'
       }
       if (exit !== null) {
-        events.push(closePosition(state, update.key, position, exit, reason, ts, costs))
+        if (proposals) proposals.push({ position: { ...position }, qty: position.qty, price: exit, reduceOnly: true, reason })
+        else events.push(closePosition(state, update.key, position, exit, reason, ts, costs))
         continue
       }
       position.unrealised = Number((((update.price - position.entry) * position.qty * sign) + (position.accruedFunding ?? 0)).toFixed(2))
@@ -338,6 +342,14 @@ export function step(state, updates, { threshold = PAPER_DEFAULTS.threshold, ts 
       lastPrice: update.price,
       unrealised: 0,
       peakR: 0,
+    }
+    if (proposals) proposals.push({ position: state.positions[update.key], qty, entryCost, price: update.price, reduceOnly: false, reason: 'entry' })
+  }
+  if (proposals) {
+    for (const request of proposals) {
+      if (request.reduceOnly) continue
+      delete state.positions[request.position.key]
+      state.equity += request.entryCost
     }
   }
   const markEquity = state.equity + Object.values(state.positions)

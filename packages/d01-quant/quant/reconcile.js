@@ -10,8 +10,9 @@ import { positions as binancePositions } from './venue.js'
 import { venueInfo } from './execution.js'
 
 export function diffPositions(local = {}, remote = []) {
-  const localRows = Object.entries(local).map(([key, position]) => ({ key, side: position.side }))
+  const localRows = Object.entries(local).map(([key, position]) => ({ key, side: position.side, qty: position.qty }))
   const remoteRows = remote.map(row => ({
+    qty: Object.hasOwn(row, 'baseQty') ? row.baseQty : Math.abs(row.amt),
     key: row.key ?? row.symbol,
     side: row.side ?? (Number(row.amt) > 0 ? 'long' : 'short'),
   })).filter(row => row.key)
@@ -23,7 +24,11 @@ export function diffPositions(local = {}, remote = []) {
     const other = remoteMap.get(row.key)
     return other && other.side !== row.side
   })
-  return { ok: missing.length === 0 && extra.length === 0 && flipped.length === 0, missing, extra, flipped }
+  const quantities = localRows.filter(row => {
+    const other = remoteMap.get(row.key)
+    return other && row.qty != null && (!Number.isFinite(other.qty) || Math.abs(row.qty - other.qty) > Math.max(1e-12, row.qty * 1e-8))
+  })
+  return { quantities, ok: remoteRows.length === remoteMap.size && !quantities.length && missing.length === 0 && extra.length === 0 && flipped.length === 0, missing, extra, flipped }
 }
 
 export async function check(local = {}) {
