@@ -5119,32 +5119,45 @@ function createStore(initial) {
       evPatch({ busy: true, error: null })
       try {
         const query = new URLSearchParams({ from: String(from), to: String(to), limit: '260' })
-        const labels = ['图谱', '指标', '经验', '血缘', '时间河', '盲区', '快照', '概念', '成长度', '核心', '审计', '契约', '知识核心']
-        const settle = await Promise.allSettled([
-          readJson(`${API}/memory/graph?${query.toString()}`),
+        // Phase 1: the overview needs only these. Render them immediately instead
+        // of holding the whole page behind river/graph/audit scans.
+        const fast = await Promise.allSettled([
           readJson(`${API}/memory/metrics?from=${from}&to=${to}`),
+          readJson(`${API}/memory/growth`),
+          readJson(`${API}/memory/core`),
+          readJson(`${API}/memory/contract?limit=400`),
+          readJson(`${API}/knowledge`),
+        ])
+        const fastLabels = ['指标', '成长度', '核心', '契约', '知识核心']
+        const fastValues = fast.map(result => (result.status === 'fulfilled' ? result.value : null))
+        const [metrics, growth, core, contract, knowledge] = fastValues
+        const fastFailed = fast.map((result, index) => (result.status === 'rejected' ? fastLabels[index] : null)).filter(Boolean)
+        evPatch({
+          metrics, growth, core, contract, knowledge, busy: false,
+          error: fastFailed.length ? `部分数据读取失败：${fastFailed.join('、')}；其余已加载，可稍后刷新重试。` : null,
+          node: keepNode ? store.get().evolution.node : null,
+          trace: store.get().evolution.trace,
+        })
+        // Phase 2: evidence-heavy views fill in the background; the page is
+        // already interactive and each tab shows its own empty state until ready.
+        const slow = await Promise.allSettled([
+          readJson(`${API}/memory/graph?${query.toString()}`),
           readJson(`${API}/memory/experiences?limit=100`),
           readJson(`${API}/memory/lineage?limit=120`),
           readJson(`${API}/memory/river?from=${from}&to=${to}`),
           readJson(`${API}/memory/gaps?limit=60`),
           readJson(`${API}/memory/snapshots?limit=40`),
           readJson(`${API}/memory/concept?from=${from}&to=${to}`),
-          readJson(`${API}/memory/growth`),
-          readJson(`${API}/memory/core`),
           readJson(`${API}/memory/audit?limit=80`),
-          readJson(`${API}/memory/contract?limit=400`),
-          readJson(`${API}/knowledge`),
         ])
-        const values = settle.map(result => (result.status === 'fulfilled' ? result.value : null))
-        const [graph, metrics, experiences, lineage, river, gaps, snapshots, concept, growth, core, audit, contract, knowledge] = values
-        const failed = settle.map((result, index) => (result.status === 'rejected' ? labels[index] : null)).filter(Boolean)
+        const slowLabels = ['图谱', '经验', '血缘', '时间河', '盲区', '快照', '概念', '审计']
+        const slowValues = slow.map(result => (result.status === 'fulfilled' ? result.value : null))
+        const [graph, experiences, lineage, river, gaps, snapshots, concept, audit] = slowValues
+        const slowFailed = slow.map((result, index) => (result.status === 'rejected' ? slowLabels[index] : null)).filter(Boolean)
         evPatch({
-          graph, metrics, experiences, lineage, river, gaps, snapshots,
-          concept, growth, core, audit, contract, knowledge,
+          graph, experiences, lineage, river, gaps, snapshots, concept, audit,
           busy: false,
-          error: failed.length ? `部分数据读取失败：${failed.join('、')}；其余已加载，可稍后刷新重试。` : null,
-          node: keepNode ? store.get().evolution.node : null,
-          trace: store.get().evolution.trace,
+          error: slowFailed.length ? `部分数据读取失败：${slowFailed.join('、')}；其余已加载，可稍后刷新重试。` : null,
         })
       } catch (error) {
         evPatch({ busy: false, error: String(error?.message ?? error) })
@@ -6632,14 +6645,32 @@ function createStore(initial) {
 
     function InboxButton({ t }) {
       const [count, setCount] = useState(0)
+      const [open, setOpen] = useState(false)
+      const [inbox, setInbox] = useState(null)
+      const load = async () => {
+        try { const data = await readJson(`${API}/world/inbox`); setCount(Number(data?.summary?.total) || 0); setInbox(data) } catch { /* 通知失败不影响面板 */ }
+      }
       useEffect(() => {
         let live = true
-        const load = async () => { try { const data = await readJson(`${API}/world/inbox`); if (live) setCount(Number(data?.summary?.total) || 0) } catch { /* 通知失败不影响面板 */ } }
-        void load(); const timer = setInterval(() => { void load() }, 60000)
+        const loadCount = async () => { try { const data = await readJson(`${API}/world/inbox`); if (live) setCount(Number(data?.summary?.total) || 0) } catch { /* ignore */ } }
+        void loadCount(); const timer = setInterval(() => { void loadCount() }, 60000)
         return () => { live = false; clearInterval(timer) }
       }, [])
-      if (!count) return h('span', { style: { display: 'inline-block', minWidth: 72, height: 22 } })
-      return h(Chip, { onClick: () => store.patch({ view: 'world' }), title: '有待人工确认的数据' }, `待确认 ${count}`)
+      if (!count && !open) return h('span', { style: { display: 'inline-block', minWidth: 72, height: 22 } })
+      return h('div', { style: { display: 'inline-flex' } },
+        h(Chip, { onClick: () => { setOpen(true); void load() }, title: '打开待人工确认收件箱' }, `待确认 ${count}`),
+        open ? h('div', {
+          style: { position: 'fixed', inset: 0, zIndex: 100000, background: 'rgba(15,23,42,.35)', display: 'flex', alignItems: 'flex-start', justifyContent: 'center', paddingTop: 70 },
+          onClick: event => { if (event.target === event.currentTarget) setOpen(false) },
+        },
+          h('div', { style: { width: 820, maxWidth: '94vw', maxHeight: '78vh', overflowY: 'auto', background: 'var(--dsw-alias-bg-layer-1, #fff)', border: `1px solid ${LINE}`, borderRadius: 12, boxShadow: '0 24px 70px rgba(0,0,0,.25)', padding: 12 } },
+            h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6 } },
+              h('strong', { style: { fontSize: 13 } }, '待人工确认'),
+              h('span', { style: { fontSize: 8.5, color: MUTED } }, '确认前不改动行情、事件或策略'),
+              h('span', { style: { flex: 1 } }),
+              h('button', { type: 'button', onClick: () => setOpen(false), style: { border: 0, background: 'transparent', cursor: 'pointer', fontSize: 16, color: MUTED } }, '×')),
+            inbox ? h(WorldInbox, { t, inbox, onChange: load }) : h('div', { style: { fontSize: 9, color: MUTED } }, '读取中…')))
+        : null)
     }
 
     function WorldInbox({ t, inbox, onChange }) {
