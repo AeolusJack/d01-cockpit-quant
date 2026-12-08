@@ -44,3 +44,12 @@
 ## 6. 备份
 
 归档目录整体可备份（纯 JSONL/JSON/Markdown）。恢复时放回 `archive.dir` 即可，`archiveStats()` 会重算。
+
+## 开发验收与回退
+
+- 源码回归使用 `node scripts/isolated-check.mjs`。它为测试进程设置临时 HOME 和纸面状态，清除继承的账户环境变量。桌面依赖按 apps/desktop/package-lock.json 安装，构建命令为 `node apps/desktop/build.mjs`。
+- 已构建 runtime 的鉴权与健康探针使用 `node scripts/isolated-check.mjs --desktop`。持续采样使用 `node scripts/isolated-check.mjs --soak-minutes=120`。可将分钟数改为 1440 或 4320。输出每次 tick 的可用标的数、请求时长、会话状态和主进程 RSS。
+- 交易所设置通过 `POST /d01/api/keys` 的 JSON body 保存，通用设置使用 `POST /d01/api/config/save`。两者均需要有效宿主会话或桌面窗口授权。旧客户端应与宿主同步升级。
+- 私人研究工具使用显式 `D01_RESEARCH_DIR`。命令为 `node scripts/research-library.mjs preview FILE`、`import SOURCE FILE`、`revisions SOURCE`、`activate SOURCE REVISION`。检索、证伪说明与冲突内容留在本机。版本激活只移动指针。
+- 六类记忆快照继续用 `node scripts/knowledge-migrate.mjs snapshot` 生成代际版本，`rollback GENERATION` 撤回最新一代。先在隔离副本演练。历史账本和记忆原件保留。
+- 验收分支与默认分支分开。复查基线可使用 `git worktree add --detach ../d01-baseline-verify 76096687728537e080496d376623f6dadabdc77f`，在独立纸面数据目录运行。需要撤销共享分支的一次变更时使用 `git revert <commit>` 并重跑验收。降级前停止写入，未终结订单先核对。旧版本缺少新身份和风险保护，不能直接接管待处理订单。
