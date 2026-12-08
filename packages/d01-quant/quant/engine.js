@@ -1191,6 +1191,15 @@ async function buildSnapshot({ tick = false } = {}) {
     session,
     progress,
     review,
+    debug: {
+      sessionStatus: getSession().status,
+      desired: getSession().desired,
+      runId: getSession().runId,
+      initialRun,
+      configEqual: JSON.stringify(config) === JSON.stringify(loadConfig()),
+      validRun: validRun(),
+      reconcile: reconcileState,
+    },
   }
   lastError = null
   try { captureTick(lastSnapshot) } catch { /* memory capture must never break a tick */ }

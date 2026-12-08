@@ -6,7 +6,7 @@ export function barEvidence(def, bar, quality, receivedAt) {
   let reason = null
   if (!Number.isFinite(barStart) || !(bar?.[4] > 0)) reason = 'missing'
   else if (barStart > receivedAt || receivedAt - barStart >= 7200000) reason = 'stale-or-future'
-  else if (def.market !== 'cn' && source !== 'binance-perp') reason = 'unverified-contract-source'
+  else if (def.market !== 'cn' && !['binance-perp', 'okx-swap'].includes(source)) reason = 'unverified-contract-source'
   const status = reason ? 'degraded' : quality
   return { instrumentId: def.key, source, timeframe: '1h', barStart, receivedAt,
     observedAt: null, availableAt: receivedAt, quality: status, reason, revision: 1,

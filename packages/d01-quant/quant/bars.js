@@ -9,6 +9,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from '
 import { join } from 'node:path'
 import { cached, emJson, json } from '../net.js'
 import { stateDir } from './paths.js'
+import { venueInfo } from './execution.js'
 
 /**
  * Last-good bar cache.
@@ -208,9 +209,45 @@ export async function cryptoBars(symbol, interval = '1h', limit = 500) {
   }))
 }
 
+
+/** OKX SWAP bars, used when the selected live venue is OKX. */
+async function okxPerpBars(symbol, interval, limit, endTime = null) {
+  const base = /^([A-Z0-9]+)USDT$/.exec(symbol)?.[1]
+  if (!base) throw new Error('not an OKX swap symbol')
+  const instId = `${base}-USDT-SWAP`
+  const bar = String(interval).toUpperCase() === '1H' ? '1H' : String(interval).toUpperCase()
+  const out = []
+  let after = endTime ?? null
+  let first = endTime == null
+  while (out.length < limit) {
+    const path = first ? 'candles' : 'history-candles'
+    const url = `https://www.okx.com/api/v5/market/${path}?instId=${instId}&bar=${bar}&limit=300`
+      + (after ? `&after=${after}` : '')
+    const raw = await json(url, { timeout: 15000, useProxy: true })
+    if (raw?.code && raw.code !== '0') throw new Error(`okx klines: ${raw.msg ?? raw.code}`)
+    const rows = (raw?.data ?? []).map(row => {
+      const n = row.map(Number)
+      return [n[0], n[1], n[2], n[3], n[4], n[5], { source: 'okx-swap' }]
+    }).filter(row => Number.isFinite(row[0]) && Number.isFinite(row[4]))
+    if (!rows.length) break
+    out.unshift(...rows)
+    first = false
+    if (rows.length < 200) break
+    after = rows[0][0]
+  }
+  return out.slice(-limit)
+}
+
 /** USDⓈ-M perpetual (crypto or TradFi equity): needs the proxy in restricted regions. */
 export async function perpBars(symbol, interval = '1h', limit = 400, { endTime = null } = {}) {
   const key = `q.bars.perp.${symbol}.${interval}.${limit}.${endTime ?? 'latest'}`
+  if (venueInfo().venue === 'okx' && venueInfo().live && /USDT$/.test(symbol)) {
+    try {
+      const rows = await cached(`q.bars.okx.v2.${symbol}.${interval}.${limit}.${endTime ?? 'latest'}`, 60000,
+        () => withLastGood(`q.bars.okx.v2.${symbol}.${interval}.${limit}`, () => okxPerpBars(symbol, interval, limit, endTime)))
+      if (rows?.length) return rows
+    } catch { /* OKX may not list this contract; fall back to the read-only Binance tape. */ }
+  }
   return cached(key, 60000, () => withLastGood(key, async () => {
     const page = async (base, useProxy, perCall) => {
       const out = []
