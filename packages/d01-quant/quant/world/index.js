@@ -126,13 +126,18 @@ export function outlookFor({ risk, breadth, trend126, policy, valuation = null, 
 
 let worldCache = { at: 0, value: null, pending: null }
 export async function worldView({ includeSectors = true, force = false } = {}) {
+  if (includeSectors) {
+    const [view, sectors] = await Promise.all([
+      worldView({ includeSectors: false, force }), withDeadline(loadSectors({ force }), 5000, []),
+    ])
+    return { ...view, sectors }
+  }
   const now = Date.now()
   if (!force && worldCache.value && now - worldCache.at < 15_000) return worldCache.value
   if (worldCache.pending) return worldCache.pending
   worldCache.pending = (async () => {
   const { quotes, missing, error, providers } = await withDeadline(loadGlobalQuotes(), 7000, { quotes: new Map(), missing: CATALOG.map(item => item.key), providers: {}, error: '行情源超时，先显示本地快照' })
-  const [sectors, jin10, binance, blockbeats] = await Promise.all([
-    withDeadline(loadSectors(), 5000, []),
+  const [jin10, binance, blockbeats] = await Promise.all([
     withDeadline(loadJin10News(), 3500, []),
     withDeadline(loadBinanceQuotes(), 3500, []),
     withDeadline(loadBlockBeats(), 4500, null),
@@ -239,7 +244,7 @@ export async function worldView({ includeSectors = true, force = false } = {}) {
     crypto: cryptos,
     news,
     blockbeats,
-    sectors,
+    sectors: [],
     inbox: { summary: inboxSummary(), items: listInbox() },
     byRegion,
     totals: { assets: globals.length + locals.length + cryptos.length, global: globals.length, local: locals.length, crypto: cryptos.length, weight: totalWeight },

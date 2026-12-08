@@ -5115,7 +5115,20 @@ function createStore(initial) {
       )
     }
 
-    async function loadEvolution({ keepNode = false } = {}) {
+    let evolutionRequest = 0
+    let evolutionPending = null
+    function loadEvolution(options = {}) {
+      const range = store.get().evolution.range
+      if (evolutionPending?.range === range) return evolutionPending.promise
+      const request = ++evolutionRequest
+      const promise = fetchEvolution(request, options).finally(() => {
+        if (request === evolutionRequest) evolutionPending = null
+      })
+      evolutionPending = { range, promise }
+      return promise
+    }
+
+    async function fetchEvolution(request, { keepNode = false }) {
       const ev = store.get().evolution
       const { from, to } = evRange(ev)
       evPatch({ busy: true, error: null })
@@ -5130,6 +5143,7 @@ function createStore(initial) {
           readJson(`${API}/memory/contract?limit=400`),
           readJson(`${API}/knowledge`),
         ])
+        if (request !== evolutionRequest) return
         const fastLabels = ['指标', '成长度', '核心', '契约', '知识核心']
         const fastValues = fast.map(result => (result.status === 'fulfilled' ? result.value : null))
         const [metrics, growth, core, contract, knowledge] = fastValues
@@ -5152,6 +5166,7 @@ function createStore(initial) {
           readJson(`${API}/memory/concept?from=${from}&to=${to}`),
           readJson(`${API}/memory/audit?limit=80`),
         ])
+        if (request !== evolutionRequest) return
         const slowLabels = ['图谱', '经验', '血缘', '时间河', '盲区', '快照', '概念', '审计']
         const slowValues = slow.map(result => (result.status === 'fulfilled' ? result.value : null))
         const [graph, experiences, lineage, river, gaps, snapshots, concept, audit] = slowValues
@@ -5159,7 +5174,7 @@ function createStore(initial) {
         evPatch({
           graph, experiences, lineage, river, gaps, snapshots, concept, audit,
           busy: false,
-          error: slowFailed.length ? `部分数据读取失败：${slowFailed.join('、')}；其余已加载，可稍后刷新重试。` : null,
+          error: fastFailed.length || slowFailed.length ? `部分数据读取失败：${[...fastFailed, ...slowFailed].join('、')}；其余已加载，可稍后刷新重试。` : null,
         })
       } catch (error) {
         evPatch({ busy: false, error: String(error?.message ?? error) })
@@ -6422,8 +6437,8 @@ function createStore(initial) {
     function EvolutionView({ state, t }) {
       const ev = state.evolution
       useEffect(() => {
-        if (!ev.graph && !ev.busy) void loadEvolution()
-      }, [ev.graph, ev.busy])
+        if (!ev.graph) void loadEvolution()
+      }, [])
       // 切换页签/范围时收起所有抽屉，避免旧快照的证据盖在新页面上。
       const closeDrawers = {
         conceptNode: null, node: null, experience: null, scenario: null,
