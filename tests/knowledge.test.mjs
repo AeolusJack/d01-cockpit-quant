@@ -50,3 +50,16 @@ test('private research imports are repeatable and preserve mixed labels and prev
     assert.equal(searchResearch(db,'research')[0].types,'R/P')
   } finally { db.close() }
 })
+
+test('local research conflicts retain both original versions and reject orphaned citations', async () => {
+  const { openLibrary, importResearch, recordConflict, sectionHistory } = await import('../packages/d01-quant/quant/memory/research-library.js')
+  const db = openLibrary(mkdtempSync(join(tmpdir(), 'd01-conflict-')))
+  try {
+    const a = { revision: importResearch(db,'source','## First').revision, line: 1 }
+    const b = { revision: importResearch(db,'source','## Revised').revision, line: 1 }
+    assert.equal(recordConflict(db,a,b,'fixture difference'),1)
+    assert.equal(recordConflict(db,b,a,'same pair'),0)
+    assert.equal(sectionHistory(db,a.revision,1).conflicts[0].note,'fixture difference')
+    assert.throws(() => recordConflict(db,a,{...b,line:100},'orphan'))
+  } finally { db.close() }
+})

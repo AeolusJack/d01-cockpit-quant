@@ -31,7 +31,12 @@ export function openLibrary(dir) {
     CREATE TABLE IF NOT EXISTS revisions(id TEXT PRIMARY KEY, source TEXT NOT NULL, created INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS active(source TEXT PRIMARY KEY, revision TEXT REFERENCES revisions(id));
     CREATE TABLE IF NOT EXISTS sections(revision TEXT REFERENCES revisions(id), line INTEGER, title TEXT, types TEXT, body TEXT, PRIMARY KEY(revision,line));
-    CREATE TABLE IF NOT EXISTS reviews(revision TEXT,line INTEGER,status TEXT,note TEXT,at INTEGER,FOREIGN KEY(revision,line) REFERENCES sections(revision,line));`)
+    CREATE TABLE IF NOT EXISTS reviews(revision TEXT,line INTEGER,status TEXT,note TEXT,at INTEGER,FOREIGN KEY(revision,line) REFERENCES sections(revision,line));
+    CREATE TABLE IF NOT EXISTS conflicts(
+      revision TEXT, line INTEGER, other_revision TEXT, other_line INTEGER, note TEXT NOT NULL, recorded_at INTEGER NOT NULL,
+      PRIMARY KEY(revision,line,other_revision,other_line),
+      FOREIGN KEY(revision,line) REFERENCES sections(revision,line),
+      FOREIGN KEY(other_revision,other_line) REFERENCES sections(revision,line));`)
   return db
 }
 
@@ -68,4 +73,20 @@ export function researchCounts(dir = process.env.D01_RESEARCH_DIR) {
   const db = new DatabaseSync(join(dir,'research.sqlite'), { readOnly: true })
   try { return db.prepare('SELECT types,count(*) AS n FROM sections JOIN active USING(revision) GROUP BY types ORDER BY types').all() }
   finally { db.close() }
+}
+
+
+/** Explicitly recorded disagreement stays attached to both immutable sections. */
+export function recordConflict(db, a, b, note) {
+  if (!note?.trim() || (a.revision === b.revision && a.line === b.line)) throw Error('需要两条不同的来源及冲突说明')
+  const [left, right] = [a, b].sort((x, y) => x.revision.localeCompare(y.revision) || x.line - y.line)
+  return db.prepare('INSERT OR IGNORE INTO conflicts VALUES(?,?,?,?,?,?)').run(
+    left.revision, left.line, right.revision, right.line, note.trim(), Date.now()).changes
+}
+
+export function sectionHistory(db, revision, line) {
+  return {
+    reviews: db.prepare('SELECT status,note,at FROM reviews WHERE revision=? AND line=? ORDER BY rowid DESC').all(revision,line),
+    conflicts: db.prepare('SELECT * FROM conflicts WHERE (revision=? AND line=?) OR (other_revision=? AND other_line=?) ORDER BY recorded_at DESC').all(revision,line,revision,line),
+  }
 }
