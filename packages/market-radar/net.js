@@ -121,7 +121,7 @@ async function detectProxy() {
 }
 
 export function proxyInfo() {
-  return { proxy: state.proxy, candidates: PROXY_CANDIDATES.length }
+  return { proxy: state.proxy ? new URL(state.proxy).origin : null, candidates: PROXY_CANDIDATES.length }
 }
 
 export async function request(url, {

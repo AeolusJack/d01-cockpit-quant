@@ -383,6 +383,14 @@ export function resetConfig() {
   return writeRaw(CONFIG_DEFAULTS)
 }
 
+export function publicChannel(channel) {
+  let url = null
+  if (channel.url) {
+    try { url = new URL(channel.url).origin + '/••••' } catch { url = '••••' }
+  }
+  return { ...channel, key: null, keyMask: channel.key ? '••••' : null, hasKey: Boolean(channel.key), url }
+}
+
 /** Public view: secrets are replaced by a masked label plus boolean flags, never echoed back in full. */
 export function publicConfig() {
   const config = loadConfig()
@@ -390,6 +398,7 @@ export function publicConfig() {
   const okx = config.trading.okx ?? {}
   return {
     ...config,
+    notify: { ...config.notify, channels: (config.notify?.channels ?? []).map(publicChannel) },
     trading: {
       ...config.trading,
       apiKey: null,

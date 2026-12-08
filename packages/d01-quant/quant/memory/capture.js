@@ -878,6 +878,6 @@ export function captureExternalDecision(payload, meta = {}) {
 }
 
 export function configFingerprint(config) {
-  const pub = publicConfig(config ?? loadConfig())
-  return sha(JSON.stringify(pub))
+  const omit = new Set(['apiKey', 'apiSecret', 'passphrase', 'keyMask', 'has', 'hasKeys', 'hasKey', 'missing', 'notify'])
+  return sha(JSON.stringify(config ?? loadConfig(), (key, value) => omit.has(key) ? undefined : value))
 }

@@ -61,3 +61,12 @@ test('strategy_runtime defaults to normal transform (spec 25.1)', () => {
   assert.equal(cfg.strategy_runtime.holding_policy.max_hold_ms, null)
   assert.equal(cfg.strategy_runtime.holding_policy.warn_before_ms, null)
 })
+
+test('public settings hide notification targets and replay hashes use the supplied revision', async () => {
+  config.saveConfig({ notify: { channels: [{ id: 'test', key: 'fixture-notification-key', url: 'https://example.invalid/short-path?x=private-value' }] } })
+  const view = JSON.stringify(config.publicConfig())
+  assert.doesNotMatch(view, /fixture-notification-key|short-path|private-value/)
+  const { configFingerprint } = await import('../packages/d01-quant/quant/memory/capture.js')
+  assert.notEqual(configFingerprint({ model:'one' }),configFingerprint({ model:'two' }))
+  assert.equal(configFingerprint({ model:'one', apiKey:'a' }),configFingerprint({ model:'one', apiKey:'b' }))
+})
