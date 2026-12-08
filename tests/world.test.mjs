@@ -127,3 +127,21 @@ test('venue CVD requires 24 consecutive completed hourly quote-volume observatio
   assert.equal(hourlyFlow(rows, 24 * hour + 3000), null)
   assert.equal(hourlyFlow(rows, 33 * hour), null)
 })
+
+test('60 and 270 day calls mature independently without overwriting the initial prediction', async () => {
+  const { openMemoryDb } = await import('../packages/d01-quant/quant/memory/store.js')
+  const { scoreOutlook } = await import('../packages/d01-quant/quant/world/forecast-history.js')
+  const db = openMemoryDb(':memory:')
+  const forecast = () => outlookFor({ risk: 1, breadth: 1, trend126: -1 })
+  const run = (day, price) => scoreOutlook(db, forecast(), { price, source: 'eastmoney' }, day * 86400000)
+  try {
+    run(1, 100)
+    run(1, 300)
+    const short = run(61, 110)
+    assert.equal(short.short.validation.accuracy, 1)
+    assert.equal(short.long.validation.sample, 0)
+    const mature = run(271, 90)
+    assert.equal(mature.long.validation.accuracy, 1)
+    assert.equal(mature.short.validation.sample, 1)
+  } finally { db.close() }
+})

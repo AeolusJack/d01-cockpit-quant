@@ -7093,7 +7093,7 @@ function createStore(initial) {
             [data.outlook?.short, data.outlook?.long].filter(Boolean).map((item, index) => h('div', { key: index, style: { border: `1px solid ${LINE}`, borderRadius: 8, padding: '8px 10px' } },
               h('div', { style: { fontSize: 9, color: MUTED } }, item.horizon),
               h('div', { style: { fontSize: 15, fontWeight: 700, color: item.direction === '偏空' ? DOWN : item.direction === '偏多' ? UP : INK } }, item.direction),
-              h('div', { style: { fontSize: 8.5, color: MUTED, marginTop: 3, lineHeight: 1.5 } }, `特征覆盖 ${Math.round((item.coverage ?? 0) * 100)}% · 同期剧本已验证 ${item.calibration?.sample ?? 0} 条 · ${item.basis}`))),
+              h('div', { style: { fontSize: 8.5, color: MUTED, marginTop: 3, lineHeight: 1.5 } }, `特征覆盖 ${Math.round((item.coverage ?? 0) * 100)}% · 标普同期方向验证 ${item.validation?.sample ?? 0} 次 · 命中率 ${item.validation?.accuracy == null ? '未知' : Math.round(item.validation.accuracy * 100) + '%'} · ${item.basis}`))),
             h('div', { style: { border: `1px solid ${LINE}`, borderRadius: 8, padding: '8px 10px' } },
               h('div', { style: { fontSize: 9, color: MUTED } }, '什么时候算看错'),
               h('ul', { style: { margin: '3px 0 0', paddingLeft: 14, fontSize: 8.5, color: MUTED, lineHeight: 1.6 } },
