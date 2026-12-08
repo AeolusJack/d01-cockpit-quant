@@ -138,10 +138,10 @@ export function describeBook(state, marks = {}, { equity, perp = PERP_DEFAULTS, 
  * one wins, and the tape's regime multiplies the risk budget before that.
  */
 export function sizeEntry({ equity, price, stopDistance, perp = PERP_DEFAULTS, leverage, regime, openCount = 0, grossUsed = 0, riskPerTrade = 0.01, maxPositions = 6, maxLeverage = 1.5, bias = 1, source = 'auto', riskRoom = Infinity }) {
-  const eq = Math.max(1, num(equity))
+  const eq = Number(equity)
   const entry = num(price)
-  const stop = Math.abs(num(stopDistance))
-  if (!(entry > 0) || !(stop > 0)) return { qty: 0, reason: 'bad-input' }
+  const stop = num(stopDistance)
+  if (!Number.isFinite(eq) || eq <= 0 || !(entry > 0) || !(stop > 0)) return { qty: 0, reason: 'bad-input' }
   if (openCount >= maxPositions) return { qty: 0, reason: 'max-positions' }
   const L = Math.max(1, num(leverage, num(perp.leverage, 1)))
   const factor = regimeFactor(regime)
@@ -167,6 +167,7 @@ export function sizeEntry({ equity, price, stopDistance, perp = PERP_DEFAULTS, l
   // for tiny bankrolls, while keeping the normal 25 U floor for real books.
   const configuredMin = num(perp.minNotional, PERP_DEFAULTS.minNotional)
   const minNotional = eq < 100 ? Math.min(configuredMin, 0.5) : configuredMin
+  qty = Math.floor(qty * 1e8) / 1e8
   if (!(qty > 0) || qty * entry < minNotional) return { qty: 0, reason: 'below-min-notional' }
   return {
     qty: round(qty, 8),

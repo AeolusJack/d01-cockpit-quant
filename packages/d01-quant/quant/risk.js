@@ -195,6 +195,14 @@ export const PORTFOLIO_DEFAULTS = {
 function marketOf(position) {
   return position.market ?? (String(position.key).includes('USDT') ? 'crypto' : 'other')
 }
+function remainingRisk(position) {
+  const price = Number(position.mark ?? position.price ?? position.lastPrice ?? position.entry)
+  const stop = Number(position.stop)
+  const qty = Number(position.qty)
+  if (![price, stop, qty].every(v => Number.isFinite(v) && v > 0) || !['long', 'short'].includes(position.side)) return null
+  return { value: price * qty, heat: Math.max(0, position.side === 'long' ? price - stop : stop - price) * qty }
+}
+
 export function portfolioRisk({ equity = 0, positions = [], config = {} } = {}) {
   const limits = { ...PORTFOLIO_DEFAULTS, ...(config.risk ?? {}) }
   const rows = (Array.isArray(positions) ? positions : []).filter(Boolean)
@@ -202,17 +210,16 @@ export function portfolioRisk({ equity = 0, positions = [], config = {} } = {}) 
   let notional = 0
   let heat = 0
   let unrealized = 0
+  const reasons = []
+  if (!(eq > 0)) reasons.push('账户净值未知或无效')
   const byMarket = {}
   const bySide = { long: 0, short: 0 }
   for (const position of rows) {
-    const price = kernelNum(position.price ?? position.mark ?? position.entry)
-    const qty = Math.abs(kernelNum(position.qty))
-    const value = Math.abs(kernelNum(position.notional, price * qty))
-    notional += value
-    unrealized += kernelNum(position.unrealized)
-    const entry = kernelNum(position.entry, price)
-    const stop = kernelNum(position.stop, entry)
-    heat += Math.abs(entry - stop) * qty
+    const risk = remainingRisk(position)
+    if (!risk) reasons.push(`${position.key} 持仓价格、数量或止损无效`)
+    notional += risk?.value ?? 0
+    heat += risk?.heat ?? 0
+    unrealized += kernelNum(position.unrealised ?? position.unrealized)
     const market = marketOf(position)
     byMarket[market] = (byMarket[market] ?? 0) + 1
     const side = position.side === 'short' ? 'short' : 'long'
@@ -220,7 +227,6 @@ export function portfolioRisk({ equity = 0, positions = [], config = {} } = {}) 
   }
   const notionalPct = eq > 0 ? (notional / eq) * 100 : null
   const heatPct = eq > 0 ? (heat / eq) * 100 : null
-  const reasons = []
   if (notionalPct != null && notionalPct > Number(limits.maxPortfolioNotionalPct)) reasons.push(`组合名义敞口 ${notionalPct.toFixed(0)}% > ${limits.maxPortfolioNotionalPct}%`)
   if (heatPct != null && heatPct > Number(limits.maxHeatPct)) reasons.push(`组合止损热 ${heatPct.toFixed(1)}% > ${limits.maxHeatPct}%`)
   if (rows.length >= Number(limits.maxPositions)) reasons.push(`持仓数 ${rows.length} ≥ ${limits.maxPositions}`)
@@ -277,7 +283,7 @@ export function entryRoom(equity, positions, candidate, limits = {}, matrix = {}
     const r = matrix[candidate.key]?.[held.key]
     const sameFactor = (limits.factors?.[held.key] ?? marketOf(held)) === (limits.factors?.[candidate.key] ?? market)
     const overlap = sameFactor && sameSide ? 1 : Math.max(0, (r ?? 0) * (sameSide ? 1 : -1))
-    sharedHeat += overlap * Math.abs(held.entry - held.stop) * held.qty
+    sharedHeat += overlap * remainingRisk(held).heat
   }
   return Math.max(0, Math.min(equity * (limits.maxFactorHeatPct ?? 4) / 100 - sharedHeat,
     equity * book.limits.maxHeatPct / 100 - book.heat,

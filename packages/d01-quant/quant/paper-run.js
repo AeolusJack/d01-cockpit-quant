@@ -93,6 +93,7 @@ export function runPaper(candles = [], options = {}) {
       key,
       label,
       price,
+      open: strict ? bar[1] : null,
       signalAt: window.at(-1)[0],
       high: strict ? price : bar[2],
       low: strict ? price : bar[3],

@@ -277,7 +277,8 @@ export function step(state, updates, { threshold = PAPER_DEFAULTS.threshold, ts 
       let exit = null
       let reason = null
       if (sign > 0 ? update.low <= position.stop : update.high >= position.stop) {
-        exit = position.stop
+        const open = Number.isFinite(update.open) && update.open > 0 ? update.open : position.stop
+        exit = sign > 0 ? Math.min(open, position.stop) : Math.max(open, position.stop)
         reason = position.trail ? `stop-${position.trail}` : 'stop'
       } else if (sign > 0 ? update.high >= position.target1 : update.low <= position.target1) {
         exit = position.target1
