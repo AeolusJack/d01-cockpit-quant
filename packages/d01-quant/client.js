@@ -902,6 +902,7 @@ function createStore(initial) {
           cursor: 'pointer',
           fontSize: 10,
           padding: '2px 9px',
+          whiteSpace: 'nowrap',
           borderRadius: 999,
           border: `1px solid ${active ? (tone ?? BRAND) : LINE}`,
           background: active ? (tone ?? BRAND) : 'transparent',
@@ -6017,10 +6018,10 @@ function createStore(initial) {
         }
       }, [])
       return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10, padding: '10px 12px 16px', overflowY: 'auto', height: '100%' } },
-        h('div', { style: { display: 'flex', alignItems: 'center', gap: 8 } },
+        h('div', { style: { display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8 } },
           h('span', { style: { fontSize: 9.5, color: MUTED } }, t('panel.subtitle')),
           running ? h('span', { style: { fontSize: 9.5, color: UP } }, `● ${t('status.running')}`) : null,
-          h('div', { style: { marginLeft: 'auto', display: 'flex', gap: 6, alignItems: 'center' } },
+          h('div', { style: { marginLeft: 'auto', display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' } },
             h(HelpTip, { text: '在“设置 → 显示与菜单”里切换专业/极简/自定义；可逐项选择顶部菜单和内部页签。' }),
             ...(() => {
               const ui = state.config?.ui ?? {}

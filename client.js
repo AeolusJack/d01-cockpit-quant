@@ -2639,6 +2639,7 @@ function createStore(initial) {
           cursor: 'pointer',
           fontSize: 10,
           padding: '2px 9px',
+          whiteSpace: 'nowrap',
           borderRadius: 999,
           border: `1px solid ${active ? (tone ?? BRAND) : LINE}`,
           background: active ? (tone ?? BRAND) : 'transparent',
@@ -7754,10 +7755,10 @@ function createStore(initial) {
         }
       }, [])
       return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10, padding: '10px 12px 16px', overflowY: 'auto', height: '100%' } },
-        h('div', { style: { display: 'flex', alignItems: 'center', gap: 8 } },
+        h('div', { style: { display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8 } },
           h('span', { style: { fontSize: 9.5, color: MUTED } }, t('panel.subtitle')),
           running ? h('span', { style: { fontSize: 9.5, color: UP } }, `● ${t('status.running')}`) : null,
-          h('div', { style: { marginLeft: 'auto', display: 'flex', gap: 6, alignItems: 'center' } },
+          h('div', { style: { marginLeft: 'auto', display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' } },
             h(HelpTip, { text: '在“设置 → 显示与菜单”里切换专业/极简/自定义；可逐项选择顶部菜单和内部页签。' }),
             ...(() => {
               const ui = state.config?.ui ?? {}
@@ -9166,7 +9167,7 @@ function createStore(initial) {
     const BRAND = 'var(--dsw-alias-brand-primary)'
     const WARN = 'var(--dsw-alias-state-warn-primary, #d9a636)'
     const STORE_KEY = 'd01-cockpit'
-    const NARROW_PX = 760
+    const NARROW_PX = 1024
     // 社区入口（规格 29.6）：群/社区链接，可配置。留空则不显示入口，不强制加群。
     const COMMUNITY_LINK = ''
 
@@ -10348,6 +10349,10 @@ function createStore(initial) {
               .slice(0, 6)
             setStatus({
               running: snap?.session?.status === 'running',
+              mode: snap?.venue?.mode === 'paper' ? '纸面' : snap?.venue?.shadow ? '影子' : snap?.venue?.live ? (snap.venue.simulated ? '交易所模拟' : '实盘') : '模式待确认',
+              pending: snap?.recovery?.stale ?? 0,
+              uncertain: snap?.venue?.live && snap?.reconcile?.ok !== true,
+              held: snap?.stats?.openPositions?.length ?? 0,
               equity: snap?.stats?.equity ?? snap?.session?.baselineEquity ?? null,
               signals,
               instruments: (snap?.instruments ?? []).map((it) => ({ key: it.key, label: it.label ?? it.key })),
@@ -10474,7 +10479,9 @@ function createStore(initial) {
             background: running ? 'rgba(229,72,77,0.12)' : 'var(--dsw-alias-bg-layer-2)',
             border: `1px solid ${running ? UP : LINE}`,
           },
-        }, running ? `● ${t('cockpit.running')}` : `○ ${t('cockpit.idle')}`),
+        }, [status?.mode ?? '模式待确认', running ? t('cockpit.running') : t('cockpit.idle'),
+          !running && status?.held ? `持仓 ${status.held}` : null, status?.pending ? `待确认 ${status.pending}` : null,
+          status?.uncertain ? '对账待核对' : null].filter(Boolean).join(' · ')),
         market
           ? h('span', {
             style: {
@@ -10630,7 +10637,7 @@ function createStore(initial) {
       } else if (narrow) {
         // 窄屏：上下分屏（复用 split 作纵向比例），标签页可切单屏。
         body = h('div', { style: { flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden' } },
-          h('div', { style: { flex: `${split}%`, minHeight: 0, overflow: 'hidden', borderBottom: `1px solid ${LINE}` } },
+          h('div', { style: { flex: `0 0 ${split}%`, minHeight: 0, overflow: 'hidden', borderBottom: `1px solid ${LINE}` } },
             h(marketPanel, { t: marketT, locale })),
           h('div', { style: { flex: 1, minHeight: 0, overflow: 'hidden' } },
             h(quantPanel, { t: quantT, locale })),
