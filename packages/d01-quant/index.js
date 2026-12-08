@@ -9,7 +9,7 @@
  *
  * Routes use the host session and same-origin JSON under /d01/api.
  */
-import { snapshot as quantSnapshot, setError as setQuantError, catalogOf, recoveryStatus, recoverExecution, closePaper, lastGood, resumeIfNeeded, UNIVERSE } from './quant/engine.js'
+import { snapshot as quantSnapshot, setError as setQuantError, catalogOf, recoveryStatus, recoverExecution, closePaper, lastGood, resumeIfNeeded, resetReconcile, UNIVERSE } from './quant/engine.js'
 import { backtest as runBacktestSeries } from './quant/backtest.js'
 import { ashareBars, cryptoBars, flowWindows, perpBars } from './quant/bars.js'
 import { PAPER_DEFAULTS, canInitializeCapital, loadState, resetState as resetPaperState, summarise } from './quant/paper.js'
@@ -1088,6 +1088,8 @@ export function apply(ctx) {
     }, 'POST')
 
     endpoint('start', async (url) => {
+      // A new explicit run must not inherit a previous 50101/reconcile failure.
+      resetReconcile()
       // Use the cached venue balance so the button responds immediately; the
       // panel can force a refresh separately when keys/venue change.
       const plan = await capitalPlan({ force: false })

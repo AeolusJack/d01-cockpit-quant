@@ -354,6 +354,11 @@ const opportunityLogged = new Set()
 let lastCoreSummary = null
 let lastCoreBuildAt = 0
 let reconcileState = { ok: true, checkedAt: 0 }
+
+/** Clear a stale live-reconcile failure when the operator explicitly starts a new run. */
+export function resetReconcile() {
+  reconcileState = { ok: true, checkedAt: 0, accountFingerprint: null }
+}
 let lastError = null
 
 /** Log label: the real venue once armed, otherwise the paper book. */
