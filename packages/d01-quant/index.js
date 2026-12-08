@@ -9,7 +9,7 @@
  *
  * Routes use the host session and same-origin JSON under /d01/api.
  */
-import { snapshot as quantSnapshot, setError as setQuantError, catalogOf, recoverExecution, closePaper, lastGood, resumeIfNeeded, UNIVERSE } from './quant/engine.js'
+import { snapshot as quantSnapshot, setError as setQuantError, catalogOf, recoveryStatus, recoverExecution, closePaper, lastGood, resumeIfNeeded, UNIVERSE } from './quant/engine.js'
 import { backtest as runBacktestSeries } from './quant/backtest.js'
 import { ashareBars, cryptoBars, flowWindows, perpBars } from './quant/bars.js'
 import { PAPER_DEFAULTS, canInitializeCapital, loadState, resetState as resetPaperState, summarise } from './quant/paper.js'
@@ -584,11 +584,13 @@ export function apply(ctx) {
 
     endpoint('snapshot', async (url) => {
       const wantTick = url.searchParams.get('tick') === '1'
-      if (!wantTick) {
-        const cached = lastGood()
-        if (cached) return { ...cached, venue: venueInfo(), config: publicConfig() }
+      const writer = isLockHeld()
+      if (!wantTick || !writer) {
+        const cached = lastGood({ fromDisk: !writer })
+        if (cached) return { ...cached, session: getSession(), recovery: recoveryStatus(), venue: venueInfo(), config: publicConfig() }
+        if (!writer) return { ok: false, stale: true, instruments: [], session: getSession(), venue: venueInfo(), error: '等待主实例首次快照' }
       }
-      return quantSnapshot({ tick: wantTick && isLockHeld() })
+      return quantSnapshot({ tick: wantTick })
     })
     endpoint('world', async () => worldView({ includeSectors: false }))
     endpoint('world-live', async url => worldView({ includeSectors: false, force: url.searchParams.get('force') === '1' }))

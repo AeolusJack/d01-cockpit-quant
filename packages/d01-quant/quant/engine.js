@@ -1180,8 +1180,8 @@ async function buildSnapshot({ tick = false } = {}) {
   return lastSnapshot
 }
 
-export function lastGood() {
-  if (lastSnapshot) return lastSnapshot
+export function lastGood({ fromDisk = false } = {}) {
+  if (lastSnapshot && !fromDisk) return lastSnapshot
   try {
     const cached = JSON.parse(readFileSync(join(stateDir(), 'last-snapshot.json'), 'utf8'))
     if (cached && Array.isArray(cached.instruments)) {
