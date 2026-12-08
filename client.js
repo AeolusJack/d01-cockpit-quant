@@ -2271,7 +2271,7 @@ function createStore(initial) {
       }
       store.patch({ busy: busyKey })
       try {
-        const data = await readJson(`${API}/config?${query.toString()}`)
+        const data = await postJson('config/save', Object.fromEntries(query))
         store.patch({ config: data.config ?? null, busy: null, error: null })
         window.dispatchEvent(new Event('d01:config'))
       } catch (error) {
@@ -2290,7 +2290,7 @@ function createStore(initial) {
       if (okxSimulated !== undefined) query.set('okxSimulated', okxSimulated ? '1' : '0')
       store.patch({ busy: 'keys' })
       try {
-        const data = await readJson(`${API}/keys?${query.toString()}`)
+        const data = await postJson('keys', Object.fromEntries(query))
         store.patch({ config: data.config ?? null, venue: data.venue ?? store.get().venue, busy: null, error: null })
       } catch (error) {
         store.patch({ error: String(error?.message ?? error), busy: null })

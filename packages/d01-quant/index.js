@@ -764,8 +764,7 @@ export function apply(ctx) {
       return { ok: true, ...result, view: eventView() }
     }, 'POST')
 
-    endpoint('config', async (url) => {
-      const params = url.searchParams
+    const settings = params => {
       const patch = {}
       const num = value => (value === null || value === '' ? null : Number(value))
       if (params.has('onStop')) patch.exitPolicy = { onStop: params.get('onStop') === 'close' ? 'close' : 'keep' }
@@ -887,7 +886,12 @@ export function apply(ctx) {
         logEvent({ kind: 'config', action: 'save', status: 'ok', reason: Object.keys(patch)[0] ?? 'config', note: Object.keys(patch).join(' · ') })
       }
       return { ok: true, config: publicConfig() }
+    }
+    endpoint('config', async url => {
+      if (url.searchParams.has('llmKey')) return { ok: false, error: '请通过设置页保存' }
+      return settings(url.searchParams)
     })
+    endpoint('config/save', async (_url, req) => settings(new URLSearchParams(await readJson(req))), 'POST')
 
     endpoint('config/strategy-runtime', async (_url, req) => {
       const body = await readJson(req)
@@ -898,8 +902,8 @@ export function apply(ctx) {
       return { ok: true, mode, config: publicConfig() }
     }, 'POST')
 
-    endpoint('keys', async (url) => {
-      const params = url.searchParams
+    endpoint('keys', async (_url, req) => {
+      const params = new URLSearchParams(await readJson(req))
       const current = loadConfig().trading
       const patch = { trading: { ...current, okx: { ...(current.okx ?? {}) } } }
       // 只接受「真的新值」：空串代表「这次没改」，掩码代表「原样回显」，都不能覆盖已存密钥。
@@ -938,7 +942,7 @@ export function apply(ctx) {
         })
       }
       return { ok: true, applied, config: publicConfig(), venue: venueInfo() }
-    })
+    }, 'POST')
 
     endpoint('venue/test', async (url) => {
       const venue = url.searchParams.get('venue') === 'binance'

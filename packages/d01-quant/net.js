@@ -148,7 +148,7 @@ async function detectProxy() {
 }
 
 export function proxyInfo() {
-  return { proxy: state.proxy, candidates: proxyCandidates().length }
+  return { proxy: state.proxy ? new URL(state.proxy).origin : null, candidates: proxyCandidates().length }
 }
 
 // 原始请求：返回 { status, text }，不因 4xx/5xx 抛错。
