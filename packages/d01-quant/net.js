@@ -12,8 +12,8 @@ const PROXY_CANDIDATES = [
   process.env.HTTPS_PROXY,
   process.env.https_proxy,
   process.env.ALL_PROXY,
-  'http://127.0.0.1:7897',
   'http://127.0.0.1:7890',
+  'http://127.0.0.1:7897',
   'http://127.0.0.1:10809',
 ].filter(Boolean)
 
