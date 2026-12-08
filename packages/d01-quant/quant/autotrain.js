@@ -95,6 +95,9 @@ export function stopAutotrain(reason = 'manual') {
   const state = load()
   state.enabled = false
   state.status = reason === 'passed' ? 'passed' : reason === 'failed' ? 'failed' : 'stopped'
+  // A stopped training run is flat: never let a cached position list survive
+  // into the next run or the UI.
+  state.openPositions = []
   log(state, 'stop', reason === 'passed' ? '人工确认达标' : reason === 'failed' ? '人工判定失败' : '人工停止训练')
   save(state)
   return state

@@ -7104,8 +7104,8 @@ function createStore(initial) {
         const timer = setInterval(load, 5000)
         return () => { stop = true; clearInterval(timer) }
       }, [])
-      const positions = train?.openPositions ?? []
       const livePositions = state?.snapshot?.stats?.book?.positions ?? state?.snapshot?.openPositions ?? []
+      const positions = sessionRunning ? (train?.openPositions ?? []) : livePositions
       const liveFor = position => livePositions.find(item => item.key === position.key)
         ?? livePositions.find(item => String(item.key).replace(/USDT$/, '') === String(position.key).replace(/USDT$/, ''))
         ?? {}

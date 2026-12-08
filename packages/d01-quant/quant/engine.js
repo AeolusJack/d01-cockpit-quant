@@ -435,7 +435,7 @@ async function mirrorOrder({ position, side, qty, reduceOnly, reason }) {
           ? await okxOrderStatus(position.key, order.orderId)
           : await binanceOrderStatus(position.key, order.orderId)
         status = String(check?.status ?? 'unknown').toLowerCase()
-        if (/filled|partially_filled/.test(status)) break
+        if (/filled/.test(status) || /partially_filled/.test(status)) break
         if (/rejected|canceled|expired/.test(status)) break
       }
     } catch (error) {
@@ -446,10 +446,15 @@ async function mirrorOrder({ position, side, qty, reduceOnly, reason }) {
       logEvent({ kind: 'order', ...base, status: 'rejected', orderId: order?.orderId ?? null, error: `venue status ${status}` })
       return { ...order, ok: false, status }
     }
-    const filled = /filled|partially_filled/.test(status)
-    recordOrder({ ...base, status: filled ? 'filled' : 'unknown', orderId: order?.orderId ?? null, venueStatus: status })
-    logEvent({ kind: 'order', ...base, status: filled ? 'filled' : 'unknown', orderId: order?.orderId ?? null, venueStatus: status })
-    return { ...order, ok: true, filled, status }
+    // A partial fill is NOT a full fill. Mirroring the requested quantity here
+    // would create a phantom position; mark it unknown and let the live gate /
+    // reconcile path stop new risk until the venue is checked.
+    const partial = /partially_filled/.test(status)
+    const filled = /filled/.test(status) && !partial
+    const ledgerStatus = filled ? 'filled' : 'unknown'
+    recordOrder({ ...base, status: ledgerStatus, orderId: order?.orderId ?? null, venueStatus: status, partial })
+    logEvent({ kind: 'order', ...base, status: ledgerStatus, orderId: order?.orderId ?? null, venueStatus: status, partial })
+    return { ...order, ok: true, filled, partial, status }
   } catch (error) {
     recordOrder({ ...base, status: 'rejected', error: String(error?.message ?? error) })
     logEvent({ kind: 'order', ...base, status: 'rejected', error: String(error?.message ?? error) })
