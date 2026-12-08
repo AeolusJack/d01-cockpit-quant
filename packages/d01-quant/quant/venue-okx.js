@@ -103,7 +103,7 @@ async function pub(path) {
  * `simulatedOverride` lets the connectivity test retry the same call against the
  * other environment without touching the saved config.
  */
-async function signedCall(method, path, payload, simulatedOverride) {
+async function signedCall(method, path, payload, simulatedOverride, canSend) {
   const config = loadConfig()
   const sending = method === 'POST' && path === '/api/v5/trade/order'
   if (sending && (config.trading?.venue !== 'okx' || config.trading?.mode !== 'live' || !config.trading?.liveEnabled)) throw new Error('交易未启用')
@@ -115,7 +115,7 @@ async function signedCall(method, path, payload, simulatedOverride) {
   if (simulated) headers['x-simulated-trading'] = '1'
   headers['Content-Type'] = 'application/json'
   const res = await requestRaw(`${apiBase()}${path}`, {
-    method, retryTransport: !sending,
+    method, retryTransport: !sending, beforeSend: sending ? canSend : undefined,
     headers,
     body: payload ? raw : undefined,
     timeout: 15000,
@@ -128,7 +128,8 @@ async function signedCall(method, path, payload, simulatedOverride) {
     throw new Error(`okx http ${res.status}: ${String(res.text ?? '').slice(0, 120)}`)
   }
   if (body.code !== '0') throw okxError(body.code, body.msg, simulated)
-  return { rows: body.data ?? [], simulated, status: res.status }
+  if (!Array.isArray(body.data)) throw new Error('缺少 OKX 响应数据')
+  return { rows: body.data, simulated, status: res.status }
 }
 
 async function signed(method, path, payload) {
@@ -142,7 +143,8 @@ export async function instruments() {
   const body = await pub('/api/v5/public/instruments?instType=SWAP')
   const map = new Map()
   for (const row of body.data ?? []) {
-    if (row.state !== 'live') continue
+    if (row.state !== 'live' || row.ctType !== 'linear' || row.instId !== row.ctValCcy + '-USDT-SWAP') continue
+    if (![row.ctVal, row.lotSz, row.minSz].every(v => Number.isFinite(Number(v)) && Number(v) > 0)) continue
     map.set(row.instId, {
       instId: row.instId,
       ctVal: num(row.ctVal, null),
@@ -196,7 +198,8 @@ export async function setLeverage(key, leverage, mgnMode = 'isolated') {
   return { instId, mgnMode, leverage, ok: rows.length > 0 }
 }
 
-export async function marketOrder({ key, side, qty, reduceOnly = false, clientOrderId = null }) {
+export async function marketOrder({ key, side, qty, reduceOnly = false, clientOrderId = null, canSend }) {
+  if (!canSend?.()) return { ok: false, error: '提交授权失效' }
   const sz = await contractsFor(key, qty)
   if (!sz) return { ok: false, error: `size below OKX minimum for ${instIdOf(key)}` }
   const config = loadConfig()
@@ -210,7 +213,7 @@ export async function marketOrder({ key, side, qty, reduceOnly = false, clientOr
   }
   if (reduceOnly) payload.reduceOnly = 'true'
   if (clientOrderId) payload.clOrdId = String(clientOrderId).replace(/[^a-zA-Z0-9]/g, '').slice(0, 32)
-  const rows = await signed('POST', '/api/v5/trade/order', payload)
+  const { rows } = await signedCall('POST', '/api/v5/trade/order', payload, undefined, canSend)
   const row = rows[0] ?? {}
   if (row.sCode && row.sCode !== '0') return { ok: false, error: `okx ${row.sCode}: ${row.sMsg}` }
   return { ok: true, orderId: row.ordId, sz, instId: payload.instId }
@@ -221,10 +224,14 @@ function walletOf(row) {
   const usdt = details.find(item => item.ccy === 'USDT') ?? {}
   return {
     balance: num(row?.totalEq, 0) ?? 0,
-    available: num(usdt.availBal ?? usdt.cashBal, 0) ?? 0,
+    available: num(usdt.availBal, 0) ?? 0,
     unrealised: num(row?.upl, 0) ?? 0,
     currency: 'USDT',
   }
+}
+
+export function openOrders() {
+  return signed('GET', '/api/v5/trade/orders-pending?instType=SWAP')
 }
 
 export async function balance() {
@@ -234,6 +241,7 @@ export async function balance() {
 
 export async function positions() {
   const rows = await signed('GET', '/api/v5/account/positions?instType=SWAP')
+  if (rows.some(row => !row?.instId || row.pos == null || row.pos === '' || !Number.isFinite(Number(row.pos)))) throw new Error('无效的 OKX 持仓')
   const specs = rows.length ? await instruments() : new Map()
   return rows
     .filter(row => num(row.pos, 0))
@@ -408,9 +416,30 @@ export async function orderFills(key, orderId) {
   const spec = await contractOf(key)
   if (!(spec?.ctVal > 0)) throw new Error('未知合约面值')
   const params = new URLSearchParams({ instType: 'SWAP', instId, ordId: String(orderId), limit: '100' })
-  const rows = await signed('GET', `/api/v5/trade/fills-history?${params}`)
+  const rows = await collectFillPages(async after => {
+    if (after) params.set('after', after)
+    return signed('GET', `/api/v5/trade/fills-history?${params}`)
+  })
   return rows.filter(row => String(row.ordId) === String(orderId) && row.instId === instId).map(row => ({
     id: row.tradeId, qty: Number(row.fillSz) * spec.ctVal, price: Number(row.fillPx),
     fee: row.fee == null ? null : -Number(row.fee), currency: row.feeCcy, at: Number(row.ts),
   }))
+}
+
+
+/** OKX paginates backward by billId. A stalled cursor never proves completeness. */
+export async function collectFillPages(loadPage) {
+  const all = []
+  const seen = new Set()
+  let after = null
+  for (let page = 0; page < 100; page++) {
+    const rows = await loadPage(after)
+    if (!Array.isArray(rows)) throw Error('无效成交页')
+    all.push(...rows)
+    if (rows.length < 100) return all
+    after = rows.at(-1)?.billId
+    if (!after || seen.has(after)) throw Error('成交分页游标异常')
+    seen.add(after)
+  }
+  throw Error('成交历史超过单次核对上限')
 }

@@ -46,10 +46,11 @@ function guard(fn, fallback = null) {
   }
 }
 
-function instrumentEvidence(snapshot, item) {
+export function instrumentEvidence(snapshot, item) {
   const bar = item.lastBar ?? null
   const age = bar?.ts ? Date.now() - Number(bar.ts) : Infinity
-  const stale = Number.isFinite(age) && age > (BAR_STALE[item.market] ?? 4 * HOUR)
+  const quality = item.evidence?.quality ?? item.dataQuality ?? null
+  const stale = snapshot.stale === true || (quality != null && quality !== 'live') || age < 0 || age > (BAR_STALE[item.market] ?? 4 * HOUR)
   const availability = !bar ? 'unavailable' : stale ? 'partial' : 'complete'
   const hash = sha(JSON.stringify([item.key, bar?.ts ?? null, bar?.close ?? item.price, item.spark?.slice(-24) ?? []]))
   const evidenceId = `bars:${item.key}:${bar?.ts ?? 'none'}`
@@ -57,10 +58,10 @@ function instrumentEvidence(snapshot, item) {
     evidenceId,
     kind: 'bars',
     hash,
-    source: snapshot.dataNotes?.includes?.(item.key) ? 'cache' : (item.market === 'cn' ? 'ashare' : 'upstream'),
+    source: item.evidence?.source ?? 'unknown',
     availability,
     retention: 'standard',
-    meta: { key: item.key, market: item.market, lastBar: bar ?? null, stale },
+    meta: { key: item.key, market: item.market, lastBar: bar ?? null, stale, quality, provenance: item.evidence ?? null },
   }
 }
 
@@ -84,9 +85,9 @@ function compactInstrument(snapshot, item, evidenceId) {
       contributions: (item.signal?.contributions ?? []).slice(0, 4),
     },
     features: item.features ?? null,
-    plan: item.plan ?? null,
+    plan: item.plan ?? null, tradePlan: item.tradePlan ?? null,
     lastBarTs: item.lastBar?.ts ?? null,
-    source: snapshot.dataNotes?.includes?.(item.key) ? 'cache' : 'live',
+    source: item.evidence?.source ?? 'unknown',
     latencyMs: item.latency?.totalMs ?? null,
     evidence: evidenceId,
   }
@@ -416,7 +417,7 @@ export function enrichDecision(db, snapshot, execEntry, latestTick = null) {
       fundingApr: item.extras?.fundingApr ?? null,
       lastBar: bar ? { ts: bar.ts, open: bar.open, high: bar.high, low: bar.low, close: bar.close } : null,
       sparkTail: Array.isArray(item.spark) ? item.spark.slice(-12) : null,
-      source: snapshot.dataNotes?.includes?.(item.key) ? 'cache' : 'live',
+      source: item.evidence?.source ?? 'unknown',
       latencyMs: item.latency?.totalMs ?? null,
     } : null,
     outputs: {
@@ -436,7 +437,7 @@ export function enrichDecision(db, snapshot, execEntry, latestTick = null) {
       availability,
       lastBarTs: bar?.ts ?? null,
       stale,
-      source: snapshot.dataNotes?.includes?.(item?.key) ? 'cache' : (item?.market === 'cn' ? 'ashare' : 'upstream'),
+      source: item?.evidence?.source ?? 'unknown',
       latencyMs: item?.latency?.totalMs ?? null,
     },
     portfolio: {
@@ -878,6 +879,6 @@ export function captureExternalDecision(payload, meta = {}) {
 }
 
 export function configFingerprint(config) {
-  const pub = publicConfig(config ?? loadConfig())
-  return sha(JSON.stringify(pub))
+  const omit = new Set(['apiKey', 'apiSecret', 'passphrase', 'keyMask', 'has', 'hasKeys', 'hasKey', 'missing', 'notify'])
+  return sha(JSON.stringify(config ?? loadConfig(), (key, value) => omit.has(key) ? undefined : value))
 }

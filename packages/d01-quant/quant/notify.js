@@ -12,7 +12,7 @@
  *    (default 90s), so a burst of stops does not turn into twenty pushes.
  */
 import { request } from '../net.js'
-import { loadConfig } from './config.js'
+import { loadConfig, publicChannel } from './config.js'
 import { describeIm, imAvailable, sendIm } from './im-channel.js'
 
 export const CHANNEL_TYPES = ['im', 'wecom', 'serverchan', 'pushplus', 'bark', 'telegram', 'webhook']
@@ -182,34 +182,7 @@ export async function testNotify({ channelId = null, config = loadConfig() } = {
 /** Sanitised view for the panel: never echo a secret back in full. */
 export function publicNotify(config = loadConfig()) {
   const settings = notifyConfig(config)
-  const mask = value => (value ? `${String(value).slice(0, 3)}••••${String(value).slice(-3)}` : null)
-  /**
-   * webhook 的秘密可能在查询串里（企业微信 key=），也可能直接是路径段
-   * （Bark 的 /<device-key>/），所以两处都要盖掉，否则面板会把它抄回去。
-   */
-  const maskUrl = value => {
-    if (!value) return null
-    try {
-      const parsed = new URL(String(value))
-      const segments = parsed.pathname.split('/').map(segment => (
-        segment.length >= 16 && /^[A-Za-z0-9_-]+$/.test(segment) ? '••••' : segment
-      ))
-      for (const key of parsed.searchParams.keys()) parsed.searchParams.set(key, '••••')
-      return `${parsed.origin}${segments.join('/')}${decodeURIComponent(parsed.search)}`
-    } catch {
-      return String(value).slice(0, 24) + '••••'
-    }
-  }
-  return {
-    ...settings,
-    channels: (settings.channels ?? []).map(channel => ({
-      ...channel,
-      key: null,
-      keyMask: mask(channel.key),
-      hasKey: Boolean(channel.key),
-      url: maskUrl(channel.url),
-    })),
-  }
+  return { ...settings, channels: (settings.channels ?? []).map(publicChannel) }
 }
 
 /** What the panel shows next to the notify settings: is the IM bot usable? */

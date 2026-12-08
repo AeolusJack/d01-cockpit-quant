@@ -12,11 +12,11 @@
   },
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/AeolusJack/d01-suite.git"
+    "url": "git+https://github.com/AeolusJack/d01-cockpit-quant.git"
   },
-  "homepage": "https://github.com/AeolusJack/d01-suite#readme",
+  "homepage": "https://github.com/AeolusJack/d01-cockpit-quant#readme",
   "bugs": {
-    "url": "https://github.com/AeolusJack/d01-suite/issues"
+    "url": "https://github.com/AeolusJack/d01-cockpit-quant/issues"
   },
   "keywords": [
     "dsh-plugin",

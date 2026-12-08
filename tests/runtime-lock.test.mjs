@@ -87,3 +87,18 @@ test('refuses a live holder with a fresh heartbeat', () => {
   assert.equal(lock.isLockHeld(), false)
   rmSync(LOCK_FILE, { force: true }) // clean up the simulated foreign lock
 })
+
+test('a second process cannot steal a stalled writer and an old owner cannot delete its successor', () => {
+  lock.acquireLock()
+  const owner = lock.lockStatus()
+  writeFileSync(LOCK_FILE, JSON.stringify({ ...owner, heartbeat_at: Date.now() - 120000 }))
+  const moduleUrl = new URL('../packages/d01-quant/quant/runtime-lock.js', import.meta.url).href
+  const contender = spawnSync(process.execPath, ['--input-type=module', '-e',
+    'const m = await import(' + JSON.stringify(moduleUrl) + ');process.exit(m.acquireLock().acquired ? 2 : 0)'])
+  assert.equal(contender.status, 0)
+  writeFileSync(LOCK_FILE, JSON.stringify({ pid: process.pid, boot_id: 'successor' }))
+  assert.equal(lock.isLockHeld(), false)
+  lock.releaseLock()
+  assert.equal(existsSync(LOCK_FILE), true)
+  rmSync(LOCK_FILE)
+})

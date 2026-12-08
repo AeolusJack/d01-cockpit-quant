@@ -104,10 +104,20 @@ export function resetState(startEquity = PAPER_DEFAULTS.startEquity) {
 }
 
 /** Mark-to-market equity: cash is not debited, we track margin-style PnL. */
-export function equityOf(state, marks) {
+export function markedBook(state, marks = {}) {
   let equity = state.equity
-  void marks
-  return equity
+  let grossUsed = 0
+  const positions = Object.values(state.positions).map(position => {
+    const mark = marks[position.key] ?? position.lastPrice ?? position.entry
+    equity += (mark - position.entry) * position.qty * (position.side === 'short' ? -1 : 1) + (position.accruedFunding ?? 0)
+    grossUsed += mark * position.qty
+    return { ...position, mark }
+  })
+  return { equity, grossUsed, positions }
+}
+
+export function equityOf(state, marks) {
+  return markedBook(state, marks).equity
 }
 
 /**
@@ -163,8 +173,10 @@ function closePosition(state, key, position, price, reason, ts, costs, portion =
     reason,
     regime: position.regime,
     conviction: position.conviction,
+    planId: position.planId ?? null, decisionId: position.decisionId ?? null,
     strategyIds: position.strategyIds ?? [],
     openedAt: position.openedAt,
+    signalAt: position.signalAt ?? null,
     closedAt: ts,
     bars: position.bars ?? null,
   }
@@ -230,12 +242,16 @@ export function step(state, updates, { threshold = PAPER_DEFAULTS.threshold, ts 
     }
   const events = []
   const trails = []
+  const marks = Object.fromEntries(updates.filter(u => (!u.dataQuality || u.dataQuality === 'live') && Number.isFinite(u.price) && u.price > 0).map(u => [u.key, u.price]))
+  const foreignBook = !proposals && Object.values(state.positions).some(p => p.clientOrderId || p.accountFingerprint)
   for (const update of updates) {
+    if (update.dataQuality != null && update.dataQuality !== 'live') continue
     const position = state.positions[update.key]
     if (position) {
+      if (!proposals && (position.clientOrderId || position.accountFingerprint)) continue
       // Funding settles every 8h on Binance; accruing it proportionally keeps the
       // simulated PnL honest for positions held across a settlement window.
-      if (useFunding && Number.isFinite(update.fundingApr)) {
+      if (!proposals && useFunding && Number.isFinite(update.fundingApr)) {
         const hours = Math.max(0, (ts - (position.lastFundingAt ?? position.openedAt)) / 3600000)
         const directional = position.side === 'long' ? 1 : -1
         const payment = -directional * (update.fundingApr / 100) * (position.notional ?? 0) * (hours / 8760)
@@ -275,7 +291,8 @@ export function step(state, updates, { threshold = PAPER_DEFAULTS.threshold, ts 
       let exit = null
       let reason = null
       if (sign > 0 ? update.low <= position.stop : update.high >= position.stop) {
-        exit = position.stop
+        const open = Number.isFinite(update.open) && update.open > 0 ? update.open : position.stop
+        exit = sign > 0 ? Math.min(open, position.stop) : Math.max(open, position.stop)
         reason = position.trail ? `stop-${position.trail}` : 'stop'
       } else if (sign > 0 ? update.high >= position.target1 : update.low <= position.target1) {
         exit = position.target1
@@ -294,31 +311,31 @@ export function step(state, updates, { threshold = PAPER_DEFAULTS.threshold, ts 
       continue
     }
     if (!canExecute(update, update.direction === 'long', true)) continue
-    if (!update.direction || update.conviction < threshold) continue
-    if (update.dataQuality && update.dataQuality !== 'live') continue
-    if (blockAll || blockOpen === true || (blockOpen && blockOpen.has?.(update.key))) continue
+    if (!Number.isFinite(state.equity) || state.equity <= 0 || !['long','short'].includes(update.direction) || !Number.isFinite(update.conviction) || update.conviction < threshold) continue
+    if (foreignBook || blockAll || blockOpen === true || (blockOpen && blockOpen.has?.(update.key))) continue
     if (Object.keys(state.positions).length >= PAPER_DEFAULTS.maxPositions) continue
     if (!(update.stopDistance > 0) || !Number.isFinite(update.price) || update.price <= 0) continue
     const entryPrice = Number(update.price)
     const stopPrice = Number(update.stop)
     const targetPrice = Number(update.target1)
-    if (!Number.isFinite(stopPrice) || !Number.isFinite(targetPrice)) continue
+    if (!(stopPrice > 0 && targetPrice > 0) || !Number.isFinite(stopPrice) || !Number.isFinite(targetPrice)) continue
     if (update.direction === 'long' ? !(stopPrice < entryPrice && targetPrice > entryPrice) : !(stopPrice > entryPrice && targetPrice < entryPrice)) continue
     // Risk first, then the per-symbol margin cap, then the gross cap; the tape's
     // regime scales the risk budget before any of that (see portfolio.js).
+    const stopDistance = Math.abs(entryPrice - stopPrice)
     const override = sizing?.overrides?.[update.key] ?? null
     const perp = { ...PERP_DEFAULTS, ...(sizing?.perp ?? {}), ...(override?.perp ?? {}) }
-    const grossUsed = Object.values(state.positions).reduce((sum, held) => sum + Math.abs(Number(held.notional) || 0), 0)
+    const { equity, grossUsed, positions } = markedBook(state, marks)
     const plan = sizeEntry({
-      equity: state.equity,
+      equity,
       price: update.price,
-      stopDistance: update.stopDistance,
+      stopDistance,
       perp,
       leverage: override?.leverage ?? perp.leverage ?? PAPER_DEFAULTS.maxLeverage,
       regime: update.regime ?? null,
       openCount: Object.keys(state.positions).length,
       grossUsed,
-      riskRoom: sizing?.limits ? entryRoom(state.equity, Object.values(state.positions), update, sizing.limits, sizing.correlations) : Infinity,
+      riskRoom: sizing?.limits ? entryRoom(equity, positions, { ...update, stopDistance }, sizing.limits, sizing.correlations) : Infinity,
       riskPerTrade: override?.riskPerTrade ?? sizing?.riskPerTrade ?? PAPER_DEFAULTS.riskPerTrade,
       maxPositions: PAPER_DEFAULTS.maxPositions,
       maxLeverage: PAPER_DEFAULTS.maxLeverage,
@@ -349,12 +366,14 @@ export function step(state, updates, { threshold = PAPER_DEFAULTS.threshold, ts 
       riskBudget: plan.riskBudget ?? null,
       cappedBy: plan.cappedBy ?? null,
       planExplain: plan.explain ?? null,
+      planId: update.planId ?? null, decisionId: update.decisionId ?? null,
       strategyIds: Array.isArray(update.strategyIds) ? update.strategyIds : [],
       stop: update.stop,
       target1: update.target1,
       target2: update.target2,
-      stopDistance: update.stopDistance,
+      stopDistance,
       openedAt: ts,
+      signalAt: update.signalAt ?? null,
       lastFundingAt: ts,
       accruedFunding: 0,
       entryRates: { feeBps: costs.feeBps, slippageBps: costs.slippageBps },

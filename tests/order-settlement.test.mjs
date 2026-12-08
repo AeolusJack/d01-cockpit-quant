@@ -9,7 +9,7 @@ const { resetState, loadState } = await import('../packages/d01-quant/quant/pape
 const { pendingOrders, recentOrders } = await import('../packages/d01-quant/quant/execution.js')
 
 test('lost ack, partial entry and partial exit replay from cumulative venue reports', async () => {
-  const info = { live: true, venue: 'fake', simulated: true }
+  const info = { live: true, venue: 'fake', simulated: true, accountFingerprint: 'fixture-a' }
   let report
   let submissions = 0
   const adapter = {
@@ -22,7 +22,7 @@ test('lost ack, partial entry and partial exit replay from cumulative venue repo
   }
   let state = resetState(1000)
   const position = { key: 'TEST', side: 'long', leverage: 1, qty: 10 }
-  const request = { position, qty: 10, price: 10, reason: 'entry', reduceOnly: false }
+  const request = { canSend: () => true, position, qty: 10, price: 10, reason: 'entry', reduceOnly: false }
   await submitProposal(state, request, { takerBps: 0 }, info, adapter)
   assert.equal(pendingOrders()[0].status, 'unknown')
   report = { status: 'partially_filled', avgPrice: 10, filledQty: 3, orderId: 'entry' }
@@ -51,14 +51,14 @@ test('lost ack, partial entry and partial exit replay from cumulative venue repo
 })
 
 test('terminal zero-fill reports release reservations without booking a position', async () => {
-  const info = { live: true, venue: 'fake', simulated: true }
+  const info = { live: true, venue: 'fake', simulated: true, accountFingerprint: 'fixture-a' }
   const state = resetState(1000)
   for (const status of ['rejected', 'canceled', 'expired']) {
     const adapter = {
       marketOrder: () => ({ orderId: status }),
       orderStatus: () => ({ status, filledQty: 0, avgPrice: null }),
     }
-    await submitProposal(state, { position: { key: 'TEST', side: 'long' }, qty: 1, price: 20, reduceOnly: false }, {}, info, adapter)
+    await submitProposal(state, { canSend: () => true, position: { key: 'TEST', side: 'long' }, qty: 1, price: 20, reduceOnly: false }, {}, info, adapter)
     assert.equal(recentOrders()[0].status, status)
     assert.equal(recentOrders()[0].reservedNotional, 0)
     assert.deepEqual(state.positions, {})
@@ -67,10 +67,10 @@ test('terminal zero-fill reports release reservations without booking a position
 
 test('a mismatched fill list keeps the gate closed until complete observed fills arrive', async () => {
   const state = resetState(1000)
-  const info = { live: true, venue: 'fake', simulated: true }
+  const info = { live: true, venue: 'fake', simulated: true, accountFingerprint: 'fixture-a' }
   const fills = [{ id: 'a', qty: 1, price: 10, currency: 'USDT', fee: 0.03 }]
   const adapter = { marketOrder: () => ({ orderId: 'o' }), orderStatus: () => ({ status: 'filled', filledQty: 2, avgPrice: 999, orderId: 'o' }), orderFills: () => fills }
-  await submitProposal(state, { position: { key: 'T', side: 'long' }, qty: 2, price: 9, reduceOnly: false }, {}, info, adapter)
+  await submitProposal(state, { canSend: () => true, position: { key: 'T', side: 'long' }, qty: 2, price: 9, reduceOnly: false }, {}, info, adapter)
   assert.equal(pendingOrders()[0].status, 'unknown')
   assert.deepEqual(state.positions, {})
   fills.push({ id: 'b', qty: 1, price: 12, currency: 'USDT', fee: 0.02 })
@@ -78,4 +78,80 @@ test('a mismatched fill list keeps the gate closed until complete observed fills
   assert.equal(state.positions.T.entry, 11)
   assert.equal(state.equity, 999.95)
   assert.equal(recentOrders()[0].executionDeviationUsd, 4)
+})
+
+test('a stale run cannot dispatch after async preparation, or replay against another account', async () => {
+  const state = resetState(1000)
+  const info = { live: true, venue: 'fixture', simulated: true, accountFingerprint: 'a' }
+  let allowed = true
+  let reads = 0
+  const adapter = {
+    async marketOrder({ canSend }) {
+      await Promise.resolve()
+      allowed = false
+      assert.equal(canSend(), false)
+      throw Error('unconfirmed')
+    },
+    orderStatus() { reads++; return { status: 'rejected', filledQty: 0 } },
+  }
+  await submitProposal(state, { canSend: () => allowed, position: { key: 'A', side: 'long' }, price: 10, qty: 1 }, {}, info, adapter)
+  await replayOrders(state, { ...info, accountFingerprint: 'b' }, adapter)
+  assert.equal(reads, 0)
+  assert.equal(pendingOrders().length, 1)
+  await replayOrders(state, info, adapter)
+  assert.equal(reads, 1)
+  assert.equal(pendingOrders().length, 0)
+})
+
+test('transport refuses a revoked dispatch before any socket request', async () => {
+  const { requestRaw } = await import('../packages/d01-quant/net.js')
+  await assert.rejects(requestRaw('http://127.0.0.1:1', { beforeSend: () => false, retryTransport: false }), { code: 'D01_PRE_DISPATCH' })
+})
+
+test('recovery after book rename before order update uses the durable fill checkpoint', async () => {
+  const { updateOrder, orderView } = await import('../packages/d01-quant/quant/execution.js')
+  const info = { live: true, venue: 'fixture', simulated: true, accountFingerprint: 'test-crash' }
+  const request = { canSend: () => true, position: { key: 'C', side: 'long', stop: 9 }, qty: 5, price: 10 }
+  let status = 'partially_filled'
+  let sends = 0
+  const adapter = { marketOrder() { sends++; return { orderId: 'crash' } },
+    orderStatus: () => ({ status, filledQty: 2, orderId: 'crash' }), orderFills: () => [{ id:'f', qty:2, price:11, fee:0.5, currency:'USDT' }] }
+  await submitProposal(resetState(1000), request, {}, info, adapter)
+  const [order] = pendingOrders()
+  updateOrder(order.clientOrderId, { status:'sent', filledQty:0, fills:[] })
+  const restored = loadState()
+  await replayOrders(restored,info,adapter)
+  assert.equal(restored.equity,999.5)
+  assert.equal(restored.positions.C.qty,2)
+  assert.equal(orderView(1).rows[0].reservedNotional,30)
+  status = 'canceled'
+  await replayOrders(restored,info,adapter)
+  assert.equal(orderView(1).pending,0)
+  assert.deepEqual(loadState().orderCheckpoints,{})
+  assert.equal(sends,1)
+})
+
+test('an unchanged cumulative fill can replace an inferred entry fee before cancel', async () => {
+  const state = resetState(1000)
+  let report = { status:'partially_filled', filledQty:1, orderId:'fee-revision' }
+  let fee = null
+  const info = { live:true, venue:'fixture', simulated:true, accountFingerprint:'fee' }
+  const adapter = { marketOrder: () => ({ orderId:report.orderId }), orderStatus: () => report,
+    orderFills: () => [{id:'one', qty:1, price:10, currency:'USDT', fee}] }
+  await submitProposal(state,{ canSend:()=>true, qty:2, price:10, position:{ key:'T', side:'long', stop:9 } },{takerBps:10},info,adapter)
+  assert.equal(state.equity,999.99)
+  fee=0.05
+  report={ ...report,status:'canceled' }
+  await replayOrders(state,info,adapter)
+  assert.equal(state.equity,999.95)
+  assert.equal(state.positions.T.entryFeeKind,'observed')
+  assert.equal(pendingOrders().length,0)
+})
+
+test('OKX retrieves overlapping history boundaries by bill ID and rejects a stalled cursor', async () => {
+  const { collectFillPages } = await import('../packages/d01-quant/quant/venue-okx.js')
+  const first = Array.from({length:100},(_,i)=>({billId:String(101-i)}))
+  const all = await collectFillPages(after=> after == null ? first : (assert.equal(after,'2'), [{billId:'1'}]))
+  assert.equal(all.length,101)
+  await assert.rejects(collectFillPages(()=>first),/游标/)
 })

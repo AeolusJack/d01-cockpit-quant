@@ -8,6 +8,9 @@
  * - stop/target only move after 20 closed trades;
  * - every accepted change is written to strategy-profiles.json with context.
  */
+import { evaluateCandidate, evaluationWindow, evaluationPolicy } from './candidate-evaluation.js'
+import { perpBars } from '../bars.js'
+import { createHash } from 'node:crypto'
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -18,7 +21,7 @@ const TRACE_FILE = join(process.env.D01_STATE_DIR ?? join(homedir(), '.dsh', 'd0
 const CANDIDATE_FILE = join(process.env.D01_STATE_DIR ?? join(homedir(), '.dsh', 'd01-quant', 'state'), 'strategy-candidates.json')
 const MIN_WEIGHT_SAMPLE = 20
 const MIN_PROMOTE_SAMPLE = 50
-const VALIDATION_SHARE = 0.3
+
 const clamp = (v, min, max) => Math.max(min, Math.min(max, Number(v) || 0))
 const num = (v, d = 0) => Number.isFinite(Number(v)) ? Number(v) : d
 
@@ -74,7 +77,6 @@ export function evolveFromJournal({ journal = [], context = {} } = {}) {
 
   const total = statsOf(rows)
   const tuning = { ...(config.strategies?.tuning ?? { stopMultiple: 1.35, targetMultiple: 2.1 }) }
-  const tuningBefore = { ...tuning }
   if (rows.length >= MIN_PROMOTE_SAMPLE) {
     const lossRate = 1 - (total.winRate ?? 50) / 100
     const pf = total.profitFactor ?? 1
@@ -82,25 +84,21 @@ export function evolveFromJournal({ journal = [], context = {} } = {}) {
     tuning.targetMultiple = Number(clamp(num(tuning.targetMultiple, 2.1) + ((total.winRate ?? 50) - 50) / 100 * 0.3 + (pf - 1) * 0.08, 1.2, 4).toFixed(2))
   }
 
-  // Chronological out-of-sample gate: the proposal is computed on the older
-  // portion and only promoted when the newest slice is also profitable.
-  const ordered = [...rows].sort((a, b) => String(a.at ?? a.closedAt ?? '').localeCompare(String(b.at ?? b.closedAt ?? '')))
-  const split = Math.max(0, Math.floor(ordered.length * (1 - VALIDATION_SHARE)))
-  const train = ordered.slice(0, split)
-  const validation = ordered.slice(split)
-  const validationStats = statsOf(validation)
-  const eligible = rows.length >= MIN_PROMOTE_SAMPLE && validation.length >= 10 && Number(validationStats.pnl) > 0 && Number(validationStats.winRate ?? 0) >= 45
-  const tuningChanged = tuning.stopMultiple !== tuningBefore.stopMultiple || tuning.targetMultiple !== tuningBefore.targetMultiple
-  const id = `cand_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`
+  const digest = createHash('sha256').update(JSON.stringify([rows, config.strategies, config.fees, weights, tuning])).digest('hex')
+  const id = 'cand_' + digest.slice(0, 24)
+  const previous = loadCandidates().find(row => row.id === id)
+  if (previous) return { ...load(), candidate: previous }
   const candidate = {
     id,
     createdAt: new Date().toISOString(),
-    status: eligible ? 'champion' : 'candidate',
+    status: 'candidate',
     sample: total.n,
-    trainSample: train.length,
-    validationSample: validation.length,
+    parent: config.strategies,
+    fees: { takerBps: config.fees?.takerBps ?? 4, slippageBps: config.fees?.slippageBps ?? 2 },
+    trainSample: rows.length,
+    validationSample: 0,
     stats: total,
-    validation: validationStats,
+    validation: null,
     changes,
     weights: { ...weights },
     tuning: { ...tuning },
@@ -110,33 +108,13 @@ export function evolveFromJournal({ journal = [], context = {} } = {}) {
       linkageCorr: context.linkage?.sameDayCorr ?? null,
       dollarRisk: context.dollarRisk ?? null,
     },
-    reason: eligible ? '样本外验证通过，自动晋级' : `样本/验证不足（总 ${total.n}，验证 ${validation.length}，验证盈亏 ${validationStats.pnl}）`,
+    reason: '候选仅有旧策略归因，等待独立验证和人工批准',
   }
   saveCandidates([candidate, ...loadCandidates()].slice(0, 60))
 
   const state = load()
   state.stats = total
   state.candidate = candidate
-  if (eligible && (changes.length || tuningChanged)) {
-    saveConfig({ strategies: { weights, tuning } })
-    state.weights = weights
-    state.tuning = tuning
-    if (total.n >= MIN_PROMOTE_SAMPLE && total.pnl > 0) {
-      const date = new Date().toISOString().slice(0, 10)
-      const regimeCounts = candidate.context.regimes
-      const archiveId = `sp_${date}_${Object.keys(regimeCounts)[0] ?? 'mixed'}`
-      if (!state.library.some(item => item.id === archiveId)) {
-        state.library.unshift({
-          id: archiveId, createdAt: new Date().toISOString(), name: `训练验证组合 ${date}`,
-          weights: { ...weights }, tuning: { ...tuning }, stats: total,
-          sample: total.n, winRate: total.winRate, profitFactor: total.profitFactor,
-          conditions: candidate.context,
-          summary: `训练 ${total.n} 笔，样本外 ${validation.length} 笔净盈亏 ${validationStats.pnl.toFixed(0)}；止损 ${tuning.stopMultiple}×ATR，止盈 ${tuning.targetMultiple}×ATR。`,
-        })
-      }
-    }
-    saveTrace({ reason: '样本外验证通过，自动晋级', source: 'training', context, plans: [] })
-  }
   return save(state)
 }
 
@@ -151,10 +129,29 @@ function saveCandidates(rows) {
   renameSync(tmp, CANDIDATE_FILE)
 }
 export function listCandidates() { return loadCandidates() }
+export async function verifyCandidate(id) {
+  let candidate = loadCandidates().find(row => row.id === id)
+  if (!candidate?.parent) throw Error('候选缺少冻结基线')
+  const { end } = evaluationWindow(candidate)
+  if (Date.now() < end) throw Error('独立验证窗口尚未结束')
+  const bars = await perpBars(evaluationPolicy.key, '1h', evaluationPolicy.warmup + evaluationPolicy.hours, { endTime: end - 1 })
+  const result = evaluateCandidate(candidate, bars)
+  const rows = loadCandidates()
+  candidate = rows.find(row => row.id === id)
+  if (!candidate || candidate.status === 'champion') throw Error('候选状态已变化')
+  candidate.validation = result
+  candidate.validationSample = result.sample
+  candidate.status = result.passed ? 'eligible' : 'insufficient'
+  saveCandidates(rows)
+  return result
+}
+
 export function promoteCandidate(id) {
   const rows = loadCandidates()
   const candidate = rows.find(row => row.id === id)
   if (!candidate) throw new Error('candidate not found')
+  if (candidate.validation?.independent !== true || !candidate.validation?.passed) throw new Error('候选缺少独立验证')
+  if (JSON.stringify(loadConfig().strategies) !== JSON.stringify(candidate.parent)) throw Error('当前策略已偏离冻结基线')
   saveConfig({ strategies: { weights: candidate.weights, tuning: candidate.tuning } })
   candidate.status = 'champion'
   candidate.promotedAt = new Date().toISOString()
@@ -219,7 +216,7 @@ let matchCache = { at: 0, library: [] }
 export function matchStrategy(regime) {
   if (Date.now() - matchCache.at > 5000) matchCache = { at: Date.now(), library: load().library ?? [] }
   const library = matchCache.library
-  const candidates = library.filter(item => Number(item.conditions?.regimes?.[regime] ?? 0) > 0)
+  const candidates = library.filter(item => item.approved === true && Number(item.conditions?.regimes?.[regime] ?? 0) > 0)
   if (!candidates.length) return null
   const score = item => (Number(item.winRate ?? 0) / 100) * Math.max(1, Number(item.profitFactor ?? 1)) * Math.min(1, Number(item.sample ?? 0) / 30)
   return candidates.sort((a, b) => score(b) - score(a))[0]

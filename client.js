@@ -2221,10 +2221,18 @@ function createStore(initial) {
       void loadBrainAudits()
     }
 
+    let refreshRevision = 0
+    function sessionChanged(session) {
+      refreshRevision++
+      store.patch({ session })
+      window.dispatchEvent(new CustomEvent('d01:session', { detail: { status: session.status } }))
+    }
     async function loadAll({ tick = false } = {}) {
+      const revision = ++refreshRevision
       try {
         const snapshot = await readJson(`${API}/snapshot${tick ? '?tick=1' : ''}`)
         const execution = await readJson(`${API}/execution?limit=30`)
+        if (revision !== refreshRevision) return
         store.patch({
           snapshot,
           execution,
@@ -2238,6 +2246,7 @@ function createStore(initial) {
           loading: false,
         })
       } catch (error) {
+        if (revision !== refreshRevision) return
         store.patch({ error: String(error?.message ?? error), loading: false })
       }
       const current = store.get()
@@ -2271,7 +2280,7 @@ function createStore(initial) {
       }
       store.patch({ busy: busyKey })
       try {
-        const data = await readJson(`${API}/config?${query.toString()}`)
+        const data = await postJson('config/save', Object.fromEntries(query))
         store.patch({ config: data.config ?? null, busy: null, error: null })
         window.dispatchEvent(new Event('d01:config'))
       } catch (error) {
@@ -2290,7 +2299,7 @@ function createStore(initial) {
       if (okxSimulated !== undefined) query.set('okxSimulated', okxSimulated ? '1' : '0')
       store.patch({ busy: 'keys' })
       try {
-        const data = await readJson(`${API}/keys?${query.toString()}`)
+        const data = await postJson('keys', Object.fromEntries(query))
         store.patch({ config: data.config ?? null, venue: data.venue ?? store.get().venue, busy: null, error: null })
       } catch (error) {
         store.patch({ error: String(error?.message ?? error), busy: null })
@@ -2408,9 +2417,10 @@ function createStore(initial) {
       })
       if (store.get().extreme) query.set('extreme', '1')
       try {
-        await readJson(`${API}/start?${query.toString()}`, 90000)
+        const result = await readJson(`${API}/start?${query.toString()}`, 90000)
+        if (result.session) sessionChanged(result.session)
         store.patch({ coachOpen: false })
-        await loadAll({ tick: true })
+        void loadAll({ tick: true })
       } catch (error) {
         store.patch({ error: String(error?.message ?? error) })
       } finally {
@@ -2548,7 +2558,8 @@ function createStore(initial) {
       if (store.get().actionBusy) return
       store.patch({ actionBusy: 'stop', error: null })
       try {
-        await readJson(`${API}/stop?reason=manual`, 90000)
+        const result = await readJson(`${API}/stop?reason=manual`, 90000)
+        if (result.session) sessionChanged(result.session)
         store.patch({ confirmStop: false })
         await loadAll({ tick: false })
       } catch (error) {
@@ -2639,6 +2650,7 @@ function createStore(initial) {
           cursor: 'pointer',
           fontSize: 10,
           padding: '2px 9px',
+          whiteSpace: 'nowrap',
           borderRadius: 999,
           border: `1px solid ${active ? (tone ?? BRAND) : LINE}`,
           background: active ? (tone ?? BRAND) : 'transparent',
@@ -3427,18 +3439,18 @@ function createStore(initial) {
           compact
             ? h(Chip, { onClick: () => store.patch({ view: 'tactical' }) }, '展开盘面策略')
             : [h('span', { key: 'label', style: { fontSize: 8.5, color: MUTED } }, '执行'),
-              h(HelpTip, { key: 'mode-help', text: '正常：按信号方向开仓；反向：把方向反过来，用于验证信号是否长期反向；影子：只记录信号和计划，不下单、不改仓，用来观察策略。' }),
+              h(HelpTip, { key: 'mode-help', text: '正常：按信号方向开仓；反向：把方向反过来，用于验证信号是否长期反向；影子：暂停开仓，已有仓位继续执行保护规则。' }),
               ...([['normal', '正常'], ['reverse', '反向'], ['shadow', '影子']].map(([id, label]) =>
                 h(Chip, { key: id, active: mode === id, onClick: () => setMode(id) }, label))),
               h(Chip, { key: 'refresh', onClick: () => { void loadAll({ tick: true }) } }, '刷新盘面')]),
       },
       snapshot.recovery?.blocked
         ? h('div', { style: { marginBottom: 7, fontSize: 9.5, color: '#92400e', background: '#fffbeb', border: '1px solid #fde68a', borderRadius: 7, padding: '5px 8px' } },
-          `启动检查发现 ${snapshot.recovery.stale} 笔未确认历史订单（${(snapshot.recovery.orders ?? []).join('、')}）。已暂停新开仓，请到交易所核对；确认无持仓后可在订单账本中标记处理。`)
+          `启动检查发现 ${snapshot.recovery.stale} 笔未确认历史订单（${(snapshot.recovery.orders ?? []).join('、')}）。已暂停新开仓，请到交易所核对；等待成交回放与账本核对。`)
         : null,
-      snapshot.reconcile?.ok === false
+      snapshot.venue?.live && snapshot.reconcile?.ok !== true
         ? h('div', { style: { marginBottom: 7, fontSize: 9.5, color: '#b91c1c', background: '#fef2f2', border: '1px solid #fecaca', borderRadius: 7, padding: '5px 8px' } },
-          `实盘对账不一致：账面缺失 ${snapshot.reconcile.missing?.length ?? 0} · 交易所多出 ${snapshot.reconcile.extra?.length ?? 0} · 方向相反 ${snapshot.reconcile.flipped?.length ?? 0}。已暂停新开仓，请核对交易所持仓。`)
+          snapshot.reconcile?.ok == null ? `实盘对账待确认 · ${snapshot.reconcile?.error ?? '等待交易所响应'} · 暂停新开仓` : `实盘对账不一致：账面缺失 ${snapshot.reconcile.missing?.length ?? 0} · 交易所多出 ${snapshot.reconcile.extra?.length ?? 0} · 方向相反 ${snapshot.reconcile.flipped?.length ?? 0}。已暂停新开仓，请核对交易所持仓。`)
         : null,
       h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap', marginBottom: 7 } },
         markets.length
@@ -3467,7 +3479,7 @@ function createStore(initial) {
             h('span', { style: { fontSize: 8.5, color: MUTED, display: 'flex', gap: 5, flexWrap: 'wrap' } },
               h(RegimeChip, { regime: item.regime, t }),
               h('span', { style: { color: pctColor(item.pct24) } }, fmtPct(item.pct24)),
-              h('span', null, `K线 ${last?.ts ? evTime(last.ts) : '—'}`))),
+              h('span', { title: item.evidence?.reason ?? item.evidence?.source ?? '来源未知' }, `${item.dataQuality === 'live' ? (item.evidence?.closed ? '已收盘' : '形成中') : '行情降级'} · ${last?.ts ? evTime(last.ts) : '时间未知'}`))),
           h(NetBar, { value: net }),
           h('span', { style: { fontSize: 9.5, color: item.signal?.direction === 'long' ? UP : item.signal?.direction === 'short' ? DOWN : MUTED, fontWeight: 600 } }, sideOf(item)),
           h('span', { style: { fontSize: 9, color: MUTED, fontVariantNumeric: 'tabular-nums' } }, `${Math.round(gate * 100)}% · ${Math.round((item.signal?.conviction ?? 0) * 100)}%`),
@@ -3476,7 +3488,7 @@ function createStore(initial) {
               contributions.length ? contributions.map(c => `${c.id} ${c.score > 0 ? '+' : ''}${Number(c.score).toFixed(2)}`).join(' · ') : '无策略贡献'),
             h('span', { style: { fontSize: 8.5, color: MUTED } },
               plan ? `入 ${fmtPrice(plan.entry)} · 损 ${fmtPrice(plan.stop)} · 标 ${fmtPrice(plan.target1)}` : '仅观察，不生成委托'),
-            h('span', { style: { fontSize: 8.5, color: MUTED } }, `${item.source ?? '—'} · ${item.latency?.totalMs ?? '—'}ms`)),
+            h('span', { style: { fontSize: 8.5, color: MUTED } }, `${item.evidence?.source ?? '来源未知'} · ${item.latency?.totalMs ?? '—'}ms`)),
           )
         })),
       compact ? null : h('div', { style: { marginTop: 8, paddingTop: 7, borderTop: `1px dashed ${LINE}`, display: 'flex', flexDirection: 'column', gap: 4 } },
@@ -3671,6 +3683,10 @@ function createStore(initial) {
     function ExecutionTable({ state, t }) {
       const execution = state.execution ?? {}
       const events = execution.events ?? []
+      const [stage, setStage] = useState('')
+      const ledger = execution.orders
+      const labels = { intent: '意图', sent: '已发送', acked: '已受理', unknown: '待核对', partially_filled: '部分成交',
+        filled: '全部成交', rejected: '拒单', canceled: '撤单', expired: '过期' }
       const stamp = (ts) => {
         if (!ts) return '—'
         const date = new Date(ts)
@@ -3708,6 +3724,16 @@ function createStore(initial) {
         hint: t('exec.hint'),
         right: h('span', { style: { fontSize: 9.5, color: MUTED } }, `${t('exec.count')} ${execution.total ?? 0}`),
       },
+      h('details', { style: { padding: '5px 0', fontSize: 11 } },
+        h('summary', null, `交易所订单 · 待确认 ${ledger?.pending ?? '—'} / 共 ${ledger?.total ?? '—'}`),
+        h('select', { value: stage, onChange: e => setStage(e.target.value), 'aria-label': '按订单状态筛选' },
+          h('option', { value: '' }, '全部状态'), ...Object.entries(labels).map(([k,v]) => h('option', { key:k, value:k }, v))),
+        !(ledger?.rows ?? []).some(row => !stage || row.status === stage) ? h('p', null, '当前记录中没有此类订单') : null,
+        ...(ledger?.rows ?? []).filter(row => !stage || row.status === stage).map(row => h('details', { key: row.clientOrderId },
+          h('summary', null, `${row.key} · ${row.venue} · ${labels[row.status] ?? row.status} · 成交 ${row.filledQty ?? '未知'} / ${row.qty}`),
+          h('p', null, `${row.clientOrderId} · ${row.reduceOnly ? '减仓' : '开仓'} · 均价 ${row.avgPrice ?? '未知'} · 预留 ${row.reservedNotional ?? '未知'} USDT`),
+          h('p', null, `成交偏差 ${row.executionDeviationUsd ?? '未知'} USDT · 手续费 ${row.feeKind === 'observed' ? '观测' : row.feeKind === 'inferred' ? '推断' : '未知'} ${row.feeCurrencies?.join('/') ?? ''} · 对账 ${row.reconciledAt ? evTime(row.reconciledAt) : '待核对'}`),
+          h('p', null, (row.history ?? []).map(item => (labels[item.status] ?? item.status) + ' ' + stamp(item.at)).join(' → '))))),
       h('div', { style: { display: 'grid', gridTemplateColumns: '54px minmax(0,1fr) 54px 1fr 70px 52px', gap: 6, fontSize: 9, color: MUTED, padding: '0 4px 3px' } },
         h('span', null, t('exec.time')), h('span', null, t('exec.name')), h('span', null, t('exec.action')),
         h('span', null, t('exec.detail')), h('span', { style: { textAlign: 'right' } }, t('exec.price')), h('span', { style: { textAlign: 'right' } }, t('exec.latency'))),
@@ -6286,6 +6312,8 @@ function createStore(initial) {
           h('span', { style: { fontSize: 9, color: MUTED } }, '只读索引 · 六类 · 不生成事实、不直接改权重'),
           knowledge?.generatedAt ? h('span', { style: { fontSize: 8.5, color: MUTED } }, `更新 ${evTime(knowledge.generatedAt)}`) : null),
         h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 8 } }, categories.map(card)),
+        knowledge?.researchTypes?.length ? h('div', { style: { fontSize: 10, color: MUTED } },
+          '本地研究资料 · 按原文标记分组 · ' + knowledge.researchTypes.map(row => row.types + ' ' + row.n).join(' / ')) : null,
         !categories.length ? h('div', { style: { fontSize: 9, color: MUTED } }, '知识核心还没有数据。先积累决策、复盘和审计事件。') : null)
     }
 
@@ -7468,15 +7496,52 @@ function createStore(initial) {
       const snap = state.snapshot ?? {}
       const flow = snap.market?.flow ?? {}
       const world = snap.market?.world ?? null
+      const [flowReport, setFlowReport] = useState(null)
+      const [report, setReport] = useState(null)
+      const [loading, setLoading] = useState(false)
+      const [symbol, setSymbol] = useState('BTCUSDT')
+      const runStudy = async () => {
+        setLoading(true)
+        try { setReport(await readJson(`${API}/research/replay?key=${encodeURIComponent(symbol)}`, 60000)) }
+        catch (err) { setReport({ ok: false, error: err.message }) }
+        finally { setLoading(false) }
+      }
       const cards = [
         ['世界分', world == null ? '未计算' : Number(world).toFixed(2), '风险偏好、流动性、市场宽度三项的合成，不是涨跌预测；只用来调风险预算和阈值。'],
-        ['资金博弈', flow.side ?? '未知', `主资金 ${Number(flow.score ?? 0).toFixed(2)} · 宽度 ${Math.round(Number(flow.breadth ?? 0) * 100)}% · 狙击风险 ${flow.sniperRisk ?? '未知'}。小资金跟着资金方向，但不在拥挤末端追。`],
+        ['资金博弈', flow.side ?? '未知', `资金代理分 ${flow.score == null ? '未知' : Number(flow.score).toFixed(2)} · 宽度 ${flow.breadth == null ? '未知' : Math.round(flow.breadth * 100) + '%'} · 狙击风险 ${flow.sniperRisk ?? '未知'}。小资金跟着资金方向，但不在拥挤末端追。`],
         ['事件 vs 剧本', '两层', '剧本=谁可能做什么（人物/概率/触发/失效）；事件=具体动作、价格目标、时间窗口。事件自动确认打标，剧本自动建档，均可手删。'],
         ['经验校准', '按结果加权', '经验必须经过验证才进核心；样本不足显示待验证，不把一次运气当规律。经验云只讲盘面、对错和错在哪。'],
         ['A 股结构', '先阶段后选股', '先判断结构熊/结构牛/抱团/轮动，再决定空仓、等点位或做主线；不把美股/币圈阈值直接套用。'],
         ['策略组合', '9 条', '趋势/突破/均值回归/冲击反手/费率拥挤/事件漂移/缠论 + 资金跟随/反量化。权重和开关可手调，正常/反向/影子三种执行。'],
       ]
       return h(Section, { title: '方法与解释', hint: '每个指标先问“它回答什么问题、什么时候失效”，再看数值' },
+        h('div', { style: { display: 'flex', alignItems: 'center', gap: 8 } },
+          h('select', { value: symbol, disabled: loading, 'aria-label': '回放合约', onChange: e => { setSymbol(e.target.value); setReport(null); setFlowReport(null) } },
+            ['BTCUSDT', 'ETHUSDT'].map(key => h('option', { key, value: key }, key))),
+          h('button', { type: 'button', disabled: loading, onClick: runStudy }, loading ? '读取中…' : '比较公开小时线回放'),
+          h('button', { type: 'button', disabled: loading, onClick: async () => {
+            setLoading(true)
+            try { setFlowReport(await readJson(`${API}/research/flow?key=${symbol}`, 60000)) }
+            catch (err) { setFlowReport({ error: err.message }) }
+            finally { setLoading(false) }
+          } }, '查看主动买卖差额')),
+        flowReport?.error ? h('p', { role: 'status' }, flowReport.error) : null,
+        flowReport?.windows ? h('div', null,
+          h('small', null, 'Binance · 已收盘小时线 · 主动买入额减主动卖出额（USDT）'),
+          ...flowReport.windows.map(row => h('div', { key: row.hours },
+            `${row.hours}h · 现货 ${row.spot ? Math.round(row.spot.cvd).toLocaleString() : '未知'} · 永续 ${row.perp ? Math.round(row.perp.cvd).toLocaleString() : '未知'} · 截至 ${evTime(row.spot?.at ?? row.perp?.at) || '未知'}`))) : null,
+        report?.error ? h('p', { role: 'status' }, report.error) : null,
+        report?.manifest ? h('div', null,
+          h('p', null, `${report.manifest.source} · ${evTime(report.manifest.firstDecision)} — ${evTime(report.manifest.endExclusive)} · 共 ${report.manifest.bars} 根，预热 ${report.manifest.warmup} 根`),
+          h('table', { style: { width: '100%', fontSize: 11 } },
+            h('thead', null, h('tr', null, ...['成交假设', '方向', '平仓笔数', '净盈亏（USDT）', '最大回撤'].map(v => h('th', { key: v }, v)))),
+            h('tbody', null, ...[...report.results, report.cash].map((row, i) => h('tr', { key: i, style: { textAlign: 'center' } },
+              h('td', null, row.execution === 'next-open' ? '次根开盘' : row.execution ? '信号收盘' : '现金持有'),
+              h('td', null, row.transformMode === 'reverse' ? '反向' : row.transformMode ? '正常' : '空仓'),
+              h('td', null, row.trades), h('td', null, row.pnl), h('td', null, row.maxDrawdownPct + '%'))))),
+          h('small', null, `单边手续费 ${report.manifest.fees.takerBps} bp · 滑点 ${report.manifest.fees.slippageBps} bp · 历史资金费和盘口未知`),
+          h('a', { download: 'd01-replay-manifest.json', style: { marginLeft: 10 },
+            href: 'data:application/json;charset=utf-8,' + encodeURIComponent(JSON.stringify(report.manifest, null, 2)) }, '下载数据清单')) : null,
         h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(260px,1fr))', gap: 8 } },
           cards.map(([title, value, body]) => h('div', { key: title, style: { border: `1px solid ${LINE}`, borderRadius: 10, padding: 10, background: 'var(--dsw-alias-bg-layer-1)' } },
             h('div', { style: { display: 'flex', alignItems: 'baseline', gap: 6 } },
@@ -7522,14 +7587,14 @@ function createStore(initial) {
       plan ? h('div', { style: { border: `1px solid ${LINE}`, borderRadius: 10, padding: 12, display: 'flex', flexDirection: 'column', gap: 6 } },
         h('div', { style: { display: 'flex', alignItems: 'baseline', gap: 8, flexWrap: 'wrap' } },
           h('span', { style: { fontSize: 16, fontWeight: 700, color: plan.action === 'long' ? UP : plan.action === 'short' ? DOWN : MUTED } }, actionText),
-          h('span', { style: { fontSize: 10, color: MUTED } }, `${plan.label ?? plan.key} · 现价 ${fmtPrice(plan.price)} · 置信 ${Math.round((plan.confidence ?? 0) * 100)}%`),
+          h('span', { style: { fontSize: 10, color: MUTED } }, `${plan.label ?? plan.key} · 现价 ${fmtPrice(plan.price)} · 研究计划 · ${plan.evidence?.source ?? '来源未知'}`),
           plan.net != null ? h('span', { style: { fontSize: 9, color: MUTED, marginLeft: 'auto' } }, `净分 ${Number(plan.net).toFixed(3)} / 阈值 ${Number(plan.threshold).toFixed(2)}`) : null),
         h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(120px,1fr))', gap: 6 } },
           h(Stat, { label: '建议入场区', value: fmtPrice(plan.entry), hint: '回踩/反弹分批，不追第一根' }),
           h(Stat, { label: '止损', value: fmtPrice(plan.stop), color: DOWN }),
           h(Stat, { label: '目标', value: fmtPrice(plan.target), color: UP }),
-          h(Stat, { label: '建议仓位', value: `${Number(plan.positionPct ?? 0).toFixed(2)}%`, hint: '按当前权益与单笔风险反推' }),
-          h(Stat, { label: '名义金额', value: fmtMoney(plan.notional ?? 0) })),
+          h(Stat, { label: '建议仓位', value: plan.positionPct == null ? '未知' : `${Number(plan.positionPct).toFixed(2)}%`, hint: '按当前权益与单笔风险反推' }),
+          h(Stat, { label: '名义金额', value: plan.notional == null ? '—' : fmtMoney(plan.notional) })),
         h('div', { style: { fontSize: 10, lineHeight: 1.7, color: INK } }, plan.note),
         h('div', { style: { fontSize: 9.5, color: MUTED } }, `量化依据：${(plan.reasons ?? []).join('；') || '暂无显著贡献'}`),
         h('div', { style: { fontSize: 9.5, color: WARN } }, `失效条件：${plan.invalidation}`),
@@ -7715,10 +7780,10 @@ function createStore(initial) {
         }
       }, [])
       return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10, padding: '10px 12px 16px', overflowY: 'auto', height: '100%' } },
-        h('div', { style: { display: 'flex', alignItems: 'center', gap: 8 } },
+        h('div', { style: { display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 8 } },
           h('span', { style: { fontSize: 9.5, color: MUTED } }, t('panel.subtitle')),
           running ? h('span', { style: { fontSize: 9.5, color: UP } }, `● ${t('status.running')}`) : null,
-          h('div', { style: { marginLeft: 'auto', display: 'flex', gap: 6, alignItems: 'center' } },
+          h('div', { style: { marginLeft: 'auto', display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center' } },
             h(HelpTip, { text: '在“设置 → 显示与菜单”里切换专业/极简/自定义；可逐项选择顶部菜单和内部页签。' }),
             ...(() => {
               const ui = state.config?.ui ?? {}
@@ -9127,7 +9192,7 @@ function createStore(initial) {
     const BRAND = 'var(--dsw-alias-brand-primary)'
     const WARN = 'var(--dsw-alias-state-warn-primary, #d9a636)'
     const STORE_KEY = 'd01-cockpit'
-    const NARROW_PX = 760
+    const NARROW_PX = 1024
     // 社区入口（规格 29.6）：群/社区链接，可配置。留空则不显示入口，不强制加群。
     const COMMUNITY_LINK = ''
 
@@ -10300,15 +10365,26 @@ function createStore(initial) {
 
       useEffect(() => {
         let alive = true
+        let revision = 0
+        const updateSession = event => {
+          revision++
+          setStatus(old => ({ ...old, running: event.detail?.status === 'running' }))
+        }
+        window.addEventListener('d01:session', updateSession)
         const poll = () => {
+          const requested = ++revision
           void readJson(`${QUANT_API}/snapshot`).then((snap) => {
-            if (!alive) return
+            if (!alive || revision !== requested) return
             const signals = (snap?.instruments ?? [])
               .filter((it) => it?.signal && it.signal.direction && it.signal.direction !== 'flat' && !it.signal.vetoed)
               .map((it) => ({ key: it.key, label: it.label ?? it.key, direction: it.signal.direction, conviction: it.signal.conviction ?? null }))
               .slice(0, 6)
             setStatus({
               running: snap?.session?.status === 'running',
+              mode: snap?.venue?.mode === 'paper' ? '纸面' : snap?.venue?.shadow ? '影子' : snap?.venue?.live ? (snap.venue.simulated ? '交易所模拟' : '实盘') : '模式待确认',
+              pending: snap?.recovery?.stale ?? 0,
+              uncertain: snap?.venue?.live && snap?.reconcile?.ok !== true,
+              held: snap?.stats?.openPositions?.length ?? 0,
               equity: snap?.stats?.equity ?? snap?.session?.baselineEquity ?? null,
               signals,
               instruments: (snap?.instruments ?? []).map((it) => ({ key: it.key, label: it.label ?? it.key })),
@@ -10326,7 +10402,7 @@ function createStore(initial) {
         }
         poll()
         const id = setInterval(poll, 15000)
-        return () => { alive = false; clearInterval(id) }
+        return () => { alive = false; clearInterval(id); window.removeEventListener('d01:session', updateSession) }
       }, [])
 
       useEffect(() => {
@@ -10435,7 +10511,9 @@ function createStore(initial) {
             background: running ? 'rgba(229,72,77,0.12)' : 'var(--dsw-alias-bg-layer-2)',
             border: `1px solid ${running ? UP : LINE}`,
           },
-        }, running ? `● ${t('cockpit.running')}` : `○ ${t('cockpit.idle')}`),
+        }, [status?.mode ?? '模式待确认', running ? t('cockpit.running') : t('cockpit.idle'),
+          !running && status?.held ? `持仓 ${status.held}` : null, status?.pending ? `待确认 ${status.pending}` : null,
+          status?.uncertain ? '对账待核对' : null].filter(Boolean).join(' · ')),
         market
           ? h('span', {
             style: {
@@ -10591,7 +10669,7 @@ function createStore(initial) {
       } else if (narrow) {
         // 窄屏：上下分屏（复用 split 作纵向比例），标签页可切单屏。
         body = h('div', { style: { flex: 1, minHeight: 0, display: 'flex', flexDirection: 'column', overflow: 'hidden' } },
-          h('div', { style: { flex: `${split}%`, minHeight: 0, overflow: 'hidden', borderBottom: `1px solid ${LINE}` } },
+          h('div', { style: { flex: `0 0 ${split}%`, minHeight: 0, overflow: 'hidden', borderBottom: `1px solid ${LINE}` } },
             h(marketPanel, { t: marketT, locale })),
           h('div', { style: { flex: 1, minHeight: 0, overflow: 'hidden' } },
             h(quantPanel, { t: quantT, locale })),

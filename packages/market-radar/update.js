@@ -24,10 +24,10 @@ import { request } from './net.js'
 /** Package name of the bundle this panel ships in. */
 export const BUNDLE = 'd01-suite'
 /** Public repository, linked from the panel. */
-export const REPO = 'https://github.com/AeolusJack/d01-suite'
+export const REPO = 'https://github.com/AeolusJack/d01-cockpit-quant'
 
-const SLUG = 'AeolusJack/d01-suite'
-const BRANCH = 'master'
+const SLUG = 'AeolusJack/d01-cockpit-quant'
+const BRANCH = 'private-evolution'
 /** Root manifest of the bundle: `packages/market-radar/` is two levels down. */
 const MANIFEST = join(dirname(fileURLToPath(import.meta.url)), '..', '..', 'package.json')
 const GITHUB_HEADERS = { Accept: 'application/vnd.github+json' }

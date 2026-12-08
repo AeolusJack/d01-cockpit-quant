@@ -6,6 +6,8 @@
  * right now, why (per-rule contributions), what would the ticket look like,
  * how is the account doing, what risk is on, and what the LLM overlay said.
  */
+import { identifyPlan } from './trade-plan.js'
+import { barEvidence, usableMark, fundingEvidence } from './bar-evidence.js'
 import * as bars from './bars.js'
 import { featureSet } from './indicators.js'
 import { describeRegime } from './regime.js'
@@ -29,7 +31,7 @@ import { stateDir } from './paths.js'
 import { kindOf as notifyKind, notify } from './notify.js'
 import { submitProposal, replayOrders } from './order-settlement.js'
 import { check as reconcileLive } from './reconcile.js'
-import { captureTick } from './memory/capture.js'
+import { captureTick, configFingerprint } from './memory/capture.js'
 import { gateFor, structuredCore } from './memory/core.js'
 import { currentWorldProfile, currentWorldScore, strategicScale } from './world/index.js'
 import { strategyProfileFromState } from './world/profile.js'
@@ -160,20 +162,25 @@ let frozenUntil = 0
 async function derivatives() {
   return cached('q.deriv', 45000, async () => {
     const symbols = ['BTCUSDT', 'ETHUSDT']
-    const [premiums, oiRows, ...ratioRows] = await Promise.all([
+    const [premiums, oiRows, settlements, ...ratioRows] = await Promise.all([
       json('https://fapi.binance.com/fapi/v1/premiumIndex', { useProxy: true, timeout: 12000 }).catch(() => []),
       Promise.all(symbols.map(symbol => json(`https://fapi.binance.com/fapi/v1/openInterest?symbol=${symbol}`,
         { useProxy: true, timeout: 12000 }).catch(() => null))),
+      Promise.all(symbols.map(symbol => cached('settlement.' + symbol, 300000, () =>
+        json(`https://fapi.binance.com/fapi/v1/fundingRate?symbol=${symbol}&limit=2`, { useProxy: true, timeout: 12000 })).catch(() => []))),
       ...symbols.map(symbol => json(
         `https://fapi.binance.com/futures/data/globalLongShortAccountRatio?symbol=${symbol}&period=1h&limit=1`,
         { useProxy: true, timeout: 12000 },
       ).catch(() => [])),
     ])
     const funding = new Map()
+    const fundingRecords = new Map()
+    for (const [i, symbol] of symbols.entries()) {
+      const record = fundingEvidence(symbol, settlements[i])
+      if (record) { funding.set(symbol, record.annualizedPct); fundingRecords.set(symbol, record) }
+    }
     const premium = new Map()
     for (const row of Array.isArray(premiums) ? premiums : []) {
-      const rate = Number(row?.lastFundingRate)
-      if (row?.symbol && row.lastFundingRate != null && Number.isFinite(rate)) funding.set(row.symbol, rate * 3 * 365 * 100)
       const mark = Number(row?.markPrice)
       const index = Number(row?.indexPrice)
       if (row?.symbol && mark > 0 && index > 0) premium.set(row.symbol, Number((((mark - index) / index) * 10000).toFixed(2)))
@@ -186,7 +193,7 @@ async function derivatives() {
       if (Number.isFinite(value)) ratio.set(symbol, value)
     })
     const oi = new Map(oiRows.filter(row => row?.openInterest != null && Number.isFinite(Number(row.openInterest))).map(row => [row.symbol, Number(row.openInterest)]))
-    return { funding, ratio, premium, oi }
+    return { funding, fundingRecords, ratio, premium, oi }
   })
 }
 
@@ -227,7 +234,7 @@ export async function evaluate(def, deriv, extra = [], overlay = null, tuning = 
     const longRatio = deriv.ratio.get(def.symbol)
     const premiumBps = deriv.premium?.get(def.symbol)
     const openInterest = deriv.oi?.get(def.symbol)
-    return { openInterest, fundingApr: apr ?? null, longRatio: longRatio ?? null, premiumBps: premiumBps ?? null, pricePct: features.ret24 ?? 0 }
+    return { openInterest, fundingRecord: deriv.fundingRecords?.get(def.symbol) ?? null, fundingApr: apr ?? null, longRatio: longRatio ?? null, premiumBps: premiumBps ?? null, pricePct: features.ret24 ?? 0 }
   })()
   const regime = describeRegime(fast, slow, { breadth: null }, def.key)
   const tRegime = clock()
@@ -256,6 +263,7 @@ export async function evaluate(def, deriv, extra = [], overlay = null, tuning = 
     ? planFor({ net, direction: net > 0 ? 'long' : 'short' }, { price: features.price, atrValue: features.atr, targetMultiple: planTuning.targetMultiple, stopMultiple: planTuning.stopMultiple })
     : null)
   const tCombine = clock()
+  const evidence = barEvidence(def, fast.at(-1), bars.qualityOf(def), Date.now())
   const lastSlow = slow?.[slow.length - 1] ?? null
   return {
     hourlyReturns: def.market === 'cn' ? [] : fast.slice(-50, -1).flatMap((bar, i, window) =>
@@ -317,7 +325,8 @@ export async function evaluate(def, deriv, extra = [], overlay = null, tuning = 
       })),
     } : null,
     spark: sparkline(fast),
-    dataQuality: bars.qualityOf(def),
+    dataQuality: evidence.quality,
+    evidence,
     lastBar: (() => {
       const bar = fast[fast.length - 1]
       return bar ? { ts: bar[0], open: bar[1], high: bar[2], low: bar[3], close: bar[4], volume: bar[5] } : null
@@ -381,8 +390,9 @@ function pushTradeNotice(event) {
 
 async function closeSelected(state, key, price, reason, options) {
   const position = state.positions[key]
-  if (!position) return null
+  if (!position || !Number.isFinite(price) || price <= 0) return null
   if (venueInfo().live) return submitProposal(state, { position: { ...position }, qty: position.qty * (options.portion ?? 1), price, reason, reduceOnly: true }, options.fees)
+  if (position.clientOrderId || position.accountFingerprint) return null
   return paper.closeInstrument(state, key, price, reason, options)
 }
 
@@ -393,7 +403,8 @@ export function recoverExecution() {
 export function closePaper(keys, reason) {
   return queued(async () => {
     const state = paper.loadState()
-    const marks = Object.fromEntries((lastGood()?.instruments ?? []).map(item => [item.key, item.price]))
+    const venue = venueInfo()
+    const marks = Object.fromEntries((lastGood()?.instruments ?? []).filter(item => usableMark(item, venue)).map(item => [item.key, item.price]))
     return closeEverything(state, marks, loadConfig(), reason, Date.now(), keys)
   })
 }
@@ -402,7 +413,7 @@ async function closeEverything(state, marks, config, reason, ts, keys) {
   const closed = []
   for (const [key, pos] of Object.entries(state.positions)) {
     if (keys && !keys.includes('all') && !keys.includes(key)) continue
-    const trade = await closeSelected(state, key, marks[key] ?? pos.lastPrice ?? pos.entry, reason, { fees: config.fees, ts })
+    const trade = await closeSelected(state, key, marks[key] ?? (venueInfo().live ? pos.lastPrice ?? pos.entry : null), reason, { fees: config.fees, ts })
     if (trade) closed.push(trade)
   }
   for (const trade of closed) {
@@ -499,9 +510,20 @@ export function snapshot({ tick = false } = {}) {
   })
 }
 
+export function entryDirection(raw, mode) {
+  if (!['long', 'short'].includes(raw)) return null
+  if (mode === 'reverse') return reverseDirection(raw)
+  return mode === 'normal' ? raw : null
+}
+
 async function buildSnapshot({ tick = false } = {}) {
   const startedAt = globalThis.performance?.now?.() ?? Date.now()
   const config = loadConfig()
+  const initialRun = getSession().runId
+  const validRun = () => {
+    const session = getSession()
+    return session.status === 'running' && session.runId === initialRun && JSON.stringify(config) === JSON.stringify(loadConfig())
+  }
   const active = universeOf(config)
   const defs = active.map(defOf).filter(Boolean)
   const deriv = await derivatives().catch(() => ({ funding: new Map(), ratio: new Map(), premium: new Map() }))
@@ -510,7 +532,7 @@ async function buildSnapshot({ tick = false } = {}) {
   // ---- the brain's last verdict, applied to this evaluation ---------------
   // A fresh answer lands at the end of a tick and takes effect on the next one,
   // so a slow model call can never block the trading loop.
-  const overlay = llmState.last
+  const overlay = Date.now() - llmState.lastAt < 2 * (config.llm?.intervalMin ?? 15) * 60000 ? llmState.last : null
 
   // 资金博弈与已确认事件是“世界 → 资金 → 事件 → 策略”的接口：
   // 每次 tick 只算一次全市场 flow，再按标的取事件 bias，避免 18 个标的重复读盘。
@@ -521,13 +543,22 @@ async function buildSnapshot({ tick = false } = {}) {
   const settled = await Promise.allSettled(defs.map(def => evaluate(def, deriv, user.list, overlay, config.strategies, { ...market, events: eventByKey.get(def.key) ?? null })))
   const instruments = []
   const failures = []
+  const configHash = configFingerprint(config)
   settled.forEach((result, index) => {
-    if (result.status === 'fulfilled') instruments.push(result.value)
+    if (result.status === 'fulfilled') {
+      const item = result.value
+      const mode = config.strategy_runtime?.transform_mode ?? 'normal'
+      const direction = entryDirection(item.signal.direction, mode)
+      const geometry = { direction, entry: item.price, ...exitPlanFor(item.plan, item.price, item.signal.direction, direction) }
+      item.tradePlan = identifyPlan({ ...item, runId: initialRun, configHash, purpose: mode, geometry })
+      instruments.push(item)
+    }
     else failures.push({ key: defs[index].key, error: String(result.reason?.message ?? result.reason) })
   })
 
   const state = paper.loadState()
-  const armed = venueInfo().live
+  const venue = venueInfo()
+  const armed = venue.live
   if (tick && armed) await replayOrders(state)
   const recovery = recoveryStatus()
   let current = state
@@ -537,7 +568,8 @@ async function buildSnapshot({ tick = false } = {}) {
   const beforeKeys = new Set(Object.keys(state.positions ?? {}))
   let events = []
   const sessionBefore = getSession()
-  const marks = Object.fromEntries(instruments.map(item => [item.key, item.price]))
+  const priced = instruments.filter(item => usableMark(item, venue))
+  const marks = Object.fromEntries(priced.map(item => [item.key, item.price]))
   let risk = null
   let coreSummary = null
 
@@ -545,11 +577,11 @@ async function buildSnapshot({ tick = false } = {}) {
   // have been stopped while it ran. Re-read the session right before any
   // mutation: a tick that began while running must not open positions, apply
   // risk actions, fire the brain or write a review after the run is stopped.
-  const live = tick && getSession().status === 'running'
+  const live = tick && validRun()
 
   // Strategy transform (spec 21.1): `reverse` flips entry direction only; the
   // exits, holds and risk guards authored into the strategy still apply.
-  const transformMode = config.strategy_runtime?.transform_mode === 'reverse' ? 'reverse' : 'normal'
+  const transformMode = config.strategy_runtime?.transform_mode ?? 'normal'
 
   if (tick && live && instruments.length) {
     const frozen = Date.now() < frozenUntil || Date.now() < brainFrozenUntil
@@ -559,7 +591,7 @@ async function buildSnapshot({ tick = false } = {}) {
         const raw = item.signal.direction
         // `flat` is not an entry, so it stays out of the book either way; a
         // reversed run only flips actual entries (long ↔ short).
-        const direction = raw === 'flat' || transformMode === 'shadow' ? null : (transformMode === 'reverse' ? reverseDirection(raw) : raw)
+        const direction = entryDirection(raw, transformMode)
         return {
           key: item.key,
           label: item.label,
@@ -573,8 +605,10 @@ async function buildSnapshot({ tick = false } = {}) {
           strategyIds: (item.signal.contributions ?? []).map(row => row.id).filter(Boolean),
           // While frozen the engine keeps managing open positions but takes no new
           // entries: dropping `direction` is enough, paper.step only opens on it.
+          planId: item.tradePlan.planId, decisionId: item.tradePlan.decisionId,
+          signalDirection: direction ?? (raw === 'flat' ? null : raw),
           direction: frozen ? null : direction,
-          dataQuality: item.dataQuality ?? 'live',
+          dataQuality: usableMark(item, venue) ? 'live' : 'degraded',
           ...exitPlanFor(item.plan, item.price, raw, direction),
           fundingApr: item.extras?.fundingApr ?? null,
         }
@@ -612,14 +646,14 @@ async function buildSnapshot({ tick = false } = {}) {
     const sniperScale = sniperRisk === '高' ? 0.7 : 1
     // Account-level kernel: per-trade sizing is not enough when several
     // positions share a market/direction or the book's stop heat is too high.
-    const portfolio = portfolioRisk({ equity: state.equity, positions: Object.values(state.positions ?? {}), config })
+    const portfolio = portfolioRisk({ ...paper.markedBook(state, marks), config })
     sizing.riskPerTrade = Number((sizing.riskPerTrade * worldScale * trainingScale * sessionRisk * sniperScale * portfolio.scale).toFixed(6))
     for (const [key, value] of Object.entries(profile?.symbolBias ?? {})) sizing.bias[key] = Number(((sizing.bias[key] ?? 1) * value).toFixed(6))
     const worldBlock = Boolean(profile?.blockOpen) || strategicScale(worldScore).block
     const fastTraining = Boolean(loadConfig().training?.fast)
     const entryThreshold = Number(profile?.threshold ?? 0.24) - (fastTraining ? 0.02 : 0)
     coreSummary = { ...coreSummary, world: worldScore, worldScale, worldBlock, sessionRisk, sniperRisk, sniperScale, portfolio, profile: profile ? { mode: profile.mode, direction: profile.direction, threshold: profile.threshold, weights: profile.weights, reliability: profile.reliability } : null }
-    if (venueInfo().live && (recovery.blocked || Date.now() - (reconcileState.checkedAt ?? 0) > 60000)) {
+    if (armed && (reconcileState.accountFingerprint !== venueInfo().accountFingerprint || recovery.blocked || Date.now() - (reconcileState.checkedAt ?? 0) > 60000)) {
       try {
         const next = await reconcileLive(current.positions ?? {})
         if (next.ok === false && reconcileState.ok !== false) {
@@ -632,7 +666,7 @@ async function buildSnapshot({ tick = false } = {}) {
       }
     }
     const proposals = armed ? [] : null
-    const blockAll = worldBlock || portfolio.block || recovery.blocked || (armed && reconcileState.ok !== true)
+    const blockAll = !validRun() || worldBlock || portfolio.block || recovery.blocked || (armed && reconcileState.ok !== true)
     const result = paper.step(state, updates, { threshold: entryThreshold, fees: config.fees, trail: scaleTrail(config.exitPolicy?.trail ?? null, overlay?.trailBias), sizing, blockOpen: coreGate.blockOpen, blockAll, proposals })
     for (const gate of coreGate.gates) {
       const stamp = `${gate.key}:${gate.action}`
@@ -662,8 +696,8 @@ async function buildSnapshot({ tick = false } = {}) {
       }
     }
     for (const request of proposals ?? []) {
-      if (!request.reduceOnly && getSession().status !== 'running') continue
-      const trade = await submitProposal(state, request, config.fees)
+      if (!request.reduceOnly && !validRun()) continue
+      const trade = await submitProposal(state, { ...request, canSend: validRun, runId: initialRun }, config.fees)
       if (trade) result.events.push(trade)
     }
     events = result.events
@@ -686,19 +720,27 @@ async function buildSnapshot({ tick = false } = {}) {
     const opened = Object.keys(current.positions).filter(key => !beforeKeys.has(key))
     // Un-executed opportunities are memory too. Record the candidate and why it
     // did not become a position, at most once per symbol per hour.
-    const attempted = (updates ?? []).filter(update => update.direction && Number(update.conviction) >= entryThreshold)
+    const attempted = (updates ?? []).filter(update => update.signalDirection && Number(update.conviction) >= entryThreshold)
     for (const candidate of attempted) {
       if (current.positions[candidate.key] || opened.includes(candidate.key)) continue
       const stamp = `${candidate.key}:${new Date().toISOString().slice(0, 13)}`
       if (opportunityLogged.has(stamp)) continue
       opportunityLogged.add(stamp)
-      const reason = blockAll ? (portfolio.block ? `risk-kernel: ${portfolio.reasons.join('；')}` : 'world/reconcile block') : '仓位/资金约束或未触发'
+      if (opportunityLogged.size > 2048) opportunityLogged.delete(opportunityLogged.values().next().value)
+      const reasons = [
+        frozen && '风控冻结', transformMode === 'shadow' && '影子观察',
+        !validRun() && '会话或配置已改变', worldBlock && '世界模型闸门',
+        portfolio.block && portfolio.reasons.join('；'), recovery.blocked && '订单待回放',
+        armed && reconcileState.ok !== true && '对账待确认', coreGate.blockOpen?.has(candidate.key) && '标的闸门',
+        candidate.dataQuality !== 'live' && '行情降级',
+      ].filter(Boolean)
+      const reason = reasons.join('；') || '未成交，具体原因待核对'
       logDecision({
         key: candidate.key,
         label: candidate.label,
         action: 'not_executed',
         status: 'blocked',
-        direction: candidate.direction,
+        direction: candidate.signalDirection,
         conviction: candidate.conviction,
         threshold: entryThreshold,
         price: candidate.price,
@@ -825,7 +867,7 @@ async function buildSnapshot({ tick = false } = {}) {
   // next live tick. Shortly before the deadline the operator gets one
   // out-of-band warning (IM / webhook) so they can intervene; if nothing
   // intervenes, the forced close stands.
-  if (tick && live) {
+  if (live && validRun()) {
     const holdingPolicy = config.strategy_runtime?.holding_policy
     const hp = evaluateHolding(Object.values(current.positions ?? {}), holdingPolicy, Date.now())
     for (const item of hp.warn) {
@@ -843,7 +885,7 @@ async function buildSnapshot({ tick = false } = {}) {
       }).catch(() => null)
     }
     for (const item of hp.close) {
-      const price = marks[item.key] ?? current.positions[item.key]?.lastPrice ?? current.positions[item.key]?.entry
+      const price = marks[item.key]
       const trade = await closeSelected(current, item.key, price, 'deadline', { fees: config.fees })
       if (!trade) continue
       paper.saveState(current)
@@ -878,12 +920,12 @@ async function buildSnapshot({ tick = false } = {}) {
   // ---- risk monitor: negative pain and positive give-back -----------------
   const fundingByKey = {}
   const premiumByKey = {}
-  for (const item of instruments) {
+  for (const item of priced) {
     if (item.extras?.fundingApr !== undefined) fundingByKey[item.key] = item.extras.fundingApr
     if (item.extras?.premiumBps !== undefined) premiumByKey[item.key] = item.extras.premiumBps
   }
-  risk = assessRisk({ instruments, summary, session: sessionBefore, config, extras: { fundingByKey, premiumByKey } })
-  if (live) {
+  risk = assessRisk({ instruments: priced, summary, session: sessionBefore, config, extras: { fundingByKey, premiumByKey } })
+  if (live && validRun()) {
     const act = riskReaction(risk)
     // De-risking and locking only make sense once; repeat the same cut every tick
     // and the book is drained in a few minutes. Cooldown per action kind.
@@ -899,7 +941,7 @@ async function buildSnapshot({ tick = false } = {}) {
         : targets.length ? targets.map(item => item.key) : (summary.openPositions ?? []).map(position => position.key)
       let touched = 0
       for (const key of keys) {
-        const price = marks[key] ?? current.positions[key]?.lastPrice ?? current.positions[key]?.entry
+        const price = marks[key]
         const trade = await closeSelected(current, key, price, act.kind === 'lock' ? 'risk-lock' : 'risk-derisk', {
           fees: config.fees,
           portion: act.portion ?? 0.5,
@@ -945,7 +987,7 @@ async function buildSnapshot({ tick = false } = {}) {
   let session = getSession()
   const fresh = session.review && session.review.sessionStartedAt && session.review.sessionStartedAt === session.startedAt
   let review = fresh ? session.review : null
-  if (live && session.status === 'running') {
+  if (live && validRun()) {
     const outcome = markEquity(summary.equity)
     session = outcome.session ?? getSession()
     if (outcome.stopped) {
@@ -997,7 +1039,7 @@ async function buildSnapshot({ tick = false } = {}) {
   // This is the passive trigger: nothing is asked before a run starts or after
   // it stops, and the call is fired in the background so a slow model never
   // delays stop-loss checks. The verdict is applied by the next tick.
-  if (live && brainReady(config) && brainDue(llmState, config) && !brainBusy) {
+  if (live && validRun() && brainReady(config) && brainDue(llmState, config) && !brainBusy) {
     brainBusy = true
     llmState.lastAt = Date.now()
     llmState.asked += 1
@@ -1153,8 +1195,8 @@ async function buildSnapshot({ tick = false } = {}) {
   return lastSnapshot
 }
 
-export function lastGood() {
-  if (lastSnapshot) return lastSnapshot
+export function lastGood({ fromDisk = false } = {}) {
+  if (lastSnapshot && !fromDisk) return lastSnapshot
   try {
     const cached = JSON.parse(readFileSync(join(stateDir(), 'last-snapshot.json'), 'utf8'))
     if (cached && Array.isArray(cached.instruments)) {

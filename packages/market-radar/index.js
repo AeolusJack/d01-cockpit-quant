@@ -1057,10 +1057,13 @@ function registerRoutes(ctx) {
   const endpoint = (suffix, load, method = 'GET') => disposers.push(ctx.webServer.register({
     kind: 'exact',
     path: `${BASE}/${suffix}`,
-    // Public market data only: no account, no Session, nothing user-specific.
-    auth: 'anonymous',
+    ...(suffix.startsWith('update') ? {} : { auth: 'anonymous' }),
     handler: async (req, res) => {
-      if (method !== 'GET' && (req.method ?? 'GET') !== method) {
+      if (suffix.startsWith('update') && ['same-site', 'cross-site'].includes(req.headers?.['sec-fetch-site'])) {
+        json(res, 403, { error: 'origin denied' })
+        return
+      }
+      if ((req.method ?? 'GET') !== method) {
         json(res, 405, { error: 'method not allowed' })
         return
       }

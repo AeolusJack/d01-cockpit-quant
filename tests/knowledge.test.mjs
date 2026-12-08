@@ -35,3 +35,31 @@ test('six physical snapshot tables preserve full rows and roll back as a unit', 
   rollbackKnowledge(second.generation, db)
   assert.equal(knowledgeSnapshot('scenarios', db).items[0].record.trigger, 'original')
 })
+
+test('private research imports are repeatable and preserve mixed labels and previous revisions', async () => {
+  const { openLibrary, importResearch, activateRevision, searchResearch } = await import('../packages/d01-quant/quant/memory/research-library.js')
+  const db = openLibrary(mkdtempSync(join(tmpdir(), 'd01-research-')))
+  try {
+    const doc = '### Example [R/P]\nfixture research'
+    const first = importResearch(db, 'fixture', doc)
+    assert.equal(importResearch(db,'fixture',doc).inserted,false)
+    importResearch(db,'fixture',doc + ' revised')
+    assert.equal(searchResearch(db,'revised').length,1)
+    activateRevision(db,'fixture',first.revision)
+    assert.equal(searchResearch(db,'revised').length,0)
+    assert.equal(searchResearch(db,'research')[0].types,'R/P')
+  } finally { db.close() }
+})
+
+test('local research conflicts retain both original versions and reject orphaned citations', async () => {
+  const { openLibrary, importResearch, recordConflict, sectionHistory } = await import('../packages/d01-quant/quant/memory/research-library.js')
+  const db = openLibrary(mkdtempSync(join(tmpdir(), 'd01-conflict-')))
+  try {
+    const a = { revision: importResearch(db,'source','## First').revision, line: 1 }
+    const b = { revision: importResearch(db,'source','## Revised').revision, line: 1 }
+    assert.equal(recordConflict(db,a,b,'fixture difference'),1)
+    assert.equal(recordConflict(db,b,a,'same pair'),0)
+    assert.equal(sectionHistory(db,a.revision,1).conflicts[0].note,'fixture difference')
+    assert.throws(() => recordConflict(db,a,{...b,line:100},'orphan'))
+  } finally { db.close() }
+})

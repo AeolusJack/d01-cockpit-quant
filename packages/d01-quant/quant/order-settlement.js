@@ -1,5 +1,7 @@
 // Apply venue cumulative base quantity and turnover. The checkpoint shares the
 // book's atomic rename, so retrying after a crash cannot book a fill twice.
+import { isLockHeld } from './runtime-lock.js'
+import { check as reconcile } from './reconcile.js'
 import { closeInstrument, saveState } from './paper.js'
 import { pendingOrders, recordOrder, updateOrder, venueInfo } from './execution.js'
 import * as binance from './venue.js'
@@ -27,6 +29,14 @@ function settle(book, order, report) {
   const deltaFee = observedFees ? totalFee - (prev.fee ?? 0) : (value - prev.value) * Number(order.fees.takerBps) / 10000
   const key = order.key
   let trade = null
+  if (!delta && deltaFee) {
+    const held = state.positions[key]
+    if (order.reduceOnly || held?.clientOrderId !== id || held.qty !== qty) throw Error('历史手续费修订待核对')
+    state.equity -= deltaFee
+    held.entryFee += deltaFee
+    held.entryRates.feeBps = totalFee * 10000 / value
+    held.entryFeeKind = 'observed'
+  }
   if (delta > 0) {
     const price = (value - prev.value) / delta
     if (!(price > 0)) throw new Error('成交均价待核对')
@@ -34,15 +44,18 @@ function settle(book, order, report) {
     if (order.reduceOnly) {
       if (!held || held.side !== order.position.side || delta > held.qty * (1 + 1e-10)) throw new Error('平仓成交超过账本余量')
       trade = closeInstrument(state, key, price, order.reason, { portion: Math.min(1, delta / held.qty), fees: { takerBps: deltaFee * 10000 / (value - prev.value), slippageBps: 0 } })
+      trade.costs.entryFeeKind = held.entryFeeKind ?? 'unknown'
       trade.costs.exitFeeKind = observedFees ? 'observed' : 'inferred'
+      trade.costs.feeKind = trade.costs.entryFeeKind === 'observed' && observedFees ? 'observed' : 'inferred'
       trade.clientOrderId = id
       trade.id = id + '-' + qty
     } else {
       if (held && held.clientOrderId !== id || !held && prev.qty) throw new Error('入场成交与持仓冲突')
       const cost = deltaFee
       state.equity -= cost
-      state.positions[key] = { ...order.position, ...held, clientOrderId: id, qty, entry: report.avgPrice, lastPrice: price,
-        entryRates: { feeBps: ((prev.fee ?? 0) + cost) * 10000 / value, slippageBps: 0 }, notional: value, margin: value / (order.position.leverage || 1), entryFee: (held?.entryFee ?? 0) + cost }
+      state.positions[key] = { ...order.position, ...held, clientOrderId: id, accountFingerprint: order.accountFingerprint, qty, entry: report.avgPrice, lastPrice: price,
+        stopDistance: Math.abs(report.avgPrice - order.position.stop), actualStopRisk: Math.abs(report.avgPrice - order.position.stop) * qty,
+        entryFeeKind: observedFees ? 'observed' : 'inferred', entryRates: { feeBps: ((prev.fee ?? 0) + cost) * 10000 / value, slippageBps: 0 }, notional: value, margin: value / (order.position.leverage || 1), entryFee: (held?.entryFee ?? 0) + cost }
     }
   }
   if (!terminal.has(status)) status = qty > 0 ? 'partially_filled' : ['new', 'live'].includes(status) ? 'acked' : 'unknown'
@@ -51,13 +64,23 @@ function settle(book, order, report) {
   saveState(state)
   Object.assign(book, state)
   const deviation = qty ? (value - qty * order.price) * (order.side === 'BUY' ? 1 : -1) : null
-  updateOrder(id, { status, executionDeviationUsd: deviation, orderId: report.orderId ?? order.orderId, filledQty: qty, fills: report.fills ?? [], avgPrice: qty ? report.avgPrice : null,
+  updateOrder(id, { status, reconciledAt: Date.now(), feeKind: qty ? (observedFees ? 'observed' : 'inferred') : null, executionDeviationUsd: deviation, orderId: report.orderId ?? order.orderId, filledQty: qty, fills: report.fills ?? [], avgPrice: qty ? report.avgPrice : null,
     reservedNotional: terminal.has(status) || order.reduceOnly ? 0 : Math.max(0, order.qty - qty) * order.price })
-  if (terminal.has(status)) delete state.orderCheckpoints[id]
+  if (terminal.has(status)) {
+    delete book.orderCheckpoints[id]
+    saveState(book)
+  }
   return trade
 }
 
-async function refresh(state, order, adapter) {
+function accountCurrent(info, adapter) {
+  if (adapter !== venues[info.venue]) return true
+  const current = venueInfo()
+  return isLockHeld() && current.live && current.accountFingerprint && current.accountFingerprint === info.accountFingerprint
+}
+
+async function refresh(state, order, adapter, info) {
+  if (!accountCurrent(info, adapter)) throw new Error('账户已切换')
   const report = await adapter.orderStatus(order.key, order.orderId, order.clientOrderId)
   if (report.filledQty > 0) {
     const fills = await adapter.orderFills(order.key, report.orderId ?? order.orderId)
@@ -67,18 +90,20 @@ async function refresh(state, order, adapter) {
     const qty = fills.reduce((sum, row) => sum + row.qty, 0)
     if (ids.size !== fills.length || order.fills?.some(row => !ids.has(row.id)) ||
         Math.abs(qty - report.filledQty) > report.filledQty * 1e-9) throw new Error('逐笔成交与累计数量不符')
+    if (!accountCurrent(info, adapter)) throw new Error('账户已切换')
     return settle(state, order, { ...report, filledQty: qty, fills, avgPrice: fills.reduce((sum, row) => sum + row.qty * row.price, 0) / qty })
   }
+  if (!accountCurrent(info, adapter)) throw new Error('账户已切换')
   return settle(state, order, report)
 }
 
 export async function replayOrders(state, info = venueInfo(), adapter = venues[info.venue]) {
   if (!info.live) return
   for (const order of pendingOrders()) {
-    if (order.venue !== info.venue || order.simulated !== info.simulated || !order.position) continue
+    if (order.venue !== info.venue || order.simulated !== info.simulated || order.accountFingerprint !== info.accountFingerprint || !accountCurrent(info, adapter) || !order.position) continue
     try {
       if (order.status === 'intent') updateOrder(order.clientOrderId, { status: 'canceled', reservedNotional: 0 })
-      else await refresh(state, order, adapter)
+      else await refresh(state, order, adapter, info)
     } catch { updateOrder(order.clientOrderId, { status: 'unknown' }) }
   }
 }
@@ -86,24 +111,34 @@ export async function replayOrders(state, info = venueInfo(), adapter = venues[i
 export async function submitProposal(state, request, fees, info = venueInfo(), adapter = venues[info.venue]) {
   if (!info.live) return null
   const { position, qty, reduceOnly, reason, price } = request
+  const canSend = () => accountCurrent(info, adapter) && (reduceOnly || request.canSend?.() === true)
+  if (!Number.isFinite(qty) || qty <= 0 || !Number.isFinite(price) || price <= 0 || !canSend()) return null
+  if (reduceOnly && position.accountFingerprint !== info.accountFingerprint) return null
+  if (!reduceOnly && adapter === venues[info.venue]) {
+    const result = await reconcile(state.positions, info, adapter)
+    const margin = qty * price / Math.max(1, position.leverage || 1)
+    if (result.ok !== true || margin > result.available || !canSend()) return null
+  }
   if (pendingOrders().some(row => !reduceOnly || row.key === position.key)) return null
   if (!reduceOnly && info.maxNotionalUsd > 0 && qty * price > info.maxNotionalUsd) return null
   const clientOrderId = 'd01' + crypto.randomUUID().replaceAll('-', '').slice(0, 29)
   const side = (position.side === 'long') !== reduceOnly ? 'BUY' : 'SELL'
-  const order = recordOrder({ clientOrderId, key: position.key, position, price, qty, side, reduceOnly, reason,
+  const order = recordOrder({ clientOrderId, key: position.key, planId: position.planId ?? null, decisionId: position.decisionId ?? null, accountFingerprint: info.accountFingerprint, runId: request.runId, position, price, qty, side, reduceOnly, reason,
     fees: { takerBps: fees?.takerBps ?? 4, slippageBps: 0 }, venue: info.venue, simulated: info.simulated,
     status: 'intent', reservedNotional: reduceOnly ? 0 : qty * price })
   updateOrder(clientOrderId, { status: 'sent' })
   try {
-    const ack = await adapter.marketOrder({ key: order.key, symbol: order.key, side, qty, reduceOnly, clientOrderId })
+    const ack = await adapter.marketOrder({ key: order.key, symbol: order.key, side, qty, reduceOnly, clientOrderId, canSend })
     if (ack?.ok === false) {
       updateOrder(clientOrderId, { status: 'rejected', reservedNotional: 0, error: ack.error })
       return null
     }
     const acked = updateOrder(clientOrderId, { status: 'acked', orderId: ack.orderId })
-    return await refresh(state, acked, adapter)
-  } catch {
-    updateOrder(clientOrderId, { status: 'unknown' })
+    return await refresh(state, acked, adapter, info)
+  } catch (error) {
+    updateOrder(clientOrderId, error.code === 'D01_PRE_DISPATCH'
+      ? { status: 'canceled', reservedNotional: 0, error: '提交授权失效' }
+      : { status: 'unknown' })
     return null
   }
 }

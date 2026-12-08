@@ -119,3 +119,9 @@ test('initialize manual capital only on a book without exposure or realised hist
   assert.equal(paper.canInitializeCapital({ ...book, trades: [{ pnl: 0 }] }, plan), false)
   assert.equal(paper.canInitializeCapital({ ...book, orderCheckpoints: { pending: { qty: 0 } } }, plan), false)
 })
+
+test('a gap through a protective stop fills at the worse opening price', () => {
+  const state = openLong()
+  const { events } = paper.step(state, [{ key: 'BTCUSDT', price: 92, open: 90, low: 89, high: 94 }], { trail: false })
+  assert.equal(events[0].exit, 90)
+})

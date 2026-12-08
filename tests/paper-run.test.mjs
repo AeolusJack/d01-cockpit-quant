@@ -46,3 +46,27 @@ test('runPaper never mutates the live book (in-memory only)', () => {
   const result = runPaper(candles(180), { warmup: 80 })
   assert.ok(result.summary.startEquity > 0)
 })
+
+test('strict replay rejects duplicate time and executes on a later bar than its signal', () => {
+  const bars = candles(350).map(([open, high, low, close, volume], i) => [i * 3600000, open, Math.max(high, close), Math.min(low, close), close, volume])
+  const opts = { execution: 'next-open', warmup: 120, threshold: 0.05 }
+  assert.throws(() => runPaper([...bars, bars.at(-1)], opts))
+  const result = runPaper(bars, opts)
+  assert.ok(result.trades.length > 0)
+  for (const trade of result.trades) {
+    assert.ok(trade.signalAt < trade.openedAt)
+    assert.equal(trade.entry, bars[trade.openedAt / 3600000][1])
+  }
+})
+
+test('research worker compares both execution clocks on the same tagged tape and refuses gaps', async () => {
+  const { replayReport, replayInWorker } = await import('../packages/d01-quant/quant/replay-report.js')
+  const rows = candles(208).map(([o,h,l,c,v],i) => [i * 3600000,o,Math.max(o,h,c),Math.min(o,l,c),c,v,{source:'binance-perp'}])
+  const input = { key: 'FIXTURE', bars: rows, fees: { takerBps: 4, slippageBps: 2 }, strategies: {}, now: 208*3600000 }
+  assert.equal(replayReport({ ...input, bars: [...rows.slice(0, 50), ...rows.slice(51)] }).ok, false)
+  const report = await replayInWorker(input)
+  assert.equal(report.results.length, 4)
+  assert.equal(report.manifest.firstDecision, rows[150][0])
+  assert.equal(report.manifest.dataHash.length, 64)
+  assert.equal(report.cash.pnl, 0)
+})

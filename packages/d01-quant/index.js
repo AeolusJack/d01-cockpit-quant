@@ -7,15 +7,15 @@
  * All state lives next to this package, so the panel can be opened, closed or
  * reloaded without losing a run.
  *
- * Routes are anonymous same-origin JSON under /d01/api.
+ * Routes use the host session and same-origin JSON under /d01/api.
  */
-import { snapshot as quantSnapshot, setError as setQuantError, catalogOf, recoverExecution, closePaper, lastGood, resumeIfNeeded, UNIVERSE } from './quant/engine.js'
+import { snapshot as quantSnapshot, setError as setQuantError, catalogOf, recoveryStatus, recoverExecution, closePaper, lastGood, resumeIfNeeded, UNIVERSE } from './quant/engine.js'
 import { backtest as runBacktestSeries } from './quant/backtest.js'
-import { ashareBars, perpBars } from './quant/bars.js'
+import { ashareBars, cryptoBars, flowWindows, perpBars } from './quant/bars.js'
 import { PAPER_DEFAULTS, canInitializeCapital, loadState, resetState as resetPaperState, summarise } from './quant/paper.js'
 import { capitalPlan, venueCapital } from './quant/capital.js'
 import { historyDefaults } from './quant/defaults.js'
-import { logEvent, recentEvents, venueInfo, pendingOrders } from './quant/execution.js'
+import { logEvent, recentEvents, orderView, venueInfo, pendingOrders } from './quant/execution.js'
 import { getSession, start as startSession, stop as stopSession } from './quant/session.js'
 import { userStrategyInfo } from './quant/user.js'
 import { clearSecrets, isMasked, loadConfig, publicConfig, saveConfig, saveSizing, resetConfig, universeOf, secretsOf } from './quant/config.js'
@@ -71,6 +71,10 @@ import { recordScenarioOutcome } from './quant/world/scenarios.js'
 import { listScenarios as worldScenarios, saveScenario as saveWorldScenario, removeScenario as removeWorldScenario } from './quant/world/scenarios.js'
 import { cacheKeys, proxyInfo } from './net.js'
 import { stateDir } from './quant/paths.js'
+import { sizeEntry, PERP_DEFAULTS } from './quant/portfolio.js'
+import { entryRoom, correlations } from './quant/risk.js'
+import { markedBook } from './quant/paper.js'
+import { replayInWorker } from './quant/replay-report.js'
 import { acquireLock, isLockHeld, lockStatus, releaseLock } from './quant/runtime-lock.js'
 import { createControlPlane } from './quant/agent-control.js'
 import { openAgentDb, closeAgentDb } from './quant/agent-db.js'
@@ -96,11 +100,11 @@ const ASSETS_DIR = join(import.meta.dirname, 'assets')
 // Where the free community edition lives. Kept in one place so the About card,
 // the README and the MCP capabilities all agree on the same links.
 const LINKS = {
-  repo: 'https://github.com/AeolusJack/d01-suite',
-  star: 'https://github.com/AeolusJack/d01-suite',
-  issues: 'https://github.com/AeolusJack/d01-suite/issues',
-  releases: 'https://github.com/AeolusJack/d01-suite/releases',
-  docs: 'https://github.com/AeolusJack/d01-suite#readme',
+  repo: 'https://github.com/AeolusJack/d01-cockpit-quant',
+  star: 'https://github.com/AeolusJack/d01-cockpit-quant',
+  issues: 'https://github.com/AeolusJack/d01-cockpit-quant/issues',
+  releases: 'https://github.com/AeolusJack/d01-cockpit-quant/releases',
+  docs: 'https://github.com/AeolusJack/d01-cockpit-quant#readme',
   sponsor: {
     chain: 'BNB Smart Chain (BEP20)',
     asset: 'USDT',
@@ -220,6 +224,14 @@ function buildBacktest(def, config, bars, step, transformMode) {
   return { ...result, symbol: def.key, market: def.market }
 }
 
+const readOnlyViews = new Set(['health', 'about', 'capabilities', 'session', 'capital', 'knowledge', 'config', 'defaults', 'catalog',
+  'snapshot', 'execution', 'archive', 'archive/session', 'archive/trades', 'messages', 'notes', 'memory/summary', 'autotrain/status'])
+
+function readOnlyRoute(suffix, url) {
+  if (suffix === 'config') return !url.search
+  return readOnlyViews.has(suffix)
+}
+
 export function apply(ctx) {
   // Hand the runtime to the IM bridge; it resolves 'dshIm' lazily on every send,
   // so the load order between D-01 and the IM plugin does not matter.
@@ -242,6 +254,7 @@ export function apply(ctx) {
   ctx.effect(() => {
     let timer = null
     const run = async () => {
+      if (!isLockHeld()) return
       try {
         const result = await scanActorDrafts()
         for (const item of result.created ?? []) {
@@ -268,7 +281,7 @@ export function apply(ctx) {
   // 抽取后立即自动确认并打标；只有新增才推消息，避免刷屏。
   let newsScanBusy = false
   const autoIngestNews = async () => {
-    if (newsScanBusy) return { scanned: 0, created: 0, skipped: 0, busy: true }
+    if (!isLockHeld() || newsScanBusy) return { scanned: 0, created: 0, skipped: 0, busy: true }
     newsScanBusy = true
     try {
       const [jin, bb] = await Promise.all([
@@ -306,17 +319,27 @@ export function apply(ctx) {
       disposers.push(ctx.webServer.register({
         kind: 'exact',
         path: `${BASE}/${suffix}`,
-        auth: 'anonymous',
         handler: async (req, res) => {
           try {
             const requestMethod = String(req.method ?? 'GET').toUpperCase()
             if (requestMethod === 'OPTIONS') { res.statusCode = 204; res.end(); return }
-            if (req.method && requestMethod !== String(method).toUpperCase() && requestMethod !== 'HEAD') {
+            const headers = req.headers ?? {}
+            if (['cross-site', 'same-site'].includes(headers['sec-fetch-site']) || (headers.origin && headers.origin !== 'http://' + headers.host && headers.origin !== 'https://' + headers.host)) {
+              res.writeHead(403).end()
+              return
+            }
+            if (requestMethod !== method) {
               res.statusCode = 405
               res.end(JSON.stringify({ ok: false, error: 'method not allowed' }))
               return
             }
             const url = new URL(req.url ?? '/', 'http://localhost')
+            if (!isLockHeld() && (method !== 'GET' || !readOnlyRoute(suffix, url))) {
+              res.statusCode = 423
+              res.setHeader('content-type', 'application/json; charset=utf-8')
+              res.end(JSON.stringify({ ok: false, error: '另一实例持有写入锁' }))
+              return
+            }
             const payload = await load(url, req)
             res.statusCode = 200
             res.setHeader('content-type', 'application/json; charset=utf-8')
@@ -394,16 +417,17 @@ export function apply(ctx) {
     try {
       const ctrl = new AbortController()
       const timer = setTimeout(() => ctrl.abort(), 5000)
-      const res = await fetch('https://raw.githubusercontent.com/AeolusJack/d01-suite/master/package.json', { signal: ctrl.signal })
+      const res = await fetch('https://raw.githubusercontent.com/AeolusJack/d01-cockpit-quant/private-evolution/package.json', { signal: ctrl.signal })
       clearTimeout(timer)
       if (res.ok) latest = (await res.json())?.version ?? null
     } catch { /* offline: fall through and reinstall from the branch */ }
     // The raw manifest can lag behind master for a minute or two after a push;
     // never treat an older tag as an update, or the button downgrades itself.
-    if (latest !== null && cmpVersion(latest, installed) <= 0) {
+    if (!latest) return { ok: false, error: 'version-unavailable' }
+    if (cmpVersion(latest, installed) <= 0) {
       return { ok: true, started: false, reason: 'up-to-date', installed }
     }
-    const spec = 'git+https://github.com/AeolusJack/d01-suite.git#master'
+    const spec = 'git+https://github.com/AeolusJack/d01-cockpit-quant.git#private-evolution'
     updateJob = { state: 'running', from: installed, to: latest, spec, at: Date.now(), error: null }
     void Promise.resolve()
       .then(async () => {
@@ -457,7 +481,7 @@ export function apply(ctx) {
       try {
         const ctrl = new AbortController()
         const timer = setTimeout(() => ctrl.abort(), 5000)
-        const res = await fetch('https://raw.githubusercontent.com/AeolusJack/d01-suite/master/package.json', { signal: ctrl.signal })
+        const res = await fetch('https://raw.githubusercontent.com/AeolusJack/d01-cockpit-quant/private-evolution/package.json', { signal: ctrl.signal })
         clearTimeout(timer)
         if (res.ok) {
           const remote = await res.json()
@@ -525,14 +549,20 @@ export function apply(ctx) {
       const item = (snap?.instruments ?? []).find(row => row.key === key)
       if (!item) return { ok: false, error: '没有这个标的的当前快照，先刷新盘面。' }
       const price = Number(item.price)
-      const atr = Number(item.features?.atr) || price * (Number(item.features?.atrPct) / 100 || 0.02)
-      const threshold = Number(item.signal?.threshold ?? 0.24)
-      const net = Number(item.signal?.net ?? 0)
+      const atr = item.features?.atr
+      const threshold = item.signal?.threshold
+      const net = item.signal?.net
+      const config = loadConfig()
+      const riskPct = config.sizing?.riskPerTrade ?? PAPER_DEFAULTS.riskPerTrade
+      const { equity, grossUsed, positions } = markedBook(loadState(), marksOf())
+      const research = { sourceDecisionId: item.tradePlan?.decisionId ?? null, sourcePlanId: item.tradePlan?.planId ?? null, executionAllowed: false, evidence: item.evidence, alternative: '等待下一次合格行情', confidence: null }
+      if (item.dataQuality !== 'live' || !(Date.now() - item.evidence?.receivedAt < 120000)
+        || ![price, atr, threshold, equity, riskPct].every(v => Number.isFinite(v) && v > 0) || !Number.isFinite(net)) {
+        return { ok: true, plan: { ...research, key, horizon, action: 'wait', reasons: ['行情、账户或风险输入不足'], note: '等待刷新', positionPct: null } }
+      }
       const direction = net >= threshold ? 'long' : net <= -threshold ? 'short' : 'wait'
-      const riskPct = Number(loadConfig().sizing?.riskPerTrade ?? 0.01)
-      const equity = Number(loadState().equity ?? loadState().equityPeak ?? 100000)
       if (direction === 'wait') {
-        return { ok: true, plan: { key, horizon, action: 'wait', price, atr, net, threshold, confidence: Math.min(0.45, Math.abs(net) / Math.max(0.01, threshold) * 0.45), reasons: (item.signal?.contributions ?? []).slice(0, 4).map(row => `${row.id}: ${row.reason ?? row.family}`), invalidation: `净分回到 ±${threshold.toFixed(2)} 以内或出现反向确认事件`, positionPct: 0, note: '现在不在可开仓区间；等价格到关键位、净分过阈值再动手。' } }
+        return { ok: true, plan: { key, horizon, action: 'wait', price, atr, net, threshold, ...research, reasons: (item.signal?.contributions ?? []).slice(0, 4).map(row => `${row.id}: ${row.reason ?? row.family}`), invalidation: `净分回到 ±${threshold.toFixed(2)} 以内或出现反向确认事件`, positionPct: 0, note: '现在不在可开仓区间；等价格到关键位、净分过阈值再动手。' } }
       }
       const sign = direction === 'long' ? 1 : -1
       const pullback = horizon === 'swing' ? atr * 0.35 : atr * 0.15
@@ -541,13 +571,19 @@ export function apply(ctx) {
       const entry = Math.max(0.01, price - sign * pullback)
       const stop = entry - sign * atr * stopAtr
       const target = entry + sign * Math.abs(entry - stop) * targetR
-      const qty = equity * riskPct / Math.max(0.01, Math.abs(entry - stop))
+      if (!(stop > 0 && target > 0)) return { ok: true, plan: { ...research, key, horizon, action: 'wait', note: '保护价无效', positionPct: null } }
+      const stopDistance = Math.abs(entry - stop)
+      const riskRoom = entryRoom(equity, positions, { key, market: item.market, direction, price: entry, stopDistance }, config.risk, correlations(snap.instruments))
+      const sizing = sizeEntry({ equity, price: entry, stopDistance, riskPerTrade: riskPct, grossUsed, openCount: positions.length,
+        riskRoom, leverage: config.margin?.leverage, perp: { ...PERP_DEFAULTS, ...config.sizing } })
+      const qty = sizing.qty
+      if (!qty) return { ok: true, plan: { ...research, key, horizon, action: 'wait', note: '组合风险或最小名义额限制', positionPct: 0 } }
       const notional = qty * entry
       return {
         ok: true,
         plan: {
           key, label: item.label, horizon, action: direction, price, entry, stop, target,
-          atr, net, threshold, confidence: Math.min(0.92, Math.abs(net) / Math.max(0.01, threshold) * 0.55),
+          atr, net, threshold, ...research,
           positionPct: equity ? (notional / equity) * 100 : 0, qty, notional,
           reasons: (item.signal?.contributions ?? []).filter(row => row.direction !== 0).slice(0, 4).map(row => `${row.id}: ${row.reason ?? row.family} · ${row.note ?? ''}`.trim()),
           invalidation: `跌破/站回 ${stop.toFixed(2)}，或收盘价重新收回 ${entry.toFixed(2)} 区间；事件被证伪也退出。`,
@@ -558,16 +594,18 @@ export function apply(ctx) {
 
     endpoint('snapshot', async (url) => {
       const wantTick = url.searchParams.get('tick') === '1'
-      if (!wantTick) {
-        const cached = lastGood()
-        if (cached) return { ...cached, venue: venueInfo(), config: publicConfig() }
+      const writer = isLockHeld()
+      if (!wantTick || !writer) {
+        const cached = lastGood({ fromDisk: !writer })
+        if (cached) return { ...cached, session: getSession(), recovery: recoveryStatus(), venue: venueInfo(), config: publicConfig() }
+        if (!writer) return { ok: false, stale: true, instruments: [], session: getSession(), venue: venueInfo(), error: '等待主实例首次快照' }
       }
-      return quantSnapshot({ tick: wantTick && isLockHeld() })
+      return quantSnapshot({ tick: wantTick })
     })
     endpoint('world', async () => worldView({ includeSectors: false }))
     endpoint('world-live', async url => worldView({ includeSectors: false, force: url.searchParams.get('force') === '1' }))
     endpoint('world-live/sectors', async () => ({ ok: true, sectors: await (await worldView({ includeSectors: true })).sectors }))
-    setTimeout(() => { void worldView({ includeSectors: false }).catch(() => {}) }, 2000)
+    setTimeout(() => { if (isLockHeld()) void worldView({ includeSectors: false }).catch(() => {}) }, 2000)
     endpoint('world/sectors', async () => {
       let sectors = await loadSectors().catch(() => [])
       if (!sectors.length) sectors = await loadSectors({ force: true }).catch(() => [])
@@ -736,8 +774,7 @@ export function apply(ctx) {
       return { ok: true, ...result, view: eventView() }
     }, 'POST')
 
-    endpoint('config', async (url) => {
-      const params = url.searchParams
+    const settings = params => {
       const patch = {}
       const num = value => (value === null || value === '' ? null : Number(value))
       if (params.has('onStop')) patch.exitPolicy = { onStop: params.get('onStop') === 'close' ? 'close' : 'keep' }
@@ -859,7 +896,12 @@ export function apply(ctx) {
         logEvent({ kind: 'config', action: 'save', status: 'ok', reason: Object.keys(patch)[0] ?? 'config', note: Object.keys(patch).join(' · ') })
       }
       return { ok: true, config: publicConfig() }
+    }
+    endpoint('config', async url => {
+      if (url.searchParams.has('llmKey')) return { ok: false, error: '请通过设置页保存' }
+      return settings(url.searchParams)
     })
+    endpoint('config/save', async (_url, req) => settings(new URLSearchParams(await readJson(req))), 'POST')
 
     endpoint('config/strategy-runtime', async (_url, req) => {
       const body = await readJson(req)
@@ -870,8 +912,8 @@ export function apply(ctx) {
       return { ok: true, mode, config: publicConfig() }
     }, 'POST')
 
-    endpoint('keys', async (url) => {
-      const params = url.searchParams
+    endpoint('keys', async (_url, req) => {
+      const params = new URLSearchParams(await readJson(req))
       const current = loadConfig().trading
       const patch = { trading: { ...current, okx: { ...(current.okx ?? {}) } } }
       // 只接受「真的新值」：空串代表「这次没改」，掩码代表「原样回显」，都不能覆盖已存密钥。
@@ -910,7 +952,7 @@ export function apply(ctx) {
         })
       }
       return { ok: true, applied, config: publicConfig(), venue: venueInfo() }
-    })
+    }, 'POST')
 
     endpoint('venue/test', async (url) => {
       const venue = url.searchParams.get('venue') === 'binance'
@@ -1067,7 +1109,7 @@ export function apply(ctx) {
 
     endpoint('execution', async (url) => {
       const limit = Math.min(200, Math.max(1, Number(url.searchParams.get('limit') ?? '40')))
-      return { ...recentEvents(limit), venue: venueInfo(), user: userStrategyInfo(), session: getSession().status, config: publicConfig() }
+      return { ...recentEvents(limit), orders: orderView(limit), venue: venueInfo(), user: userStrategyInfo(), session: getSession().status, config: publicConfig() }
     })
 
     endpoint('catalog', async () => ({ strategies: catalogOf(), paper: paperDefaults() }))
@@ -1088,6 +1130,22 @@ export function apply(ctx) {
     endpoint('archive/trades', async (url) => ({ trades: tradesOf(url.searchParams.get('day')) }))
 
     endpoint('archive/prune', async () => prune())
+
+    endpoint('research/flow', async url => {
+      const key = url.searchParams.get('key') ?? 'BTCUSDT'
+      if (!['BTCUSDT', 'ETHUSDT'].includes(key)) return { ok: false, error: '缺少可比现货与合约' }
+      const [spot, perp] = await Promise.allSettled([cryptoBars(key, '1h', 170), perpBars(key, '1h', 170)])
+      return { ok: true, key, windows: flowWindows(spot.value ?? [], perp.value ?? []) }
+    })
+
+    endpoint('research/replay', async url => {
+      const key = url.searchParams.get('key') ?? 'BTCUSDT'
+      const def = UNIVERSE.find(item => item.key === key && item.kind === 'perp')
+      if (!def) return { ok: false, error: '合约不在研究标的列表' }
+      const { fees, strategies } = loadConfig()
+      const bars = await perpBars(def.symbol, '1h', 420)
+      return replayInWorker({ key, bars, fees, strategies, now: Date.now() })
+    })
 
     endpoint('backtest', async (url) => {
       const key = url.searchParams.get('key') ?? 'BTCUSDT'
@@ -1839,6 +1897,7 @@ export function apply(ctx) {
   ctx.effect(() => {
     let timer = null
     const run = async () => {
+      if (!isLockHeld()) return
       try {
         const cloud = { ...CLOUD_DEFAULTS, ...(loadConfig().cloud ?? {}) }
         const result = await autoExportIfDue(cloud, PKG.version)
@@ -1882,7 +1941,7 @@ export function apply(ctx) {
     }
     loop.timer = setInterval(() => { void tick() }, 60000)
     loop.timer.unref?.()
-    loop.checkpoint = setInterval(() => { try { checkpointAutotrain() } catch { /* never block the loop */ } }, 30000)
+    loop.checkpoint = setInterval(() => { try { if (isLockHeld()) checkpointAutotrain() } catch { /* never block the loop */ } }, 30000)
     loop.checkpoint.unref?.()
     return () => { if (loop.timer) clearInterval(loop.timer); if (loop.checkpoint) clearInterval(loop.checkpoint) }
   }, 'd01-quant: session loop')

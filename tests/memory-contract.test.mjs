@@ -56,3 +56,15 @@ test('contractAudit counts present and missing fields per event family', () => {
   assert.ok(decision.coveragePct < 100)
   assert.ok(report.overallPct > 0 && report.overallPct < 100)
 })
+
+test('a degraded current bar stays partial in memory and plan identity includes the decision revision', async () => {
+  const { instrumentEvidence } = await import('../packages/d01-quant/quant/memory/capture.js')
+  const { identifyPlan } = await import('../packages/d01-quant/quant/trade-plan.js')
+  const item = { key:'T', evidence:{ quality:'degraded', source:'binance-spot', barStart:Date.now() }, lastBar:{ts:Date.now(),close:1} }
+  assert.equal(instrumentEvidence({},item).availability,'partial')
+  assert.equal(instrumentEvidence({},item).source,'binance-spot')
+  const p = identifyPlan({...item, purpose:'normal', geometry:{ entry:1 }, configHash:'v1'})
+  const q = identifyPlan({...item, purpose:'reverse', geometry:{ entry:1 }, configHash:'v1'})
+  assert.equal(p.decisionId,q.decisionId)
+  assert.notEqual(p.planId,q.planId)
+})

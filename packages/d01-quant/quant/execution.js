@@ -6,6 +6,7 @@
  * - mode 'live' + liveEnabled true + keys for the selected venue → orders are sent.
  * - Anything short of that downgrades to `shadow`: the intent is logged, nothing is sent.
  */
+import { createHash } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { loadConfig, secretsOf, venueOf } from './config.js'
@@ -70,6 +71,10 @@ export function venueInfo() {
   const live = mode === 'live' && liveEnabled && ready
   return {
     venue,
+    accountFingerprint: ready ? createHash('sha256').update(JSON.stringify([
+      venue, venue === 'okx' ? config.trading?.okx?.simulated !== false : Boolean(config.trading?.testnet),
+      venue === 'okx' ? secrets.okxKey : secrets.key,
+    ])).digest('hex') : null,
     mode,
     liveEnabled,
     live,
@@ -116,6 +121,20 @@ function readOrders() {
 
 export function recentOrders(limit = 50) {
   return readOrders().slice(0, Math.max(1, limit))
+}
+
+export function orderView(limit = 30) {
+  const rows = readOrders()
+  const pending = rows.filter(row => !finalStates.has(row.status))
+  const visible = [...pending, ...rows.filter(row => finalStates.has(row.status))].slice(0, limit)
+  return {
+    total: rows.length, pending: pending.length,
+    rows: visible.map(({ clientOrderId, key, venue, simulated, status, reduceOnly, qty, filledQty, avgPrice,
+      reservedNotional, executionDeviationUsd, feeKind, fills, history, reconciledAt }) => ({
+      clientOrderId, key, venue, simulated, status, reduceOnly, qty, filledQty, avgPrice, reservedNotional, executionDeviationUsd,
+      feeKind, feeCurrencies: [...new Set((fills ?? []).map(row => row.currency).filter(Boolean))], history, reconciledAt,
+    })),
+  }
 }
 
 export function orderByClientId(clientOrderId) {
