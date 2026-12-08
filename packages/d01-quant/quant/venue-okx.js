@@ -128,7 +128,8 @@ async function signedCall(method, path, payload, simulatedOverride) {
     throw new Error(`okx http ${res.status}: ${String(res.text ?? '').slice(0, 120)}`)
   }
   if (body.code !== '0') throw okxError(body.code, body.msg, simulated)
-  return { rows: body.data ?? [], simulated, status: res.status }
+  if (res.status < 200 || res.status >= 300 || !Array.isArray(body.data)) throw new Error('OKX 响应缺少有效数据')
+  return { rows: body.data, simulated, status: res.status }
 }
 
 async function signed(method, path, payload) {
@@ -142,7 +143,7 @@ export async function instruments() {
   const body = await pub('/api/v5/public/instruments?instType=SWAP')
   const map = new Map()
   for (const row of body.data ?? []) {
-    if (row.state !== 'live') continue
+    if (row.state !== 'live' || row.ctType !== 'linear' || row.settleCcy !== 'USDT' || row.ctValCcy !== row.instId?.split('-')[0]) continue
     map.set(row.instId, {
       instId: row.instId,
       ctVal: num(row.ctVal, null),
@@ -232,8 +233,13 @@ export async function balance() {
   return walletOf(rows[0])
 }
 
+function validQuantity(value) {
+  return (typeof value === 'number' || typeof value === 'string' && value.trim() !== '') && Number.isFinite(Number(value))
+}
+
 export async function positions() {
   const rows = await signed('GET', '/api/v5/account/positions?instType=SWAP')
+  if (rows.some(row => !row?.instId || !validQuantity(row.pos) || row.posSide !== 'net')) throw new Error('无法确认单向持仓及数量')
   const specs = rows.length ? await instruments() : new Map()
   return rows
     .filter(row => num(row.pos, 0))

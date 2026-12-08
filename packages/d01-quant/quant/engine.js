@@ -457,6 +457,11 @@ function queued(work) {
  * Invalid/missing plans are returned with stopDistance=null so paper.step can
  * refuse the trade instead of opening with a nonsensical exit.
  */
+export function entryDirection(raw, mode) {
+  if (mode === 'shadow' || !['long', 'short'].includes(raw)) return null
+  return mode === 'reverse' ? reverseDirection(raw) : raw
+}
+
 export function exitPlanFor(plan, price, rawDirection, direction) {
   const entry = Number(price)
   const source = plan && Number.isFinite(Number(plan.entry)) ? plan : null
@@ -549,7 +554,7 @@ async function buildSnapshot({ tick = false } = {}) {
 
   // Strategy transform (spec 21.1): `reverse` flips entry direction only; the
   // exits, holds and risk guards authored into the strategy still apply.
-  const transformMode = config.strategy_runtime?.transform_mode === 'reverse' ? 'reverse' : 'normal'
+  const transformMode = config.strategy_runtime?.transform_mode ?? 'normal'
 
   if (tick && live && instruments.length) {
     const frozen = Date.now() < frozenUntil || Date.now() < brainFrozenUntil
@@ -559,7 +564,7 @@ async function buildSnapshot({ tick = false } = {}) {
         const raw = item.signal.direction
         // `flat` is not an entry, so it stays out of the book either way; a
         // reversed run only flips actual entries (long ↔ short).
-        const direction = raw === 'flat' || transformMode === 'shadow' ? null : (transformMode === 'reverse' ? reverseDirection(raw) : raw)
+        const direction = entryDirection(raw, transformMode)
         return {
           key: item.key,
           label: item.label,
@@ -574,7 +579,7 @@ async function buildSnapshot({ tick = false } = {}) {
           // While frozen the engine keeps managing open positions but takes no new
           // entries: dropping `direction` is enough, paper.step only opens on it.
           direction: frozen ? null : direction,
-          dataQuality: item.dataQuality ?? 'live',
+          dataQuality: item.dataQuality ?? 'unavailable',
           ...exitPlanFor(item.plan, item.price, raw, direction),
           fundingApr: item.extras?.fundingApr ?? null,
         }

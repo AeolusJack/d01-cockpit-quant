@@ -76,3 +76,32 @@ test('cached or degraded bars do not enter a new position', () => {
   const allowed = paper.step(live, [update({ dataQuality: 'live' })], {})
   assert.equal(Object.keys(allowed.state.positions).length, 1)
 })
+
+test('shadow suppresses entries while valid marks can still stop an open position', () => {
+  const state = fresh()
+  const shadow = engine.entryDirection('long', 'shadow')
+  assert.equal(shadow, null)
+  paper.step(state, [update({ direction: shadow })])
+  assert.deepEqual(state.positions, {})
+  paper.step(state, [update()])
+  paper.step(state, [update({ direction: shadow, low: 90, dataQuality: 'live' })])
+  assert.deepEqual(state.positions, {})
+})
+
+test('degraded bars cannot manufacture an exit or move a live stop', () => {
+  const state = fresh()
+  paper.step(state, [update()])
+  const before = structuredClone(state.positions)
+  const proposals = []
+  paper.step(state, [update({ low: 1, price: 111, dataQuality: 'cached' })], { proposals })
+  assert.deepEqual(proposals, [])
+  assert.deepEqual(state.positions, before)
+})
+
+test('invalid levels and unknown directions cannot open positions', () => {
+  for (const fields of [{ stop: 0 }, { direction: 'short', stop: 110, target1: -1 }, { direction: 'sell', stop: 110, target1: 90 }]) {
+    const state = fresh()
+    paper.step(state, [update(fields)])
+    assert.deepEqual(state.positions, {})
+  }
+})

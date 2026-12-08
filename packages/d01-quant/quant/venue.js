@@ -114,9 +114,15 @@ export async function marketOrder({ symbol, side, qty, reduceOnly = false, close
   return signed('POST', '/fapi/v1/order', params)
 }
 
+function validQuantity(value) {
+  return (typeof value === 'number' || typeof value === 'string' && value.trim() !== '') && Number.isFinite(Number(value))
+}
+
 export async function positions() {
   const list = await signed('GET', '/fapi/v2/positionRisk')
-  if (!Array.isArray(list)) return []
+  if (!Array.isArray(list) || list.some(row => !row?.symbol || !validQuantity(row.positionAmt) || (row.positionSide && row.positionSide !== 'BOTH'))) {
+    throw new Error('无法确认单向持仓及数量')
+  }
   return list
     .filter(item => Number(item.positionAmt) !== 0)
     .map(item => ({

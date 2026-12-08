@@ -15,7 +15,7 @@ export function diffPositions(local = {}, remote = []) {
     qty: Object.hasOwn(row, 'baseQty') ? row.baseQty : Math.abs(row.amt),
     key: row.key ?? row.symbol,
     side: row.side ?? (Number(row.amt) > 0 ? 'long' : 'short'),
-  })).filter(row => row.key)
+  }))
   const remoteMap = new Map(remoteRows.map(row => [row.key, row]))
   const localMap = new Map(localRows.map(row => [row.key, row]))
   const missing = localRows.filter(row => !remoteMap.has(row.key))
@@ -26,9 +26,9 @@ export function diffPositions(local = {}, remote = []) {
   })
   const quantities = localRows.filter(row => {
     const other = remoteMap.get(row.key)
-    return other && row.qty != null && (!Number.isFinite(other.qty) || Math.abs(row.qty - other.qty) > Math.max(1e-12, row.qty * 1e-8))
+    return other && (!Number.isFinite(row.qty) || row.qty <= 0 || !Number.isFinite(other.qty) || other.qty <= 0 || Math.abs(row.qty - other.qty) > Math.max(1e-12, row.qty * 1e-8))
   })
-  return { quantities, ok: remoteRows.length === remoteMap.size && !quantities.length && missing.length === 0 && extra.length === 0 && flipped.length === 0, missing, extra, flipped }
+  return { quantities, ok: remoteRows.every(row => row.key && ['long', 'short'].includes(row.side)) && remoteRows.length === remoteMap.size && !quantities.length && missing.length === 0 && extra.length === 0 && flipped.length === 0, missing, extra, flipped }
 }
 
 export async function check(local = {}) {
