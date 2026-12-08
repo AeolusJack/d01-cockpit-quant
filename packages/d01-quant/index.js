@@ -555,7 +555,7 @@ export function apply(ctx) {
       const config = loadConfig()
       const riskPct = config.sizing?.riskPerTrade ?? PAPER_DEFAULTS.riskPerTrade
       const { equity, grossUsed, positions } = markedBook(loadState(), marksOf())
-      const research = { executionAllowed: false, evidence: item.evidence, alternative: '等待下一次合格行情', confidence: null }
+      const research = { sourceDecisionId: item.tradePlan?.decisionId ?? null, sourcePlanId: item.tradePlan?.planId ?? null, executionAllowed: false, evidence: item.evidence, alternative: '等待下一次合格行情', confidence: null }
       if (item.dataQuality !== 'live' || !(Date.now() - item.evidence?.receivedAt < 120000)
         || ![price, atr, threshold, equity, riskPct].every(v => Number.isFinite(v) && v > 0) || !Number.isFinite(net)) {
         return { ok: true, plan: { ...research, key, horizon, action: 'wait', reasons: ['行情、账户或风险输入不足'], note: '等待刷新', positionPct: null } }

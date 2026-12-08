@@ -115,7 +115,7 @@ export async function submitProposal(state, request, fees, info = venueInfo(), a
   if (!reduceOnly && info.maxNotionalUsd > 0 && qty * price > info.maxNotionalUsd) return null
   const clientOrderId = 'd01' + crypto.randomUUID().replaceAll('-', '').slice(0, 29)
   const side = (position.side === 'long') !== reduceOnly ? 'BUY' : 'SELL'
-  const order = recordOrder({ clientOrderId, key: position.key, accountFingerprint: info.accountFingerprint, runId: request.runId, position, price, qty, side, reduceOnly, reason,
+  const order = recordOrder({ clientOrderId, key: position.key, planId: position.planId ?? null, decisionId: position.decisionId ?? null, accountFingerprint: info.accountFingerprint, runId: request.runId, position, price, qty, side, reduceOnly, reason,
     fees: { takerBps: fees?.takerBps ?? 4, slippageBps: 0 }, venue: info.venue, simulated: info.simulated,
     status: 'intent', reservedNotional: reduceOnly ? 0 : qty * price })
   updateOrder(clientOrderId, { status: 'sent' })

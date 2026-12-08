@@ -6,6 +6,7 @@
  * right now, why (per-rule contributions), what would the ticket look like,
  * how is the account doing, what risk is on, and what the LLM overlay said.
  */
+import { identifyPlan } from './trade-plan.js'
 import { barEvidence, usableMark, fundingEvidence } from './bar-evidence.js'
 import * as bars from './bars.js'
 import { featureSet } from './indicators.js'
@@ -30,7 +31,7 @@ import { stateDir } from './paths.js'
 import { kindOf as notifyKind, notify } from './notify.js'
 import { submitProposal, replayOrders } from './order-settlement.js'
 import { check as reconcileLive } from './reconcile.js'
-import { captureTick } from './memory/capture.js'
+import { captureTick, configFingerprint } from './memory/capture.js'
 import { gateFor, structuredCore } from './memory/core.js'
 import { currentWorldProfile, currentWorldScore, strategicScale } from './world/index.js'
 import { strategyProfileFromState } from './world/profile.js'
@@ -542,8 +543,16 @@ async function buildSnapshot({ tick = false } = {}) {
   const settled = await Promise.allSettled(defs.map(def => evaluate(def, deriv, user.list, overlay, config.strategies, { ...market, events: eventByKey.get(def.key) ?? null })))
   const instruments = []
   const failures = []
+  const configHash = configFingerprint(config)
   settled.forEach((result, index) => {
-    if (result.status === 'fulfilled') instruments.push(result.value)
+    if (result.status === 'fulfilled') {
+      const item = result.value
+      const mode = config.strategy_runtime?.transform_mode ?? 'normal'
+      const direction = entryDirection(item.signal.direction, mode)
+      const geometry = { direction, entry: item.price, ...exitPlanFor(item.plan, item.price, item.signal.direction, direction) }
+      item.tradePlan = identifyPlan({ ...item, runId: initialRun, configHash, purpose: mode, geometry })
+      instruments.push(item)
+    }
     else failures.push({ key: defs[index].key, error: String(result.reason?.message ?? result.reason) })
   })
 
@@ -596,6 +605,7 @@ async function buildSnapshot({ tick = false } = {}) {
           strategyIds: (item.signal.contributions ?? []).map(row => row.id).filter(Boolean),
           // While frozen the engine keeps managing open positions but takes no new
           // entries: dropping `direction` is enough, paper.step only opens on it.
+          planId: item.tradePlan.planId, decisionId: item.tradePlan.decisionId,
           signalDirection: direction ?? (raw === 'flat' ? null : raw),
           direction: frozen ? null : direction,
           dataQuality: usableMark(item, venue) ? 'live' : 'degraded',
