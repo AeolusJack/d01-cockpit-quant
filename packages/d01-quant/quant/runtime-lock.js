@@ -20,6 +20,7 @@ import { randomUUID } from 'node:crypto'
 import { stateDir } from './paths.js'
 
 const LOCK_FILE = join(stateDir(), 'runtime.lock')
+const HANDOFF_FILE = join(stateDir(), 'runtime.handoff.json')
 const HEARTBEAT_MS = 10_000
 const STALE_MS = 60_000   // a holder that hasn't heartbeated in 60s is dead
 
@@ -131,6 +132,30 @@ function acquireFile() {
   if (second) return second
   // Raced with another process that stole it first — they own it now.
   return { acquired: false, stole: false, holder: readLock() }
+}
+
+export function requestHandoff(reason = 'desktop') {
+  try {
+    writeFileSync(HANDOFF_FILE, JSON.stringify({ pid: process.pid, at: Date.now(), reason }))
+  } catch { /* best effort */ }
+}
+
+export function readHandoff() {
+  try {
+    const parsed = JSON.parse(readFileSync(HANDOFF_FILE, 'utf8'))
+    return parsed && typeof parsed === 'object' ? parsed : null
+  } catch {
+    return null
+  }
+}
+
+export function forceReleaseLockFile() {
+  try { rmSync(LOCK_FILE, { force: true }) } catch { /* ignore */ }
+  clearHandoff()
+}
+
+export function clearHandoff() {
+  try { rmSync(HANDOFF_FILE, { force: true }) } catch { /* ignore */ }
 }
 
 export function releaseLock() {

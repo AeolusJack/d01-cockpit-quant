@@ -10,6 +10,43 @@ function Shell() {
   const [Main, setMain] = React.useState(null)
   const [mainProps, setMainProps] = React.useState(null)
   const [readonly, setReadonly] = React.useState(false)
+  const [handoffNote, setHandoffNote] = React.useState('')
+  const [forceReady, setForceReady] = React.useState(false)
+  const handoffBusy = React.useRef(false)
+
+  const takeover = React.useCallback(async (force = false) => {
+    if (handoffBusy.current) return
+    handoffBusy.current = true
+    try {
+      const res = await fetch(`/d01/api/runtime/takeover${force ? '?force=1' : ''}`, { method: 'POST' })
+      const payload = await res.json().catch(() => ({}))
+      if (res.ok && payload.held) { window.location.reload(); return }
+      setForceReady(true)
+      setHandoffNote(payload.error ?? 'DSH 仍在运行，请先停止量化')
+    } catch {
+      setForceReady(true)
+      setHandoffNote('接管失败，请检查 DSH 是否仍在运行')
+    } finally {
+      handoffBusy.current = false
+    }
+  }, [])
+
+  React.useEffect(() => {
+    let alive = true
+    const tick = async () => {
+      try {
+        const res = await fetch('/d01/api/health')
+        const payload = await res.json()
+        if (!alive) return
+        const blocked = Boolean(payload?.lock?.holder && !payload.lock.held)
+        setReadonly(blocked)
+        if (blocked && payload.session !== 'running' && !forceReady) void takeover(false)
+      } catch { /* keep last state */ }
+    }
+    void tick()
+    const timer = setInterval(tick, 5000)
+    return () => { alive = false; clearInterval(timer) }
+  }, [takeover, forceReady])
 
   React.useEffect(() => {
     try {
@@ -79,7 +116,8 @@ function Shell() {
           </div>
         </div>
         <div className="titlebar-right">
-          <span className={`local-pill${readonly ? ' readonly' : ''}`} title={readonly ? 'DSH 内的 D-01 正在占用状态库；本应用只读。退出 DSH 内的 D-01 后重启本应用即可交易。' : '所有数据保存在本机'}>
+          {readonly ? <button className="handoff-button" type="button" onClick={() => takeover(forceReady)} title={handoffNote || '请求 DSH 内的 D-01 释放写锁'} >{forceReady ? '强制接管' : '接管写入'}</button> : null}
+          <span className={`local-pill${readonly ? ' readonly' : ''}`} title={readonly ? (handoffNote || 'DSH 内的 D-01 正在占用状态库；本应用只读。先在 DSH 停止量化，再点接管写入。') : '所有数据保存在本机'}>
             <i className="local-dot" /> {readonly ? '只读 · 另一实例运行中' : '本地运行 · 数据不出机'}
           </span>
         </div>

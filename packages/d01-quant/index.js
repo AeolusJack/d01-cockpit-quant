@@ -75,7 +75,7 @@ import { sizeEntry, PERP_DEFAULTS } from './quant/portfolio.js'
 import { entryRoom, correlations } from './quant/risk.js'
 import { markedBook } from './quant/paper.js'
 import { replayInWorker } from './quant/replay-report.js'
-import { acquireLock, isLockHeld, lockStatus, releaseLock } from './quant/runtime-lock.js'
+import { acquireLock, clearHandoff, forceReleaseLockFile, isLockHeld, lockStatus, readHandoff, releaseLock, requestHandoff } from './quant/runtime-lock.js'
 import { createControlPlane } from './quant/agent-control.js'
 import { openAgentDb, closeAgentDb } from './quant/agent-db.js'
 import { createRequire } from 'node:module'
@@ -249,6 +249,22 @@ export function apply(ctx) {
     return () => releaseLock()
   }, 'd01-quant: runtime lock')
 
+  // Desktop handoff: a second host may ask the current writer to release the
+  // state directory, but only while no session is running. This turns a
+  // permanent 423 into a deliberate, single-writer handoff.
+  ctx.effect(() => {
+    const timer = setInterval(() => {
+      if (!isLockHeld()) return
+      const request = readHandoff()
+      if (!request) return
+      if (Date.now() - Number(request.at ?? 0) > 60_000) { clearHandoff(); return }
+      if (getSession().status === 'running') return
+      clearHandoff()
+      releaseLock()
+    }, 2_000)
+    return () => clearInterval(timer)
+  }, 'd01-quant: writer handoff')
+
   // 人物 / 政策剧本的自动分析：启动后先扫一次，此后每 30 分钟。
   // 只生成待确认草稿并发消息，绝不自动确认、绝不自动改权重。
   ctx.effect(() => {
@@ -334,6 +350,40 @@ export function apply(ctx) {
               return
             }
             const url = new URL(req.url ?? '/', 'http://localhost')
+            if (suffix === 'runtime/takeover' && requestMethod === 'POST') {
+              if (isLockHeld()) {
+                res.statusCode = 200
+                res.setHeader('content-type', 'application/json; charset=utf-8')
+                res.end(JSON.stringify({ ok: true, held: true }))
+                return
+              }
+              requestHandoff('desktop')
+              for (let attempt = 0; attempt < 24; attempt += 1) {
+                await new Promise(resolve => setTimeout(resolve, 250))
+                const result = acquireLock()
+                if (result.acquired) {
+                  clearHandoff()
+                  res.statusCode = 200
+                  res.setHeader('content-type', 'application/json; charset=utf-8')
+                  res.end(JSON.stringify({ ok: true, held: true, handedOff: true }))
+                  return
+                }
+              }
+              if (url.searchParams.get('force') === '1' && getSession().status !== 'running') {
+                forceReleaseLockFile()
+                const forced = acquireLock()
+                if (forced.acquired) {
+                  res.statusCode = 200
+                  res.setHeader('content-type', 'application/json; charset=utf-8')
+                  res.end(JSON.stringify({ ok: true, held: true, forced: true }))
+                  return
+                }
+              }
+              res.statusCode = 409
+              res.setHeader('content-type', 'application/json; charset=utf-8')
+              res.end(JSON.stringify({ ok: false, error: 'DSH 内 D-01 正在运行；请先在 DSH 停止量化，再点接管写入' }))
+              return
+            }
             if (!isLockHeld() && (method !== 'GET' || !readOnlyRoute(suffix, url))) {
               res.statusCode = 423
               res.setHeader('content-type', 'application/json; charset=utf-8')
@@ -353,6 +403,8 @@ export function apply(ctx) {
         },
       }))
     }
+
+    endpoint('runtime/takeover', async () => ({ ok: true }), 'POST')
 
     endpoint('health', async () => {
       const config = loadConfig()

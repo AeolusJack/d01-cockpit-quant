@@ -124,3 +124,17 @@ body {
 
 .local-pill.readonly { border-color: #f0d9a8; background: #fffaf0; color: #9a6a12; }
 .local-pill.readonly .local-dot { background: #d9a636; box-shadow: 0 0 0 3px rgba(217,166,54,.14); }
+
+.handoff-button {
+  height: 26px;
+  padding: 0 12px;
+  border: 1px solid rgba(31, 35, 41, .18);
+  border-radius: 999px;
+  background: #1f2329;
+  color: #fff;
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.handoff-button:hover { background: #111418; }
