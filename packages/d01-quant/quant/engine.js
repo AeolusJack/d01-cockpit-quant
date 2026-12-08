@@ -6,6 +6,7 @@
  * right now, why (per-rule contributions), what would the ticket look like,
  * how is the account doing, what risk is on, and what the LLM overlay said.
  */
+import { barEvidence } from './bar-evidence.js'
 import * as bars from './bars.js'
 import { featureSet } from './indicators.js'
 import { describeRegime } from './regime.js'
@@ -256,6 +257,7 @@ export async function evaluate(def, deriv, extra = [], overlay = null, tuning = 
     ? planFor({ net, direction: net > 0 ? 'long' : 'short' }, { price: features.price, atrValue: features.atr, targetMultiple: planTuning.targetMultiple, stopMultiple: planTuning.stopMultiple })
     : null)
   const tCombine = clock()
+  const evidence = barEvidence(def, fast.at(-1), bars.qualityOf(def), Date.now())
   const lastSlow = slow?.[slow.length - 1] ?? null
   return {
     hourlyReturns: def.market === 'cn' ? [] : fast.slice(-50, -1).flatMap((bar, i, window) =>
@@ -317,7 +319,8 @@ export async function evaluate(def, deriv, extra = [], overlay = null, tuning = 
       })),
     } : null,
     spark: sparkline(fast),
-    dataQuality: bars.qualityOf(def),
+    dataQuality: evidence.quality,
+    evidence,
     lastBar: (() => {
       const bar = fast[fast.length - 1]
       return bar ? { ts: bar[0], open: bar[1], high: bar[2], low: bar[3], close: bar[4], volume: bar[5] } : null

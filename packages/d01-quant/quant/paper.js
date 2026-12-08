@@ -165,6 +165,7 @@ function closePosition(state, key, position, price, reason, ts, costs, portion =
     conviction: position.conviction,
     strategyIds: position.strategyIds ?? [],
     openedAt: position.openedAt,
+    signalAt: position.signalAt ?? null,
     closedAt: ts,
     bars: position.bars ?? null,
   }
@@ -356,6 +357,7 @@ export function step(state, updates, { threshold = PAPER_DEFAULTS.threshold, ts 
       target2: update.target2,
       stopDistance,
       openedAt: ts,
+      signalAt: update.signalAt ?? null,
       lastFundingAt: ts,
       accruedFunding: 0,
       entryRates: { feeBps: costs.feeBps, slippageBps: costs.slippageBps },

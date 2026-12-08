@@ -260,7 +260,8 @@ export async function counterfactual(eventId, { db = memoryDb(), days = 30 } = {
   if (event.type !== 'decision') return { ok: false, error: '只支持对 decision 事件做反事实比较' }
   const key = event.instrument
   const config = loadConfig()
-  const asOf = Number(event.occurredAt) || Date.now()
+  const asOf = Number(event.occurredAt)
+  if (!(asOf > 0)) return { ok: false, error: '缺少决策时间' }
   const horizonMs = Math.max(1, Number(days)) * 86400000
   let loaded
   try {
@@ -271,8 +272,10 @@ export async function counterfactual(eventId, { db = memoryDb(), days = 30 } = {
   } catch (error) {
     return { ok: false, error: `K 线获取失败：${String(error?.message ?? error)}` }
   }
-  const { def, candles } = loaded
-  const startIndex = Math.max(0, candles.findIndex(candle => Number(candle.ts ?? candle[0]) >= asOf))
+  const { def } = loaded
+  const candles = loaded.candles.filter(row => row[0] <= asOf + horizonMs)
+  const startIndex = candles.findIndex(row => row[0] >= asOf)
+  if (startIndex < 150 || candles[startIndex][0] - asOf > (def.market === 'cn' ? 4 * 86400000 : 3600000)) return { ok: false, error: '决策窗口或预热历史不足' }
   if (!candles.length || startIndex >= candles.length) return { ok: false, error: '原决策时点没有可用 K 线' }
   const normal = runVersion(def, config, candles, 'normal', startIndex)
   const reverse = runVersion(def, config, candles, 'reverse', startIndex)
@@ -286,7 +289,7 @@ export async function counterfactual(eventId, { db = memoryDb(), days = 30 } = {
     dataset: { key: def.key, market: def.market, candles: candles.length, from: normal.from, to: normal.to, asOf, startIndex, days, eventId },
     metrics: { normal: summaryOf(normal), reverse: summaryOf(reverse), sample: comparison.sample, verdict: comparison.verdict },
     note: comparison.verdict.reason,
-    config: { eventId },
+    config: { eventId, strategyVersion: 'current-research', originalVersionVerified: false },
   })
   return {
     ok: true,

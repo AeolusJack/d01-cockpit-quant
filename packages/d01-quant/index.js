@@ -525,14 +525,19 @@ export function apply(ctx) {
       const item = (snap?.instruments ?? []).find(row => row.key === key)
       if (!item) return { ok: false, error: '没有这个标的的当前快照，先刷新盘面。' }
       const price = Number(item.price)
-      const atr = Number(item.features?.atr) || price * (Number(item.features?.atrPct) / 100 || 0.02)
-      const threshold = Number(item.signal?.threshold ?? 0.24)
-      const net = Number(item.signal?.net ?? 0)
+      const atr = item.features?.atr
+      const threshold = item.signal?.threshold
+      const net = item.signal?.net
+      const riskPct = loadConfig().sizing?.riskPerTrade
+      const equity = loadState().equity
+      const research = { executionAllowed: false, evidence: item.evidence, alternative: '等待下一次合格行情', confidence: null }
+      if (item.dataQuality !== 'live' || !(Date.now() - item.evidence?.receivedAt < 120000)
+        || ![price, atr, threshold, equity, riskPct].every(v => Number.isFinite(v) && v > 0) || !Number.isFinite(net)) {
+        return { ok: true, plan: { ...research, key, horizon, action: 'wait', reasons: ['行情、账户或风险输入不足'], note: '等待刷新', positionPct: null } }
+      }
       const direction = net >= threshold ? 'long' : net <= -threshold ? 'short' : 'wait'
-      const riskPct = Number(loadConfig().sizing?.riskPerTrade ?? 0.01)
-      const equity = Number(loadState().equity ?? loadState().equityPeak ?? 100000)
       if (direction === 'wait') {
-        return { ok: true, plan: { key, horizon, action: 'wait', price, atr, net, threshold, confidence: Math.min(0.45, Math.abs(net) / Math.max(0.01, threshold) * 0.45), reasons: (item.signal?.contributions ?? []).slice(0, 4).map(row => `${row.id}: ${row.reason ?? row.family}`), invalidation: `净分回到 ±${threshold.toFixed(2)} 以内或出现反向确认事件`, positionPct: 0, note: '现在不在可开仓区间；等价格到关键位、净分过阈值再动手。' } }
+        return { ok: true, plan: { key, horizon, action: 'wait', price, atr, net, threshold, ...research, reasons: (item.signal?.contributions ?? []).slice(0, 4).map(row => `${row.id}: ${row.reason ?? row.family}`), invalidation: `净分回到 ±${threshold.toFixed(2)} 以内或出现反向确认事件`, positionPct: 0, note: '现在不在可开仓区间；等价格到关键位、净分过阈值再动手。' } }
       }
       const sign = direction === 'long' ? 1 : -1
       const pullback = horizon === 'swing' ? atr * 0.35 : atr * 0.15
@@ -547,7 +552,7 @@ export function apply(ctx) {
         ok: true,
         plan: {
           key, label: item.label, horizon, action: direction, price, entry, stop, target,
-          atr, net, threshold, confidence: Math.min(0.92, Math.abs(net) / Math.max(0.01, threshold) * 0.55),
+          atr, net, threshold, ...research,
           positionPct: equity ? (notional / equity) * 100 : 0, qty, notional,
           reasons: (item.signal?.contributions ?? []).filter(row => row.direction !== 0).slice(0, 4).map(row => `${row.id}: ${row.reason ?? row.family} · ${row.note ?? ''}`.trim()),
           invalidation: `跌破/站回 ${stop.toFixed(2)}，或收盘价重新收回 ${entry.toFixed(2)} 区间；事件被证伪也退出。`,

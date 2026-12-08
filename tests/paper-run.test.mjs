@@ -46,3 +46,15 @@ test('runPaper never mutates the live book (in-memory only)', () => {
   const result = runPaper(candles(180), { warmup: 80 })
   assert.ok(result.summary.startEquity > 0)
 })
+
+test('strict replay rejects duplicate time and executes on a later bar than its signal', () => {
+  const bars = candles(350).map(([open, high, low, close, volume], i) => [i * 3600000, open, Math.max(high, close), Math.min(low, close), close, volume])
+  const opts = { execution: 'next-open', warmup: 120, threshold: 0.05 }
+  assert.throws(() => runPaper([...bars, bars.at(-1)], opts))
+  const result = runPaper(bars, opts)
+  assert.ok(result.trades.length > 0)
+  for (const trade of result.trades) {
+    assert.ok(trade.signalAt < trade.openedAt)
+    assert.equal(trade.entry, bars[trade.openedAt / 3600000][1])
+  }
+})
