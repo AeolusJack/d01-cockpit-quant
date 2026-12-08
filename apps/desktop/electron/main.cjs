@@ -31,9 +31,10 @@ async function boot() {
     },
   })
   const origin = serverHandle.url
+  const webContentsId = win.webContents.id
   win.webContents.session.webRequest.onBeforeSendHeaders((details, callback) => {
     const headers = details.requestHeaders
-    if (details.webContentsId === win.webContents.id && new URL(details.url).origin === origin) {
+    if (!win.isDestroyed() && details.webContentsId === webContentsId && new URL(details.url).origin === origin) {
       headers['x-d01-window'] = serverHandle.windowToken
     }
     callback({ requestHeaders: headers })
