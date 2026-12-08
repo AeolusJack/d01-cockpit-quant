@@ -205,7 +205,7 @@ export async function cryptoBars(symbol, interval = '1h', limit = 500) {
       if (page.length < 200) break
       endTime = page[0][0] - 1
     }
-    return out.slice(-limit)
+    return out.sort((a, b) => a[0] - b[0]).slice(-limit)
   }))
 }
 
@@ -223,19 +223,19 @@ async function okxPerpBars(symbol, interval, limit, endTime = null) {
     const path = first ? 'candles' : 'history-candles'
     const url = `https://www.okx.com/api/v5/market/${path}?instId=${instId}&bar=${bar}&limit=300`
       + (after ? `&after=${after}` : '')
-    const raw = await json(url, { timeout: 15000, useProxy: true })
+    const raw = await json(url, { timeout: 12000, useProxy: true, proxyOnly: true })
     if (raw?.code && raw.code !== '0') throw new Error(`okx klines: ${raw.msg ?? raw.code}`)
     const rows = (raw?.data ?? []).map(row => {
       const n = row.map(Number)
       return [n[0], n[1], n[2], n[3], n[4], n[5], { source: 'okx-swap' }]
-    }).filter(row => Number.isFinite(row[0]) && Number.isFinite(row[4]))
+    }).filter(row => Number.isFinite(row[0]) && Number.isFinite(row[4])).sort((a, b) => a[0] - b[0])
     if (!rows.length) break
-    out.unshift(...rows)
+    out.push(...rows)
     first = false
     if (rows.length < 200) break
     after = rows[0][0]
   }
-  return out.slice(-limit)
+  return out.sort((a, b) => a[0] - b[0]).slice(-limit)
 }
 
 /** USDⓈ-M perpetual (crypto or TradFi equity): needs the proxy in restricted regions. */
@@ -243,8 +243,8 @@ export async function perpBars(symbol, interval = '1h', limit = 400, { endTime =
   const key = `q.bars.perp.${symbol}.${interval}.${limit}.${endTime ?? 'latest'}`
   if (venueInfo().venue === 'okx' && venueInfo().live && /USDT$/.test(symbol)) {
     try {
-      const rows = await cached(`q.bars.okx.v2.${symbol}.${interval}.${limit}.${endTime ?? 'latest'}`, 60000,
-        () => withLastGood(`q.bars.okx.v2.${symbol}.${interval}.${limit}`, () => okxPerpBars(symbol, interval, limit, endTime)))
+      const rows = await cached(`q.bars.okx.v3.${symbol}.${interval}.${limit}.${endTime ?? 'latest'}`, 60000,
+        () => withLastGood(`q.bars.okx.v3.${symbol}.${interval}.${limit}`, () => okxPerpBars(symbol, interval, limit, endTime)))
       if (rows?.length) return rows
     } catch { /* OKX may not list this contract; fall back to the read-only Binance tape. */ }
   }
@@ -263,7 +263,7 @@ export async function perpBars(symbol, interval = '1h', limit = 400, { endTime =
         if (rows.length < 200) break
         cursor = rows[0][0] - 1
       }
-      return out.slice(-limit)
+      return out.sort((a, b) => a[0] - b[0]).slice(-limit)
     }
     try {
       const rows = await page(FAPI, true, 1500)
