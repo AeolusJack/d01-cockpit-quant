@@ -38,7 +38,7 @@ function Shell() {
         const res = await fetch('/d01/api/health')
         const payload = await res.json()
         if (!alive) return
-        const blocked = Boolean(payload?.lock?.holder && !payload.lock.held)
+        const blocked = !payload?.lock?.held
         setReadonly(blocked)
         if (blocked && payload.session !== 'running' && !forceReady) void takeover(false)
       } catch { /* keep last state */ }
