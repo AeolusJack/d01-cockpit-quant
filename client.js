@@ -1803,10 +1803,23 @@ window.__ModuleLoader__.load({
       return target
     }
 
-    async function readJson(url, timeout = 30000) {
-      const response = await fetch(url, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(timeout) })
-      if (!response.ok) throw new Error(`${response.status} ${response.statusText}`)
-      return response.json()
+    async function readJson(url, timeout = 20000) {
+      let lastError = null
+      for (let attempt = 0; attempt < 2; attempt += 1) {
+        try {
+          const response = await fetch(url, { headers: { accept: 'application/json' }, signal: AbortSignal.timeout(timeout) })
+          if (!response.ok) throw new Error(`${response.status} ${response.statusText}`)
+          return await response.json()
+        } catch (error) {
+          lastError = error
+          const network = error?.name === 'TypeError' || error?.name === 'TimeoutError' || error?.name === 'AbortError'
+          if (!network || attempt === 1) break
+          await new Promise(resolve => setTimeout(resolve, 250))
+        }
+      }
+      const network = lastError?.name === 'TypeError' || lastError?.name === 'TimeoutError' || lastError?.name === 'AbortError'
+      if (network) throw new Error('连接 D-01 服务失败（DSH 可能正在重启或端口已变化），请刷新页面后重试。')
+      throw lastError
     }
 
     // 一行「标签 / 数值」的等宽单元格：同一列的数字右对齐，方便竖着读。
@@ -1953,12 +1966,12 @@ function createStore(initial) {
       }
     }
 
-    async function postJson(path, payload) {
+    async function postJson(path, payload, timeout = 25000) {
       const response = await fetch(`${API}/${path}`, {
         method: 'POST',
         headers: { 'content-type': 'text/plain;charset=UTF-8', accept: 'application/json' },
         body: JSON.stringify(payload ?? {}),
-        signal: AbortSignal.timeout(25000),
+        signal: AbortSignal.timeout(timeout),
       })
       const text = await response.text()
       let data = null
@@ -5091,7 +5104,8 @@ function createStore(initial) {
       evPatch({ busy: true, error: null })
       try {
         const query = new URLSearchParams({ from: String(from), to: String(to), limit: '260' })
-        const [graph, metrics, experiences, lineage, river, gaps, snapshots] = await Promise.all([
+        const labels = ['图谱', '指标', '经验', '血缘', '时间河', '盲区', '快照', '概念', '成长度', '核心', '审计', '契约']
+        const settle = await Promise.allSettled([
           readJson(`${API}/memory/graph?${query.toString()}`),
           readJson(`${API}/memory/metrics?from=${from}&to=${to}`),
           readJson(`${API}/memory/experiences?limit=100`),
@@ -5099,21 +5113,20 @@ function createStore(initial) {
           readJson(`${API}/memory/river?from=${from}&to=${to}`),
           readJson(`${API}/memory/gaps?limit=60`),
           readJson(`${API}/memory/snapshots?limit=40`),
-        ])
-        // 概念图、成长度、核心、审计是这一轮新增的读模型；单个失败不应让
-        // 整页空白，所以单独兜底。
-        const settle = await Promise.allSettled([
           readJson(`${API}/memory/concept?from=${from}&to=${to}`),
           readJson(`${API}/memory/growth`),
           readJson(`${API}/memory/core`),
           readJson(`${API}/memory/audit?limit=80`),
           readJson(`${API}/memory/contract?limit=400`),
         ])
-        const [concept, growth, core, audit, contract] = settle.map(result => (result.status === 'fulfilled' ? result.value : null))
+        const values = settle.map(result => (result.status === 'fulfilled' ? result.value : null))
+        const [graph, metrics, experiences, lineage, river, gaps, snapshots, concept, growth, core, audit, contract] = values
+        const failed = settle.map((result, index) => (result.status === 'rejected' ? labels[index] : null)).filter(Boolean)
         evPatch({
           graph, metrics, experiences, lineage, river, gaps, snapshots,
           concept, growth, core, audit, contract,
           busy: false,
+          error: failed.length ? `部分数据读取失败：${failed.join('、')}；其余已加载，可稍后刷新重试。` : null,
           node: keepNode ? store.get().evolution.node : null,
           trace: store.get().evolution.trace,
         })
@@ -7441,6 +7454,59 @@ function createStore(initial) {
         h('path', { d: 'M19.4 13.5a7.8 7.8 0 0 0 0-3l1.7-1.3-1.8-3.1-2 .8a7.8 7.8 0 0 0-2.6-1.5L14.4 3h-3.6l-.3 2.4a7.8 7.8 0 0 0-2.6 1.5l-2-.8-1.8 3.1 1.7 1.3a7.8 7.8 0 0 0 0 3l-1.7 1.3 1.8 3.1 2-.8a7.8 7.8 0 0 0 2.6 1.5l.3 2.4h3.6l.3-2.4a7.8 7.8 0 0 0 2.6-1.5l2 .8 1.8-3.1-1.7-1.3Z', stroke: 'currentColor', strokeWidth: 1.5, strokeLinejoin: 'round' }))
     }
 
+
+    function CloudCard({ state, t }) {
+      const [info, setInfo] = useState(null)
+      const [repoPath, setRepoPath] = useState('')
+      const [auto, setAuto] = useState(false)
+      const [busy, setBusy] = useState(null)
+      const [notice, setNotice] = useState(null)
+      const [error, setError] = useState(null)
+      const load = async () => {
+        try {
+          const next = await readJson(`${API}/cloud/status`)
+          setInfo(next)
+          setRepoPath(next.repoPath ?? '')
+          setAuto(Boolean(next.auto))
+        } catch (err) { setError(String(err?.message ?? err)) }
+      }
+      useEffect(() => { void load() }, [])
+      const save = async () => {
+        setBusy('save'); setError(null)
+        try {
+          const next = await postJson('cloud/config', { repoPath, auto })
+          setInfo(next); setNotice('云仓库设置已保存')
+        } catch (err) { setError(String(err?.message ?? err)) } finally { setBusy(null) }
+      }
+      const sync = async () => {
+        setBusy('sync'); setError(null); setNotice(null)
+        try {
+          const result = await postJson('cloud/export', { push: true }, 180000)
+          setNotice(result.pushError ? `已导出到本机仓库，但推送失败：${result.pushError}` : '已导出并推送本月快照')
+          await load()
+        } catch (err) { setError(String(err?.message ?? err)) } finally { setBusy(null) }
+      }
+      return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 12, fontSize: 10, lineHeight: 1.7 } },
+        h('div', { style: { fontSize: 10, color: MUTED } }, '把经验、笔记、训练、决策和模拟数据导出一个紧凑的 Git 数据仓库；整库原始行情和交易所密钥不进入云端。每月自动留一个不可变快照。'),
+        h(Field, { label: '本地数据仓库路径（建议新建空目录）' },
+          h('input', { value: repoPath, onChange: event => setRepoPath(event.target.value), placeholder: '~/D01-Cloud', style: { width: '100%', padding: '7px 9px', border: `1px solid ${LINE}`, borderRadius: 8, background: 'transparent', color: INK, fontSize: 10 } })),
+        h('div', { style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' } },
+          h('label', { style: { display: 'flex', gap: 5, alignItems: 'center' } }, h('input', { type: 'checkbox', checked: auto, onChange: event => setAuto(event.target.checked) }), '每月自动导出'),
+          h(Chip, { onClick: () => { void save() }, disabled: busy === 'save' }, busy === 'save' ? '保存中…' : '保存路径'),
+          h(Chip, { onClick: () => { void sync() }, disabled: busy === 'sync' }, busy === 'sync' ? '导出中…' : '立即同步到云'),
+        ),
+        info ? h('div', { style: { border: `1px solid ${LINE}`, borderRadius: 9, padding: 10, display: 'flex', flexDirection: 'column', gap: 4 } },
+          h('div', null, `仓库：${info.repoPath}${info.hasGit ? '' : '（首次同步会 git init）'}`),
+          h('div', null, `远端：${info.remote || '未设置；只提交到本机，稍后可手动 git remote add + push'}`),
+          h('div', null, `最近导出：${info.lastExportAt ? new Date(info.lastExportAt).toLocaleString() : '尚未导出'}`),
+          h('div', null, `月度快照：${(info.snapshots ?? []).join('、') || '无'}`),
+          h('div', { style: { color: MUTED } }, '恢复：关闭应用后运行 `node scripts/restore-data.mjs --repo <仓库路径>`；会先备份当前状态。'),
+        ) : null,
+        notice ? h('div', { style: { color: UP } }, notice) : null,
+        error ? h('div', { style: { color: DOWN } }, error) : null,
+      )
+    }
+
     function SettingsModal({ state, t }) {
       const [tab, setTab] = useState('display')
       useEffect(() => {
@@ -7473,7 +7539,7 @@ function createStore(initial) {
         if (!next.length) return
         void saveSettings({ uiMode: 'custom', uiTabs: chosen.join(','), uiTop: next.join(',') })
       }
-      const menu = [['display', '显示与菜单'], ['trading', '交易与模型'], ['security', '安全与说明']]
+      const menu = [['display', '显示与菜单'], ['trading', '交易与模型'], ['cloud', '数据与云'], ['security', '安全与说明']]
       return h('div', {
         style: { position: 'fixed', inset: 0, zIndex: 100000, background: 'rgba(10,12,18,.42)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20 },
         onMouseDown: event => { if (event.target === event.currentTarget) store.patch({ settingsModal: false }) },
@@ -7513,7 +7579,9 @@ function createStore(initial) {
                   h('span', { style: { fontSize: 9, color: MUTED } }, '取消“运行台”会阻止清空；隐藏当前页会自动切到第一个可见页。')))
               : tab === 'trading'
                 ? h(SettingsCard, { state, t, embedded: true })
-                : h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10, fontSize: 10, lineHeight: 1.8, color: MUTED } },
+                : tab === 'cloud'
+                  ? h(CloudCard, { state, t })
+                  : h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10, fontSize: 10, lineHeight: 1.8, color: MUTED } },
                   h('div', { style: { fontSize: 13, fontWeight: 700, color: INK } }, '安全边界'),
                   h('div', null, '· 交易所密钥只存本机 quant/state/config.json，不写入 Git、不发给模型。'),
                   h('div', null, '· AI 模型只给盘面解释/研究，不直接改实盘仓位和杠杆；实盘下单仍受风控与模拟盘开关约束。'),

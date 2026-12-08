@@ -77,3 +77,7 @@ DSH 插件和桌面应用共用 `~/.dsh/d01-quant/state`。D-01 有单写者锁�
 - `build.mjs` — shell 构建与 runtime 复制
 - `scripts/make-dmg.sh` — universal app + DMG
 - `build/icon.icns` — 米白底 + 深墨 D1 图标
+
+## 云数据
+
+应用内 `设置 → 数据与云` 可把经验/笔记/训练/模拟账本导出到独立 private Git 仓库，按 `snapshots/YYYY-MM/` 月度归档；不包含 API Key。换机恢复见仓库根目录 `docs/CLOUD-DATA.md` 和 `scripts/restore-data.mjs`。

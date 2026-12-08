@@ -6,6 +6,7 @@
  * `trading.json` is migrated on first read so nothing is lost.
  */
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { stateDir } from './paths.js'
 
@@ -22,6 +23,8 @@ export const DEFAULT_UNIVERSE = [
 
 export const CONFIG_DEFAULTS = {
   configVersion: 9,
+  // Portable data archive. Exchange keys stay in this file and are never exported.
+  cloud: { repoPath: join(homedir(), 'D01-Cloud'), remote: 'git@github.com:AeolusJack/d01-cockpit-data.git', auto: true, lastExportAt: null, lastSnapshot: null, lastCommit: null, lastError: null },
   universe: DEFAULT_UNIVERSE,
   // Where this run's bankroll comes from: a typed number, or the wallet of the
   // exchange the orders actually go to. `useFraction` is how much of that

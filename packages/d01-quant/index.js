@@ -45,6 +45,7 @@ import { archiveStats, getSession as getArchivedSession, importSizingPlans, list
 import { addNote, listNotes, notesSummary, removeNote, updateNote } from './quant/notes.js'
 import { exportBundle } from './quant/export.js'
 import { importBundle, inspectBundle } from './quant/importer.js'
+import { CLOUD_DEFAULTS, autoExportIfDue, cloudStatus, exportCloud, restoreCloud } from './quant/cloud.js'
 import { brainAudits, clearBrainAudits } from './quant/llm.js'
 import { saveStrategyFile, strategyLibrary, removeStrategyFile, strategyTemplate, toggleStrategy, setStrategyWeight } from './quant/library.js'
 import { CHANNEL_TYPES, NOTIFY_KINDS, imStatus, publicNotify, testNotify } from './quant/notify.js'
@@ -1836,8 +1837,55 @@ export function apply(ctx) {
       return { ok: true, importedEvents, importedExperiences, note: '导入内容作为历史草稿，不参与自动晋级。' }
     }, 'POST')
 
+
+    const cloudOf = () => ({ ...CLOUD_DEFAULTS, ...(loadConfig().cloud ?? {}) })
+    endpoint('cloud/status', async () => ({ ok: true, ...(await cloudStatus(cloudOf())) }))
+    endpoint('cloud/config', async (_url, req) => {
+      const body = await readJson(req)
+      const patch = {}
+      if (typeof body.repoPath === 'string' && body.repoPath.trim()) patch.repoPath = body.repoPath.trim()
+      if (typeof body.remote === 'string') patch.remote = body.remote.trim()
+      if (typeof body.auto === 'boolean') patch.auto = body.auto
+      saveConfig({ cloud: { ...cloudOf(), ...patch } })
+      return { ok: true, ...(await cloudStatus(cloudOf())) }
+    }, 'POST')
+    endpoint('cloud/export', async (_url, req) => {
+      const body = await readJson(req).catch(() => ({}))
+      const cloud = cloudOf()
+      const result = await exportCloud(cloud, { click: 'manual', force: body?.force === true, push: body?.push === true, version: PKG.version })
+      saveConfig({ cloud: { ...cloud, lastExportAt: result.manifest?.generatedAt ?? Date.now(), lastSnapshot: result.month, lastCommit: result.commit, lastError: result.pushError ?? null } })
+      return { ok: result.ok, ...result }
+    }, 'POST')
+    endpoint('cloud/restore', async (_url, req) => {
+      const body = await readJson(req)
+      if (body?.confirm !== 'restore') throw new Error('恢复会覆盖本机数据；请传入 confirm=restore')
+      const result = await restoreCloud({ repoPath: cloudOf().repoPath, snapshot: body.snapshot ?? 'latest' })
+      return { ok: true, ...result }
+    }, 'POST')
+
     return () => { for (const dispose of disposers) dispose() }
   }, 'd01-quant: routes')
+
+
+  // Monthly cloud snapshot: cheap no-op until the month changes. The app and
+  // DSH both apply this host, so it works in either shell.
+  ctx.effect(() => {
+    let timer = null
+    const run = async () => {
+      try {
+        const cloud = { ...CLOUD_DEFAULTS, ...(loadConfig().cloud ?? {}) }
+        const result = await autoExportIfDue(cloud, PKG.version)
+        if (result) {
+          saveConfig({ cloud: { ...cloud, lastExportAt: result.manifest?.generatedAt ?? Date.now(), lastSnapshot: result.month, lastCommit: result.commit, lastError: result.pushError ?? null } })
+          logEvent({ kind: 'cloud', action: 'auto-export', status: result.ok ? 'ok' : 'warn', note: `快照 ${result.month}${result.pushError ? ` · ${result.pushError}` : ''}` })
+        }
+      } catch (error) {
+        logEvent({ kind: 'cloud', action: 'auto-export', status: 'error', note: String(error?.message ?? error) })
+      }
+    }
+    timer = setTimeout(() => { void run(); timer = setInterval(run, 6 * 3600 * 1000) }, 12000)
+    return () => { clearTimeout(timer); clearInterval(timer) }
+  }, 'd01-quant: cloud archive')
 
   // The machine only trades while a session is running; the loop itself is cheap.
   ctx.effect(() => {
