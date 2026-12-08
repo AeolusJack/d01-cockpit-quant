@@ -8,8 +8,10 @@ import * as okx from './venue-okx.js'
 const terminal = new Set(['filled', 'canceled', 'expired', 'rejected'])
 const venues = { binance, okx }
 
-export function settle(state, order, report) {
+function settle(book, order, report) {
+  const state = structuredClone(book)
   const id = order.clientOrderId
+  if (order.filledQty > 0 && !state.orderCheckpoints?.[id]) throw new Error('缺少账本成交检查点')
   const prev = state.orderCheckpoints?.[id] ?? { qty: 0, value: 0 }
   let status = String(report.status).toLowerCase()
   if (status === 'expired_in_match') status = 'expired'
@@ -34,6 +36,7 @@ export function settle(state, order, report) {
       trade = closeInstrument(state, key, price, order.reason, { portion: Math.min(1, delta / held.qty), fees: { takerBps: deltaFee * 10000 / (value - prev.value), slippageBps: 0 } })
       trade.costs.exitFeeKind = observedFees ? 'observed' : 'inferred'
       trade.clientOrderId = id
+      trade.id = id + '-' + qty
     } else {
       if (held && held.clientOrderId !== id || !held && prev.qty) throw new Error('入场成交与持仓冲突')
       const cost = deltaFee
@@ -46,7 +49,9 @@ export function settle(state, order, report) {
   state.orderCheckpoints ??= {}
   state.orderCheckpoints[id] = { qty, value, fee: (prev.fee ?? 0) + deltaFee }
   saveState(state)
-  updateOrder(id, { status, orderId: report.orderId ?? order.orderId, filledQty: qty, fills: report.fills ?? [], avgPrice: qty ? report.avgPrice : null,
+  Object.assign(book, state)
+  const deviation = qty ? (value - qty * order.price) * (order.side === 'BUY' ? 1 : -1) : null
+  updateOrder(id, { status, executionDeviationUsd: deviation, orderId: report.orderId ?? order.orderId, filledQty: qty, fills: report.fills ?? [], avgPrice: qty ? report.avgPrice : null,
     reservedNotional: terminal.has(status) || order.reduceOnly ? 0 : Math.max(0, order.qty - qty) * order.price })
   if (terminal.has(status)) delete state.orderCheckpoints[id]
   return trade

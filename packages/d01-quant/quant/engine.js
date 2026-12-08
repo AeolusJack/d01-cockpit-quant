@@ -545,7 +545,7 @@ async function buildSnapshot({ tick = false } = {}) {
   // have been stopped while it ran. Re-read the session right before any
   // mutation: a tick that began while running must not open positions, apply
   // risk actions, fire the brain or write a review after the run is stopped.
-  const live = getSession().status === 'running'
+  const live = tick && getSession().status === 'running'
 
   // Strategy transform (spec 21.1): `reverse` flips entry direction only; the
   // exits, holds and risk guards authored into the strategy still apply.

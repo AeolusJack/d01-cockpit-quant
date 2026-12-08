@@ -64,3 +64,18 @@ test('terminal zero-fill reports release reservations without booking a position
     assert.deepEqual(state.positions, {})
   }
 })
+
+test('a mismatched fill list keeps the gate closed until complete observed fills arrive', async () => {
+  const state = resetState(1000)
+  const info = { live: true, venue: 'fake', simulated: true }
+  const fills = [{ id: 'a', qty: 1, price: 10, currency: 'USDT', fee: 0.03 }]
+  const adapter = { marketOrder: () => ({ orderId: 'o' }), orderStatus: () => ({ status: 'filled', filledQty: 2, avgPrice: 999, orderId: 'o' }), orderFills: () => fills }
+  await submitProposal(state, { position: { key: 'T', side: 'long' }, qty: 2, price: 9, reduceOnly: false }, {}, info, adapter)
+  assert.equal(pendingOrders()[0].status, 'unknown')
+  assert.deepEqual(state.positions, {})
+  fills.push({ id: 'b', qty: 1, price: 12, currency: 'USDT', fee: 0.02 })
+  await replayOrders(state, info, adapter)
+  assert.equal(state.positions.T.entry, 11)
+  assert.equal(state.equity, 999.95)
+  assert.equal(recentOrders()[0].executionDeviationUsd, 4)
+})

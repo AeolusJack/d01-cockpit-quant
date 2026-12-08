@@ -160,6 +160,7 @@ export async function requestRaw(url, {
   body,
   useProxy = false,
   proxyOnly = false,
+  retryTransport = true,
 } = {}) {
   const target = new URL(url)
   const host = target.hostname
@@ -202,7 +203,7 @@ export async function requestRaw(url, {
   }
 
   const errors = []
-  for (const how of order) {
+  for (const how of retryTransport ? order : order.slice(0, 1)) {
     try {
       const res = how === 'direct' ? await viaDirect() : await viaProxyCall()
       if (how === 'direct') state.hostDirectFailedAt.delete(host)

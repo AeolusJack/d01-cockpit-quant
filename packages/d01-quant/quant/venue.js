@@ -7,7 +7,7 @@
  */
 import { createHmac } from 'node:crypto'
 import { request as netRequest } from '../net.js'
-import { loadConfig, secretsOf } from './config.js'
+import { loadConfig, secretsOf, venueOf } from './config.js'
 
 const TESTNET = 'https://testnet.binancefuture.com'
 const MAINNET = 'https://fapi.binance.com'
@@ -22,12 +22,17 @@ function sign(secret, query) {
 
 async function signed(method, path, params = {}) {
   const config = loadConfig()
+  const sending = method === 'POST' && path === '/fapi/v1/order'
+  if (sending) {
+    const { venue, mode, liveEnabled } = venueOf(config)
+    if (venue !== 'binance' || mode !== 'live' || !liveEnabled) throw new Error('交易未启用')
+  }
   const keys = secretsOf(config)
   if (!keys.key || !keys.secret) throw new Error('缺少币安 API 密钥')
   const query = new URLSearchParams({ ...params, timestamp: String(Date.now()), recvWindow: '5000' }).toString()
   const url = `${apiBase(config)}${path}?${query}&signature=${sign(keys.secret, query)}`
   const body = await netRequest(url, {
-    method,
+    method, retryTransport: !sending,
     headers: { 'X-MBX-APIKEY': keys.key },
     useProxy: true,
     timeout: 10000,
@@ -98,7 +103,7 @@ export async function setMarginType(symbol, mode) {
 export async function marketOrder({ symbol, side, qty, reduceOnly = false, closePosition = false, clientOrderId = null }) {
   const rounded = await roundQty(symbol, qty)
   const info = await filters(symbol)
-  if (!rounded || rounded < info.minQty) throw new Error(`数量 ${qty} 小于最小下单量 ${info.minQty}`)
+  if (!rounded || rounded < info.minQty) return { ok: false, error: `数量 ${qty} 小于最小下单量 ${info.minQty}` }
   const params = { symbol, side, type: 'MARKET', quantity: String(rounded) }
   if (clientOrderId) params.newClientOrderId = String(clientOrderId).slice(0, 36)
   if (closePosition) {

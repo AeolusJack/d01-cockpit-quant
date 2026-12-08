@@ -562,7 +562,7 @@ export function apply(ctx) {
         const cached = lastGood()
         if (cached) return { ...cached, venue: venueInfo(), config: publicConfig() }
       }
-      return quantSnapshot({ tick: wantTick })
+      return quantSnapshot({ tick: wantTick && isLockHeld() })
     })
     endpoint('world', async () => worldView({ includeSectors: false }))
     endpoint('world-live', async url => worldView({ includeSectors: false, force: url.searchParams.get('force') === '1' }))
@@ -1170,6 +1170,7 @@ export function apply(ctx) {
     }, 'POST')
 
     endpoint('reset', async () => {
+      if (getSession().status === 'running' || venueInfo().live || pendingOrders().length) throw new Error('请先停止会话并核对所有订单')
       resetPaperState()
       logEvent({ kind: 'paper', action: 'reset', status: 'ok', note: 'paper book reset' })
       return { ok: true, resetAt: Date.now() }
@@ -1865,7 +1866,10 @@ export function apply(ctx) {
       // before deciding the loop has nothing to do.
       const live = getSession()
       if (live.desired === 'running' && live.status !== 'running') resumeIfNeeded('loop-watchdog')
-      if (getSession().status !== 'running') return
+      if (getSession().status !== 'running') {
+        if (venueInfo().live && pendingOrders().length) await recoverExecution().catch(setQuantError)
+        return
+      }
       loop.busy = true
       try {
         await quantSnapshot({ tick: true })

@@ -68,7 +68,7 @@ export function loadState() {
   try {
     const raw = fs.readFileSync(STATE_FILE, 'utf8')
     const parsed = JSON.parse(raw)
-    if (!parsed || typeof parsed !== 'object' || !parsed.positions) return blankState()
+    if (!parsed || typeof parsed.positions !== 'object' || !parsed.positions || !Number.isFinite(parsed.equity)) throw new Error('账本格式异常')
     return {
       ...blankState(),
       ...parsed,
@@ -76,7 +76,8 @@ export function loadState() {
       trades: Array.isArray(parsed.trades) ? parsed.trades : [],
       curve: Array.isArray(parsed.curve) ? parsed.curve : [],
     }
-  } catch {
+  } catch (error) {
+    if (error.code !== 'ENOENT') throw error
     return blankState()
   }
 }

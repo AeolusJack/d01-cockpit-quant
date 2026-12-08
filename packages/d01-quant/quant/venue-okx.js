@@ -105,6 +105,8 @@ async function pub(path) {
  */
 async function signedCall(method, path, payload, simulatedOverride) {
   const config = loadConfig()
+  const sending = method === 'POST' && path === '/api/v5/trade/order'
+  if (sending && (config.trading?.venue !== 'okx' || config.trading?.mode !== 'live' || !config.trading?.liveEnabled)) throw new Error('交易未启用')
   const { apiKey, apiSecret, passphrase, simulated: stored } = okxOf(config)
   if (!apiKey || !apiSecret || !passphrase) throw new Error('okx keys missing')
   const simulated = typeof simulatedOverride === 'boolean' ? simulatedOverride : stored
@@ -113,7 +115,7 @@ async function signedCall(method, path, payload, simulatedOverride) {
   if (simulated) headers['x-simulated-trading'] = '1'
   headers['Content-Type'] = 'application/json'
   const res = await requestRaw(`${apiBase()}${path}`, {
-    method,
+    method, retryTransport: !sending,
     headers,
     body: payload ? raw : undefined,
     timeout: 15000,
