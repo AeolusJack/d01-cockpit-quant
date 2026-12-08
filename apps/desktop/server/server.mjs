@@ -6,6 +6,8 @@
  * and webServer.register(). Routes keep the same /d01/api/* contract as the
  * in-DSH panel, so the browser half runs unchanged.
  */
+import { randomBytes } from 'node:crypto'
+import { authorizeRequest } from './access.mjs'
 import { createServer } from 'node:http'
 import { readFile, stat } from 'node:fs/promises'
 import { extname, join, normalize, resolve } from 'node:path'
@@ -91,8 +93,17 @@ function safeJoin(base, requestPath) {
 }
 
 export async function startServer({ port = 0, hostname = '127.0.0.1' } = {}) {
+  if (hostname !== '127.0.0.1') throw new Error('Desktop host requires IPv4 loopback')
+  const token = randomBytes(32).toString('hex')
   const server = createServer(async (req, res) => {
     try {
+      const authority = hostname + ':' + req.socket.localPort
+      if (!authorizeRequest(req.headers, authority, token)) {
+        res.writeHead(403).end()
+        return
+      }
+      res.setHeader('X-Frame-Options', 'DENY')
+      res.setHeader('X-Content-Type-Options', 'nosniff')
       const url = new URL(req.url ?? '/', `http://${hostname}`)
       const route = routes.get(url.pathname)
       if (route) {
@@ -140,6 +151,7 @@ export async function startServer({ port = 0, hostname = '127.0.0.1' } = {}) {
   return {
     url: `http://${hostname}:${actualPort}`,
     port: actualPort,
+    token,
     close: async () => {
       for (const dispose of disposers.splice(0)) { try { dispose() } catch { /* noop */ } }
       await new Promise(resolveClose => server.close(resolveClose))

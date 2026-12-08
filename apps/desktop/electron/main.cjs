@@ -27,12 +27,24 @@ async function boot() {
     webPreferences: {
       contextIsolation: true,
       nodeIntegration: false,
-      sandbox: false,
+      sandbox: true,
     },
   })
-  win.webContents.setWindowOpenHandler(({ url }) => {
-    if (url.startsWith('http://127.0.0.1') || url.startsWith('http://localhost')) return { action: 'allow' }
-    shell.openExternal(url)
+  const { url: origin, token } = serverHandle
+  const contents = win.webContents
+  contents.session.webRequest.onBeforeSendHeaders({ urls: [origin + '/*'] }, (details, callback) => {
+    if (details.webContentsId === contents.id && new URL(details.url).origin === origin) {
+      details.requestHeaders['X-D01-Session'] = token
+    }
+    callback({ requestHeaders: details.requestHeaders })
+  })
+  contents.on('will-navigate', (event, url) => {
+    if (new URL(url).origin !== origin) event.preventDefault()
+  })
+  contents.setWindowOpenHandler(({ url }) => {
+    const target = new URL(url)
+    if (target.origin === origin) void win.loadURL(url)
+    else if (['http:', 'https:'].includes(target.protocol)) void shell.openExternal(url)
     return { action: 'deny' }
   })
   mainWindow = win
