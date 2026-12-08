@@ -1,6 +1,6 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync } from 'node:fs'
+import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -10,7 +10,7 @@ const { saveScenario, listScenarios, removeScenario, scenarioDials, recordScenar
 const { strategicScale, outlookFor } = await import('../packages/d01-quant/quant/world/index.js')
 const { adjustRiskForWorld } = await import('../packages/d01-quant/quant/engine.js')
 const { seasonalView, eventCalendar } = await import('../packages/d01-quant/quant/world/calendar.js')
-const { evolveFromJournal, strategyProfile, saveTrace, listTraces, rollbackTrace, matchStrategy } = await import('../packages/d01-quant/quant/world/strategy-evolve.js')
+const { evolveFromJournal, strategyProfile, saveTrace, listTraces, rollbackTrace, matchStrategy, promoteCandidate } = await import('../packages/d01-quant/quant/world/strategy-evolve.js')
 
 test('scenario requires a falsifiable trigger and invalidation', () => {
   assert.throws(() => saveScenario({ actor: '美联储', action: '降息', trigger: '', invalidation: '' }), /trigger/)
@@ -93,13 +93,18 @@ test('small samples create a candidate without touching live weights', () => {
   assert.equal(strategyProfile().weights.trend, before)
 })
 
-test('60 trades with a profitable holdout promote the candidate', () => {
-  const journal = Array.from({ length: 60 }, (_, index) => ({ pnl: 25, strategyIds: ['trend'], regime: 'trendUp', at: new Date(Date.UTC(2026, 0, 1 + index)).toISOString() }))
+test('profitable parent holdout cannot validate the candidate or change active parameters', async () => {
+  const { loadConfig } = await import('../packages/d01-quant/quant/config.js')
+  const before = loadConfig().strategies
+  const journal = Array.from({ length: 60 }, (_, index) => ({ pnl: index < 42 ? -2 : 250, strategyIds: ['trend'], regime: 'trendUp', at: new Date(Date.UTC(2026, 0, 1 + index)).toISOString() }))
   const result = evolveFromJournal({ journal })
-  assert.equal(result.candidate.status, 'champion')
-  assert.ok(result.weights.trend > 1)
-  assert.ok(result.weights.trend <= 1.08)
-  assert.equal(strategyProfile().weights.trend, result.weights.trend)
+  assert.equal(result.candidate.status, 'candidate')
+  assert.equal(result.candidate.trainSample, 42)
+  assert.ok(result.candidate.changes[0].after < result.candidate.changes[0].before)
+  assert.equal(result.candidate.validation, null)
+  assert.equal(result.candidate.parentHoldout.pnl, 4500)
+  assert.throws(() => promoteCandidate(result.candidate.id), /独立/)
+  assert.deepEqual(loadConfig().strategies, before)
 })
 
 test('strategy trace records plans and can roll back', () => {
@@ -110,6 +115,9 @@ test('strategy trace records plans and can roll back', () => {
 })
 
 test('a profitable archived combination matches its regime', () => {
+  const profile = strategyProfile()
+  profile.library.push({ id: 'legacy', conditions: { regimes: { trendUp: 1 } }, sample: 60, winRate: 75 })
+  writeFileSync(join(root, 'strategy-profiles.json'), JSON.stringify(profile))
   const matched = matchStrategy('trendUp')
   assert.ok(matched)
   assert.ok(matched.conditions.regimes.trendUp >= 1)

@@ -1,13 +1,5 @@
-/**
- * Turn closed training trades into small, bounded changes to strategy weights
- * and the stop/target envelope; archive combinations that actually made money.
- *
- * Rules:
- * - never change a parameter on fewer than 5 attributed trades;
- * - one step per training tick, bounded to ±8%;
- * - stop/target only move after 20 closed trades;
- * - every accepted change is written to strategy-profiles.json with context.
- */
+// Propose new parameters using only the older training slice. Trades generated
+// by the parent strategy can describe attribution but cannot validate a child.
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
@@ -50,8 +42,14 @@ export function evolveFromJournal({ journal = [], context = {} } = {}) {
   const rows = (Array.isArray(journal) ? journal : []).filter(row => row && row.pnl != null)
   if (rows.length < 5) return { ...load(), skipped: 'fewer than 5 closed trades' }
 
+  const closedAt = row => typeof row.at === 'number' ? row.at : Date.parse(row.at ?? row.closedAt)
+  const ordered = rows.filter(row => Number.isFinite(closedAt(row)) && Number.isFinite(row.pnl))
+    .sort((a, b) => closedAt(a) - closedAt(b))
+  const split = Math.floor(ordered.length * (1 - VALIDATION_SHARE))
+  const train = ordered.slice(0, split)
+  const parentHoldout = ordered.slice(split)
   const groups = new Map()
-  for (const row of rows) {
+  for (const row of train) {
     for (const id of (row.strategyIds ?? [])) {
       if (!groups.has(id)) groups.set(id, [])
       groups.get(id).push(row)
@@ -72,35 +70,26 @@ export function evolveFromJournal({ journal = [], context = {} } = {}) {
     if (after !== before) { weights[id] = after; changes.push({ id, before, after, ...stats }) }
   }
 
-  const total = statsOf(rows)
+  const total = statsOf(train)
   const tuning = { ...(config.strategies?.tuning ?? { stopMultiple: 1.35, targetMultiple: 2.1 }) }
-  const tuningBefore = { ...tuning }
-  if (rows.length >= MIN_PROMOTE_SAMPLE) {
+  if (train.length >= MIN_PROMOTE_SAMPLE) {
     const lossRate = 1 - (total.winRate ?? 50) / 100
     const pf = total.profitFactor ?? 1
     tuning.stopMultiple = Number(clamp(num(tuning.stopMultiple, 1.35) + (lossRate - 0.45) * 0.15, 0.9, 2.2).toFixed(2))
     tuning.targetMultiple = Number(clamp(num(tuning.targetMultiple, 2.1) + ((total.winRate ?? 50) - 50) / 100 * 0.3 + (pf - 1) * 0.08, 1.2, 4).toFixed(2))
   }
 
-  // Chronological out-of-sample gate: the proposal is computed on the older
-  // portion and only promoted when the newest slice is also profitable.
-  const ordered = [...rows].sort((a, b) => String(a.at ?? a.closedAt ?? '').localeCompare(String(b.at ?? b.closedAt ?? '')))
-  const split = Math.max(0, Math.floor(ordered.length * (1 - VALIDATION_SHARE)))
-  const train = ordered.slice(0, split)
-  const validation = ordered.slice(split)
-  const validationStats = statsOf(validation)
-  const eligible = rows.length >= MIN_PROMOTE_SAMPLE && validation.length >= 10 && Number(validationStats.pnl) > 0 && Number(validationStats.winRate ?? 0) >= 45
-  const tuningChanged = tuning.stopMultiple !== tuningBefore.stopMultiple || tuning.targetMultiple !== tuningBefore.targetMultiple
   const id = `cand_${Date.now()}_${Math.random().toString(36).slice(2, 6)}`
   const candidate = {
     id,
     createdAt: new Date().toISOString(),
-    status: eligible ? 'champion' : 'candidate',
-    sample: total.n,
+    status: 'candidate',
+    sample: rows.length,
     trainSample: train.length,
-    validationSample: validation.length,
+    validationSample: 0,
     stats: total,
-    validation: validationStats,
+    validation: null,
+    parentHoldout: statsOf(parentHoldout),
     changes,
     weights: { ...weights },
     tuning: { ...tuning },
@@ -110,33 +99,13 @@ export function evolveFromJournal({ journal = [], context = {} } = {}) {
       linkageCorr: context.linkage?.sameDayCorr ?? null,
       dollarRisk: context.dollarRisk ?? null,
     },
-    reason: eligible ? '样本外验证通过，自动晋级' : `样本/验证不足（总 ${total.n}，验证 ${validation.length}，验证盈亏 ${validationStats.pnl}）`,
+    reason: '父策略交易仅供归因，候选参数待独立验证与人工批准。',
   }
   saveCandidates([candidate, ...loadCandidates()].slice(0, 60))
 
   const state = load()
   state.stats = total
   state.candidate = candidate
-  if (eligible && (changes.length || tuningChanged)) {
-    saveConfig({ strategies: { weights, tuning } })
-    state.weights = weights
-    state.tuning = tuning
-    if (total.n >= MIN_PROMOTE_SAMPLE && total.pnl > 0) {
-      const date = new Date().toISOString().slice(0, 10)
-      const regimeCounts = candidate.context.regimes
-      const archiveId = `sp_${date}_${Object.keys(regimeCounts)[0] ?? 'mixed'}`
-      if (!state.library.some(item => item.id === archiveId)) {
-        state.library.unshift({
-          id: archiveId, createdAt: new Date().toISOString(), name: `训练验证组合 ${date}`,
-          weights: { ...weights }, tuning: { ...tuning }, stats: total,
-          sample: total.n, winRate: total.winRate, profitFactor: total.profitFactor,
-          conditions: candidate.context,
-          summary: `训练 ${total.n} 笔，样本外 ${validation.length} 笔净盈亏 ${validationStats.pnl.toFixed(0)}；止损 ${tuning.stopMultiple}×ATR，止盈 ${tuning.targetMultiple}×ATR。`,
-        })
-      }
-    }
-    saveTrace({ reason: '样本外验证通过，自动晋级', source: 'training', context, plans: [] })
-  }
   return save(state)
 }
 
@@ -155,6 +124,9 @@ export function promoteCandidate(id) {
   const rows = loadCandidates()
   const candidate = rows.find(row => row.id === id)
   if (!candidate) throw new Error('candidate not found')
+  if (candidate.validation?.kind !== 'independent_replay' || candidate.validation.passed !== true || !candidate.validation.runId) {
+    throw new Error('候选缺少独立回放验证记录')
+  }
   saveConfig({ strategies: { weights: candidate.weights, tuning: candidate.tuning } })
   candidate.status = 'champion'
   candidate.promotedAt = new Date().toISOString()
