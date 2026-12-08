@@ -400,3 +400,15 @@ export async function orderStatus(key, orderId, clientOrderId) {
     raw: row,
   }
 }
+
+export async function orderFills(key, orderId) {
+  const instId = instIdOf(key)
+  const spec = await contractOf(key)
+  if (!(spec?.ctVal > 0)) throw new Error('未知合约面值')
+  const params = new URLSearchParams({ instType: 'SWAP', instId, ordId: String(orderId), limit: '100' })
+  const rows = await signed('GET', `/api/v5/trade/fills-history?${params}`)
+  return rows.filter(row => String(row.ordId) === String(orderId) && row.instId === instId).map(row => ({
+    id: row.tradeId, qty: Number(row.fillSz) * spec.ctVal, price: Number(row.fillPx),
+    fee: row.fee == null ? null : -Number(row.fee), currency: row.feeCcy, at: Number(row.ts),
+  }))
+}

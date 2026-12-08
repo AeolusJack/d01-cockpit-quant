@@ -210,3 +210,11 @@ export async function orderStatus(symbol, orderId, clientOrderId) {
     raw: row,
   }
 }
+
+export async function orderFills(symbol, orderId) {
+  const rows = await signed('GET', '/fapi/v1/userTrades', { symbol, orderId, limit: 1000 })
+  return rows.filter(row => String(row.orderId) === String(orderId) && row.symbol === symbol).map(row => ({
+    id: row.id?.toString(), qty: Number(row.qty), price: Number(row.price),
+    fee: row.commission == null ? null : Number(row.commission), currency: row.commissionAsset, at: row.time,
+  }))
+}

@@ -20,6 +20,9 @@ export function settle(state, order, report) {
     || !Number.isFinite(value) || (qty > 0 && !(report.avgPrice > 0))
     || (status === 'filled' && !qty) || (qty === prev.qty && value !== prev.value)) throw new Error('成交数量或金额待核对')
   const delta = qty - prev.qty
+  const observedFees = report.fills?.length && report.fills.every(row => row.currency === 'USDT' && Number.isFinite(row.fee))
+  const totalFee = observedFees ? report.fills.reduce((sum, row) => sum + row.fee, 0) : null
+  const deltaFee = observedFees ? totalFee - (prev.fee ?? 0) : (value - prev.value) * Number(order.fees.takerBps) / 10000
   const key = order.key
   let trade = null
   if (delta > 0) {
@@ -28,21 +31,22 @@ export function settle(state, order, report) {
     const held = state.positions[key]
     if (order.reduceOnly) {
       if (!held || held.side !== order.position.side || delta > held.qty * (1 + 1e-10)) throw new Error('平仓成交超过账本余量')
-      trade = closeInstrument(state, key, price, order.reason, { portion: Math.min(1, delta / held.qty), fees: order.fees })
+      trade = closeInstrument(state, key, price, order.reason, { portion: Math.min(1, delta / held.qty), fees: { takerBps: deltaFee * 10000 / (value - prev.value), slippageBps: 0 } })
+      trade.costs.exitFeeKind = observedFees ? 'observed' : 'inferred'
       trade.clientOrderId = id
     } else {
       if (held && held.clientOrderId !== id || !held && prev.qty) throw new Error('入场成交与持仓冲突')
-      const cost = delta * price * Number(order.fees.takerBps) / 10000
+      const cost = deltaFee
       state.equity -= cost
       state.positions[key] = { ...order.position, ...held, clientOrderId: id, qty, entry: report.avgPrice, lastPrice: price,
-        entryRates: { feeBps: Number(order.fees.takerBps), slippageBps: 0 }, notional: value, margin: value / (order.position.leverage || 1), entryFee: (held?.entryFee ?? 0) + cost }
+        entryRates: { feeBps: ((prev.fee ?? 0) + cost) * 10000 / value, slippageBps: 0 }, notional: value, margin: value / (order.position.leverage || 1), entryFee: (held?.entryFee ?? 0) + cost }
     }
   }
   if (!terminal.has(status)) status = qty > 0 ? 'partially_filled' : ['new', 'live'].includes(status) ? 'acked' : 'unknown'
   state.orderCheckpoints ??= {}
-  state.orderCheckpoints[id] = { qty, value }
+  state.orderCheckpoints[id] = { qty, value, fee: (prev.fee ?? 0) + deltaFee }
   saveState(state)
-  updateOrder(id, { status, orderId: report.orderId ?? order.orderId, filledQty: qty, avgPrice: qty ? report.avgPrice : null,
+  updateOrder(id, { status, orderId: report.orderId ?? order.orderId, filledQty: qty, fills: report.fills ?? [], avgPrice: qty ? report.avgPrice : null,
     reservedNotional: terminal.has(status) || order.reduceOnly ? 0 : Math.max(0, order.qty - qty) * order.price })
   if (terminal.has(status)) delete state.orderCheckpoints[id]
   return trade
@@ -50,6 +54,16 @@ export function settle(state, order, report) {
 
 async function refresh(state, order, adapter) {
   const report = await adapter.orderStatus(order.key, order.orderId, order.clientOrderId)
+  if (report.filledQty > 0) {
+    const fills = await adapter.orderFills(order.key, report.orderId ?? order.orderId)
+    if (!Array.isArray(fills) || !fills.length || fills.some(row => !row.id || !(row.qty > 0) || !(row.price > 0))) throw new Error('缺少逐笔成交')
+    fills.sort((a, b) => String(a.id).localeCompare(String(b.id)))
+    const ids = new Set(fills.map(row => row.id))
+    const qty = fills.reduce((sum, row) => sum + row.qty, 0)
+    if (ids.size !== fills.length || order.fills?.some(row => !ids.has(row.id)) ||
+        Math.abs(qty - report.filledQty) > report.filledQty * 1e-9) throw new Error('逐笔成交与累计数量不符')
+    return settle(state, order, { ...report, filledQty: qty, fills, avgPrice: fills.reduce((sum, row) => sum + row.qty * row.price, 0) / qty })
+  }
   return settle(state, order, report)
 }
 

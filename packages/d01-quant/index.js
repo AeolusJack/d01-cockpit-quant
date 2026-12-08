@@ -15,7 +15,7 @@ import { ashareBars, perpBars } from './quant/bars.js'
 import { PAPER_DEFAULTS, loadState, resetState as resetPaperState, summarise } from './quant/paper.js'
 import { capitalPlan, venueCapital } from './quant/capital.js'
 import { historyDefaults } from './quant/defaults.js'
-import { logEvent, recentEvents, venueInfo } from './quant/execution.js'
+import { logEvent, recentEvents, venueInfo, pendingOrders } from './quant/execution.js'
 import { getSession, start as startSession, stop as stopSession } from './quant/session.js'
 import { userStrategyInfo } from './quant/user.js'
 import { clearSecrets, isMasked, loadConfig, publicConfig, saveConfig, saveSizing, resetConfig, universeOf, secretsOf } from './quant/config.js'
@@ -1000,7 +1000,7 @@ export function apply(ctx) {
       const paper = loadState()
       const paperStart = Number(paper.startEquity ?? PAPER_DEFAULTS.startEquity)
       // 「按总资金做仓位」只有在账本本金就是这个数时才成立，否则 1% 会被算在旧本金上。
-      if (plan.source === 'venue' && (!(paperStart > 0) || Math.abs(paperStart - plan.equity) / plan.equity > 0.02)) {
+      if (!Object.keys(paper.positions ?? {}).length && !pendingOrders().length && plan.source === 'venue' && (!(paperStart > 0) || Math.abs(paperStart - plan.equity) / plan.equity > 0.02)) {
         resetPaperState(plan.equity)
         logEvent({ kind: 'capital', action: 'resize', status: 'ok', note: `本金 ${paperStart} → ${plan.equity} U（${plan.note}）` })
       }
@@ -1015,9 +1015,10 @@ export function apply(ctx) {
         extreme,
       })
       const config = loadConfig()
-      if (config.margin) {
+      if (config.margin && venueInfo().live) {
         const symbols = universeOf(config).filter(key => UNIVERSE.find(def => def.key === key && def.kind === 'perp'))
-        applySettings(symbols, config).catch(() => null)
+        const apply = venueInfo().venue === 'okx' ? okxApplySettings : applySettings
+        apply(symbols, config).catch(() => null)
       }
       try {
         captureSession('start', result.session, {

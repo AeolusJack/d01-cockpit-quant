@@ -14,6 +14,10 @@ test('lost ack, partial entry and partial exit replay from cumulative venue repo
   let submissions = 0
   const adapter = {
     marketOrder() { if (++submissions === 1) throw Error('lost ack'); return { orderId: 'exit' } },
+    orderFills(key, id) {
+      if (id === 'entry') return [{ id: 'e1', qty: 3, price: 10 }, ...(report.filledQty > 3 ? [{ id: 'e2', qty: 2, price: 15 }] : [])]
+      return [{ id: 'x1', qty: 2, price: 14 }, ...(report.filledQty > 2 ? [{ id: 'x2', qty: 1, price: 17 }] : [])]
+    },
     orderStatus(key, id, clientId) { assert.ok(id || clientId); return report },
   }
   let state = resetState(1000)
