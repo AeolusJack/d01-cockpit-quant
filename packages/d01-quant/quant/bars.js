@@ -125,6 +125,17 @@ export async function usEquityDaily(symbol, limit = 260) {
 }
 
 /** Which series are being served from the disk cache right now, and why. */
+
+/** Entry quality for one instrument: live, disk-cache, or degraded timeframe. */
+export function qualityOf(def) {
+  const prefix = def?.market === 'cn'
+    ? `q.bars.cn.${def.secid}.`
+    : `q.bars.perp.${def?.symbol}.`
+  for (const key of degraded.keys()) if (key.startsWith(prefix)) return 'degraded'
+  for (const key of stale.keys()) if (key.startsWith(prefix)) return 'cached'
+  return 'live'
+}
+
 export function staleSources() {
   const cachedRows = [...stale.entries()].map(([key, info]) => ({
     kind: 'cache',

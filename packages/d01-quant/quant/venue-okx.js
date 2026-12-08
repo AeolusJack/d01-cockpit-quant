@@ -194,7 +194,7 @@ export async function setLeverage(key, leverage, mgnMode = 'isolated') {
   return { instId, mgnMode, leverage, ok: rows.length > 0 }
 }
 
-export async function marketOrder({ key, side, qty, reduceOnly = false }) {
+export async function marketOrder({ key, side, qty, reduceOnly = false, clientOrderId = null }) {
   const sz = await contractsFor(key, qty)
   if (!sz) return { ok: false, error: `size below OKX minimum for ${instIdOf(key)}` }
   const config = loadConfig()
@@ -207,6 +207,7 @@ export async function marketOrder({ key, side, qty, reduceOnly = false }) {
     sz: String(sz),
   }
   if (reduceOnly) payload.reduceOnly = 'true'
+  if (clientOrderId) payload.clOrdId = String(clientOrderId).replace(/[^a-zA-Z0-9]/g, '').slice(0, 32)
   const rows = await signed('POST', '/api/v5/trade/order', payload)
   const row = rows[0] ?? {}
   if (row.sCode && row.sCode !== '0') return { ok: false, error: `okx ${row.sCode}: ${row.sMsg}` }

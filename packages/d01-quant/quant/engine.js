@@ -303,6 +303,7 @@ export async function evaluate(def, deriv, extra = [], overlay = null, tuning = 
       })),
     } : null,
     spark: sparkline(fast),
+    dataQuality: bars.qualityOf(def),
     lastBar: (() => {
       const bar = fast[fast.length - 1]
       return bar ? { ts: bar[0], open: bar[1], high: bar[2], low: bar[3], close: bar[4], volume: bar[5] } : null
@@ -390,11 +391,12 @@ async function mirrorOrder({ position, side, qty, reduceOnly, reason }) {
     })
     return null
   }
+  const clientOrderId = `d01${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`
   try {
     const order = venue === 'okx'
-      ? await okxMarketOrder({ key: position.key, side, qty, reduceOnly })
-      : await marketOrder({ symbol: position.key, side, qty, reduceOnly })
-    logEvent({ kind: 'order', key: position.key, label: position.label, side, qty, price: position.lastPrice ?? position.entry, status: order?.ok === false ? 'rejected' : 'sent', venue, reason, orderId: order?.orderId ?? null, error: order?.error ?? null })
+      ? await okxMarketOrder({ key: position.key, side, qty, reduceOnly, clientOrderId })
+      : await marketOrder({ symbol: position.key, side, qty, reduceOnly, clientOrderId })
+    logEvent({ kind: 'order', key: position.key, label: position.label, side, qty, price: position.lastPrice ?? position.entry, status: order?.ok === false ? 'rejected' : 'sent', venue, reason, orderId: order?.orderId ?? null, clientOrderId, error: order?.error ?? null })
     return order
   } catch (error) {
     logEvent({ kind: 'order', key: position.key, label: position.label, side, qty, status: 'rejected', venue, reason, error: String(error?.message ?? error) })
@@ -451,6 +453,36 @@ function queued(work) {
 }
 
 /** Full snapshot for the panel; also ticks the book and applies risk reactions. */
+/**
+ * Map a strategy plan onto the direction that will actually be sent. A reverse
+ * run must also mirror the exit geometry: a short needs its stop above entry
+ * and its targets below, otherwise the position would stop out on entry.
+ * Invalid/missing plans are returned with stopDistance=null so paper.step can
+ * refuse the trade instead of opening with a nonsensical exit.
+ */
+export function exitPlanFor(plan, price, rawDirection, direction) {
+  const entry = Number(price)
+  const source = plan && Number.isFinite(Number(plan.entry)) ? plan : null
+  const rawStop = Number(source?.stop)
+  const distance = Number.isFinite(rawStop) && Number.isFinite(entry) ? Math.abs(Number(source.entry) - rawStop) : null
+  if (!direction || !(distance > 0) || !Number.isFinite(entry)) return { stopDistance: null, stop: null, target1: null, target2: null }
+  const flipped = rawDirection !== 'flat' && rawDirection !== direction
+  if (!flipped) {
+    return { stopDistance: distance, stop: rawStop, target1: source?.target1 ?? null, target2: source?.target2 ?? null }
+  }
+  const sign = direction === 'long' ? 1 : -1
+  const mirror = value => {
+    const n = Number(value)
+    return Number.isFinite(n) ? entry + sign * Math.abs(n - Number(source.entry)) : null
+  }
+  return {
+    stopDistance: distance,
+    stop: entry - sign * distance,
+    target1: mirror(source?.target1),
+    target2: mirror(source?.target2),
+  }
+}
+
 export function snapshot({ tick = false } = {}) {
   // Every snapshot — tick or not — queues behind the same serialisation point.
   // A manual stop (tick:false) and the panel's tick:true poll must never race:
@@ -541,10 +573,8 @@ async function buildSnapshot({ tick = false } = {}) {
           // While frozen the engine keeps managing open positions but takes no new
           // entries: dropping `direction` is enough, paper.step only opens on it.
           direction: frozen ? null : direction,
-          stopDistance: item.plan ? Math.abs(item.plan.entry - item.plan.stop) : null,
-          stop: item.plan?.stop ?? null,
-          target1: item.plan?.target1 ?? null,
-          target2: item.plan?.target2 ?? null,
+          dataQuality: item.dataQuality ?? 'live',
+          ...exitPlanFor(item.plan, item.price, raw, direction),
           fundingApr: item.extras?.fundingApr ?? null,
         }
       })
@@ -584,7 +614,7 @@ async function buildSnapshot({ tick = false } = {}) {
     const fastTraining = Boolean(loadConfig().training?.fast)
     const entryThreshold = Number(profile?.threshold ?? 0.24) - (fastTraining ? 0.02 : 0)
     coreSummary = { ...coreSummary, world: worldScore, worldScale, worldBlock, sessionRisk, sniperRisk, sniperScale, profile: profile ? { mode: profile.mode, direction: profile.direction, threshold: profile.threshold, weights: profile.weights, reliability: profile.reliability } : null }
-    const result = paper.step(state, updates, { threshold: entryThreshold, fees: config.fees, trail: scaleTrail(config.exitPolicy?.trail ?? null, overlay?.trailBias), sizing, blockOpen: coreGate.blockOpen || worldBlock })
+    const result = paper.step(state, updates, { threshold: entryThreshold, fees: config.fees, trail: scaleTrail(config.exitPolicy?.trail ?? null, overlay?.trailBias), sizing, blockOpen: coreGate.blockOpen, blockAll: worldBlock })
     for (const gate of coreGate.gates) {
       const stamp = `${gate.key}:${gate.action}`
       if (Date.now() - (coreLogged.get(stamp) ?? 0) < 10 * 60 * 1000) continue

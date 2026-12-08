@@ -95,11 +95,12 @@ export async function setMarginType(symbol, mode) {
   }
 }
 
-export async function marketOrder({ symbol, side, qty, reduceOnly = false, closePosition = false }) {
+export async function marketOrder({ symbol, side, qty, reduceOnly = false, closePosition = false, clientOrderId = null }) {
   const rounded = await roundQty(symbol, qty)
   const info = await filters(symbol)
   if (!rounded || rounded < info.minQty) throw new Error(`数量 ${qty} 小于最小下单量 ${info.minQty}`)
   const params = { symbol, side, type: 'MARKET', quantity: String(rounded) }
+  if (clientOrderId) params.newClientOrderId = String(clientOrderId).slice(0, 36)
   if (closePosition) {
     params.closePosition = 'true'
   } else if (reduceOnly) {

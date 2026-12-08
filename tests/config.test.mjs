@@ -26,7 +26,7 @@ test('publicConfig never echoes a secret in full', () => {
 })
 
 test('isMasked recognises both bullet masks and asterisk masks', () => {
-  assert.equal(config.isMasked('***REMOVED***'), true)
+  assert.equal(config.isMasked('********'), true)
   assert.equal(config.isMasked('****'), true)
   assert.equal(config.isMasked('sk-real'), false)
   assert.equal(config.isMasked(null), false)
