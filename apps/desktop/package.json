@@ -1,6 +1,6 @@
 {
   "name": "d01-cockpit-desktop",
-  "version": "1.0.11",
+  "version": "1.0.12",
   "private": true,
   "description": "D-01 Cockpit standalone macOS app",
   "main": "electron/main.cjs",
