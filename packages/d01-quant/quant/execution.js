@@ -115,6 +115,29 @@ export function orderByClientId(clientOrderId) {
   return recentOrders(ORDER_LIMIT).find(order => order.clientOrderId === clientOrderId) ?? null
 }
 
+/** Orders that left the process but never reached a terminal state. */
+export function pendingOrders({ olderThanMs = 0 } = {}) {
+  const cutoff = Date.now() - Math.max(0, Number(olderThanMs) || 0)
+  return recentOrders(ORDER_LIMIT).filter(order => ['sent', 'acked', 'unknown'].includes(order.status) && Number(order.updatedAt ?? 0) <= cutoff)
+}
+
+/**
+ * Conservative startup recovery: we cannot safely infer a fill from a missing
+ * acknowledgement. Mark old in-flight orders unknown and let the live gate stay
+ * closed until the operator reconciles them against the exchange.
+ */
+export function recoverStaleOrders({ olderThanMs = 10 * 60_000 } = {}) {
+  const stale = pendingOrders({ olderThanMs })
+  for (const order of stale) {
+    updateOrder(order.clientOrderId, {
+      status: 'unknown',
+      error: order.error ?? '启动时未确认的订单；请到交易所核对后手动处理',
+      recoveredAt: Date.now(),
+    })
+  }
+  return stale
+}
+
 export function recordOrder(order) {
   const file = readJson(ORDER_FILE, { orders: [] })
   const now = Date.now()

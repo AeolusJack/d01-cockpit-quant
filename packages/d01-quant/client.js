@@ -1695,6 +1695,10 @@ function createStore(initial) {
                 h(Chip, { key: id, active: mode === id, onClick: () => setMode(id) }, label))),
               h(Chip, { key: 'refresh', onClick: () => { void loadAll({ tick: true }) } }, '刷新盘面')]),
       },
+      snapshot.recovery?.blocked
+        ? h('div', { style: { marginBottom: 7, fontSize: 9.5, color: '#92400e', background: '#fffbeb', border: '1px solid #fde68a', borderRadius: 7, padding: '5px 8px' } },
+          `启动检查发现 ${snapshot.recovery.stale} 笔未确认历史订单（${(snapshot.recovery.orders ?? []).join('、')}）。已暂停新开仓，请到交易所核对；确认无持仓后可在订单账本中标记处理。`)
+        : null,
       snapshot.reconcile?.ok === false
         ? h('div', { style: { marginBottom: 7, fontSize: 9.5, color: '#b91c1c', background: '#fef2f2', border: '1px solid #fecaca', borderRadius: 7, padding: '5px 8px' } },
           `实盘对账不一致：账面缺失 ${snapshot.reconcile.missing?.length ?? 0} · 交易所多出 ${snapshot.reconcile.extra?.length ?? 0} · 方向相反 ${snapshot.reconcile.flipped?.length ?? 0}。已暂停新开仓，请核对交易所持仓。`)
@@ -3249,6 +3253,7 @@ function createStore(initial) {
       ['insights', '规律与验证'],
       ['audit', '数据审计'],
       ['growth', '成长度'],
+      ['knowledge', '知识核心'],
       ['system', '第三视角'],
     ]
     const EV_HELP = {
@@ -3275,6 +3280,10 @@ function createStore(initial) {
       audit: {
         what: '原始事件里不合规、缺字段、价格异常或图谱投影断链的数据，会先进入审计队列，不会直接喂给引擎。',
         how: '点“扫描”发现问题；逐条看原始载荷后人工修正，或让 AI 给出补丁再逐条校验。只有合格且经审计的数据才进入核心。',
+      },
+      knowledge: {
+        what: '只读知识核心：事实、认知、情景、程序、错误、演化六类，均从已有记忆派生，不生成新事实。',
+        how: '先看每类计数与状态；点开条目看原始摘要。它不是交易信号，也不直接改权重。',
       },
       growth: {
         what: '九级成长度衡量的是“证据积累与自我修正能力”，不是收益率排名。',
@@ -3373,7 +3382,7 @@ function createStore(initial) {
       evPatch({ busy: true, error: null })
       try {
         const query = new URLSearchParams({ from: String(from), to: String(to), limit: '260' })
-        const labels = ['图谱', '指标', '经验', '血缘', '时间河', '盲区', '快照', '概念', '成长度', '核心', '审计', '契约']
+        const labels = ['图谱', '指标', '经验', '血缘', '时间河', '盲区', '快照', '概念', '成长度', '核心', '审计', '契约', '知识核心']
         const settle = await Promise.allSettled([
           readJson(`${API}/memory/graph?${query.toString()}`),
           readJson(`${API}/memory/metrics?from=${from}&to=${to}`),
@@ -3387,13 +3396,14 @@ function createStore(initial) {
           readJson(`${API}/memory/core`),
           readJson(`${API}/memory/audit?limit=80`),
           readJson(`${API}/memory/contract?limit=400`),
+          readJson(`${API}/knowledge`),
         ])
         const values = settle.map(result => (result.status === 'fulfilled' ? result.value : null))
-        const [graph, metrics, experiences, lineage, river, gaps, snapshots, concept, growth, core, audit, contract] = values
+        const [graph, metrics, experiences, lineage, river, gaps, snapshots, concept, growth, core, audit, contract, knowledge] = values
         const failed = settle.map((result, index) => (result.status === 'rejected' ? labels[index] : null)).filter(Boolean)
         evPatch({
           graph, metrics, experiences, lineage, river, gaps, snapshots,
-          concept, growth, core, audit, contract,
+          concept, growth, core, audit, contract, knowledge,
           busy: false,
           error: failed.length ? `部分数据读取失败：${failed.join('、')}；其余已加载，可稍后刷新重试。` : null,
           node: keepNode ? store.get().evolution.node : null,
@@ -4489,6 +4499,29 @@ function createStore(initial) {
       )
     }
 
+    function EvolutionKnowledge({ ev, t }) {
+      const knowledge = ev.knowledge
+      const categories = knowledge?.categories ?? []
+      const card = category => {
+        const items = (category.items ?? []).slice(0, 4).map(item => h('div', { key: item.id, style: { fontSize: 8.5, color: INK, lineHeight: 1.45 } },
+          h('span', { style: { color: MUTED, marginRight: 5 } }, item.at ? evTime(item.at) : '—'),
+          `${item.title ?? item.label ?? item.summary ?? ''}`))
+        return h('div', { key: category.id, style: { border: `1px solid ${LINE}`, borderRadius: 10, padding: 9, background: '#fff' } },
+          h('div', { style: { display: 'flex', justifyContent: 'space-between', gap: 8 } },
+            h('span', { style: { fontSize: 11, fontWeight: 700 } }, category.label),
+            h('span', { style: { fontSize: 13, fontWeight: 700, color: BRAND } }, String(category.count ?? 0))),
+          h('div', { style: { fontSize: 8.5, color: MUTED, marginTop: 3, lineHeight: 1.5 } }, category.note),
+          h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4, marginTop: 6 } }, items))
+      }
+      return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
+        h('div', { style: { display: 'flex', gap: 12, alignItems: 'baseline', flexWrap: 'wrap' } },
+          h('span', { style: { fontSize: 13, fontWeight: 700 } }, '知识核心'),
+          h('span', { style: { fontSize: 9, color: MUTED } }, '只读索引 · 六类 · 不生成事实、不直接改权重'),
+          knowledge?.generatedAt ? h('span', { style: { fontSize: 8.5, color: MUTED } }, `更新 ${evTime(knowledge.generatedAt)}`) : null),
+        h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 8 } }, categories.map(card)),
+        !categories.length ? h('div', { style: { fontSize: 9, color: MUTED } }, '知识核心还没有数据。先积累决策、复盘和审计事件。') : null)
+    }
+
     function EvolutionGrowth({ ev, t }) {
       const growth = ev.growth
       if (!growth) {
@@ -4692,6 +4725,7 @@ function createStore(initial) {
         ev.tab === 'graph' ? h(EvolutionGraph, { ev, t }) : null,
         ev.tab === 'audit' ? h(EvolutionAudit, { ev, t }) : null,
         ev.tab === 'growth' ? h(EvolutionGrowth, { ev, t }) : null,
+        ev.tab === 'knowledge' ? h(EvolutionKnowledge, { ev, t }) : null,
         ev.tab === 'system' ? h(EvolutionSystem, { ev, t }) : null,
         ev.tab === 'river' ? h(EvolutionRiver, { ev, t }) : null,
         ev.tab === 'trace' ? h(EvolutionTrace, { ev, t }) : null,

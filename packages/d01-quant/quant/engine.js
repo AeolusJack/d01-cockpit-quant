@@ -16,7 +16,7 @@ import { evaluateHolding } from './holding-policy.js'
 import { summarizeDecision } from './decision.js'
 import * as paper from './paper.js'
 import { PERP_DEFAULTS, describeBook } from './portfolio.js'
-import { logDecision, logEvent, recentEvents, venueInfo, recordOrder, updateOrder } from './execution.js'
+import { logDecision, logEvent, recentEvents, venueInfo, recordOrder, updateOrder, recoverStaleOrders } from './execution.js'
 import { userStrategies } from './user.js'
 import { buildReview, getSession, markEquity, noteOpen, noteTrade, progressOf, resume as resumeSession, saveReview, stop as stopSession, syncOpens } from './session.js'
 import { listSizingPlans, recordEquity as archiveEquity, recordSizingPlan, recordSession } from './archive.js'
@@ -42,6 +42,22 @@ import { memoryDb } from './memory/store.js'
 import { marketOrder as okxMarketOrder, applySettings as okxApplySettings, test as okxTest, orderStatus as okxOrderStatus } from './venue-okx.js'
 import { cached, json } from '../net.js'
 import { pushMessage } from './messages.js'
+
+let bootRecovery = null
+
+/** One-shot, conservative check for orders left in flight by a crash. */
+export function recoveryStatus() {
+  if (!bootRecovery) {
+    const stale = recoverStaleOrders()
+    bootRecovery = { checkedAt: Date.now(), stale: stale.length, blocked: stale.length > 0, orders: stale.slice(0, 5).map(order => order.clientOrderId) }
+  }
+  return bootRecovery
+}
+
+export function clearRecovery() {
+  bootRecovery = { checkedAt: Date.now(), stale: 0, blocked: false, orders: [] }
+  return bootRecovery
+}
 
 /** Instruments the engine can trade or report on. */
 /** 战略闸门只缩放新开仓的单笔风险，不改已有仓位与止损止盈。 */
@@ -542,6 +558,7 @@ export function snapshot({ tick = false } = {}) {
 async function buildSnapshot({ tick = false } = {}) {
   const startedAt = globalThis.performance?.now?.() ?? Date.now()
   const config = loadConfig()
+  const recovery = recoveryStatus()
   const active = universeOf(config)
   const defs = active.map(defOf).filter(Boolean)
   const deriv = await derivatives().catch(() => ({ funding: new Map(), ratio: new Map(), premium: new Map() }))
@@ -654,7 +671,7 @@ async function buildSnapshot({ tick = false } = {}) {
     const fastTraining = Boolean(loadConfig().training?.fast)
     const entryThreshold = Number(profile?.threshold ?? 0.24) - (fastTraining ? 0.02 : 0)
     coreSummary = { ...coreSummary, world: worldScore, worldScale, worldBlock, sessionRisk, sniperRisk, sniperScale, portfolio, profile: profile ? { mode: profile.mode, direction: profile.direction, threshold: profile.threshold, weights: profile.weights, reliability: profile.reliability } : null }
-    const result = paper.step(state, updates, { threshold: entryThreshold, fees: config.fees, trail: scaleTrail(config.exitPolicy?.trail ?? null, overlay?.trailBias), sizing, blockOpen: coreGate.blockOpen, blockAll: worldBlock || portfolio.block || forceReconcile || reconcileState.ok === false })
+    const result = paper.step(state, updates, { threshold: entryThreshold, fees: config.fees, trail: scaleTrail(config.exitPolicy?.trail ?? null, overlay?.trailBias), sizing, blockOpen: coreGate.blockOpen, blockAll: worldBlock || portfolio.block || recovery.blocked || forceReconcile || reconcileState.ok === false })
     for (const gate of coreGate.gates) {
       const stamp = `${gate.key}:${gate.action}`
       if (Date.now() - (coreLogged.get(stamp) ?? 0) < 10 * 60 * 1000) continue
@@ -1164,6 +1181,7 @@ async function buildSnapshot({ tick = false } = {}) {
     frozenUntil: Math.max(Date.now() < frozenUntil ? frozenUntil : 0, Date.now() < brainFrozenUntil ? brainFrozenUntil : 0) || null,
     frozenBy: Date.now() < frozenUntil ? 'risk' : Date.now() < brainFrozenUntil ? 'brain' : null,
     venue: venueInfo(),
+    recovery,
     reconcile: reconcileState,
     config: publicConfig(),
     risk,
