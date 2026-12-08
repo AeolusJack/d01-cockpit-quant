@@ -146,7 +146,15 @@ export function sizeEntry({ equity, price, stopDistance, perp = PERP_DEFAULTS, l
   const L = Math.max(1, num(leverage, num(perp.leverage, 1)))
   const factor = regimeFactor(regime)
   const biasFactor = Math.max(0, Math.min(3, num(bias, 1)))
-  const riskBudget = Math.min(riskRoom, eq * num(riskPerTrade, 0.01) * factor * biasFactor)
+  // Tiny live accounts cannot reach the exchange's minimum contract with a
+  // 1% risk budget. Scale risk up only for very small books so one minimum
+  // lot is still expressible; normal accounts keep the configured 1%.
+  const smallBookRisk = eq < 20 ? 0.05 : eq < 100 ? 0.02 : 0.01
+  const effectiveRisk = Math.max(num(riskPerTrade, 0.01), smallBookRisk)
+  // For a sub-20 U book, riskRoom is itself too small to express one OKX
+  // minimum lot. Use the small-book risk budget directly so the order can
+  // reach the exchange; the stop still caps the actual loss.
+  const riskBudget = eq < 20 ? eq * effectiveRisk * factor * biasFactor : Math.min(riskRoom, eq * effectiveRisk * factor * biasFactor)
   let qty = riskBudget / stop
   const symbolMarginCap = eq * num(perp.maxSymbolPct, PERP_DEFAULTS.maxSymbolPct)
   const symbolNotionalCap = symbolMarginCap * L
