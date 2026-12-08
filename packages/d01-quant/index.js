@@ -62,6 +62,7 @@ import { loadWorldOverride, saveWorldOverride } from './quant/world/profile.js'
 import { autotrainStatus, checkpointAutotrain, progressOf, setAutoSession, startAutotrain, stopAutotrain } from './quant/autotrain.js'
 import { listInbox, inboxSummary, scanQuoteGaps, resolveInboxTask } from './quant/world/inbox.js'
 import { listMessages, messagesSummary, markAllRead, markRead, pushMessage } from './quant/messages.js'
+import { knowledgeSnapshot } from './quant/memory/knowledge-snapshot.js'
 import { knowledgeCore } from './quant/knowledge.js'
 import { actorDraftSummary, autoConfirmDrafts, confirmActorDraft, discardActorDraft, listActorDrafts, scanActorDrafts } from './quant/world/actors.js'
 import { saveManualQuotes } from './quant/world/sources.js'
@@ -350,6 +351,10 @@ export function apply(ctx) {
       }
     })
 
+    endpoint('knowledge/snapshot', async url => knowledgeSnapshot(url.searchParams.get('category'), memoryDb(), {
+      limit: bounded(url.searchParams.get('limit'), 50, 500), offset: Number(url.searchParams.get('offset')) || 0,
+      generation: Number(url.searchParams.get('generation')) || undefined,
+    }))
     endpoint('knowledge', async () => knowledgeCore())
 
     endpoint('capabilities', async () => CAPABILITIES)
