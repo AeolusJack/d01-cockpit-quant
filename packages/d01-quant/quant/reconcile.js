@@ -5,8 +5,8 @@
  * for real exposure. A missing/extra/side-flipped live position means the two
  * have diverged, so new entries must stop until a human reconciles them.
  */
-import { positions as okxPositions } from './venue-okx.js'
-import { positions as binancePositions } from './venue.js'
+import * as okx from './venue-okx.js'
+import * as binance from './venue.js'
 import { venueInfo } from './execution.js'
 
 export function diffPositions(local = {}, remote = []) {
@@ -32,13 +32,15 @@ export function diffPositions(local = {}, remote = []) {
   return { quantities, ok: remoteRows.length === remoteMap.size && !quantities.length && missing.length === 0 && extra.length === 0 && flipped.length === 0, missing, extra, flipped }
 }
 
-export async function check(local = {}) {
-  const info = venueInfo()
+export async function check(local = {}, info = venueInfo(), adapter = info.venue === 'okx' ? okx : binance) {
   if (!info.live) return { ok: true, skipped: true, reason: 'paper', checkedAt: Date.now() }
   try {
-    const remote = info.venue === 'okx' ? await okxPositions() : await binancePositions()
+    if (!info.accountFingerprint || Object.values(local).some(p => p.accountFingerprint !== info.accountFingerprint)) throw new Error('账本账户身份待核对')
+    const [remote, orders, wallet] = await Promise.all([adapter.positions(), adapter.openOrders(), adapter.balance()])
+    if (!Array.isArray(orders) || orders.length) throw new Error('交易所挂单未清')
+    if (!Number.isFinite(wallet?.available) || wallet.available <= 0) throw new Error('可用保证金不足或未知')
     const diff = diffPositions(local, remote)
-    return { ...diff, venue: info.venue, checkedAt: Date.now() }
+    return { ...diff, available: wallet.available, accountFingerprint: info.accountFingerprint, venue: info.venue, checkedAt: Date.now() }
   } catch (error) {
     return { ok: null, error: String(error?.message ?? error).slice(0, 160), venue: info.venue, checkedAt: Date.now() }
   }

@@ -82,7 +82,7 @@ function tunnel(proxyUrl, host, port, timeout) {
   })
 }
 
-async function viaProxy(url, { timeout, method, headers, body }) {
+async function viaProxy(url, { timeout, method, headers, body, beforeSend }) {
   const target = new URL(url)
   const port = Number(target.port || (target.protocol === 'https:' ? 443 : 80))
   const raw = await tunnel(state.proxy, target.hostname, port, timeout)
@@ -96,6 +96,7 @@ async function viaProxy(url, { timeout, method, headers, body }) {
     })
   }
   return await new Promise((resolve, reject) => {
+    if (beforeSend && !beforeSend()) { socket.destroy(); reject(Object.assign(new Error('提交授权失效'), { code: 'D01_PRE_DISPATCH' })); return }
     const mod = target.protocol === 'https:' ? https : http
     const req = mod.request({
       method,
@@ -161,6 +162,7 @@ export async function requestRaw(url, {
   useProxy = false,
   proxyOnly = false,
   retryTransport = true,
+  beforeSend,
 } = {}) {
   const target = new URL(url)
   const host = target.hostname
@@ -169,6 +171,7 @@ export async function requestRaw(url, {
   const recentFailure = Date.now() - failedAt < 90000
 
   const viaDirect = async () => {
+    if (beforeSend && !beforeSend()) throw Object.assign(new Error('提交授权失效'), { code: 'D01_PRE_DISPATCH' })
     const res = await fetch(url, {
       method,
       headers: { 'User-Agent': UA, Accept: '*/*', ...headers },
@@ -180,9 +183,9 @@ export async function requestRaw(url, {
 
   const viaProxyCall = async () => {
     const proxy = await detectProxy()
-    if (!proxy) throw new Error(`no proxy available for ${url}`)
+    if (!proxy) throw new Error('no proxy available')
     const res = await viaProxy(url, {
-      timeout,
+      beforeSend, timeout,
       method,
       headers: { 'User-Agent': UA, Accept: '*/*', ...headers },
       body,
@@ -209,6 +212,7 @@ export async function requestRaw(url, {
       if (how === 'direct') state.hostDirectFailedAt.delete(host)
       return res
     } catch (err) {
+      if (err.code === 'D01_PRE_DISPATCH') throw err
       if (how === 'direct') state.hostDirectFailedAt.set(host, Date.now())
       if (how === 'proxy') {
         // A VPN port can disappear while the app is running. Force a fresh
@@ -220,14 +224,14 @@ export async function requestRaw(url, {
       errors.push(`${how}: ${err?.message ?? err}`)
     }
   }
-  throw new Error(`network failed for ${url} (${errors.join(' | ')})`)
+  throw new Error(`network failed for ${target.origin}${target.pathname} (${errors.join(' | ')})`)
 }
 
 export async function request(url, options = {}) {
   const res = await requestRaw(url, options)
   if (res.status < 200 || res.status >= 300) {
     const snippet = String(res.text ?? '').replace(/\s+/g, ' ').slice(0, 200)
-    throw new Error(`upstream ${res.status} for ${url}${snippet ? ` — ${snippet}` : ''}`)
+    throw new Error(`upstream ${res.status} for ${new URL(url).origin}${new URL(url).pathname}${snippet ? ` — ${snippet}` : ''}`)
   }
   return res.text
 }

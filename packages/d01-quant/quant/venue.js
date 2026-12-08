@@ -20,7 +20,7 @@ function sign(secret, query) {
   return createHmac('sha256', secret).update(query).digest('hex')
 }
 
-async function signed(method, path, params = {}) {
+async function signed(method, path, params = {}, canSend) {
   const config = loadConfig()
   const sending = method === 'POST' && path === '/fapi/v1/order'
   if (sending) {
@@ -32,7 +32,7 @@ async function signed(method, path, params = {}) {
   const query = new URLSearchParams({ ...params, timestamp: String(Date.now()), recvWindow: '5000' }).toString()
   const url = `${apiBase(config)}${path}?${query}&signature=${sign(keys.secret, query)}`
   const body = await netRequest(url, {
-    method, retryTransport: !sending,
+    method, retryTransport: !sending, beforeSend: sending ? canSend : undefined,
     headers: { 'X-MBX-APIKEY': keys.key },
     useProxy: true,
     timeout: 10000,
@@ -52,36 +52,38 @@ async function publicGet(path, params = {}) {
   return JSON.parse(String(body))
 }
 
-let filterCache = { at: 0, map: new Map() }
+let filterCache = { base: null, at: 0, map: new Map() }
 
 /** LOT_SIZE / MIN_NOTIONAL for a symbol, cached for 10 minutes. */
 export async function filters(symbol) {
-  if (Date.now() - filterCache.at > 600000 || !filterCache.map.size) {
+  if (filterCache.base !== apiBase() || Date.now() - filterCache.at > 600000 || !filterCache.map.size) {
+    const base = apiBase()
     const info = await publicGet('/fapi/v1/exchangeInfo')
     const map = new Map()
     for (const item of info.symbols ?? []) {
       const lot = (item.filters ?? []).find(filter => filter.filterType === 'LOT_SIZE')
       const notional = (item.filters ?? []).find(filter => filter.filterType === 'MIN_NOTIONAL')
+      if (!(Number(lot?.stepSize) > 0 && Number(lot?.minQty) > 0)) continue
       map.set(item.symbol, {
-        stepSize: Number(lot?.stepSize ?? 0.001),
-        minQty: Number(lot?.minQty ?? 0.001),
+        stepSize: Number(lot.stepSize),
+        minQty: Number(lot.minQty),
         minNotional: Number(notional?.notional ?? 5),
         pricePrecision: item.pricePrecision ?? 2,
         quantityPrecision: item.quantityPrecision ?? 3,
       })
     }
-    filterCache = { at: Date.now(), map }
+    filterCache = { base, at: Date.now(), map }
   }
-  return filterCache.map.get(symbol) ?? { stepSize: 0.001, minQty: 0.001, minNotional: 5, pricePrecision: 2, quantityPrecision: 3 }
+  const spec = filterCache.map.get(symbol)
+  if (!spec) throw new Error('交易数量步长未知')
+  return spec
 }
 
 /** Round a quantity down to the symbol's step size. */
 export async function roundQty(symbol, qty) {
   const { stepSize } = await filters(symbol)
-  const steps = Math.floor(qty / stepSize + 1e-9)
-  const value = steps * stepSize
-  const decimals = Math.max(0, Math.ceil(-Math.log10(stepSize)))
-  return Number(value.toFixed(decimals))
+  const value = Number((Math.floor(qty / stepSize) * stepSize).toPrecision(15))
+  return Number.isFinite(value) && value <= qty ? value : 0
 }
 
 export async function setLeverage(symbol, leverage) {
@@ -100,7 +102,8 @@ export async function setMarginType(symbol, mode) {
   }
 }
 
-export async function marketOrder({ symbol, side, qty, reduceOnly = false, closePosition = false, clientOrderId = null }) {
+export async function marketOrder({ symbol, side, qty, reduceOnly = false, closePosition = false, clientOrderId = null, canSend }) {
+  if (!canSend?.()) return { ok: false, error: '提交授权失效' }
   const rounded = await roundQty(symbol, qty)
   const info = await filters(symbol)
   if (!rounded || rounded < info.minQty) return { ok: false, error: `数量 ${qty} 小于最小下单量 ${info.minQty}` }
@@ -111,7 +114,7 @@ export async function marketOrder({ symbol, side, qty, reduceOnly = false, close
   } else if (reduceOnly) {
     params.reduceOnly = 'true'
   }
-  return signed('POST', '/fapi/v1/order', params)
+  return signed('POST', '/fapi/v1/order', params, canSend)
 }
 
 export async function positions() {
@@ -141,6 +144,10 @@ export async function balance() {
     available: Number(usdt?.availableBalance ?? 0),
     unrealised: Number(usdt?.crossUnPnl ?? 0),
   }
+}
+
+export function openOrders() {
+  return signed('GET', '/fapi/v1/openOrders')
 }
 
 export async function account() {

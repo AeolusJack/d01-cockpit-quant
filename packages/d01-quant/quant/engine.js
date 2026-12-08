@@ -633,7 +633,7 @@ async function buildSnapshot({ tick = false } = {}) {
     const fastTraining = Boolean(loadConfig().training?.fast)
     const entryThreshold = Number(profile?.threshold ?? 0.24) - (fastTraining ? 0.02 : 0)
     coreSummary = { ...coreSummary, world: worldScore, worldScale, worldBlock, sessionRisk, sniperRisk, sniperScale, portfolio, profile: profile ? { mode: profile.mode, direction: profile.direction, threshold: profile.threshold, weights: profile.weights, reliability: profile.reliability } : null }
-    if (venueInfo().live && (recovery.blocked || Date.now() - (reconcileState.checkedAt ?? 0) > 60000)) {
+    if (armed && (reconcileState.accountFingerprint !== venueInfo().accountFingerprint || recovery.blocked || Date.now() - (reconcileState.checkedAt ?? 0) > 60000)) {
       try {
         const next = await reconcileLive(current.positions ?? {})
         if (next.ok === false && reconcileState.ok !== false) {
@@ -677,7 +677,7 @@ async function buildSnapshot({ tick = false } = {}) {
     }
     for (const request of proposals ?? []) {
       if (!request.reduceOnly && !validRun()) continue
-      const trade = await submitProposal(state, request, config.fees)
+      const trade = await submitProposal(state, { ...request, canSend: validRun, runId: initialRun }, config.fees)
       if (trade) result.events.push(trade)
     }
     events = result.events

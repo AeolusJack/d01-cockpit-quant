@@ -103,7 +103,7 @@ async function pub(path) {
  * `simulatedOverride` lets the connectivity test retry the same call against the
  * other environment without touching the saved config.
  */
-async function signedCall(method, path, payload, simulatedOverride) {
+async function signedCall(method, path, payload, simulatedOverride, canSend) {
   const config = loadConfig()
   const sending = method === 'POST' && path === '/api/v5/trade/order'
   if (sending && (config.trading?.venue !== 'okx' || config.trading?.mode !== 'live' || !config.trading?.liveEnabled)) throw new Error('交易未启用')
@@ -115,7 +115,7 @@ async function signedCall(method, path, payload, simulatedOverride) {
   if (simulated) headers['x-simulated-trading'] = '1'
   headers['Content-Type'] = 'application/json'
   const res = await requestRaw(`${apiBase()}${path}`, {
-    method, retryTransport: !sending,
+    method, retryTransport: !sending, beforeSend: sending ? canSend : undefined,
     headers,
     body: payload ? raw : undefined,
     timeout: 15000,
@@ -144,6 +144,7 @@ export async function instruments() {
   const map = new Map()
   for (const row of body.data ?? []) {
     if (row.state !== 'live' || row.ctType !== 'linear' || row.instId !== row.ctValCcy + '-USDT-SWAP') continue
+    if (![row.ctVal, row.lotSz, row.minSz].every(v => Number.isFinite(Number(v)) && Number(v) > 0)) continue
     map.set(row.instId, {
       instId: row.instId,
       ctVal: num(row.ctVal, null),
@@ -197,7 +198,8 @@ export async function setLeverage(key, leverage, mgnMode = 'isolated') {
   return { instId, mgnMode, leverage, ok: rows.length > 0 }
 }
 
-export async function marketOrder({ key, side, qty, reduceOnly = false, clientOrderId = null }) {
+export async function marketOrder({ key, side, qty, reduceOnly = false, clientOrderId = null, canSend }) {
+  if (!canSend?.()) return { ok: false, error: '提交授权失效' }
   const sz = await contractsFor(key, qty)
   if (!sz) return { ok: false, error: `size below OKX minimum for ${instIdOf(key)}` }
   const config = loadConfig()
@@ -211,7 +213,7 @@ export async function marketOrder({ key, side, qty, reduceOnly = false, clientOr
   }
   if (reduceOnly) payload.reduceOnly = 'true'
   if (clientOrderId) payload.clOrdId = String(clientOrderId).replace(/[^a-zA-Z0-9]/g, '').slice(0, 32)
-  const rows = await signed('POST', '/api/v5/trade/order', payload)
+  const { rows } = await signedCall('POST', '/api/v5/trade/order', payload, undefined, canSend)
   const row = rows[0] ?? {}
   if (row.sCode && row.sCode !== '0') return { ok: false, error: `okx ${row.sCode}: ${row.sMsg}` }
   return { ok: true, orderId: row.ordId, sz, instId: payload.instId }
@@ -222,10 +224,14 @@ function walletOf(row) {
   const usdt = details.find(item => item.ccy === 'USDT') ?? {}
   return {
     balance: num(row?.totalEq, 0) ?? 0,
-    available: num(usdt.availBal ?? usdt.cashBal, 0) ?? 0,
+    available: num(usdt.availBal, 0) ?? 0,
     unrealised: num(row?.upl, 0) ?? 0,
     currency: 'USDT',
   }
+}
+
+export function openOrders() {
+  return signed('GET', '/api/v5/trade/orders-pending?instType=SWAP')
 }
 
 export async function balance() {
