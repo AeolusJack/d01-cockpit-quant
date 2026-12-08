@@ -7,7 +7,7 @@
  * All state lives next to this package, so the panel can be opened, closed or
  * reloaded without losing a run.
  *
- * Routes are anonymous same-origin JSON under /d01/api.
+ * Routes use the host session and same-origin JSON under /d01/api.
  */
 import { snapshot as quantSnapshot, setError as setQuantError, catalogOf, recoverExecution, closePaper, lastGood, resumeIfNeeded, UNIVERSE } from './quant/engine.js'
 import { backtest as runBacktestSeries } from './quant/backtest.js'
@@ -96,11 +96,11 @@ const ASSETS_DIR = join(import.meta.dirname, 'assets')
 // Where the free community edition lives. Kept in one place so the About card,
 // the README and the MCP capabilities all agree on the same links.
 const LINKS = {
-  repo: 'https://github.com/AeolusJack/d01-suite',
-  star: 'https://github.com/AeolusJack/d01-suite',
-  issues: 'https://github.com/AeolusJack/d01-suite/issues',
-  releases: 'https://github.com/AeolusJack/d01-suite/releases',
-  docs: 'https://github.com/AeolusJack/d01-suite#readme',
+  repo: 'https://github.com/AeolusJack/d01-cockpit-quant',
+  star: 'https://github.com/AeolusJack/d01-cockpit-quant',
+  issues: 'https://github.com/AeolusJack/d01-cockpit-quant/issues',
+  releases: 'https://github.com/AeolusJack/d01-cockpit-quant/releases',
+  docs: 'https://github.com/AeolusJack/d01-cockpit-quant#readme',
   sponsor: {
     chain: 'BNB Smart Chain (BEP20)',
     asset: 'USDT',
@@ -306,12 +306,16 @@ export function apply(ctx) {
       disposers.push(ctx.webServer.register({
         kind: 'exact',
         path: `${BASE}/${suffix}`,
-        auth: 'anonymous',
         handler: async (req, res) => {
           try {
             const requestMethod = String(req.method ?? 'GET').toUpperCase()
             if (requestMethod === 'OPTIONS') { res.statusCode = 204; res.end(); return }
-            if (req.method && requestMethod !== String(method).toUpperCase() && requestMethod !== 'HEAD') {
+            const headers = req.headers ?? {}
+            if (['cross-site', 'same-site'].includes(headers['sec-fetch-site']) || (headers.origin && headers.origin !== 'http://' + headers.host && headers.origin !== 'https://' + headers.host)) {
+              res.writeHead(403).end()
+              return
+            }
+            if (requestMethod !== method) {
               res.statusCode = 405
               res.end(JSON.stringify({ ok: false, error: 'method not allowed' }))
               return
@@ -394,16 +398,17 @@ export function apply(ctx) {
     try {
       const ctrl = new AbortController()
       const timer = setTimeout(() => ctrl.abort(), 5000)
-      const res = await fetch('https://raw.githubusercontent.com/AeolusJack/d01-suite/master/package.json', { signal: ctrl.signal })
+      const res = await fetch('https://raw.githubusercontent.com/AeolusJack/d01-cockpit-quant/private-evolution/package.json', { signal: ctrl.signal })
       clearTimeout(timer)
       if (res.ok) latest = (await res.json())?.version ?? null
     } catch { /* offline: fall through and reinstall from the branch */ }
     // The raw manifest can lag behind master for a minute or two after a push;
     // never treat an older tag as an update, or the button downgrades itself.
-    if (latest !== null && cmpVersion(latest, installed) <= 0) {
+    if (!latest) return { ok: false, error: 'version-unavailable' }
+    if (cmpVersion(latest, installed) <= 0) {
       return { ok: true, started: false, reason: 'up-to-date', installed }
     }
-    const spec = 'git+https://github.com/AeolusJack/d01-suite.git#master'
+    const spec = 'git+https://github.com/AeolusJack/d01-cockpit-quant.git#private-evolution'
     updateJob = { state: 'running', from: installed, to: latest, spec, at: Date.now(), error: null }
     void Promise.resolve()
       .then(async () => {
@@ -457,7 +462,7 @@ export function apply(ctx) {
       try {
         const ctrl = new AbortController()
         const timer = setTimeout(() => ctrl.abort(), 5000)
-        const res = await fetch('https://raw.githubusercontent.com/AeolusJack/d01-suite/master/package.json', { signal: ctrl.signal })
+        const res = await fetch('https://raw.githubusercontent.com/AeolusJack/d01-cockpit-quant/private-evolution/package.json', { signal: ctrl.signal })
         clearTimeout(timer)
         if (res.ok) {
           const remote = await res.json()
