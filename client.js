@@ -6286,6 +6286,8 @@ function createStore(initial) {
           h('span', { style: { fontSize: 9, color: MUTED } }, '只读索引 · 六类 · 不生成事实、不直接改权重'),
           knowledge?.generatedAt ? h('span', { style: { fontSize: 8.5, color: MUTED } }, `更新 ${evTime(knowledge.generatedAt)}`) : null),
         h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(3, minmax(0, 1fr))', gap: 8 } }, categories.map(card)),
+        knowledge?.researchTypes?.length ? h('div', { style: { fontSize: 10, color: MUTED } },
+          '本地研究资料 · 按原文标记分组 · ' + knowledge.researchTypes.map(row => row.types + ' ' + row.n).join(' / ')) : null,
         !categories.length ? h('div', { style: { fontSize: 9, color: MUTED } }, '知识核心还没有数据。先积累决策、复盘和审计事件。') : null)
     }
 

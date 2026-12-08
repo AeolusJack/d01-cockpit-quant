@@ -35,3 +35,18 @@ test('six physical snapshot tables preserve full rows and roll back as a unit', 
   rollbackKnowledge(second.generation, db)
   assert.equal(knowledgeSnapshot('scenarios', db).items[0].record.trigger, 'original')
 })
+
+test('private research imports are repeatable and preserve mixed labels and previous revisions', async () => {
+  const { openLibrary, importResearch, activateRevision, searchResearch } = await import('../packages/d01-quant/quant/memory/research-library.js')
+  const db = openLibrary(mkdtempSync(join(tmpdir(), 'd01-research-')))
+  try {
+    const doc = '### Example [R/P]\nfixture research'
+    const first = importResearch(db, 'fixture', doc)
+    assert.equal(importResearch(db,'fixture',doc).inserted,false)
+    importResearch(db,'fixture',doc + ' revised')
+    assert.equal(searchResearch(db,'revised').length,1)
+    activateRevision(db,'fixture',first.revision)
+    assert.equal(searchResearch(db,'revised').length,0)
+    assert.equal(searchResearch(db,'research')[0].types,'R/P')
+  } finally { db.close() }
+})

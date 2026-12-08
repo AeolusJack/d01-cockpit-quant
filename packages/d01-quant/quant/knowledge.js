@@ -4,6 +4,7 @@
  * (strategy rules), errors (audit/risk) and evolution (traces/candidates).
  * It never mutates memory and never promotes an experience.
  */
+import { researchCounts } from './memory/research-library.js'
 import { memoryDb } from './memory/store.js'
 import { loadConfig } from './config.js'
 import { listCandidates, listTraces, strategyProfile } from './world/strategy-evolve.js'
@@ -79,6 +80,7 @@ export function knowledgeCore({ db = memoryDb(), config = loadConfig() } = {}) {
     generatedAt: new Date().toISOString(),
     totals: Object.fromEntries(categories.map(category => [category.id, category.count])),
     categories,
+    researchTypes: researchCounts(),
     caveat: '知识核心只索引已有证据；经验晋级仍需人工确认，空分类表示还没学会，不代表没有风险。',
   }
 }
