@@ -29,7 +29,7 @@ export const CONFIG_DEFAULTS = {
   // Where this run's bankroll comes from: a typed number, or the wallet of the
   // exchange the orders actually go to. `useFraction` is how much of that
   // wallet we are willing to treat as risk capital.
-  capital: { source: 'manual', venue: 'okx', manualUsd: 100000, useFraction: 1 },
+  capital: { source: 'venue', venue: 'okx', manualUsd: 100000, useFraction: 1 },
   // 启动表单的默认值：可以按历史习惯一键覆盖（/d01/api/defaults/apply）。
   startGoals: { profitPct: 3, lossPct: 2, hours: 24, maxTrades: 40 },
   // Extreme mode ignores profit/loss/trade-count boundaries and only stops on
@@ -106,13 +106,15 @@ export const CONFIG_DEFAULTS = {
   },
   trading: {
     venue: 'okx',                                   // 'okx' | 'binance'
-    mode: 'paper',
-    liveEnabled: false,
+    // Private install: start on the real venue when keys are present. Without
+    // keys execution falls back to shadow/read-only, so this cannot trade blind.
+    mode: 'live',
+    liveEnabled: true,
     testnet: true,
     maxNotionalUsd: 500,
     apiKey: null,
     apiSecret: null,
-    okx: { apiKey: null, apiSecret: null, passphrase: null, simulated: true },
+    okx: { apiKey: null, apiSecret: null, passphrase: null, simulated: false },
   },
   memory: {
     // Private evolution memory. Core correction is on by default: a critical

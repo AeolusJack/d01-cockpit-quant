@@ -2228,7 +2228,9 @@ function createStore(initial) {
         store.patch({
           snapshot,
           execution,
-          venue: snapshot.venue ?? execution.venue ?? null,
+          // execution.venue is computed from the current config on every call;
+          // snapshot may be the last good cache and can carry the previous mode.
+          venue: execution.venue ?? snapshot.venue ?? null,
           session: snapshot.session ?? null,
           review: snapshot.review ?? null,
           config: snapshot.config ?? store.get().config,

@@ -161,7 +161,12 @@ export function sizeEntry({ equity, price, stopDistance, perp = PERP_DEFAULTS, l
     qty = grossRoom / entry
     cappedBy = 'gross-cap'
   }
-  const minNotional = num(perp.minNotional, PERP_DEFAULTS.minNotional)
+  // Small live accounts: the exchange minimum is per contract (often < 1 U
+  // for fractional-contract equities), so a hard 25 U gate would make a
+  // funded 5 U account unable to size anything at all. Scale the gate down
+  // for tiny bankrolls, while keeping the normal 25 U floor for real books.
+  const configuredMin = num(perp.minNotional, PERP_DEFAULTS.minNotional)
+  const minNotional = eq < 100 ? Math.min(configuredMin, 0.5) : configuredMin
   if (!(qty > 0) || qty * entry < minNotional) return { qty: 0, reason: 'below-min-notional' }
   return {
     qty: round(qty, 8),

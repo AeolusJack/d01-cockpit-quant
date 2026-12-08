@@ -595,7 +595,7 @@ export function apply(ctx) {
       const wantTick = url.searchParams.get('tick') === '1'
       if (!wantTick) {
         const cached = lastGood()
-        if (cached) return cached
+        if (cached) return { ...cached, venue: venueInfo(), config: publicConfig() }
       }
       return quantSnapshot({ tick: wantTick })
     })
