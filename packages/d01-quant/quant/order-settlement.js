@@ -29,6 +29,14 @@ function settle(book, order, report) {
   const deltaFee = observedFees ? totalFee - (prev.fee ?? 0) : (value - prev.value) * Number(order.fees.takerBps) / 10000
   const key = order.key
   let trade = null
+  if (!delta && deltaFee) {
+    const held = state.positions[key]
+    if (order.reduceOnly || held?.clientOrderId !== id || held.qty !== qty) throw Error('历史手续费修订待核对')
+    state.equity -= deltaFee
+    held.entryFee += deltaFee
+    held.entryRates.feeBps = totalFee * 10000 / value
+    held.entryFeeKind = 'observed'
+  }
   if (delta > 0) {
     const price = (value - prev.value) / delta
     if (!(price > 0)) throw new Error('成交均价待核对')

@@ -130,3 +130,28 @@ test('recovery after book rename before order update uses the durable fill check
   assert.deepEqual(loadState().orderCheckpoints,{})
   assert.equal(sends,1)
 })
+
+test('an unchanged cumulative fill can replace an inferred entry fee before cancel', async () => {
+  const state = resetState(1000)
+  let report = { status:'partially_filled', filledQty:1, orderId:'fee-revision' }
+  let fee = null
+  const info = { live:true, venue:'fixture', simulated:true, accountFingerprint:'fee' }
+  const adapter = { marketOrder: () => ({ orderId:report.orderId }), orderStatus: () => report,
+    orderFills: () => [{id:'one', qty:1, price:10, currency:'USDT', fee}] }
+  await submitProposal(state,{ canSend:()=>true, qty:2, price:10, position:{ key:'T', side:'long', stop:9 } },{takerBps:10},info,adapter)
+  assert.equal(state.equity,999.99)
+  fee=0.05
+  report={ ...report,status:'canceled' }
+  await replayOrders(state,info,adapter)
+  assert.equal(state.equity,999.95)
+  assert.equal(state.positions.T.entryFeeKind,'observed')
+  assert.equal(pendingOrders().length,0)
+})
+
+test('OKX retrieves overlapping history boundaries by bill ID and rejects a stalled cursor', async () => {
+  const { collectFillPages } = await import('../packages/d01-quant/quant/venue-okx.js')
+  const first = Array.from({length:100},(_,i)=>({billId:String(101-i)}))
+  const all = await collectFillPages(after=> after == null ? first : (assert.equal(after,'2'), [{billId:'1'}]))
+  assert.equal(all.length,101)
+  await assert.rejects(collectFillPages(()=>first),/游标/)
+})

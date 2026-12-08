@@ -416,9 +416,30 @@ export async function orderFills(key, orderId) {
   const spec = await contractOf(key)
   if (!(spec?.ctVal > 0)) throw new Error('未知合约面值')
   const params = new URLSearchParams({ instType: 'SWAP', instId, ordId: String(orderId), limit: '100' })
-  const rows = await signed('GET', `/api/v5/trade/fills-history?${params}`)
+  const rows = await collectFillPages(async after => {
+    if (after) params.set('after', after)
+    return signed('GET', `/api/v5/trade/fills-history?${params}`)
+  })
   return rows.filter(row => String(row.ordId) === String(orderId) && row.instId === instId).map(row => ({
     id: row.tradeId, qty: Number(row.fillSz) * spec.ctVal, price: Number(row.fillPx),
     fee: row.fee == null ? null : -Number(row.fee), currency: row.feeCcy, at: Number(row.ts),
   }))
+}
+
+
+/** OKX paginates backward by billId. A stalled cursor never proves completeness. */
+export async function collectFillPages(loadPage) {
+  const all = []
+  const seen = new Set()
+  let after = null
+  for (let page = 0; page < 100; page++) {
+    const rows = await loadPage(after)
+    if (!Array.isArray(rows)) throw Error('无效成交页')
+    all.push(...rows)
+    if (rows.length < 100) return all
+    after = rows.at(-1)?.billId
+    if (!after || seen.has(after)) throw Error('成交分页游标异常')
+    seen.add(after)
+  }
+  throw Error('成交历史超过单次核对上限')
 }
