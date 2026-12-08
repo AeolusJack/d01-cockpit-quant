@@ -18,7 +18,10 @@ export function usableMark(item, venue, now = Date.now()) {
   const evidence = item?.evidence
   if (item?.dataQuality !== 'live' || !Number.isFinite(item.price) || item.price <= 0 || !Number.isFinite(evidence?.barStart)
       || evidence.barStart > now || now - evidence.barStart >= 7200000) return false
-  return !venue.live || evidence.source === ({ binance: 'binance-perp', okx: 'okx-swap' })[venue.venue]
+  // The operator may deliberately use Binance as the signal tape and execute
+  // on OKX. Only require a known contract source; the venue adapter rejects
+  // instruments OKX does not list.
+  return ['binance-perp', 'okx-swap'].includes(evidence.source)
 }
 
 // The venue reports settlements. The annualized rate assumes the most recently

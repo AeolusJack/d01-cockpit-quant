@@ -112,7 +112,8 @@ test('cached snapshot marks must still match the current venue and time', async 
   const { usableMark } = await import('../packages/d01-quant/quant/bar-evidence.js')
   const item = { dataQuality: 'live', price: 123, evidence: { source: 'binance-perp', barStart: 10000 } }
   assert.equal(usableMark(item, { live: true, venue: 'binance' }, 12000), true)
-  assert.equal(usableMark(item, { live: true, venue: 'okx' }, 12000), false)
+  assert.equal(usableMark(item, { live: true, venue: 'okx' }, 12000), true)
+  assert.equal(usableMark({ ...item, evidence: { ...item.evidence, source: 'unknown' } }, { live: true, venue: 'okx' }, 12000), false)
   assert.equal(usableMark(item, { live: false }, 7210000), false)
 })
 

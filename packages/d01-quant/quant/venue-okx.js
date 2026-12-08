@@ -200,8 +200,10 @@ export async function setLeverage(key, leverage, mgnMode = 'isolated') {
 
 export async function marketOrder({ key, side, qty, reduceOnly = false, clientOrderId = null, canSend }) {
   if (!canSend?.()) return { ok: false, error: '提交授权失效' }
+  const spec = await contractOf(key)
+  if (!spec) return { ok: false, error: `OKX 未上架 ${instIdOf(key)}；该标的只观察，不在 OKX 下单` }
   const sz = await contractsFor(key, qty)
-  if (!sz) return { ok: false, error: `size below OKX minimum for ${instIdOf(key)}` }
+  if (!sz) return { ok: false, error: `OKX 最小 ${spec.minSz} 张（约 ${(spec.minSz * spec.ctVal).toFixed(4)} ${spec.ccy}），当前分配不足` }
   const config = loadConfig()
   const mgnMode = config.margin?.mode === 'cross' ? 'cross' : 'isolated'
   const payload = {
