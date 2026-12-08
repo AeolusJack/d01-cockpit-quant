@@ -58,3 +58,15 @@ test('strict replay rejects duplicate time and executes on a later bar than its 
     assert.equal(trade.entry, bars[trade.openedAt / 3600000][1])
   }
 })
+
+test('research worker compares both execution clocks on the same tagged tape and refuses gaps', async () => {
+  const { replayReport, replayInWorker } = await import('../packages/d01-quant/quant/replay-report.js')
+  const rows = candles(208).map(([o,h,l,c,v],i) => [i * 3600000,o,Math.max(o,h,c),Math.min(o,l,c),c,v,{source:'binance-perp'}])
+  const input = { key: 'FIXTURE', bars: rows, fees: { takerBps: 4, slippageBps: 2 }, strategies: {}, now: 208*3600000 }
+  assert.equal(replayReport({ ...input, bars: [...rows.slice(0, 50), ...rows.slice(51)] }).ok, false)
+  const report = await replayInWorker(input)
+  assert.equal(report.results.length, 4)
+  assert.equal(report.manifest.firstDecision, rows[150][0])
+  assert.equal(report.manifest.dataHash.length, 64)
+  assert.equal(report.cash.pnl, 0)
+})

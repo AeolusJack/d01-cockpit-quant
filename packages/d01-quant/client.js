@@ -5733,6 +5733,15 @@ function createStore(initial) {
       const snap = state.snapshot ?? {}
       const flow = snap.market?.flow ?? {}
       const world = snap.market?.world ?? null
+      const [report, setReport] = useState(null)
+      const [loading, setLoading] = useState(false)
+      const [symbol, setSymbol] = useState('BTCUSDT')
+      const runStudy = async () => {
+        setLoading(true)
+        try { setReport(await readJson(`${API}/research/replay?key=${encodeURIComponent(symbol)}`, 60000)) }
+        catch (err) { setReport({ ok: false, error: err.message }) }
+        finally { setLoading(false) }
+      }
       const cards = [
         ['世界分', world == null ? '未计算' : Number(world).toFixed(2), '风险偏好、流动性、市场宽度三项的合成，不是涨跌预测；只用来调风险预算和阈值。'],
         ['资金博弈', flow.side ?? '未知', `资金代理分 ${flow.score == null ? '未知' : Number(flow.score).toFixed(2)} · 宽度 ${flow.breadth == null ? '未知' : Math.round(flow.breadth * 100) + '%'} · 狙击风险 ${flow.sniperRisk ?? '未知'}。小资金跟着资金方向，但不在拥挤末端追。`],
@@ -5742,6 +5751,22 @@ function createStore(initial) {
         ['策略组合', '9 条', '趋势/突破/均值回归/冲击反手/费率拥挤/事件漂移/缠论 + 资金跟随/反量化。权重和开关可手调，正常/反向/影子三种执行。'],
       ]
       return h(Section, { title: '方法与解释', hint: '每个指标先问“它回答什么问题、什么时候失效”，再看数值' },
+        h('div', { style: { display: 'flex', alignItems: 'center', gap: 8 } },
+          h('select', { value: symbol, disabled: loading, 'aria-label': '回放合约', onChange: e => { setSymbol(e.target.value); setReport(null) } },
+            ['BTCUSDT', 'ETHUSDT'].map(key => h('option', { key, value: key }, key))),
+          h('button', { type: 'button', disabled: loading, onClick: runStudy }, loading ? '回放中…' : '比较公开小时线回放')),
+        report?.error ? h('p', { role: 'status' }, report.error) : null,
+        report?.manifest ? h('div', null,
+          h('p', null, `${report.manifest.source} · ${evTime(report.manifest.firstDecision)} — ${evTime(report.manifest.endExclusive)} · 共 ${report.manifest.bars} 根，预热 ${report.manifest.warmup} 根`),
+          h('table', { style: { width: '100%', fontSize: 11 } },
+            h('thead', null, h('tr', null, ...['成交假设', '方向', '平仓笔数', '净盈亏（USDT）', '最大回撤'].map(v => h('th', { key: v }, v)))),
+            h('tbody', null, ...[...report.results, report.cash].map((row, i) => h('tr', { key: i, style: { textAlign: 'center' } },
+              h('td', null, row.execution === 'next-open' ? '次根开盘' : row.execution ? '信号收盘' : '现金持有'),
+              h('td', null, row.transformMode === 'reverse' ? '反向' : row.transformMode ? '正常' : '空仓'),
+              h('td', null, row.trades), h('td', null, row.pnl), h('td', null, row.maxDrawdownPct + '%'))))),
+          h('small', null, `单边手续费 ${report.manifest.fees.takerBps} bp · 滑点 ${report.manifest.fees.slippageBps} bp · 历史资金费和盘口未知`),
+          h('a', { download: 'd01-replay-manifest.json', style: { marginLeft: 10 },
+            href: 'data:application/json;charset=utf-8,' + encodeURIComponent(JSON.stringify(report.manifest, null, 2)) }, '下载数据清单')) : null,
         h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(260px,1fr))', gap: 8 } },
           cards.map(([title, value, body]) => h('div', { key: title, style: { border: `1px solid ${LINE}`, borderRadius: 10, padding: 10, background: 'var(--dsw-alias-bg-layer-1)' } },
             h('div', { style: { display: 'flex', alignItems: 'baseline', gap: 6 } },

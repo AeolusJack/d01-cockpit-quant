@@ -71,6 +71,7 @@ import { recordScenarioOutcome } from './quant/world/scenarios.js'
 import { listScenarios as worldScenarios, saveScenario as saveWorldScenario, removeScenario as removeWorldScenario } from './quant/world/scenarios.js'
 import { cacheKeys, proxyInfo } from './net.js'
 import { stateDir } from './quant/paths.js'
+import { replayInWorker } from './quant/replay-report.js'
 import { acquireLock, isLockHeld, lockStatus, releaseLock } from './quant/runtime-lock.js'
 import { createControlPlane } from './quant/agent-control.js'
 import { openAgentDb, closeAgentDb } from './quant/agent-db.js'
@@ -1113,6 +1114,15 @@ export function apply(ctx) {
     endpoint('archive/trades', async (url) => ({ trades: tradesOf(url.searchParams.get('day')) }))
 
     endpoint('archive/prune', async () => prune())
+
+    endpoint('research/replay', async url => {
+      const key = url.searchParams.get('key') ?? 'BTCUSDT'
+      const def = UNIVERSE.find(item => item.key === key && item.kind === 'perp')
+      if (!def) return { ok: false, error: '合约不在研究标的列表' }
+      const { fees, strategies } = loadConfig()
+      const bars = await perpBars(def.symbol, '1h', 420)
+      return replayInWorker({ key, bars, fees, strategies, now: Date.now() })
+    })
 
     endpoint('backtest', async (url) => {
       const key = url.searchParams.get('key') ?? 'BTCUSDT'
