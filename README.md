@@ -4,7 +4,7 @@ D-01 是 DeepSeek Harness 的一组量化插件：看盘、按纪律执行交易
 
 它全部在本地跑，Host 侧用 Node 标准库实现，浏览器侧只有一个打包产物。密钥、纸面账本和复盘数据都留在你自己的机器上。
 
-除 DSH 插件外，仓库还提供 **macOS 独立应用** `D-01 Cockpit.app`，复用同一套 Host 与前端，双击即可打开。设计与打包细节见 [`docs/DESKTOP-APP.md`](docs/DESKTOP-APP.md)。
+除 DSH 插件外，仓库还提供 **macOS 独立应用** `D-01 Cockpit.app`，复用同一套 Host 与前端，双击即可打开。核心设计与交易逻辑见 [`docs/CORE-DESIGN.md`](docs/CORE-DESIGN.md)，打包细节见 [`docs/DESKTOP-APP.md`](docs/DESKTOP-APP.md)。
 
 <img width="1200" height="800" alt="96e100f3-73b1-4957-a470-dcc8ee1dab97" src="https://github.com/user-attachments/assets/a263ef15-f947-438e-b286-4d8267bfa6d3" />
 <img width="1200" height="800" alt="50927c2c-be90-40d4-8e56-12c85f51e3f4" src="https://github.com/user-attachments/assets/5760de86-026f-4997-a117-45a7ced44596" />
@@ -181,7 +181,7 @@ d01-suite/
 ├── icon.svg  locale/{zh,en}.json
 ├── README.md / README.en.md / CHANGELOG.md / LICENSE
 ├── compatibility-matrix.json  # DSH/Node/上游 commit 兼容矩阵
-├── docs/                      # ARCHITECTURE / DATA-SOURCES / DESKTOP-APP / STRATEGY-AUTHORING / PROGRESS
+├── docs/                      # CORE-DESIGN / ARCHITECTURE / DATA-SOURCES / DESKTOP-APP / STRATEGY-AUTHORING / PROGRESS
 ├── apps/desktop/              # macOS 独立应用（Electron + 复用 Host/Client）
 ├── tests/                     # 245 项回归测试
 └── packages/

@@ -1,5 +1,6 @@
 # D-01 Cockpit 桌面应用：设计与打包方案
 
+> 仓库：`AeolusJack/d01-cockpit-quant`（私有开发仓库）
 > 版本：应用 1.0.6 / 插件 3.4.5  
 > 目标平台：macOS 12+，Intel 与 Apple Silicon 通用  
 > 代码位置：`apps/desktop/`

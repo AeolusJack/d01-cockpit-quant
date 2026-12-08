@@ -4,7 +4,7 @@ D-01 is a set of DeepSeek Harness quant plugins: market reading, disciplined exe
 
 Everything runs locally; the host side uses the Node standard library, and the browser side ships as one bundle. Keys, the paper ledger and review data stay on your machine.
 
-Besides the DSH plugin, the repository also ships a **standalone macOS app** (`D-01 Cockpit.app`) that reuses the same host and UI. See [`docs/DESKTOP-APP.md`](docs/DESKTOP-APP.md).
+Besides the DSH plugin, the repository also ships a **standalone macOS app** (`D-01 Cockpit.app`) that reuses the same host and UI. Core design and trading logic: [`docs/CORE-DESIGN.md`](docs/CORE-DESIGN.md); packaging: [`docs/DESKTOP-APP.md`](docs/DESKTOP-APP.md).
 
 ![Cockpit split screen](docs/images/market-radar-cn.png)
 
@@ -201,7 +201,7 @@ d01-suite/
 ├── icon.svg  locale/{zh,en}.json
 ├── README.md / README.en.md / CHANGELOG.md / LICENSE
 ├── compatibility-matrix.json  # DSH/Node/upstream commit matrix
-├── docs/                      # ARCHITECTURE / DATA-SOURCES / STRATEGY-AUTHORING / PROGRESS / SPEC-GAPS
+├── docs/                      # CORE-DESIGN / ARCHITECTURE / DATA-SOURCES / STRATEGY-AUTHORING / PROGRESS / SPEC-GAPS
 ├── apps/desktop/              # standalone macOS app (Electron, reuses host/UI)
 ├── tests/                     # 245 regression tests
 └── packages/

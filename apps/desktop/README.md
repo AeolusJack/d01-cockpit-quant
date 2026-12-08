@@ -8,6 +8,7 @@ Electron 窗口、DeepSeek 风格外壳和本地 HTTP 桥接，不维护第二�
 - 平台：macOS 12+，Intel + Apple Silicon 通用
 - 状态目录：`~/.dsh/d01-quant/state`（与 DSH 插件共享）
 
+核心交易逻辑见 [`docs/CORE-DESIGN.md`](../../docs/CORE-DESIGN.md)；
 完整设计、启动链路、安全边界、打包流水线和验证清单见
 [`docs/DESKTOP-APP.md`](../../docs/DESKTOP-APP.md)。
 
