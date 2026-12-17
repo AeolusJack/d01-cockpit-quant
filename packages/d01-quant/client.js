@@ -4809,6 +4809,11 @@ function createStore(initial) {
               style: { width: 92, fontSize: 9, padding: '2px 6px', borderRadius: 6, border: `1px solid ${LINE}`, background: 'transparent', color: INK },
             }),
             h(Chip, { onClick: () => { void loadEvolution({ keepNode: true }) } }, ev.busy ? '读取中…' : '刷新'),
+            ev.tab === 'graph' ? h(Chip, { onClick: async () => {
+              evPatch({ busy: true, note: null })
+              try { await postJson(`${API}/memory/concept/rebuild`, {}); await loadEvolution({ keepNode: false }) }
+              catch (error) { evPatch({ busy: false, error: String(error?.message ?? error) }) }
+            } }, '全量重建概念图') : null,
             h(Chip, { onClick: () => { void exportEvolution() } }, '导出证据'),
           ),
         ),
@@ -5118,6 +5123,18 @@ function createStore(initial) {
       const [busy, setBusy] = useState(false)
       useEffect(() => { setDraft(profile?.override ?? { enabled: false, direction: 0, riskScale: 1, thresholdDelta: 0, blockOpen: false }) }, [profile?.at])
       if (!profile) return null
+      const loadCold = async () => {
+        setColdBusy(true); setError(null)
+        try {
+          const from = new Date(`${coldFrom}T00:00:00`).getTime()
+          const to = new Date(`${coldTo}T23:59:59`).getTime()
+          const query = new URLSearchParams({ from: String(from), to: String(to), limit: '120' })
+          if (coldType) query.set('type', coldType)
+          const result = await readJson(`${API}/storage/cold/query?${query}`, 60000)
+          setColdRows(result.rows ?? [])
+          setNotice(`冷数据已加载：${result.rows?.length ?? 0} 条（扫描 ${result.scanned ?? 0} 条）`)
+        } catch (err) { setError(String(err?.message ?? err)) } finally { setColdBusy(false) }
+      }
       const save = async () => {
         setBusy(true)
         try { await postJson('world/override/save', draft); await onChange?.() } finally { setBusy(false) }
@@ -5918,6 +5935,11 @@ function createStore(initial) {
       const [info, setInfo] = useState(null)
       const [storage, setStorage] = useState(null)
       const [storageBusy, setStorageBusy] = useState(null)
+      const [coldFrom, setColdFrom] = useState(() => new Date(Date.now() - 90 * 86400000).toISOString().slice(0, 10))
+      const [coldTo, setColdTo] = useState(() => new Date().toISOString().slice(0, 10))
+      const [coldType, setColdType] = useState('')
+      const [coldRows, setColdRows] = useState(null)
+      const [coldBusy, setColdBusy] = useState(false)
       const [repoPath, setRepoPath] = useState('')
       const [auto, setAuto] = useState(false)
       const [busy, setBusy] = useState(null)
@@ -5936,7 +5958,7 @@ function createStore(initial) {
       const maintain = async () => {
         setStorageBusy('maintain'); setError(null); setNotice(null)
         try {
-          const result = await postJson('storage/maintain', { hotCapGb: 5, retentionDays: 14, vacuum: true }, 600000)
+          const result = await postJson('storage/maintain', { hotCapGb: 5, retentionDays: 90, snapshotRetentionDays: 14, vacuum: true }, 600000)
           setNotice(`已归档 ${result.archivedEvents} 条事件 / ${result.archivedFeatures} 条特征；热数据 ${fmtSize(result.after)}`)
           await loadStorage()
         } catch (err) { setError(String(err?.message ?? err)) } finally { setStorageBusy(null) }
@@ -5975,15 +5997,28 @@ function createStore(initial) {
         ),
         storage ? h('div', { style: { border: `1px solid ${LINE}`, borderRadius: 9, padding: 10, display: 'flex', flexDirection: 'column', gap: 5 } },
           h('div', { style: { fontWeight: 700, fontSize: 11 } }, '热数据 / 冷数据'),
-          h('div', { style: { color: MUTED } }, '热数据是当前可查询的工作集（上限 5 GB）；更早的原始行情/事件压缩进冷数据，并抽取成训练特征。冷数据不设上限，可放外接盘。'),
+          h('div', { style: { color: MUTED } }, '热数据是当前可查询的工作集（上限 5 GB）。行情快照保留 14 天；决策/轨迹/执行/复盘等结构事件保留 90 天，更早数据压缩进冷数据，查看时按时间范围加载。'),
           h('div', null, `热数据：${fmtSize(storage.hotBytes)} / 5 GB · 事件 ${storage.hotEvents} 条 · 可归档 ${storage.eligibleEvents} 条`),
           h('div', null, `冷数据：${fmtSize(storage.coldBytes)} · 归档事件 ${storage.cold.events} · 训练特征 ${storage.cold.features} · 训练集 ${storage.cold.training}`),
           h('div', { style: { color: MUTED, wordBreak: 'break-all' } }, `冷目录：${storage.coldDir}（设置 D01_COLD_DIR 可放外接盘）`),
-          h('div', { style: { color: MUTED } }, `最近整理：${storage.lastMaintenance ? new Date(storage.lastMaintenance).toLocaleString() : '尚未整理'} · 默认保留最近 ${storage.retentionDays} 天`),
+          h('div', { style: { color: MUTED } }, `最近整理：${storage.lastMaintenance ? new Date(storage.lastMaintenance).toLocaleString() : '尚未整理'} · 结构事件 ${storage.retentionDays} 天 / 行情快照 ${storage.snapshotRetentionDays ?? 14} 天`),
           h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 2 } },
             h(Chip, { onClick: () => { void maintain() }, disabled: Boolean(storageBusy) }, storageBusy === 'maintain' ? '整理中…' : '整理热数据'),
             h(Chip, { onClick: () => { void exportTrain() }, disabled: Boolean(storageBusy) }, storageBusy === 'train' ? '导出中…' : '导出训练集'),
             h(Chip, { onClick: () => { void loadStorage() }, disabled: Boolean(storageBusy) }, '刷新')),
+          h('div', { style: { borderTop: `1px solid ${LINE}`, marginTop: 6, paddingTop: 7, display: 'flex', flexDirection: 'column', gap: 5 } },
+            h('div', { style: { fontWeight: 700 } }, '冷数据按需查看（不加载进热库）'),
+            h('div', { style: { display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' } },
+              h('input', { type: 'date', value: coldFrom, onChange: e => setColdFrom(e.target.value), style: { fontSize: 9, padding: '3px 5px', border: `1px solid ${LINE}`, borderRadius: 6, background: 'transparent', color: INK } }),
+              h('span', { style: { color: MUTED } }, '→'),
+              h('input', { type: 'date', value: coldTo, onChange: e => setColdTo(e.target.value), style: { fontSize: 9, padding: '3px 5px', border: `1px solid ${LINE}`, borderRadius: 6, background: 'transparent', color: INK } }),
+              h('select', { value: coldType, onChange: e => setColdType(e.target.value), style: { fontSize: 9, padding: '3px 5px', border: `1px solid ${LINE}`, borderRadius: 6, background: 'transparent', color: INK } },
+                h('option', { value: '' }, '全部类型'), ['decision', 'execution.order', 'market.snapshot', 'risk.action', 'review', 'brain.report'].map(type => h('option', { key: type, value: type }, type))),
+              h(Chip, { onClick: () => { void loadCold() }, disabled: coldBusy }, coldBusy ? '加载中…' : '加载冷数据')),
+            coldRows ? (coldRows.length ? h('div', { style: { maxHeight: 180, overflowY: 'auto', border: `1px solid ${LINE}`, borderRadius: 7 } },
+              coldRows.map(row => h('div', { key: row.event_id, style: { padding: '4px 7px', borderBottom: `1px solid ${LINE}`, fontSize: 9 } },
+                `${new Date(row.occurred_at).toLocaleString()} · ${row.type} · ${row.instrument ?? ''} · ${String(row.payload ?? '').slice(0, 120)}`))) : h('div', { style: { color: MUTED } }, '该时间范围没有冷数据。')) : null,
+          ),
         ) : null,
         info ? h('div', { style: { border: `1px solid ${LINE}`, borderRadius: 9, padding: 10, display: 'flex', flexDirection: 'column', gap: 4 } },
           h('div', null, `仓库：${info.repoPath}${info.hasGit ? '' : '（首次同步会 git init）'}`),

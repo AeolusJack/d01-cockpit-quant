@@ -182,6 +182,16 @@ CREATE TABLE IF NOT EXISTS memory_graph_edges (
 CREATE INDEX IF NOT EXISTS memory_graph_edges_from ON memory_graph_edges(from_id);
 CREATE INDEX IF NOT EXISTS memory_graph_edges_to ON memory_graph_edges(to_id);
 
+-- Materialized human concept graph. It is maintained independently from the
+-- raw evidence graph and only refreshed when the event checkpoint changes.
+CREATE TABLE IF NOT EXISTS memory_concept_graph (
+  id           INTEGER PRIMARY KEY CHECK (id = 1),
+  range_key    TEXT NOT NULL,
+  last_rowid   INTEGER NOT NULL DEFAULT 0,
+  built_at     INTEGER NOT NULL,
+  payload      TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS memory_audit (
   id         TEXT PRIMARY KEY,
   event_id   TEXT,

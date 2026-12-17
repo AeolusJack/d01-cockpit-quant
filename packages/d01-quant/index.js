@@ -19,7 +19,7 @@ import { logEvent, recentEvents, orderView, venueInfo, pendingOrders } from './q
 import { getSession, start as startSession, stop as stopSession } from './quant/session.js'
 import { userStrategyInfo } from './quant/user.js'
 import { clearSecrets, isMasked, loadConfig, publicConfig, saveConfig, saveSizing, resetConfig, universeOf, secretsOf } from './quant/config.js'
-import { storageStatus, maintain, trainingInfo, exportTraining, hotBytes } from './quant/data-lifecycle.js'
+import { storageStatus, maintain, trainingInfo, exportTraining, hotBytes, queryCold } from './quant/data-lifecycle.js'
 import { applySettings, positions as venuePositions, balance as venueBalance, test as venueTest } from './quant/venue.js'
 import {
   applySettings as okxApplySettings,
@@ -1856,6 +1856,7 @@ export function apply(ctx) {
       const to = Number(url.searchParams.get('to') ?? 0) || Date.now()
       return { ok: true, ...conceptGraph(mem(), { from, to }) }
     })
+    endpoint('memory/concept/rebuild', async () => ({ ok: true, ...conceptGraph(mem(), { force: true }) }), 'POST')
 
     endpoint('memory/growth', async () => ({ ok: true, ...growthOf(mem()) }))
 
@@ -1950,6 +1951,13 @@ export function apply(ctx) {
 
     const cloudOf = () => ({ ...CLOUD_DEFAULTS, ...(loadConfig().cloud ?? {}) })
     endpoint('storage/status', async () => storageStatus())
+    endpoint('storage/cold/query', async (url) => queryCold({
+      from: Number(url.searchParams.get('from') ?? 0),
+      to: Number(url.searchParams.get('to') ?? Date.now()),
+      type: url.searchParams.get('type') ?? '',
+      q: url.searchParams.get('q') ?? '',
+      limit: Number(url.searchParams.get('limit') ?? 200),
+    }))
     endpoint('storage/maintain', async (_url, req) => {
       const body = await readJson(req).catch(() => ({}))
       return maintain({

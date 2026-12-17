@@ -9,7 +9,7 @@ process.env.D01_STATE_DIR = root
 process.env.D01_COLD_DIR = join(root, 'cold')
 
 const { openMemoryDb } = await import('../packages/d01-quant/quant/memory/store.js')
-const { archiveBatch, exportTraining, storageStatus } = await import('../packages/d01-quant/quant/data-lifecycle.js')
+const { archiveBatch, archiveOlderThan, exportTraining, storageStatus, queryCold } = await import('../packages/d01-quant/quant/data-lifecycle.js')
 
 test('archives old events, extracts market features and removes them from hot', async () => {
   const db = openMemoryDb(join(root, 'state', 'memory.db'))
@@ -47,6 +47,25 @@ test('hot storage status separates cold directory', () => {
   assert.ok(status.coldDir.endsWith('/cold'))
   assert.ok(status.hotDir.endsWith('/state'))
   assert.equal(status.hotCapGb, 5)
+})
+
+test('keeps structural decisions 90 days while archiving snapshot data at 14 days', async () => {
+  const db = openMemoryDb(join(root, 'state', 'memory.db'))
+  const insert = db.prepare('INSERT INTO memory_events(event_id,type,schema_version,occurred_at,payload,created_at) VALUES (?,?,?,?,?,?)')
+  const now = Date.now()
+  insert.run('decision-old', 'decision', 2, now - 60 * 86400000, '{"action":"wait"}', now)
+  insert.run('snapshot-old', 'market.snapshot', 2, now - 20 * 86400000, '{"instruments":[]}', now)
+  await archiveOlderThan({ db, batch: 100, maxBatches: 10 })
+  assert.equal(db.prepare("SELECT count(*) AS n FROM memory_events WHERE event_id = 'decision-old'").get().n, 1)
+  assert.equal(db.prepare("SELECT count(*) AS n FROM memory_events WHERE event_id = 'snapshot-old'").get().n, 0)
+  db.close()
+})
+
+test('loads archived events on demand by time window and type', async () => {
+  const result = await queryCold({ from: Date.now() - 200 * 86400000, to: Date.now(), type: 'market.snapshot', limit: 10 })
+  assert.equal(result.ok, true)
+  assert.ok(result.rows.length >= 1)
+  assert.equal(result.rows[0].type, 'market.snapshot')
 })
 
 test('cleanup test directory', () => {

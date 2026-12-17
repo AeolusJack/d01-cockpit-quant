@@ -9,7 +9,7 @@
  * external disk via D01_COLD_DIR.
  */
 import { createHash } from 'node:crypto'
-import { createGzip, createGunzip } from 'node:zlib'
+import { createGzip, createGunzip, gunzipSync } from 'node:zlib'
 import { createReadStream, createWriteStream, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
 import { join, relative, resolve } from 'node:path'
 import { pipeline } from 'node:stream/promises'
@@ -17,7 +17,8 @@ import { stateDir, coldDir } from './paths.js'
 import { memoryDb, memoryPath } from './memory/store.js'
 
 export const DEFAULT_HOT_CAP_GB = 5
-export const DEFAULT_RETENTION_DAYS = 14
+export const DEFAULT_RETENTION_DAYS = 90
+export const DEFAULT_SNAPSHOT_RETENTION_DAYS = 14
 const BYTES_PER_GB = 1024 * 1024 * 1024
 
 function listFiles(dir) {
@@ -132,13 +133,18 @@ function extractFeatures(row) {
   })).filter(row => row.key && Number.isFinite(row.ts))
 }
 
-function tableRows(db, limit, cutoff) {
-  return db.prepare(`SELECT rowid, * FROM memory_events WHERE occurred_at < ? ORDER BY occurred_at ASC, rowid ASC LIMIT ?`).all(cutoff, limit)
+function tableRows(db, limit, cutoff, snapshotCutoff = cutoff, snapshotOnly = false) {
+  if (snapshotOnly) {
+    return db.prepare(`SELECT rowid, * FROM memory_events WHERE type = 'market.snapshot' AND occurred_at < ? ORDER BY occurred_at ASC, rowid ASC LIMIT ?`).all(snapshotCutoff, limit)
+  }
+  return db.prepare(`SELECT rowid, * FROM memory_events
+    WHERE (type = 'market.snapshot' AND occurred_at < ?) OR (type <> 'market.snapshot' AND occurred_at < ?)
+    ORDER BY occurred_at ASC, rowid ASC LIMIT ?`).all(snapshotCutoff, cutoff, limit)
 }
 
 /** Archive one batch; returns null when nothing is eligible. */
-export async function archiveBatch(db, { limit = 300, cutoff = Date.now(), kind = 'events' } = {}) {
-  const rows = tableRows(db, limit, cutoff)
+export async function archiveBatch(db, { limit = 300, cutoff = Date.now(), snapshotCutoff = cutoff, snapshotOnly = false, kind = 'events' } = {}) {
+  const rows = tableRows(db, limit, cutoff, snapshotCutoff, snapshotOnly)
   if (!rows.length) return { rows: 0, bytes: 0, features: 0 }
   const dir = ensureCold()
   const first = rows[0].occurred_at
@@ -187,11 +193,12 @@ export async function archiveBatch(db, { limit = 300, cutoff = Date.now(), kind 
   return { rows: rows.length, bytes: eventEntry.bytes + (featureCount ? manifest.files[manifest.files.length - 1].bytes : 0), features: featureCount, from: first, to: last, files: [eventEntry.path, featureCount ? relative(dir, featureFile) : null].filter(Boolean) }
 }
 
-export async function archiveOlderThan({ db = memoryDb(), retentionDays = DEFAULT_RETENTION_DAYS, batch = 300, maxBatches = 1000, cutoff = null } = {}) {
+export async function archiveOlderThan({ db = memoryDb(), retentionDays = DEFAULT_RETENTION_DAYS, snapshotRetentionDays = DEFAULT_SNAPSHOT_RETENTION_DAYS, batch = 300, maxBatches = 1000, cutoff = null, snapshotCutoff = null, snapshotOnly = false } = {}) {
   const limit = cutoff ?? Date.now() - retentionDays * 86400000
+  const snapLimit = snapshotCutoff ?? Date.now() - snapshotRetentionDays * 86400000
   let rows = 0, features = 0, bytes = 0, batches = 0, from = null, to = null
   while (batches < maxBatches) {
-    const result = await archiveBatch(db, { limit: batch, cutoff: limit })
+    const result = await archiveBatch(db, { limit: batch, cutoff: limit, snapshotCutoff: snapLimit, snapshotOnly })
     if (!result.rows) break
     rows += result.rows; features += result.features; bytes += result.bytes; batches += 1
     from = from == null ? result.from : Math.min(from, result.from)
@@ -200,13 +207,45 @@ export async function archiveOlderThan({ db = memoryDb(), retentionDays = DEFAUL
   return { rows, features, bytes, batches, from, to }
 }
 
+/** Load archived raw events on demand. Cold files stay compressed until a view asks for a time/type window. */
+export async function queryCold({ from = 0, to = Date.now(), type = '', q = '', limit = 200 } = {}) {
+  const manifest = readManifest()
+  const files = manifest.files
+    .filter(file => file.kind === 'events' && file.path && file.to >= from && file.from <= to)
+    .sort((a, b) => b.from - a.from)
+  const max = Math.max(1, Math.min(Number(limit) || 200, 1000))
+  const rows = []
+  let scanned = 0
+  let matched = 0
+  for (const file of files) {
+    const full = join(coldDir(), file.path)
+    if (!existsSync(full)) continue
+    let text = ''
+    try { text = gunzipSync(readFileSync(full)).toString('utf8') } catch { continue }
+    for (const line of text.split('\n')) {
+      if (!line) continue
+      scanned += 1
+      let row
+      try { row = JSON.parse(line) } catch { continue }
+      if (row.occurred_at < from || row.occurred_at > to) continue
+      if (type && row.type !== type) continue
+      if (q && !JSON.stringify(row).toLowerCase().includes(String(q).toLowerCase())) continue
+      matched += 1
+      if (rows.length < max) rows.push(row)
+    }
+    if (rows.length >= max) break
+  }
+  return { ok: true, rows, scanned, matched, files: files.length, limit: max }
+}
+
 export function storageStatus() {
   const paths = storagePaths()
   const manifest = readManifest()
   const db = memoryDb()
   const now = Date.now()
   const total = db.prepare('SELECT count(*) AS n, round(sum(length(payload))/1024.0/1024.0,1) AS mb FROM memory_events').get()
-  const eligible = db.prepare('SELECT count(*) AS n, round(sum(length(payload))/1024.0/1024.0,1) AS mb FROM memory_events WHERE occurred_at < ?').get(now - DEFAULT_RETENTION_DAYS * 86400000)
+  const eligibleSnapshots = db.prepare("SELECT count(*) AS n, round(sum(length(payload))/1024.0/1024.0,1) AS mb FROM memory_events WHERE type = 'market.snapshot' AND occurred_at < ?").get(now - DEFAULT_SNAPSHOT_RETENTION_DAYS * 86400000)
+  const eligibleHistory = db.prepare("SELECT count(*) AS n, round(sum(length(payload))/1024.0/1024.0,1) AS mb FROM memory_events WHERE type <> 'market.snapshot' AND occurred_at < ?").get(now - DEFAULT_RETENTION_DAYS * 86400000)
   return {
     ok: true,
     hotDir: paths.hot,
@@ -214,27 +253,30 @@ export function storageStatus() {
     hotCapGb: DEFAULT_HOT_CAP_GB,
     hotEvents: total.n,
     hotPayloadMb: total.mb ?? 0,
-    eligibleEvents: eligible.n,
-    eligiblePayloadMb: eligible.mb ?? 0,
+    eligibleEvents: (eligibleSnapshots.n ?? 0) + (eligibleHistory.n ?? 0),
+    eligiblePayloadMb: Number(((eligibleSnapshots.mb ?? 0) + (eligibleHistory.mb ?? 0)).toFixed(1)),
+    eligibleSnapshots: eligibleSnapshots.n ?? 0,
+    eligibleHistory: eligibleHistory.n ?? 0,
     coldDir: paths.cold,
     coldBytes: coldBytes(),
     cold: manifest.totals,
     coldFiles: manifest.files.length,
     lastMaintenance: manifest.updatedAt,
     retentionDays: DEFAULT_RETENTION_DAYS,
+    snapshotRetentionDays: DEFAULT_SNAPSHOT_RETENTION_DAYS,
   }
 }
 
-export async function maintain({ hotCapGb = DEFAULT_HOT_CAP_GB, retentionDays = DEFAULT_RETENTION_DAYS, vacuum = true, force = false, batch = 300 } = {}) {
+export async function maintain({ hotCapGb = DEFAULT_HOT_CAP_GB, retentionDays = DEFAULT_RETENTION_DAYS, snapshotRetentionDays = DEFAULT_SNAPSHOT_RETENTION_DAYS, vacuum = true, force = false, batch = 300 } = {}) {
   const db = memoryDb()
   const before = hotBytes()
   const cap = hotCapGb * BYTES_PER_GB
   const cutoff = Date.now() - retentionDays * 86400000
-  let result = await archiveOlderThan({ db, cutoff, batch, maxBatches: 100000 })
+  let result = await archiveOlderThan({ db, retentionDays, snapshotRetentionDays, batch, maxBatches: 100000 })
   // If the hot store is still over its cap, move the oldest remaining raw
   // snapshots first; decisions/experiences stay hot longer.
   if (hotBytes() > cap) {
-    const extra = await archiveOlderThan({ db, cutoff: Date.now() - 2 * 86400000, batch, maxBatches: 100000 })
+    const extra = await archiveOlderThan({ db, cutoff: 0, snapshotCutoff: Date.now() - 2 * 86400000, snapshotOnly: true, batch, maxBatches: 100000 })
     result = { ...result, rows: result.rows + extra.rows, features: result.features + extra.features, bytes: result.bytes + extra.bytes, batches: result.batches + extra.batches }
   }
   let vacuumed = false

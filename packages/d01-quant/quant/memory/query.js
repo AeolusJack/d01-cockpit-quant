@@ -357,7 +357,7 @@ export { getEvent, getScenario }
  * readable as the run grows. Node counts and samples always point back to the
  * raw events, so aggregation never hides the underlying evidence.
  */
-export function conceptGraph(db, { from, to } = {}) {
+function computeConceptGraph(db, { from, to } = {}) {
   const range = { from: from ?? 0, to: to ?? Date.now() }
   const events = db.prepare('SELECT * FROM memory_events WHERE occurred_at BETWEEN ? AND ? ORDER BY occurred_at DESC LIMIT 12000').all(range.from, range.to)
   const parse = text => { try { return JSON.parse(text ?? '{}') ?? {} } catch { return {} } }
@@ -503,6 +503,33 @@ export function conceptGraph(db, { from, to } = {}) {
     totals: { ...counts, experiences: expRows.length, coreCells: coreCount, auditPending: auditCount, versions },
     quality,
   }
+}
+
+/**
+ * Public concept graph entry. The projection is stored separately from raw
+ * events and refreshed only when the event checkpoint changes (or when the
+ * caller explicitly asks for a full rebuild). A range/day cache keeps the
+ * page from scanning the same hot rows on every render.
+ */
+export function conceptGraph(db, { from = 0, to = Date.now(), force = false } = {}) {
+  const range = { from: from ?? 0, to: to ?? Date.now() }
+  const rangeKey = `${new Date(range.from).toISOString().slice(0, 10)}|${new Date(range.to).toISOString().slice(0, 10)}`
+  const lastRowid = db.prepare('SELECT COALESCE(MAX(rowid), 0) AS n FROM memory_events').get()?.n ?? 0
+  const cached = db.prepare('SELECT * FROM memory_concept_graph WHERE id = 1').get()
+  if (!force && cached && cached.range_key === rangeKey && cached.last_rowid === lastRowid) {
+    try {
+      return { ...JSON.parse(cached.payload), cached: true, checkpoint: lastRowid, builtAt: cached.built_at }
+    } catch { /* rebuild below */ }
+  }
+  const result = computeConceptGraph(db, range)
+  const builtAt = Date.now()
+  try {
+    db.prepare(`INSERT INTO memory_concept_graph (id, range_key, last_rowid, built_at, payload)
+      VALUES (1, ?, ?, ?, ?)
+      ON CONFLICT(id) DO UPDATE SET range_key = excluded.range_key, last_rowid = excluded.last_rowid,
+      built_at = excluded.built_at, payload = excluded.payload`).run(rangeKey, lastRowid, builtAt, JSON.stringify(result))
+  } catch { /* cache is optional */ }
+  return { ...result, cached: false, checkpoint: lastRowid, builtAt }
 }
 
 const REGIME_LABEL = { trendUp: '上升趋势', trendDown: '下降趋势', range: '震荡', squeeze: '收口', expansion: '扩张', unknown: '未知' }
