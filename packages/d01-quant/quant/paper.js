@@ -125,7 +125,7 @@ export function equityOf(state, marks) {
  * Costs: entry fee + slippage were charged when the position opened, the exit
  * fee + slippage are charged here, and accrued funding is settled with the trade.
  */
-function closePosition(state, key, position, price, reason, ts, costs, portion = 1) {
+export function closePosition(state, key, position, price, reason, ts, costs, portion = 1) {
   const sign = position.side === 'long' ? 1 : -1
   const ratio = Math.min(1, Math.max(0, portion))
   if (!(ratio > 0)) return null
@@ -297,7 +297,7 @@ export function step(state, updates, { threshold = PAPER_DEFAULTS.threshold, ts 
       } else if (sign > 0 ? update.high >= position.target1 : update.low <= position.target1) {
         exit = position.target1
         reason = 'target'
-      } else if (update.direction && update.direction !== position.side && update.conviction >= threshold * 1.2) {
+      } else if (update.direction && update.direction !== position.side && update.conviction >= threshold) {
         exit = update.price
         reason = 'flip'
       }

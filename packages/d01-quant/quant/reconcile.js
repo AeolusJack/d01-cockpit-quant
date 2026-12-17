@@ -45,3 +45,25 @@ export async function check(local = {}, info = venueInfo(), adapter = info.venue
     return { ok: null, error: String(error?.message ?? error).slice(0, 160), venue: info.venue, checkedAt: Date.now() }
   }
 }
+
+
+/**
+ * Close exchange-side extras / flipped positions during an automatic reconcile.
+ * Missing local rows are closed only in the ledger by the caller; no exchange
+ * order is sent for them. Returns the symbols that were acted on.
+ */
+export async function closeRemotePositions(diff = {}, info = venueInfo(), adapter = info.venue === 'okx' ? okx : binance) {
+  const rows = [...(diff.extra ?? []), ...(diff.flipped ?? [])]
+  const acted = []
+  for (const row of rows) {
+    if (!row?.key || !(Number(row.qty) > 0)) continue
+    const side = row.side === 'long' ? 'SELL' : 'BUY'
+    try {
+      await adapter.marketOrder({ key: row.key, symbol: row.key, side, qty: row.qty, reduceOnly: true, canSend: () => true })
+      acted.push({ key: row.key, side: row.side, qty: row.qty, action: 'close-remote' })
+    } catch (error) {
+      acted.push({ key: row.key, side: row.side, qty: row.qty, action: 'close-failed', error: String(error?.message ?? error).slice(0, 120) })
+    }
+  }
+  return acted
+}

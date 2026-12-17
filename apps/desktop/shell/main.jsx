@@ -117,6 +117,7 @@ function Shell() {
         </div>
         <div className="titlebar-right">
           {readonly ? <button className="handoff-button" type="button" onClick={() => takeover(forceReady)} title={handoffNote || '请求 DSH 内的 D-01 释放写锁'} >{forceReady ? '强制接管' : '接管写入'}</button> : null}
+          <button className="theme-button" type="button" title={theme === 'dark' ? '切换到日间模式' : '切换到夜间模式'} onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}>{theme === 'dark' ? '☀' : '☾'}</button>
           <span className={`local-pill${readonly ? ' readonly' : ''}`} title={readonly ? (handoffNote || 'DSH 内的 D-01 正在占用状态库；本应用只读。先在 DSH 停止量化，再点接管写入。') : '所有数据保存在本机'}>
             <i className="local-dot" /> {readonly ? '只读 · 另一实例运行中' : '本地运行 · 数据不出机'}
           </span>

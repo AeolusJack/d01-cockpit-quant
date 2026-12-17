@@ -30,7 +30,7 @@ import { readFileSync, writeFileSync } from 'node:fs'
 import { stateDir } from './paths.js'
 import { kindOf as notifyKind, notify } from './notify.js'
 import { submitProposal, replayOrders } from './order-settlement.js'
-import { check as reconcileLive } from './reconcile.js'
+import { check as reconcileLive, closeRemotePositions } from './reconcile.js'
 import { captureTick, configFingerprint } from './memory/capture.js'
 import { gateFor, structuredCore } from './memory/core.js'
 import { currentWorldProfile, currentWorldScore, strategicScale } from './world/index.js'
@@ -661,11 +661,31 @@ async function buildSnapshot({ tick = false } = {}) {
     if (armed && (reconcileState.accountFingerprint !== venueInfo().accountFingerprint || recovery.blocked || Date.now() - (reconcileState.checkedAt ?? 0) > 60000)) {
       try {
         const next = await reconcileLive(current.positions ?? {})
-        if (next.ok === false && reconcileState.ok !== false) {
-          logEvent({ kind: 'risk', action: 'reconcile', status: 'blocked', venue: venueInfo().venue, reason: '账面与交易所持仓不一致，已暂停新开仓', missing: next.missing, extra: next.extra, flipped: next.flipped })
-          pushMessage({ category: 'risk', title: '实盘对账不一致 · 已暂停新开仓', body: `账面缺失 ${next.missing?.length ?? 0} · 多出 ${next.extra?.length ?? 0} · 方向相反 ${next.flipped?.length ?? 0}，请核对交易所持仓。`, meta: { diff: next }, action: { type: 'open-panel', view: 'desk' } })
+        if (next.ok === false) {
+          const sig = JSON.stringify({
+            missing: (next.missing ?? []).map(row => row.key).sort(),
+            extra: (next.extra ?? []).map(row => `${row.key}:${row.side}:${row.qty}`).sort(),
+            flipped: (next.flipped ?? []).map(row => `${row.key}:${row.side}`).sort(),
+          })
+          const canAutoRepair = reconcileState.autoRepairSig !== sig || Date.now() - (reconcileState.autoRepairAt ?? 0) > 300000
+          if (canAutoRepair) {
+            const acted = await closeRemotePositions(next)
+            const ts = Date.now()
+            // Missing/flipped local rows must also disappear from the strategy
+            // ledger; otherwise the next open would still see a ghost position.
+            for (const row of [...(next.missing ?? []), ...(next.flipped ?? [])]) {
+              const position = state.positions?.[row.key]
+              if (position) paper.closePosition(state, row.key, position, Number(position.lastPrice ?? position.entry), 'reconcile', ts, { takerBps: 0, slippageBps: 0 })
+            }
+            reconcileState = { ...next, autoRepairAt: ts, autoRepairSig: sig, autoRepairActed: acted }
+            logEvent({ kind: 'risk', action: 'reconcile', status: 'auto-repaired', venue: venueInfo().venue, reason: '自动对账：平掉多余/反向仓，删除账面缺失仓', acted, missing: next.missing, extra: next.extra, flipped: next.flipped })
+            pushMessage({ category: 'risk', title: '实盘对账已自动平单', body: `已处理多余 ${next.extra?.length ?? 0} · 反向 ${next.flipped?.length ?? 0} · 账面缺失 ${next.missing?.length ?? 0}，下一轮复核一致后自动恢复开仓。`, meta: { diff: next, acted }, action: { type: 'open-panel', view: 'desk' } })
+          } else {
+            reconcileState = next
+          }
+        } else {
+          reconcileState = next
         }
-        reconcileState = next
       } catch (error) {
         reconcileState = { ok: null, error: String(error?.message ?? error).slice(0, 160), checkedAt: Date.now() }
       }
@@ -708,7 +728,7 @@ async function buildSnapshot({ tick = false } = {}) {
     events = result.events
     current = result.state
     paper.saveState(current)
-    try { recordAutotrain({ equity: current.equity, closed: result.events ?? [], trades: current.trades ?? [], openPositions: Object.values(current.positions ?? {}) }) } catch { /* 训练状态写入失败不影响交易 */ }
+    try { recordAutotrain({ equity: current.equity, closed: result.events ?? [], trades: current.trades ?? [], openPositions: Object.values(current.positions ?? {}), source: venueInfo().simulated ? 'paper' : 'live' }) } catch { /* 训练状态写入失败不影响交易 */ }
     for (const trail of result.trails ?? []) {
       logEvent({
         kind: 'trail',

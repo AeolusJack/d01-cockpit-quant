@@ -138,11 +138,22 @@ export function progressOf(state, equity) {
     pnl: Number((num(equity) - num(start)).toFixed(2)),
     realizedPnl: Number((state.journal ?? []).reduce((sum, trade) => sum + num(trade.pnl), 0).toFixed(2)),
     trades: (state.journal ?? []).length,
+    bySource: (() => {
+      const groups = {}
+      for (const trade of (state.journal ?? [])) {
+        const key = trade.source === 'live' ? 'live' : 'paper'
+        const row = groups[key] ?? { trades: 0, realisedPnl: 0 }
+        row.trades += 1
+        row.realisedPnl = Number((row.realisedPnl + num(trade.pnl)).toFixed(2))
+        groups[key] = row
+      }
+      return { live: { trades: 0, realisedPnl: 0, ...groups.live }, paper: { trades: 0, realisedPnl: 0, ...groups.paper } }
+    })(),
   }
 }
 
 /** 收盘后调用：按本轮结果小步调整风险；达标/超回撤时停手并留痕。 */
-export function recordAutotrain({ equity, closed = [], trades = [], openPositions = [] } = {}) {
+export function recordAutotrain({ equity, closed = [], trades = [], openPositions = [], source = 'paper' } = {}) {
   const state = load()
   if (!state.enabled) return { ...state, progress: progressOf(state, equity) }
   state.openPositions = (Array.isArray(openPositions) ? openPositions : []).map(position => ({
@@ -176,6 +187,7 @@ export function recordAutotrain({ equity, closed = [], trades = [], openPosition
       regime: trade.regime ?? null,
       strategyIds: Array.isArray(trade.strategyIds) ? trade.strategyIds : [],
       openedAt: trade.openedAt ?? null,
+      source: trade.source ?? source,
     }].slice(-200)
   }
   state.peakEquity = Math.max(num(state.peakEquity, equity), num(equity))

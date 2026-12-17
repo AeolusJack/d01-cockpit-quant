@@ -132,6 +132,17 @@ async function signedCall(method, path, payload, simulatedOverride, canSend) {
   return { rows: body.data, simulated, status: res.status }
 }
 
+
+let posModeCache = { at: 0, mode: 'net_mode' }
+async function positionMode() {
+  if (Date.now() - posModeCache.at < 60_000) return posModeCache.mode
+  try {
+    const rows = await signed('GET', '/api/v5/account/config')
+    posModeCache = { at: Date.now(), mode: rows[0]?.posMode === 'long_short_mode' ? 'long_short_mode' : 'net_mode' }
+  } catch { posModeCache = { at: Date.now(), mode: 'net_mode' } }
+  return posModeCache.mode
+}
+
 async function signed(method, path, payload) {
   const { rows } = await signedCall(method, path, payload)
   return rows
@@ -190,11 +201,17 @@ export async function contractsFor(key, baseQty) {
 
 export async function setLeverage(key, leverage, mgnMode = 'isolated') {
   const instId = instIdOf(key)
-  const rows = await signed('POST', '/api/v5/account/set-leverage', {
-    instId,
-    lever: String(leverage),
-    mgnMode,
-  })
+  const mode = await positionMode()
+  const sides = mode === 'long_short_mode' ? ['long', 'short'] : [undefined]
+  let rows = []
+  for (const posSide of sides) {
+    rows = await signed('POST', '/api/v5/account/set-leverage', {
+      instId,
+      lever: String(leverage),
+      mgnMode,
+      ...(posSide ? { posSide } : {}),
+    })
+  }
   return { instId, mgnMode, leverage, ok: rows.length > 0 }
 }
 
@@ -214,6 +231,7 @@ export async function marketOrder({ key, side, qty, reduceOnly = false, clientOr
     sz: String(sz),
   }
   if (reduceOnly) payload.reduceOnly = 'true'
+  if (await positionMode() === 'long_short_mode') payload.posSide = payload.side === 'buy' ? 'long' : 'short'
   if (clientOrderId) payload.clOrdId = String(clientOrderId).replace(/[^a-zA-Z0-9]/g, '').slice(0, 32)
   const { rows } = await signedCall('POST', '/api/v5/trade/order', payload, undefined, canSend)
   const row = rows[0] ?? {}
