@@ -1,4 +1,4 @@
-const { app, BrowserWindow, shell, nativeTheme } = require('electron')
+const { app, BrowserWindow, shell, nativeTheme, globalShortcut } = require('electron')
 const path = require('node:path')
 const { pathToFileURL } = require('node:url')
 
@@ -51,6 +51,10 @@ async function boot() {
   win.once('ready-to-show', () => { win.show(); win.focus() })
   win.on('closed', () => { if (mainWindow === win) mainWindow = null })
   await win.loadURL(serverHandle.url)
+  globalShortcut.register('CommandOrControl+Shift+D', () => {
+    if (win.isDestroyed()) return
+    win.webContents.executeJavaScript(`(() => { const d = document.documentElement; const next = d.dataset.theme === 'dark' ? 'light' : 'dark'; d.dataset.theme = next; try { localStorage.setItem('d01-theme', next) } catch {} })()`)
+  })
   win.show()
   app.focus({ steal: true })
   booting = false

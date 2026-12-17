@@ -230,8 +230,14 @@ export async function marketOrder({ key, side, qty, reduceOnly = false, clientOr
     ordType: 'market',
     sz: String(sz),
   }
-  if (reduceOnly) payload.reduceOnly = 'true'
-  if (await positionMode() === 'long_short_mode') payload.posSide = payload.side === 'buy' ? 'long' : 'short'
+  const mode = await positionMode()
+  if (mode === 'long_short_mode') {
+    // OKX 双向持仓模式不接受 reduceOnly；用 posSide 区分开/平仓。
+    // BUY+short 平空，SELL+long 平多。
+    payload.posSide = payload.side === 'buy' ? (reduceOnly ? 'short' : 'long') : (reduceOnly ? 'long' : 'short')
+  } else if (reduceOnly) {
+    payload.reduceOnly = 'true'
+  }
   if (clientOrderId) payload.clOrdId = String(clientOrderId).replace(/[^a-zA-Z0-9]/g, '').slice(0, 32)
   const { rows } = await signedCall('POST', '/api/v5/trade/order', payload, undefined, canSend)
   const row = rows[0] ?? {}

@@ -10,6 +10,7 @@ function Shell() {
   const [Main, setMain] = React.useState(null)
   const [mainProps, setMainProps] = React.useState(null)
   const [readonly, setReadonly] = React.useState(false)
+  const [theme, setTheme] = React.useState(() => { try { return localStorage.getItem('d01-theme') === 'dark' ? 'dark' : 'light' } catch { return 'light' } })
   const [handoffNote, setHandoffNote] = React.useState('')
   const [forceReady, setForceReady] = React.useState(false)
   const handoffBusy = React.useRef(false)
@@ -30,6 +31,11 @@ function Shell() {
       handoffBusy.current = false
     }
   }, [])
+
+  React.useEffect(() => {
+    document.documentElement.dataset.theme = theme
+    try { localStorage.setItem('d01-theme', theme) } catch { /* ignore */ }
+  }, [theme])
 
   React.useEffect(() => {
     let alive = true
