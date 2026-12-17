@@ -228,9 +228,11 @@ export function openMemoryDb(location) {
   if (target !== ':memory:') mkdirSync(join(target, '..'), { recursive: true })
   const db = new DatabaseSync(target)
   db.exec('PRAGMA journal_mode = WAL')
-  db.exec('PRAGMA synchronous = FULL')
+  db.exec('PRAGMA synchronous = NORMAL')
   db.exec('PRAGMA busy_timeout = 4000')
   db.exec('PRAGMA foreign_keys = ON')
+  db.exec('PRAGMA cache_size = -20000')
+  db.exec('PRAGMA temp_store = MEMORY')
   db.exec(SCHEMA)
   const version = Number(db.prepare('SELECT value FROM memory_meta WHERE key = ?').get('schema_version')?.value ?? 0)
   if (!version) {
@@ -672,11 +674,13 @@ export function metaSet(db, key, value) {
   db.prepare('INSERT OR REPLACE INTO memory_meta (key, value) VALUES (?, ?)').run(key, JSON.stringify(value))
 }
 
+let statsCache = { at: 0, value: null }
 export function memoryStats(db) {
+  if (statsCache.value && Date.now() - statsCache.at < 30000) return statsCache.value
   const dbPath = memoryPath()
   let bytes = 0
   try { bytes = statSync(dbPath).size } catch { /* not created yet */ }
-  return {
+  const value = {
     path: dbPath,
     bytes,
     events: countEvents(db),
@@ -688,6 +692,8 @@ export function memoryStats(db) {
     edges: db.prepare('SELECT COUNT(*) AS n FROM memory_graph_edges').get().n,
     schemaVersion: Number(metaGet(db, 'schema_version', 1)),
   }
+  statsCache = { at: Date.now(), value }
+  return value
 }
 
 export function prune(db, options = {}) {

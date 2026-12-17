@@ -304,10 +304,12 @@ export function evidenceGaps(db, options = {}) {
   }
 }
 
+let summaryCache = { at: 0, value: null }
 export function summary(db) {
+  if (summaryCache.value && Date.now() - summaryCache.at < 30000) return summaryCache.value
   const stats = diskGuard(db)
   const lastRun = db.prepare("SELECT run_id, MAX(occurred_at) AS at FROM memory_events WHERE run_id IS NOT NULL GROUP BY run_id ORDER BY at DESC LIMIT 1").get()
-  return {
+  const value = {
     ok: true,
     storage: stats,
     lastRun: lastRun ? { runId: lastRun.run_id, at: lastRun.at } : null,
@@ -315,6 +317,8 @@ export function summary(db) {
     lastPrune: metaGet(db, 'prune.last', null),
     counts: memoryStats(db),
   }
+  summaryCache = { at: Date.now(), value }
+  return value
 }
 
 export function researchExport(db, options = {}) {
