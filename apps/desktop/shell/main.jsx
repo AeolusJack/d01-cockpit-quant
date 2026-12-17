@@ -35,7 +35,16 @@ function Shell() {
   React.useEffect(() => {
     document.documentElement.dataset.theme = theme
     try { localStorage.setItem('d01-theme', theme) } catch { /* ignore */ }
+    try { window.d01Desktop?.setTheme?.(theme) } catch { /* browser preview */ }
   }, [theme])
+
+  React.useEffect(() => {
+    // Windows uses Electron's native Window Controls Overlay on the right; the
+    // CSS drops the 86px macOS traffic-light gutter and reserves ~148px there.
+    const platform = window.d01Desktop?.platform ?? ''
+    const isWindows = platform === 'win32' || /Windows/i.test(navigator.userAgent)
+    document.documentElement.classList.toggle('platform-win', isWindows)
+  }, [])
 
   React.useEffect(() => {
     let alive = true

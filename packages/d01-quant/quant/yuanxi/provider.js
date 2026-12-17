@@ -42,6 +42,7 @@ import {
   trainMtf,
   activateMtf,
 } from './mtf.js'
+import { trainUnified, activateUnified, unifiedClient } from './unified.js'
 import { MTF_TIMEFRAMES } from './mtf-collector.js'
 
 const STATE_VERSION = 1
@@ -153,8 +154,10 @@ export function resolveYuanxiConfig(config) {
     enabled: Boolean(raw.enabled),
     mode: raw.mode === 'advisory' ? 'advisory' : 'primary',
     // 'ys' keeps the frozen 1h-bar/8h-horizon 43-factor ensemble. 'mtf' selects
-    // the separately trained YUANSHI-MTF timeframe models (see mtf.js).
-    engine: raw.engine === 'mtf' ? 'mtf' : 'ys',
+    // the separately trained YUANSHI-MTF timeframe models. 'unified' is the
+    // parameter-conditioned family: one weight set for every timeframe and
+    // horizon (see unified.js). MTF scheduling is reused for unified.
+    engine: raw.engine === 'unified' ? 'unified' : raw.engine === 'mtf' ? 'mtf' : 'ys',
     timeframe: MTF_TIMEFRAMES[raw.timeframe] ? raw.timeframe : '12h',
     horizonBars: clamp(raw.horizonBars, 1, 24, 1),
     delayMs: clamp(raw.delaySec, 0, 60, 5) * 1000,
@@ -565,8 +568,9 @@ export async function prepareYuanxi({ defs = [], config, marketVenue = 'binance'
   if (!cfg.enabled) {
     return { enabled: false, mode: cfg.mode, venue: null, covered: new Set(), signals: new Map(), staleKeys: [], neverSeen: new Set(), status: { enabled: false, service: RUNTIME.service?.ok ?? null } }
   }
-  if (cfg.engine === 'mtf') {
-    return prepareMtf({ cfg, defs, now, awaitRefresh, client: makeClient(cfg, client), http })
+  if (cfg.engine === 'mtf' || cfg.engine === 'unified') {
+    const api = makeClient(cfg, client)
+    return prepareMtf({ cfg, defs, now, awaitRefresh, client: cfg.engine === 'unified' ? unifiedClient(api) : api, http })
   }
   loadState(now)
   try {
@@ -643,8 +647,9 @@ export async function prepareYuanxi({ defs = [], config, marketVenue = 'binance'
 export async function manualYuanxiRefresh({ config, defs = [], now = Date.now(), allowLate = false, marketVenue = 'binance', client, collector, http } = {}) {
   loadState(now)
   const cfg = resolveYuanxiConfig(config)
-  if (cfg.engine === 'mtf') {
-    return manualMtfRefresh({ cfg, defs, now, client: makeClient(cfg, client), http })
+  if (cfg.engine === 'mtf' || cfg.engine === 'unified') {
+    const api = makeClient(cfg, client)
+    return manualMtfRefresh({ cfg, defs, now, client: cfg.engine === 'unified' ? unifiedClient(api) : api, http })
   }
   const venue = resolveVenue(cfg, marketVenue)
   const targets = yuanxiTargets(defs, venue)
@@ -731,13 +736,14 @@ export async function yuanxiStatus({ config, defs = [], now = Date.now(), market
   } catch (error) {
     snapshot = { ok: false, at: now, errors: [{ block: 'service', error: errorText(error) }], health: null, active: null, models: [], jobs: [], dataset: null }
   }
-  if (cfg.engine === 'mtf') {
+  if (cfg.engine === 'mtf' || cfg.engine === 'unified') {
+    const api = makeClient(cfg, client)
     return mtfStatusView({
       cfg,
       defs,
       now,
       snapshot,
-      client: makeClient(cfg, client),
+      client: cfg.engine === 'unified' ? unifiedClient(api) : api,
       configView: publicConfigView(cfg),
     })
   }
@@ -779,6 +785,39 @@ export async function yuanxiStatus({ config, defs = [], now = Date.now(), market
 
 export async function startYuanxiTraining({ config, overrides = {}, client, now = Date.now(), http } = {}) {
   const cfg = resolveYuanxiConfig(config)
+  if (cfg.engine === 'unified' || overrides?.unified === true) {
+    const api = unifiedClient(makeClient(cfg, client))
+    const result = await trainUnified({
+      cfg,
+      timeframes: overrides?.timeframes ?? overrides?.timeframe ?? null,
+      horizonBars: overrides?.horizonBars ?? overrides?.horizon_bars ?? 1,
+      symbols: overrides?.symbols ?? null,
+      historyBars: overrides?.historyBars ?? overrides?.history_bars ?? null,
+      options: overrides?.options ?? null,
+      client: api,
+      now,
+      http,
+    })
+    const model = result?.model ?? null
+    return {
+      raw: result,
+      job: model
+        ? {
+          id: model.version,
+          status: 'completed',
+          created_at: model.created_at ?? null,
+          finished_at: new Date().toISOString(),
+          modelVersion: model.version,
+          version: model.version,
+          gate: model.gate ?? null,
+          metrics: model.metrics ?? null,
+          kind: 'unified',
+          profiles: model.profiles ?? null,
+          device: model.device ?? null,
+        }
+        : null,
+    }
+  }
   if (cfg.engine === 'mtf' || overrides?.mtf === true) {
     const result = await trainMtf({
       cfg,
@@ -815,6 +854,10 @@ export async function startYuanxiTraining({ config, overrides = {}, client, now 
 
 export async function promoteYuanxiVersion({ config, version, reason, client } = {}) {
   const cfg = resolveYuanxiConfig(config)
+  if (String(version ?? '').startsWith('ys-unified-')) {
+    const raw = await activateUnified({ version: String(version), client: makeClient(cfg, client), reason })
+    return { raw, model: normalizeModel(raw?.model ?? null) }
+  }
   if (String(version ?? '').startsWith('ys-mtf-')) {
     const raw = await activateMtf({ cfg, version: String(version), client: makeClient(cfg, client), reason })
     return { raw, model: normalizeModel(raw?.model ?? null) }
@@ -824,6 +867,9 @@ export async function promoteYuanxiVersion({ config, version, reason, client } =
 
 export async function rejectYuanxiVersion({ config, version, reason, client } = {}) {
   const cfg = resolveYuanxiConfig(config)
+  if (String(version ?? '').startsWith('ys-unified-')) {
+    throw new Error('YUANSHI-Unified 版本通过重新训练或 activate 回退管理，不支持 reject')
+  }
   if (String(version ?? '').startsWith('ys-mtf-')) {
     throw new Error('YUANSHI-MTF 版本通过重新训练或 activate 回退管理，不支持 reject')
   }

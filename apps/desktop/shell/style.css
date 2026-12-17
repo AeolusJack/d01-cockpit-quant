@@ -182,3 +182,14 @@ body {
   color: var(--dsw-alias-label-secondary); cursor: pointer; font-size: 12px; line-height: 1;
 }
 .theme-button:hover { color: var(--dsw-alias-label-primary); }
+
+/* Windows: Electron titleBarStyle 'hidden' + titleBarOverlay draws the native
+   minimise / maximise / close buttons at the top right (height 44). Drop the
+   86px macOS traffic-light gutter, keep the right side clear of the overlay
+   (3 x ~46px), and make the bar opaque so it matches the overlay colour
+   (#f2f4f7 light / #0f1114 dark, kept in sync by electron/main.cjs). */
+.platform-win .titlebar {
+  padding: 0 148px 0 16px;
+  background: #f2f4f7;
+}
+.platform-win[data-theme="dark"] .titlebar { background: #0f1114; }

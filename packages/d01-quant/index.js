@@ -2041,7 +2041,7 @@ export function apply(ctx) {
       const patch = {}
       if ('enabled' in body) patch.enabled = body.enabled === true
       if ('mode' in body) patch.mode = body.mode === 'advisory' ? 'advisory' : 'primary'
-      if ('engine' in body) patch.engine = body.engine === 'mtf' ? 'mtf' : 'ys'
+      if ('engine' in body) patch.engine = body.engine === 'unified' ? 'unified' : body.engine === 'mtf' ? 'mtf' : 'ys'
       if ('timeframe' in body) {
         if (!MTF_TIMEFRAMES[body.timeframe]) return { ok: false, error: `不支持的周期 ${String(body.timeframe)}；可用：${Object.keys(MTF_TIMEFRAMES).join(' / ')}` }
         patch.timeframe = body.timeframe
@@ -2093,7 +2093,7 @@ export function apply(ctx) {
       const body = await readJson(req).catch(() => ({}))
       const source = body?.overrides && typeof body.overrides === 'object' ? body.overrides : body
       const keys = ['min_samples', 'min_train_samples', 'min_val_samples', 'min_new', 'min_improve', 'direction_tolerance', 'steps', 'lr', 'weight_decay', 'batch_size', 'val_fraction', 'auto_promote', 'reason',
-        'timeframe', 'horizonBars', 'historyBars', 'symbols', 'options', 'mtf']
+        'timeframe', 'timeframes', 'horizonBars', 'historyBars', 'symbols', 'options', 'mtf', 'unified']
       const overrides = {}
       for (const key of keys) if (source && source[key] !== undefined) overrides[key] = source[key]
       try {
@@ -2136,6 +2136,45 @@ export function apply(ctx) {
         return { ok: true, model, raw: result?.raw ?? null, job: result?.job ?? null }
       } catch (error) {
         logEvent({ kind: 'yuanxi', action: 'mtf-train', status: 'error', note: String(error?.message ?? error).slice(0, 160) })
+        return yuanxiError(error)
+      }
+    }, 'POST')
+
+    endpoint('yuanxi/unified/train', async (_url, req) => {
+      const body = await readJson(req).catch(() => ({}))
+      const config = loadConfig()
+      const base = config.yuanxi ?? {}
+      const requested = body?.timeframes ?? body?.timeframe ?? null
+      const timeframes = Array.isArray(requested)
+        ? requested
+        : typeof requested === 'string' && requested.trim()
+          ? requested.split(',').map(s => s.trim()).filter(Boolean)
+          : Object.keys(MTF_TIMEFRAMES)
+      const horizonBars = Math.max(1, Math.min(24, Math.round(Number(body?.horizonBars ?? 1) || 1)))
+      const forced = {
+        ...config,
+        yuanxi: {
+          ...base,
+          engine: 'unified',
+          timeframe: MTF_TIMEFRAMES[timeframes[0]] ? timeframes[0] : (base.timeframe ?? '12h'),
+          horizonBars,
+        },
+      }
+      const overrides = {
+        timeframes,
+        horizonBars,
+        historyBars: body?.historyBars ?? body?.bars ?? null,
+        symbols: body?.symbols ?? null,
+        options: body?.options ?? null,
+        unified: true,
+      }
+      try {
+        const result = await startYuanxiTraining({ config: forced, overrides })
+        const model = result?.raw?.model ?? null
+        logEvent({ kind: 'yuanxi', action: 'unified-train', status: model?.gate?.passed ? 'ok' : 'warn', note: `unified version=${model?.version ?? '—'} profiles=${Object.keys(model?.profiles ?? {}).length} passed=${(model?.gate?.passed_profiles ?? []).length}` })
+        return { ok: true, model, raw: result?.raw ?? null, job: result?.job ?? null }
+      } catch (error) {
+        logEvent({ kind: 'yuanxi', action: 'unified-train', status: 'error', note: String(error?.message ?? error).slice(0, 160) })
         return yuanxiError(error)
       }
     }, 'POST')

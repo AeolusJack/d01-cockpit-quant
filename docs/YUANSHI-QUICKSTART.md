@@ -1,26 +1,27 @@
 # YUANSHI 快速开始
 
-> 分支：`feat/yuanshi-integration` · 2026-12-17 实现基线（2026-12-18 校验）。
-> 适用：第一次在 D-01 上启动 YUANSHI 模型服务、跑多周期（默认 `12h`）或 `ys` 8 小时模型的纸面会话。
+> 分支：`feat/yuanshi-integration` · 2026-12-17 实现基线；2026-12-18 统一模型、GPU、缓存与 Windows 应用校验。
+> 适用：第一次在 D-01 上启动 YUANSHI 模型服务、训练统一模型、运行纸面会话。默认 `engine=unified`；逐周期 `engine=mtf` 与 `engine=ys` 是 legacy。
 
-环境就绪时，按下面的三步可在 5–10 分钟内跑起来。本文只覆盖纸面与观察；脚本不会把 `trading.mode` 改成 `live`，纸面 runner 在 live 模式直接拒绝。止盈、止损、时长、最多笔数只是本轮的停止条件，不保证盈利。模型说明见 [YUANSHI-INTEGRATION.md](YUANSHI-INTEGRATION.md)（`engine=ys`）与 [YUANSHI-MULTI-TIMEFRAME.md](YUANSHI-MULTI-TIMEFRAME.md)（`engine=mtf`）。
+环境就绪时，按下面的三步可在 5–10 分钟内跑起来（首次统一训练约 60 秒，之后命中缓存约 30 秒）。本文只覆盖纸面与观察；脚本不会把 `trading.mode` 改成 `live`，纸面 runner 在 live 模式直接拒绝。止盈、止损、时长、最多笔数只是本轮的停止条件，不保证盈利。模型说明见 [YUANSHI-UNIFIED.md](YUANSHI-UNIFIED.md)（统一模型，默认）、[YUANSHI-MULTI-TIMEFRAME.md](YUANSHI-MULTI-TIMEFRAME.md)（legacy 逐周期 MTF）、[YUANSHI-INTEGRATION.md](YUANSHI-INTEGRATION.md)（legacy `ys` 8 小时模型）；Windows 步骤见 [WINDOWS-APP.md](WINDOWS-APP.md)；演示见 [YUANSHI-DEMO.md](YUANSHI-DEMO.md)。
 
 ## 前置
 
 | 项目 | 要求 |
 | --- | --- |
 | 仓库 | `d01-cockpit-quant` 与 `Project-YUANSHI` 放在同一父目录（默认按此自动发现） |
-| Python | 3.12；`numpy` 与 `torch`（CPU 即可）。在 `Project-YUANSHI` 根目录执行 `python -m pip install -r requirements-service.txt` |
+| Python | 3.12；`numpy` 与 `torch`。GPU 用 CUDA 版 torch（本机为 `torch 2.6.0+cu124`，`requirements-gpu.txt`）；CPU 版也可运行，统一模型会回退 CPU（较慢） |
+| GPU（可选） | 统一模型默认优先 CUDA，不可用时回退 CPU；本次只在 RTX 4060 Ti + `torch 2.6.0+cu124` 上验证，其它显卡/驱动未验证 |
 | Node | ≥ 22.5（D-01 Host 使用 `node:sqlite`） |
-| 网络 | 首次训练与多周期调度要访问 Binance 合约公开 K 线 `fapi.binance.com`；需要代理时按 D-01 的代理变量设置（见 README「网络与代理」） |
-| DSH | 用面板观察时需要 DSH 1.x；不装 DSH 也能用无头纸面 runner |
-| 状态目录 | 状态根默认 `~/.dsh/d01-quant`（可用 `D01_STATE_DIR` 改）；服务 home 在 `<状态根>/state/yuanxi/service`，PID 与日志在 `<状态根>/state/yuanxi/run` |
+| 网络 | 统一训练首次要抓 32 条 Binance 合约公开 K 线序列（约 30–40 秒，可能触发 418 限流）；需要代理时按 D-01 的代理变量设置（见 README「网络与代理」） |
+| DSH / Windows | DSH 1.x 或 Windows 桌面应用用于面板观察；不装 DSH 也能用无头纸面 runner |
+| 状态目录 | 状态根默认 `~/.dsh/d01-quant`（`D01_STATE_DIR` 可改）；服务 home 在 `<状态根>/state/yuanxi/service`，PID 与日志在 `<状态根>/state/yuanxi/run`，统一模型历史缓存在 `<状态根>/state/yuanxi/cache/bars` |
 
 两点说明：
 
 - **PowerShell 执行策略**：直接运行 `.ps1` 被阻止时，改用
   `powershell -NoProfile -ExecutionPolicy Bypass -File .\scripts\start-yuanshi-paper.ps1`（其他脚本同理）。macOS/Linux 用同名 `.sh` 脚本。
-- **runtime lock**：纸面 runner 启动时要独占 state 目录的写锁。DSH 里加载着 D-01 量化时它已持锁，runner 会退出并在 `runner.log` 写 `状态目录已被另一个 D-01 实例持有（pid …）；先停止 DSH 面板中的量化实例`。要么先让 DSH 里的 D-01 量化实例退出（卸载/停用插件或退出 DSH；只停止一轮会话不释放插件持有的锁）再跑 runner，要么不用 runner，直接在 DSH 面板里训练和启动纸面会话（同一套 `engine` / `paper` / `risk` 与同一本纸面账本）。runner 起来后再打开 DSH 面板，D-01 以只读实例加载，可查看状态。
+- **runtime lock**：纸面 runner 启动时要独占 state 目录的写锁。DSH 里加载着 D-01 量化或桌面应用正在写同一状态根时，它已持锁，runner 会退出并在 `runner.log` 写 `状态目录已被另一个 D-01 实例持有（pid …）；先停止 DSH 面板中的量化实例`。要么先让 DSH 的 D-01 量化实例退出（卸载/停用插件或退出 DSH；只停止一轮会话不释放插件持有的锁）或退出桌面应用再跑 runner，要么不用 runner、直接用面板启动纸面会话（同一套 `engine` / `paper` / `risk` 与同一本纸面账本）。runner 起来后再打开 DSH 面板，D-01 以只读实例加载，可查看状态。
 
 ## 第一步：启动模型服务
 
@@ -30,8 +31,15 @@
 .\scripts\start-yuanshi.ps1
 ```
 
-- 后台启动 `yuanxi_service`，默认 `http://127.0.0.1:8787`；脚本等到 `/health` 通过后返回，并把本地 `baseUrl` 写回 `yuanxi` 配置。首次启动会把仓库 `artifacts/perps/model-{41,42,43}.pt` 导入为 `ys-perps-0.2.0`（`engine=ys` 的 active）。
-- 服务默认自动训练 `ys` 挑战者（`auto_train=true`），默认不自动晋升（`auto_promote=false`）。`-NoAutoTrain` 关闭自动训练；`-AutoPromote` 才会开启自动晋升（默认关闭）。
+- 后台启动 `yuanxi_service`，默认 `http://127.0.0.1:8787`；脚本等到 `/health` 通过后返回，并把本地 `baseUrl` 写回 `yuanxi` 配置。首次启动会把仓库 `artifacts/perps/model-{41,42,43}.pt` 导入为 `ys-perps-0.2.0`（legacy `engine=ys` 的 active；不影响统一模型）。
+- 服务默认自动训练 **`ys`** 挑战者（`auto_train=true`），默认不自动晋升（`auto_promote=false`）；`-NoAutoTrain` 关闭，`-AutoPromote` 才会开启自动晋升。**统一模型与 MTF 没有自动训练**，训练入口见第二步。
+- 设备：默认 `auto`（CUDA 可用则用 CUDA，否则 CPU）。确认 GPU：
+
+```powershell
+Invoke-RestMethod http://127.0.0.1:8787/health | Select-Object device, unified_device, legacy_device, cuda_available, gpu_name, torch_version, torch_cuda_version, unified_active
+```
+
+  `device` / `unified_device` 是统一模型实际设备；`legacy_device` 为 `cpu`（YS/MTF legacy 仍走 CPU）。要强制 CPU：在当前终端设 `$env:YUANSHI_DEVICE = 'cpu'` 后重启服务/脚本（脚本会把环境变量传给服务），或直接 `python -m yuanxi_service serve --device cpu`。
 - 调试时用 `.\scripts\start-yuanshi.ps1 -Foreground`，日志直接输出到终端。`-Port 8788` 改端口（默认 8787；`YUANXI_PORT` 同效）。
 
 ```powershell
@@ -42,64 +50,73 @@ node scripts\yuanshi-control.mjs status --json
 
 脚本会自行查找 Python 与仓库；需要指定时用 `-Python`、`-Repo`、`-ServiceHome`（或环境变量 `YUANSHI_PYTHON`、`YUANSHI_REPO`、`YUANSHI_SERVICE_HOME`）。PowerShell 包装脚本会自动查找 Node（含 DSH 自带运行时和 `Program Files\nodejs`）；直连 `node scripts\...` 时需 `node` 在 PATH，或把 `YUANSHI_NODE` 指向的 node 完整路径用于调用。
 
-## 第二步：训练或选择周期
+## 第二步：训练统一模型
 
-`engine=ys` 的 8 小时模型在服务首次启动时已就绪，不需要训练。多周期 `engine=mtf` 的每个 `(timeframe, horizonBars)` 都要单独训练出 active 模型；**默认推荐 `12h`、持有 1 根**。
-
-```powershell
-# 训练 12h、持有 1 根、4 品种 × 800 根（默认值；自动附带默认上下文）；通过即成为 12h|1 的 active
-.\scripts\yuanshi-mtf-train.ps1
-# 等价写法
-node scripts\yuanshi-control.mjs train-mtf --timeframe 12h --horizon 1
-# 其他周期或指定品种、历史根数
-.\scripts\yuanshi-mtf-train.ps1 -Timeframe 15m -HorizonBars 1 -Symbols BTC,ETH -HistoryBars 2000
-```
-
-- 训练是同步的，服务一次只跑一个；脚本最后打印 JSON 摘要，重点看 `status`、`gate.checks`、`metrics`、`samples`，以及 `contexts`、`contextCounts`（本次附带的上下文周期与根数）。
-- 退出码 `0`：通过验证门，版本成为该 `(timeframe, horizonBars)` 的 active；脚本默认把 D-01 配置切到 `engine=mtf`、`timeframe`、`horizonBars`（`-NoConfigure` 可只训练不切换）。
-- 退出码 `3`：验证门未通过，版本保存为 `rejected`，不会用于交易，`active` 与 D-01 配置都不改。看 `gate.reasons` 与 `gate.checks`：`direction_accuracy` 要求 ≥ 0.50，`val_net_mean` 要求 > 0（逐样本、扣往返 16bps）。
-- 训练未过门或失败时，旧 active 继续有效。更换周期必须让目标周期有 active；只改配置指向没有 active 的周期，不会产生信号（服务返回 409 `no_active_mtf_model`）。
-
-`2026-12-17` 用默认数据、默认多周期上下文训练的结果：**只有 `12h|1` 通过验证门**（`direction_accuracy≈0.5100`，`val_net_mean≈+7.0e-5`，版本 `ys-mtf-12h-1b-20261217-163941`）；`3m/5m/15m/1h/4h/8h/24h` 均未过门，版本为 `rejected`，不是可交易周期。`15m`/`5m`/`8h` 的方向准确率比无上下文基线提升（约 0.5032、0.5046、0.5329），但扣费后 `val_net_mean` 仍为负（15m≈-8.6e-5、5m≈-2.9e-5、8h≈-3.7e-5）。该结果来自单次留出段；12h 的过门余量很小，重训和行情变化都会改变数值，不要把它当作盈利依据。
-
-平台训练/预测会自动附带默认多周期上下文（基础周期之外再取若干上下文周期，见 [YUANSHI-MULTI-TIMEFRAME.md](YUANSHI-MULTI-TIMEFRAME.md) 3.3、4.3）。**无上下文基线（加入前）同样只有 `12h|1` 过门**（`direction_accuracy≈0.5317`、`val_net_mean≈+4.1e-4`）；旧 12h active 已不在当前 registry，当前 active 是带上下文的新版 12h。旧的 12h 纸面 runner 记录来自无上下文基线；带上下文的新 12h 尚未重跑纸面 runner。连续重训多个周期可能触发 Binance 418 限流（本次 15m H=2/H=4、8h H=2 未完成），等几分钟再试。
-
-查看已有模型与门禁指标：
+`engine=ys` 的 8 小时模型在服务首次启动时已就绪，不需要训练；`engine=mtf` 是逐周期 legacy。**默认使用统一模型**：一次训练覆盖全部 8 个 profile（3m/5m/15m/1h/4h/8h/12h/24h，默认 `H=1`）：
 
 ```powershell
-# 全部 MTF 版本与 active map（含 gate 与 metrics）
-Invoke-RestMethod http://127.0.0.1:8787/v1/mtf/models | ConvertTo-Json -Depth 8
+# 默认：8 个 profile、4 品种 × 默认根数、GPU 优先、缓存复用
+.\scripts\yuanshi-unified-train.ps1
+# 只训练部分周期 / 指定品种与基础历史（-NoConfigure 只训练不切换配置）
+.\scripts\yuanshi-unified-train.ps1 -Timeframes 3m,15m,1h,12h -HorizonBars 1 -Symbols BTC,ETH -HistoryBars 2000
+# 跨平台等价入口
+node scripts\yuanshi-control.mjs train-unified --timeframes 3m,15m,1h,12h --horizon 1 --bars 2000
 ```
 
-也可以看 DSH 驾驶舱顶部「元始」页：模型列表显示当前配置的 `(timeframe, horizonBars)` 的版本、gate 与指标，archived 版本可点「回退」。页面的「启动训练」按当前配置的 `engine/timeframe/horizonBars` 触发；改周期用上面的训练脚本，或 `POST /d01/api/yuanxi/config` 传 `engine`、`timeframe`、`horizonBars`。
+- 训练是同步的，一次只跑一个；服务端请求体上限 64MB（其它 `/v1/*` 为 8MB）。脚本最后打印 JSON 摘要：`version`、`status`、`device`、`architecture`、`input_dim`、`passed_profiles`、`rejected_profiles`、`profiles[]`（每行 `direction_accuracy`、`val_net_mean`、`val_loss`、`val_samples`、`trades`、`reasons`）、`cache`（hits/partial/misses/fetchedPages/saved）、`uniqueCounts`、`dataErrors`、`selected_profile`。
+- 退出码 `0`：至少一个 profile 通过验证门；通过 gate 的 profile 全部 active，脚本把 D-01 配置切到 `engine=unified`，`timeframe` 取**最快通过**的 profile（3m→24h 顺序；171257 演示快照为 **4h**，17:26Z 复跑为 12h），`horizonBars` 取该 profile 的 H。`-Timeframes 8h` 只训练 8h，通过后配置即 8h。退出码 `3`：全部 profile 未过门，版本 `rejected`，旧 active 与配置不变。
+- 训练前逐 profile 检查样本数（≥240/160/48）；任一 profile 不足返回 400 `insufficient_data`，不会只训练够数的子集。全部不过或失败时，旧 active 继续有效。
+- 首次训练要抓 8 周期 × 4 品种 = 32 条序列（约 30–40 秒，176 页），加训练约 30 秒，总 wall 约 60 秒；之后命中缓存（32 hit、0 页），总 wall 约 29 秒（训练约 28 秒）。缓存位于 `<状态根>/state/yuanxi/cache/bars`，本次约 12.2MB。连续重训多个周期可能触发 Binance 418 限流，等几分钟再试；`dataErrors` 会记录失败项。
+- 真实结果（2026-12-17 17:13Z 演示快照、默认上下文、单次留出）：**`4h`、`8h`、`12h` 通过验证门并 active**（`12h` `direction_accuracy≈0.5350`、`val_net_mean≈+2.85e-4`；`4h≈0.5174/+4.86e-5`；`8h≈0.5342/+8.14e-5`），版本 `ys-unified-20261217-171257`；`3m/5m/15m/1h/24h` 为 `rejected`，不是可交易周期（`24h` 的 `val_net_mean` 为正但 `direction_accuracy≈0.4932 < 0.50`）。与逐周期上下文版 MTF（仅 `12h` 过门）相比，过门 profile 从 1 个增至 3 个，12h 两项指标更高，4h/8h 由未过门转为通过；`15m`/`5m` 仍需改进。**过门集合不是固定的**：17:26Z 在无 active 干净状态 + 过期缓存复跑得到 `ys-unified-20261217-172623`，仅 `12h`、`24h` 过门（4h/8h 本次未过；4h/8h 的 net 转负、24h 方向升到 0.5045），默认 `auto` 选 `12h`；数据窗口/缓存增量会改变 gate 边缘结果。详情、对比与复跑见 [YUANSHI-UNIFIED.md](YUANSHI-UNIFIED.md) 第 6 节。
+
+查看已有统一模型与各周期效果：
+
+```powershell
+# 统一版本、active map、每 profile 的 gate/metrics/val_curve/val_buckets
+Invoke-RestMethod http://127.0.0.1:8787/v1/unified/models | ConvertTo-Json -Depth 8
+```
+
+也可以看 DSH 驾驶舱（或 Windows 应用）顶部「元始」页：有统一模型时显示「统一模型效果」卡片（GPU/CPU、版本、架构、输入维度、8 周期表；点击周期行看验证累计收益曲线、训练损失与低/高波动分桶）。旧 `ys`/`mtf` 状态不显示该卡片。页面的「启动训练」按当前 `config.engine` 触发：`unified` 时训练全部 8 个 profile；`ys` 时训练 YS 挑战者；`mtf` 时训练当前周期。**面板没有直接选择 `engine/timeframe` 的控件**；改引擎/周期用上面的训练脚本，或 `POST /d01/api/yuanxi/config` 传 `engine`、`timeframe`、`horizonBars`。
+
+legacy 入口（可选，用于对比/回退）：逐周期 MTF 用 `.\scripts\yuanshi-mtf-train.ps1`（或 `node scripts\yuanshi-control.mjs train-mtf --timeframe 12h --horizon 1`；2026-12-17 上下文版仅 `12h|1` 过门）；`ys` 模型首次启动即就绪。
 
 ## 第三步：启动纸面 runner 或面板观察
 
 ```powershell
-# 默认：Engine=mtf Timeframe=12h HorizonBars=1，目标 +2% / -1% / 24 小时 / 最多 40 笔
+# 默认：Engine=unified、Timeframe=auto（演示快照 171257 选 4h；17:26Z 复跑 172623 选 12h）；无 active 时先训练 8 个 profile；目标 +2% / -1% / 24h / 最多 40 笔
 .\scripts\start-yuanshi-paper.ps1
-# 指定目标、周期与品种（示例）
-.\scripts\start-yuanshi-paper.ps1 -Timeframe 12h -HorizonBars 1 -ProfitPct 2 -LossPct 1 -Hours 24 -MaxTrades 40 -Symbols BTC,ETH
-# 用 8 小时永续模型
+# 只使用/训练 8h；指定目标；-ForceTrain 强制重训（会先训练所选 profile）；-Symbols 同时限制训练与交易
+.\scripts\start-yuanshi-paper.ps1 -Timeframe 8h -HorizonBars 1 -ProfitPct 2 -LossPct 1 -Hours 24 -MaxTrades 40 -Symbols BTC,ETH -ForceTrain
+# legacy：逐周期 MTF / YS
+.\scripts\start-yuanshi-paper.ps1 -Engine mtf -Timeframe 12h
 .\scripts\start-yuanshi-paper.ps1 -Engine ys
 ```
 
-脚本按顺序做四件事：启动服务 → 若所选 `(timeframe, horizonBars)` 没有 active（或带 `-ForceTrain`）先训练 → 把 `universe` 设为所选加密永续 → 启动无头纸面 runner。其他参数：`-HistoryBars`、`-TickSeconds`、`-Port`、`-Python`、`-Repo`、`-ServiceHome`。
+脚本按顺序做四件事：启动服务 → 若所选 profile 没有 active（或带 `-ForceTrain`）先训练 → 把 `universe` 设为所选加密永续 → 启动无头纸面 runner。其他参数：`-Timeframe`、`-HorizonBars`、`-HistoryBars`、`-TickSeconds`、`-Port`、`-Python`、`-Repo`、`-ServiceHome`。
 
-- 不传 `-Symbols`：训练与交易都用四个品种 `BTCUSDT/ETHUSDT/SOLUSDT/BNBUSDT`（默认根数），`universe` 被设为这四个。
-- `-Symbols BTC,ETH`：训练与 `universe` 都只用这两个品种。`-Symbols`、`-HistoryBars`、`-ForceTrain` 只在 `-Engine mtf` 时生效。
+- `Timeframe=auto`：从 active map 里按 `3m→5m→15m→1h→4h→8h→12h→24h` 取第一个有 active 的 profile（演示快照 171257 为 `4h`；17:26Z 复跑 172623 为 `12h`；`auto` 只表示取最快通过项，不保证固定 4h）；无 active 或带 `-ForceTrain` 时先训练全部 8 个 profile，再取最快通过项。`-Timeframe 4h|8h|12h` 只使用/训练该 profile（已有 active 直接复用；需要训练时只训练它）。
+- 不传 `-Symbols`：训练与交易都用四个品种 `BTCUSDT/ETHUSDT/SOLUSDT/BNBUSDT`（默认根数），`universe` 被设为这四个。`-Symbols BTC,ETH`：训练与 `universe` 都只用这两个品种。`-Symbols`、`-HistoryBars`、`-ForceTrain` 对 `Engine=unified` 与 `Engine=mtf` 生效；`-TickSeconds` 对所有引擎生效。
 - 脚本会重写 `config.universe` 为所选加密永续；之后在面板跑普通会话前若需要原来的股票等标的，要在配置里改回。
-- `-TickSeconds`（可选，>0 时生效，runner 侧限制 5–300）：覆盖 runner 的默认 tick。默认按周期：`3m`/`5m` 15 秒、`15m` 20 秒、`1h` 45 秒、其余 60 秒。
-- 训练与实时刷新会自动附带默认上下文，无需额外参数。`-HistoryBars` 只控制基础周期根数，上下文根数按周期比例放大并多取 warm-up（见多周期文档 4.1）；训练请求比 456 维模式大，耗时略增。平台没有单独选择或关闭上下文的脚本/面板开关。
-
-- 目标只是本轮停止条件：任意一条触发即停会话并写复盘；不保证盈利。
+- `-TickSeconds`（可选，>0 时生效，runner 侧限制 5–300）：覆盖 runner 的默认 tick。默认按周期：`3m`/`5m` 15 秒、`15m` 20 秒、`1h` 45 秒、其余 60 秒（4h 为 60 秒）。
 - `trading.mode=live` 时脚本直接拒绝，不会启动 runner，也不会把模式改成 live。
-- runner 使用 D-01 同一套 `engine` / `paper` / `risk` 和同一本纸面账本；不是独立的 YUANSHI 账本。
+- runner 使用 D-01 同一套 `engine` / `paper` / `risk` 和同一本纸面账本；不是独立的 YUANSHI 账本。目标只是本轮停止条件：任意一条触发即停会话并写复盘；不保证盈利。
 - 日志在 `<状态根>/state/yuanxi/run/runner.log`，每行一条 JSON（`session-started`、`tick`、`session-ended` 等）；`runner.json` 记录引擎、周期与目标。
+- 2026-12-17 的统一 4h 纸面记录（171257 演示快照）：4 条有效预测、开 2 笔（`SOLUSDT` long、`BNBUSDT` short，`strategyIds=["yuanshi"]`），权益 100,000 → 99,983.62（含开仓成本）；只说明链路可运行，不是收益证明。
 - 观察方式：
-  - DSH 驾驶舱顶部「元始」页：服务健康、active 版本、当前预测（方向、size、有效期）、模型版本与 gate；「量化」页：本轮权益、持仓、流水。runner 已持锁时 DSH 是只读实例，可查看状态，不能写配置或启动第二个会话。
+  - 元始页：服务健康、GPU/CPU、active 版本、当前预测（方向、size、有效期）、统一模型效果（8 周期表、曲线、分桶）；「量化」页：本轮权益、持仓、流水。runner 已持锁时 DSH 是只读实例，可查看状态，不能写配置或启动第二个会话。
   - 命令行：`.\scripts\status-yuanshi.ps1` 查看服务/runner/配置/会话/权益/持仓/日志路径。
-  - 接口：`GET /d01/api/yuanxi/status`、`GET /v1/mtf/models`。
+  - 接口：`GET /d01/api/yuanxi/status`、`GET /v1/unified/models`（legacy：`GET /v1/mtf/models`）。
+
+## Windows 桌面应用（可选）
+
+Windows x64 便携包位于 `apps/desktop/dist/`：`D-01 Cockpit-win32-x64/`（含 `D-01 Cockpit.exe`、`D-01 Cockpit.cmd`）与 `D-01 Cockpit-1.0.51-win32-x64.zip`（BUILD-INFO：`zipBytes=151,022,963`，约 144MiB；`builtAt=2026-12-17T17:18:48Z`）。完整说明见 [WINDOWS-APP.md](WINDOWS-APP.md)。
+
+1. 解压 `D-01 Cockpit-1.0.51-win32-x64.zip` 到任意本地目录（不要在压缩包里直接运行）。
+2. 双击 `D-01 Cockpit.exe`（或 `D-01 Cockpit.cmd`）。应用会自动探测/复用 `http://127.0.0.1:8787` 的 YUANSHI 服务；没有则用本机带 `torch`/`numpy` 的 Python 在后台启动（`--no-auto-train --no-auto-promote`，只启动服务，不改 D-01 配置）。找不到 Python 时窗口仍可打开，「元始」显示服务未连接。
+3. 顶部「元始」页查看服务健康、GPU/设备、预测、统一模型效果与训练入口；「量化」页看纸面会话。
+4. 使用统一模型：桌面应用不会自动把 `engine` 改成 `unified`（默认 `engine=ys`、`enabled=false`）。可在仓库侧用同一 `D01_STATE_DIR` 运行 `yuanshi-unified-train.ps1`（会写入 `engine=unified`、`timeframe` 为最快通过项），或使用预置的演示状态；演示步骤见 [YUANSHI-DEMO.md](YUANSHI-DEMO.md)。**注意桌面应用运行时持有状态目录写锁**，headless runner 不要与它同时作为写实例；先跑完纸面或只用应用观察。
+5. 常用环境变量：`D01_STATE_DIR`（状态根，应用与服务共用）、`YUANSHI_PYTHON`（指定 Python）、`YUANSHI_DEVICE=cpu`（强制 CPU；不设时服务自动选 CUDA/CPU）、`YUANSHI_AUTOSTART=0`（关闭自动启动）、`YUANXI_PORT`（默认 8787）。日志：`<状态根>/state/yuanxi/run/app-service.log`。
+6. 从 DSH 终端启动 exe 时需先清 `ELECTRON_RUN_AS_NODE`（`Remove-Item Env:ELECTRON_RUN_AS_NODE`），或用 `D-01 Cockpit.cmd`。包未做代码签名，SmartScreen 可能提示；不内嵌 Python/torch，换机需自备 Python 环境。详见 [WINDOWS-APP.md](WINDOWS-APP.md) 第 5–9 节。
 
 ## 停止
 
@@ -111,7 +128,7 @@ Invoke-RestMethod http://127.0.0.1:8787/v1/mtf/models | ConvertTo-Json -Depth 8
 ```
 
 - `stop-yuanshi.ps1` 与 `stop-yuanshi-paper.ps1` 默认都会同时停 runner、纸面会话和脚本托管（有 PID 文件）的服务；`-KeepService` 只停 runner。
-- 服务不是脚本启动（没有 `service.pid`）时，stop 不会结束它；按提示手动结束进程。
+- 服务不是脚本启动（没有 `service.pid`）时，stop 不会结束它；按提示手动结束进程（Windows 应用会自动管理/复用服务，见 [WINDOWS-APP.md](WINDOWS-APP.md) 4.2）。
 - 会话停止后写复盘；已产生的成交与权益保留在纸面账本和归档里。
 
 ## 状态、日志与 PID
@@ -120,60 +137,70 @@ Invoke-RestMethod http://127.0.0.1:8787/v1/mtf/models | ConvertTo-Json -Depth 8
 
 | 路径 | 内容 |
 | --- | --- |
-| `<状态根>/state/yuanxi/run/service.pid`、`service.log` | 脚本托管的模型服务 PID 与日志 |
+| `<状态根>/state/yuanxi/run/service.pid`、`service.log` | 脚本托管的模型服务 PID 与日志；桌面应用的自动服务日志是 `app-service.log` |
 | `<状态根>/state/yuanxi/run/runner.pid`、`runner.log`、`runner.json` | 纸面 runner 的 PID、JSON 行日志、引擎/周期/目标 |
-| `<状态根>/state/yuanxi/service/` | 服务 home，默认值为 `YUANSHI_SERVICE_HOME` 未设置时：YS 的 `registry.json`、`models/`、`predictions.jsonl`、`samples.jsonl`、`jobs/`；MTF 的 `mtf/registry.json`、`mtf/models/` |
-| `<状态根>/state/yuanxi/mtf-state.json` | D-01 侧 MTF 本地预测缓存（最近刷新、预测） |
+| `<状态根>/state/yuanxi/service/unified/` | 统一模型：`registry.json`（版本、active map、每 profile 指标/曲线/分桶）与 `models/<version>/model-<seed>.pt` |
+| `<状态根>/state/yuanxi/service/mtf/`、`registry.json`、`models/` 等 | legacy MTF 注册表；YS 的 `registry.json`、`models/`、`predictions.jsonl`、`samples.jsonl`、`jobs/` |
+| `<状态根>/state/yuanxi/cache/bars/` | 统一训练历史缓存：32 个 `<SYMBOL>-<tf>.json`，本次约 12.2MB；可整体移走重建 |
+| `<状态根>/state/yuanxi/mtf-state.json` | D-01 侧 MTF/统一模型本地预测缓存与最近刷新/训练（`lastRefresh`、`lastTrain`） |
 | `<状态根>/state/paper.json`、`archive/` | D-01 纸面账本与本轮归档；runner 与面板共用 |
 
-`status-yuanshi.ps1` 会打印当前实际日志路径；状态根等完整路径见 `node scripts/yuanshi-control.mjs status --json` 的 `paths`。换状态目录时，启动脚本与 DSH 进程要使用同一个 `D01_STATE_DIR`；只在终端里改，DSH 仍会读默认目录。
+`status-yuanshi.ps1` 会打印当前实际日志路径；状态根等完整路径见 `node scripts/yuanshi-control.mjs status --json` 的 `paths`。换状态目录时，启动脚本、桌面应用与 DSH 进程要使用同一个 `D01_STATE_DIR`；只在终端里改，DSH 仍会读默认目录。
 
 ## 常见问题
 
+**GPU / CUDA / CPU 回退**
+
+- 先确认当前 Python 的 torch：`python -c "import torch; print(torch.__version__, torch.cuda.is_available(), torch.version.cuda)"`。GPU 训练需要 CUDA 版 torch（本机 `torch 2.6.0+cu124`）。
+- `/health`：`device` / `unified_device` 为统一模型设备；`cuda_available`、`gpu_name`、`torch_version`、`torch_cuda_version`、`legacy_device` 可用于排查。`device=cpu` 说明当前 Python 是 CPU 版 torch、CUDA 不可用，或设了 `YUANSHI_DEVICE=cpu`。
+- 回退 CPU 仍可运行（较慢）；本机验证只覆盖 RTX 4060 Ti + `torch 2.6.0+cu124`。其它显卡/驱动未验证；不要把 GPU 时长当成通用基准。
+- 要强制 CPU：`$env:YUANSHI_DEVICE='cpu'` 后重启服务/脚本（或 `python -m yuanxi_service serve --device cpu`）；YS/MTF legacy 始终 CPU。
+
 **找不到 Python、torch 或 numpy**
 
-- 先安装：在 `Project-YUANSHI` 根目录 `python -m pip install -r requirements-service.txt`（CPU 版 torch 与 numpy）。
-- 用 `-Python C:\path\to\python.exe` 或 `YUANSHI_PYTHON` 指定解释器；脚本先找 `YUANSHI_PYTHON`，再找 harness / 工作区 / 仓库的 `.venv`，最后用 PATH 上的 `python3` / `python` 做 `import torch, numpy` 探测。
+- 先安装：在 `Project-YUANSHI` 根目录 `python -m pip install -r requirements-gpu.txt`（CUDA 研究环境；本机 `torch 2.6.0+cu124`）或 `requirements-service.txt`（CPU 版）；没有 GPU 时服务会回退 CPU。
+- 用 `-Python C:\path\to\python.exe` 或 `YUANSHI_PYTHON` 指定解释器；脚本先找 `YUANSHI_PYTHON`，再找 harness / 工作区 / 仓库的 `.venv`，最后用 PATH 上的 `python3` / `python` 做 `import torch, numpy` 探测。Windows 应用也按类似顺序查找（见 [WINDOWS-APP.md](WINDOWS-APP.md) 4.3）。
 - 找不到 Node 时设置 `YUANSHI_NODE`；PowerShell 包装脚本会自动查找 DSH 自带运行时和 `Program Files\nodejs\node.exe`。`node scripts\...` 直接调用时要求 `node` 在 PATH 上。
 
 **提示找不到 Project-YUANSHI**
 
 两个仓库放在同一父目录（`<父目录>/d01-cockpit-quant`、`<父目录>/Project-YUANSHI`），或设置 `-Repo` / `YUANSHI_REPO` 指向 Project-YUANSHI 根目录（需含 `yuanxi_service/__main__.py`）。
 
-**验证门失败（退出码 3）**
+**统一模型没有 profile 通过（退出码 3）**
 
-- 看脚本输出的 `gate.reasons`、`gate.checks` 与 `metrics`；未过门版本是 `rejected`，不会用于交易。
-- 可加大 `-HistoryBars`（或 `--bars`）后重训，或调整周期/持有期；不保证能过。2026-12-17 默认上下文下仍只有 `12h|1` 过门；无上下文基线中加长历史重跑的 3m/5m/15m/1h 与 15m 的 H=2/H=4 也均未过。连续重训多个周期可能触发 Binance 418 限流，等几分钟再试。
+- 看 `passed_profiles`、`rejected_profiles` 与 `profiles[]` 里的 `reasons`；例如 24h 是 `direction_accuracy` 0.4932 < 0.50，尽管 `val_net_mean` 为正。全部不过时版本为 `rejected`，旧 active 与配置不变。
+- 2026-12-17 默认上下文数据下，统一模型仅 `4h/8h/12h` 过门，`3m/5m/15m/1h/24h` 未过；`15m/5m` 仍需改进。加大 `-HistoryBars` 或换 profile 不保证能过。
 - 训练接口的 `options` 可改门槛与训练参数，属研究用途；正式比较仍以默认门槛为准。
 - 已有 active 时重训失败不会替换它；`start-yuanshi-paper.ps1 -ForceTrain` 在重训失败但有旧 active 时会继续用旧 active。
 
+**缓存与限流**
+
+- 缓存目录：`<状态根>/state/yuanxi/cache/bars/`；命中条件为缓存行数 ≥ 需求且最后已收盘 bar 距今不超过 2 个周期；过期只补尾部，缓存新鲜但不足则向前补旧；合并按 ts 去重、保留缺口。
+- 首次抓取约 30–40 秒（176 页）；缓存命中后第二次训练 0 页面请求、wall 约 29 秒。连续重训多个周期可能触发 Binance 418 限流，等几分钟再试；失败进 `dataErrors`，缺 base 的 profile 被跳过。
+- 当前 CLI/面板没有 `--no-cache` 开关；要强制重抓，训练结束后移走或清空缓存目录（或换 `D01_STATE_DIR`），下次训练会重新翻页。`noCache:true` 仅作为 `collectUnifiedHistory` 的库级选项存在。缓存只影响取数，不改变模型或 gate。
+
 **端口被占用**
 
-用 `-Port 8788`（或 `YUANXI_PORT=8788`）重启服务与 runner 脚本；启动脚本会把新端口写回 `yuanxi.baseUrl`。默认端口上已有健康的本服务时，`start-yuanshi.ps1` 会直接复用并提示。若被其他程序占用，启动会在健康检查超时后失败，先看 `service.log`。
+用 `-Port 8788`（或 `YUANXI_PORT=8788`）重启服务与 runner 脚本；启动脚本会把新端口写回 `yuanxi.baseUrl`。默认端口上已有健康的本服务时，`start-yuanshi.ps1` 会直接复用并提示。若被其他程序占用，启动会在健康检查超时后失败，先看 `service.log`。Windows 应用固定探测 8787；改端口时需在元始页把 `baseUrl` 改成同一地址（自动启动不会改配置）。
 
 **runner 起不来或没有信号**
 
 - 看 `runner.log` 的首条 `fatal`：`trading.mode=live`、`yuanxi.enabled=false` 或 `状态目录已被另一个 D-01 实例持有`。
-- 锁冲突：先让 DSH 的 D-01 量化实例退出（卸载/停用插件或退出 DSH），或不用 runner 改走面板。
-- 没有信号：确认所选 `(timeframe, horizonBars)` 有 active 模型，且 `universe` 含 `BTCUSDT/ETHUSDT/SOLUSDT/BNBUSDT` 中被模型训练过的品种。`engine=ys` 只在 UTC 00/08/16 的预窗口刷新，启动后未到窗口时保持空仓。
-- 上下文缺失：训练时上下文历史没覆盖最早样本（warm-up 不足）会返回 400 `missing_context_bars`；预测时某品种的上下文缺失或 entry 前已收盘 bar 不足，只会跳过该品种（`missing_context` / `insufficient_context`），不会零填后出预测。平台会自动拉取并 warm-up；直接调用服务 API 时才需要自己保证。
+- 锁冲突：先退出桌面应用或 DSH 的 D-01 量化实例，或不用 runner 改走面板；不要在同一状态根上同时写。
+- 没有信号：确认 active map 里有当前 profile（统一模型默认 `auto` 会取最快 active，当前 4h；`-Timeframe 12h` 需要 `12h|1` 已有 active），且 `universe` 含被模型训练过的品种。`engine=ys` 只在 UTC 00/08/16 的预窗口刷新。
+- 上下文缺失：统一模型缺上下文不跳过品种，而是把对应槽置 0 + mask 0；只有基础 bars 问题（`missing_bars`、`insufficient_bars`、`gap_in_window`、`symbol_not_trained` 等）才 skipped。legacy MTF 缺上下文会 400 `missing_context_bars` 或 skipped `missing_context`/`insufficient_context`。
 - 训练/刷新失败会写 `service.log` 与 `runner.log`，服务端错误也可从「元始」页的最近错误看到。
 
-**切换周期或重训**
+**切换引擎、周期或回退**
 
-- `.\scripts\yuanshi-mtf-train.ps1 -Timeframe <tf> -HorizonBars <H>` 训练并切换；`-ForceTrain` 强制重训；`-NoConfigure` 只训练。
-- 平台训练/预测固定使用默认上下文集合；`contexts` 不是训练 `options` 的成员，也没有脚本/面板开关。要训练 456 维基础模型，直接调用 `POST /v1/mtf/train` 并在顶层传 `contexts: []`（不传 `context_bars`）。
-- 已归档且通过门的版本可在「元始」页模型列表点「回退」，或 `POST /v1/mtf/models/{version}/activate`（D-01 侧 `POST /d01/api/yuanxi/promote` 传入 `ys-mtf-*` 版本）。
-- MTF 不自动训练、不写预测台账、不回流训练；`ys` 的自动训练与样本回流不受影响。
+- 统一模型：`.\scripts\yuanshi-unified-train.ps1 -Timeframes <tf> -HorizonBars <H>` 训练并切换；`-NoConfigure` 只训练。`-Timeframes` 是子集；`start-yuanshi-paper.ps1 -Timeframe 4h|8h|12h` 只使用/训练该 profile；`-ForceTrain` 强制重训。
+- 回退：已归档且通过 gate 的统一版本可在「元始」页模型列表点「回退」（`promote` 传入 `ys-unified-*` → activate，会恢复该版本所有通过 profile），或 `POST /v1/unified/models/{version}/activate`。MTF 对应 `ys-mtf-*`；YS 对应 `POST /v1/models/{version}/promote`。
+- 统一模型不支持 `reject`；MTF 不支持 `reject`；YS shadow 仍可拒绝。统一模型/MTF 不自动训练、不写预测台账、不回流训练；`ys` 的自动训练与样本回流不受影响。
+- 旧 `engine=mtf`（逐周期）与 `engine=ys` 仍可显式使用：`-Engine mtf` / `-Engine ys`、`yuanshi-mtf-train.ps1`；结果与限制分别见 [YUANSHI-MULTI-TIMEFRAME.md](YUANSHI-MULTI-TIMEFRAME.md)、[YUANSHI-INTEGRATION.md](YUANSHI-INTEGRATION.md)。
 
-**状态目录与纸面账本**
+**状态目录、纸面账本与重置**
 
-- runner 与面板共用 D-01 纸面账本 `<状态根>/state/paper.json`，期望权益、持仓、成交与普通纸面会话一致。
-- 纸面权益约 10 万 U 起（D-01 默认本金），盈亏按 D-01 的费率/滑点/资金费口径记账，不是模型验证段的 `val_net_mean`。
-
-**重置或删除纸面数据（谨慎）**
-
-1. 先 `stop-yuanshi-paper.ps1` 停掉 runner、会话与托管服务；确认没有运行中的会话或待处理订单。
-2. 纸面账本走 D-01 现有接口 `POST /d01/api/reset`。该接口在会话运行、实盘或存在待处理订单时拒绝；它重置纸面账本，不清 `archive/`，也不清 `state/yuanxi/` 下的服务目录与 MTF 本地缓存。不要手改或手删 `paper.json`。
-3. 需要清模型或服务状态时，先停止服务并备份 `<状态根>/state/yuanxi/service`。删除其中 `mtf/` 只影响 MTF 模型与注册表；删除整个 service home 会同时丢掉 YS 的 active、预测/样本/训练记录与 MTF 模型。重启后 YS 会从仓库 `artifacts/perps` 重新导入 `ys-perps-0.2.0`，MTF 需重新训练。`<状态根>/state/yuanxi/mtf-state.json` 只是本地预测缓存，停 runner 后可丢弃，但它不会修复模型或门禁问题。
-4. 换一个干净的状态根可同时隔离纸面账本、服务、锁与缓存：新开终端设置 `D01_STATE_DIR=<新目录>` 再运行脚本；不要在旧 runner 仍在运行时切换。
+- runner 与面板共用 D-01 纸面账本 `<状态根>/state/paper.json`，权益、持仓、成交与普通纸面会话一致；纸面权益约 10 万 U 起（D-01 默认本金），盈亏按 D-01 的费率/滑点/资金费口径记账，不是模型验证段的 `val_net_mean`。
+- 重置纸面：先 `stop-yuanshi-paper.ps1` 停掉 runner、会话与托管服务；纸面账本走 D-01 现有接口 `POST /d01/api/reset`（会话运行、实盘或存在待处理订单时拒绝）。它重置纸面账本，不清 `archive/`，也不清 `state/yuanxi/` 下的服务目录与缓存。不要手改或手删 `paper.json`。
+- 清模型或服务状态：先停止服务并备份 `<状态根>/state/yuanxi/service`。删除其中 `unified/` 只影响统一模型与注册表；`mtf/` 只影响 legacy MTF；删除整个 service home 会同时丢掉 YS 的 active、预测/样本/训练记录、MTF 与统一模型。重启后 YS 会从仓库 `artifacts/perps` 重新导入 `ys-perps-0.2.0`，统一模型与 MTF 需重新训练。`<状态根>/state/yuanxi/cache/bars` 只是历史缓存，可单独移走重建；`mtf-state.json` 只是本地预测/刷新缓存。
+- 换一个干净的状态根可同时隔离纸面账本、服务、锁与缓存：新开终端与桌面应用设置同一个 `D01_STATE_DIR=<新目录>`；不要在旧 runner 仍在运行时切换。

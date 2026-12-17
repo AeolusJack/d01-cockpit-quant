@@ -1,10 +1,11 @@
 import { build } from 'esbuild'
-import { cp, mkdir, rm, copyFile } from 'node:fs/promises'
-import { join, dirname } from 'node:path'
+import { cp, mkdir, rm, copyFile, stat } from 'node:fs/promises'
+import { join, dirname, basename, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const root = dirname(fileURLToPath(import.meta.url))
 const repo = join(root, '..', '..')
+const yuanxiRepo = join(repo, '..', 'Project-YUANSHI')
 await rm(join(root, 'shell', 'dist'), { recursive: true, force: true })
 await mkdir(join(root, 'shell', 'dist'), { recursive: true })
 await build({
@@ -25,4 +26,52 @@ await cp(join(repo, 'packages', 'd01-quant'), join(root, 'runtime', 'packages', 
 await cp(join(repo, 'packages', 'market-radar'), join(root, 'runtime', 'packages', 'market-radar'), { recursive: true })
 await cp(join(repo, 'package.json'), join(root, 'runtime', 'package.json'))
 await copyFile(join(repo, 'client.js'), join(root, 'runtime', 'client.js'))
-console.log('built web shell + runtime')
+
+// YUANSHI model service runtime: the desktop app can start the external model
+// service without a checkout. The service imports `perps.*`, `quant.models`
+// (which in turn imports `core.control` and `quant.data`), and bootstraps from
+// `artifacts/perps/model-{41,42,43}.pt`. Keep Python/torch out of the bundle:
+// the interpreter is discovered on the machine at launch (see electron/yuanxi-service.cjs).
+const yuanxiRuntime = join(root, 'runtime', 'yuanxi')
+const yuanxiSources = [
+  ['yuanxi_service', join(yuanxiRepo, 'yuanxi_service')],
+  ['perps', join(yuanxiRepo, 'perps')],
+  ['quant', join(yuanxiRepo, 'quant')],
+  ['core', join(yuanxiRepo, 'core')],
+  ['artifacts/perps', join(yuanxiRepo, 'artifacts', 'perps')],
+]
+function keepRuntimeFile(src) {
+  const parts = src.split(sep)
+  const base = basename(src)
+  if (base === '__pycache__' || base === '.git' || base.endsWith('.pyc')) return false
+  // Service unit tests are not needed at runtime; `tests` directories elsewhere
+  // (if any) are excluded for the same reason.
+  if (parts.includes('tests')) return false
+  return true
+}
+for (const [relative, source] of yuanxiSources) {
+  const target = join(yuanxiRuntime, ...relative.split('/'))
+  await mkdir(dirname(target), { recursive: true })
+  await cp(source, target, { recursive: true, filter: keepRuntimeFile })
+}
+for (const name of ['requirements-gpu.txt', 'requirements-service.txt']) {
+  try { await copyFile(join(yuanxiRepo, name), join(yuanxiRuntime, name)) } catch { /* optional reference file */ }
+}
+
+async function dirSize(dir) {
+  let total = 0
+  let files = 0
+  async function walk(current) {
+    let entries = []
+    try { entries = await (await import('node:fs/promises')).readdir(current, { withFileTypes: true }) } catch { return }
+    for (const entry of entries) {
+      const full = join(current, entry.name)
+      if (entry.isDirectory()) await walk(full)
+      else if (entry.isFile()) { total += (await stat(full)).size; files += 1 }
+    }
+  }
+  await walk(dir)
+  return { bytes: total, files }
+}
+const runtimeSize = await dirSize(join(root, 'runtime'))
+console.log(`built web shell + runtime (${(runtimeSize.bytes / 1048576).toFixed(1)} MB, ${runtimeSize.files} files; yuanxi service runtime included)`)

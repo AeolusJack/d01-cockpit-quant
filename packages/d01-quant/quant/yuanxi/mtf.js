@@ -317,7 +317,7 @@ function publicMtfStatus({ cfg, defs, now, snapshot, client, activeVersion, mode
   return {
     ok: true,
     at: now,
-    engine: 'mtf',
+    engine: cfg.engine ?? 'mtf',
     config: configView,
     service: {
       ok: serviceOk,
@@ -397,7 +397,7 @@ export async function prepareMtf({ cfg, defs = [], now = Date.now(), awaitRefres
       neverSeen,
       status: {
         enabled: true,
-        engine: 'mtf',
+        engine: cfg.engine ?? 'mtf',
         timeframe: cfg.timeframe,
         horizonBars: cfg.horizonBars,
         activeVersion: null,
@@ -420,7 +420,7 @@ export async function prepareMtf({ cfg, defs = [], now = Date.now(), awaitRefres
       staleKeys: [],
       neverSeen: new Set(),
       error: RUNTIME.lastError,
-      status: { enabled: true, engine: 'mtf', service: false, lastError: RUNTIME.lastError },
+      status: { enabled: true, engine: cfg.engine ?? 'mtf', service: false, lastError: RUNTIME.lastError },
     }
   }
 }
@@ -469,9 +469,18 @@ export async function mtfStatusView({ cfg, defs = [], now = Date.now(), snapshot
   const requestedTf = cfg.timeframe
   const requestedH = cfg.horizonBars
   const models = (Array.isArray(payload?.versions) ? payload.versions : [])
-    .filter(row => row && row.timeframe === requestedTf && Number(row.horizon_bars) === requestedH)
+    .filter(row => {
+      if (!row) return false
+      // Unified models cover every timeframe/horizon with one set of weights;
+      // keep the version visible when it has an entry for the selected profile.
+      if (row.kind === 'unified' || row.profiles) return Boolean(row.profiles?.[`${requestedTf}|${requestedH}`])
+      return row.timeframe === requestedTf && Number(row.horizon_bars) === requestedH
+    })
     .map(row => {
-      const gatePassed = row.gate?.passed === true
+      const profile = row.profiles?.[`${requestedTf}|${requestedH}`]
+      const gatePassed = row.kind === 'unified' || row.profiles
+        ? profile?.gate?.passed === true
+        : row.gate?.passed === true
       const status = row.version === activeVersion ? 'active' : gatePassed ? (row.status === 'rejected' ? 'rejected' : 'archived') : 'rejected'
       return {
         ...row,
@@ -483,6 +492,13 @@ export async function mtfStatusView({ cfg, defs = [], now = Date.now(), snapshot
       }
     })
   return publicMtfStatus({ cfg, defs, now, snapshot, client, activeVersion, models, mtfError, configView })
+}
+
+/** Record a training result in the shared MTF/unified state file. */
+export function recordMtfLastTrain(entry) {
+  loadState()
+  RUNTIME.state.lastTrain = entry
+  saveState()
 }
 
 /**
@@ -513,7 +529,7 @@ export async function trainMtf({
   const result = await client.mtfTrain(body)
   const model = result?.model ?? null
   if (!model) throw new Error('模型服务未返回训练后的模型信息')
-  RUNTIME.state.lastTrain = {
+  recordMtfLastTrain({
     at: Date.now(),
     timeframe: tf,
     horizonBars: H,
@@ -525,8 +541,7 @@ export async function trainMtf({
     contextCounts: history.contextCounts ?? {},
     contexts,
     errors: history.errors,
-  }
-  saveState()
+  })
   return { ...result, dataErrors: history.errors, counts: history.counts, contextCounts: history.contextCounts ?? {}, contexts, timeframe: tf, horizonBars: H }
 }
 

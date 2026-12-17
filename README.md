@@ -68,6 +68,15 @@ npm run dmg         # universal .app + DMG
 
 产物在 `apps/desktop/dist/`。当前版本 **1.0.6**，支持 Intel 与 Apple Silicon，ad-hoc 签名、不公证。完整架构、启动链路、打包流水线、安全边界和验证清单见 [`docs/DESKTOP-APP.md`](docs/DESKTOP-APP.md)。
 
+## Windows 桌面应用
+
+`apps/desktop/` 同时产出 Windows x64 便携包：`apps/desktop/dist/D-01 Cockpit-win32-x64/`（含 `D-01 Cockpit.exe`、`D-01 Cockpit.cmd`）与 `D-01 Cockpit-1.0.51-win32-x64.zip`（约 144 MiB；版本与大小以 `apps/desktop/dist/BUILD-INFO.json` 为准）。
+
+- 解压后双击 exe；从带 `ELECTRON_RUN_AS_NODE` 的终端启动时改用 `D-01 Cockpit.cmd`。
+- 应用自动探测/复用 `http://127.0.0.1:8787` 的 YUANSHI 服务；没有则用本机带 `torch`/`numpy` 的 Python 启动（随包 `runtime/yuanxi`，不内嵌 Python/torch，找不到时不阻塞开窗）。
+- 与 DSH 插件共用状态根与账本（`D01_STATE_DIR`，默认 `~/.dsh/d01-quant`）；`YUANSHI_PYTHON` 指定 Python，`YUANSHI_DEVICE=cpu` 强制 CPU；单写者锁与只读语义不变。
+- 应用只启动服务，不改 `yuanxi.engine`；统一模型训练/切换用仓库脚本或预置演示状态。完整说明、打包、验证与限制见 [`docs/WINDOWS-APP.md`](docs/WINDOWS-APP.md)，演示流程见 [`docs/YUANSHI-DEMO.md`](docs/YUANSHI-DEMO.md)。
+
 ---
 
 ## 装完得到
@@ -116,13 +125,14 @@ node packages/d01-quant/mcp/server.js
 
 ### YUANSHI 模型接入（可选）
 
-D-01 通过独立运行的 YUANSHI 模型服务使用两类模型：`engine=ys`（43 因子、1 小时 bar、8 小时持有的三 seed 永续模型，预测到期后回传标签并训练挑战者）与 `engine=mtf`（多周期 `3m`–`24h` 量价模型族，可融合多周期上下文，按 `(timeframe, horizonBars)` 独立训练与激活）。服务只输出方向、预期收益、上下行风险与相对仓位；账户、风控、纸面账本与执行仍由 D-01 负责。
+D-01 通过独立运行的 YUANSHI 模型服务使用三类模型：`engine=unified`（统一模型：一套 `538→384→192→3` 权重覆盖 8 个周期与持有期，默认）、`engine=mtf`（逐周期多周期模型族，legacy）与 `engine=ys`（43 因子、1 小时 bar、8 小时持有的三 seed 永续模型，legacy；预测到期后回传标签并训练挑战者）。服务只输出方向、预期收益、上下行风险与相对仓位；账户、风控、纸面账本与执行仍由 D-01 负责。
 
 - **默认关闭**：`yuanxi.enabled=false`，未启用时旧策略与原账本行为不变；`advisory` 只记录与展示，`primary` 下被覆盖标的（BTC/ETH/SOL/BNB 永续）的方向由 active 模型决定。盘面大脑只保留 veto / freeze / trail，不能翻转方向或改变仓位。
-- **一键脚本**：`scripts/start-yuanshi.ps1` 启动服务；`scripts/start-yuanshi-paper.ps1` 启动模型服务与无头纸面 runner（默认 `mtf` / `12h` / 持有 1 根），不会把 `trading.mode` 改成 `live`。`stop` / `status` / `yuanshi-mtf-train` 及同名 `.sh` 配套；runner 需要独占 runtime lock，`live` 下拒绝启动。
-- **当前结果**：2026-12-17 默认数据（含默认多周期上下文）下只有 `12h|1` 通过验证门，其余 7 个周期为 `rejected`，不是可交易模型；`15m`/`5m`/`8h` 方向准确率较无上下文基线提升，但扣费后仍为负。无上下文基线同样只有 `12h|1` 过门，旧纸面记录来自该基线。`ys` 永续模型 2026-11 至 12 的样本外研究为负。默认不自动晋升、不自动开通实盘；验证门只基于单次历史留出，不保证收益。
+- **一键脚本**：`scripts/yuanshi-unified-train.ps1` 一次训练 8 个 profile；`scripts/start-yuanshi-paper.ps1` 启动模型服务与无头纸面 runner（默认 `unified` / `auto`：演示快照 171257 选 4h、17:26Z 复跑选 12h；持有 1 根），不会把 `trading.mode` 改成 `live`；`yuanshi-mtf-train.ps1` 与 `-Engine mtf|ys` 保留为 legacy。统一模型默认用 GPU（CUDA，可用时；CPU 可回退），历史缓存在 `<状态根>/state/yuanxi/cache/bars`（首次约 60 秒、缓存命中约 29 秒）。runner 需要独占 runtime lock，`live` 下拒绝启动。
+- **当前结果**：2026-12-17 17:13Z 演示快照下，统一模型 8 个 profile 中 **`4h`、`8h`、`12h` 通过验证门并 active**（`12h` acc≈0.5350、`val_net_mean`≈+2.85e−4；`4h`≈0.5174/+4.86e−5；`8h`≈0.5342/+8.14e−5），`3m/5m/15m/1h/24h` 为 `rejected`，不是可交易模型（24h 净收益转正但方向准确率 0.4932 < 0.50）。**过门集合不是固定的**：17:26Z 无 active 干净状态 + 旧缓存复跑得到 `ys-unified-20261217-172623`，仅 `12h`、`24h` 过门（4h/8h 本次未过），auto 选 12h。逐周期上下文版 MTF（legacy）只有 `12h` 过门；`ys` 永续模型 2026-11 至 12 的样本外研究为负。单次留出、15m/5m 仍需改进；默认不自动晋升、不自动开通实盘，不保证收益。
+- **效果界面**：驾驶舱「元始」页新增「统一模型效果」：GPU/CPU、版本、架构、输入维度、8 周期表（准确率、`val_net_mean`、`val_loss`、验证样本、交易数、gate），点击周期看验证累计收益曲线、训练损失与低/高波动分桶。
 
-用法见 [YUANSHI 快速开始](docs/YUANSHI-QUICKSTART.md)；`ys` 数据流与服务契约见 [YUANSHI 接入](docs/YUANSHI-INTEGRATION.md)；多周期训练、验证与调度见 [YUANSHI 多周期](docs/YUANSHI-MULTI-TIMEFRAME.md)。
+用法见 [YUANSHI 快速开始](docs/YUANSHI-QUICKSTART.md)；统一模型架构、真实结果、GPU/缓存/接口/界面见 [YUANSHI 统一模型](docs/YUANSHI-UNIFIED.md)；演示见 [YUANSHI 演示](docs/YUANSHI-DEMO.md)；legacy 见 [YUANSHI 接入（ys）](docs/YUANSHI-INTEGRATION.md) 与 [YUANSHI 多周期（mtf）](docs/YUANSHI-MULTI-TIMEFRAME.md)。
 
 ---
 
@@ -197,9 +207,9 @@ d01-suite/
 ├── icon.svg  locale/{zh,en}.json
 ├── README.md / README.en.md / CHANGELOG.md / LICENSE
 ├── compatibility-matrix.json  # DSH/Node/上游 commit 兼容矩阵
-├── docs/                      # CORE-DESIGN / ARCHITECTURE / DATA-SOURCES / DESKTOP-APP / STRATEGY-AUTHORING / PROGRESS / YUANSHI-*
+├── docs/                      # CORE-DESIGN / ARCHITECTURE / WINDOWS-APP / YUANSHI-* / PROGRESS ...
 ├── apps/desktop/              # macOS 独立应用（Electron + 复用 Host/Client）
-    ├── tests/                     # 396 项回归测试
+├── tests/                     # 411 项回归测试
 └── packages/
     ├── cockpit/               # 驾驶舱 Client 源（双屏 + 信号条 + 研究 + 智能体 + 关于）
     ├── market-radar/          # 面板「D-01 行情」
@@ -213,7 +223,7 @@ d01-suite/
         ├── client.js          #   Client 源
         ├── mcp/               #   MCP stdio 服务器（27 工具）
         └── quant/             #   引擎模块
-            ├── yuanxi/        #   YUANSHI 外部模型桥：ys 8h / mtf 多周期：采集/协议/缓存/学习（默认关闭）
+            ├── yuanxi/        #   YUANSHI 外部模型桥：unified 统一模型 / ys 8h / mtf 多周期：采集/协议/缓存/学习（默认关闭）
             ├── engine.js / paper.js / risk.js / execution.js / archive.js
             ├── session.js / config.js / paths.js / runtime-lock.js
             ├── strategies.js / user.js / library.js / notes.js / export.js / importer.js
@@ -232,7 +242,7 @@ d01-suite/
 - Host 侧没有构建：改 `packages/*/index.js` 后重载插件行；
 - 浏览器侧共用一个产物：改 `packages/<pkg>/client.js` → `node scripts/bundle-client.mjs` → 等 Client HMR 更新；
 - 桌面应用：`cd apps/desktop && node build.mjs`，再 `npm run dmg`；
-- 自检：`npm run check`（bundle --check + node --check）+ `npm test`（396 项）；
+- 自检：`npm run check`（bundle --check + node --check）+ `npm test`（411 项）；
 - 调试接口（只读、匿名）：`/market-radar/api/health|caps`、`/d01/api/health|snapshot|session|execution|catalog|archive|about|caps`；
 - 发版：改 `package.json` 的 `version` + 写 `CHANGELOG.md` → 提交 → `git tag vX.Y.Z && git push --tags` → GitHub 按标签写发布说明。
 

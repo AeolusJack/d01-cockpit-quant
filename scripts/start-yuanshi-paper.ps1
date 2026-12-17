@@ -1,6 +1,6 @@
 ﻿param(
-  [ValidateSet('mtf', 'ys')][string]$Engine = 'mtf',
-  [string]$Timeframe = '12h',
+  [ValidateSet('unified', 'mtf', 'ys')][string]$Engine = 'unified',
+  [string]$Timeframe = 'auto',
   [int]$HorizonBars = 1,
   [double]$ProfitPct = 2,
   [double]$LossPct = 1,
@@ -43,7 +43,7 @@ $argsList = @(
   '--engine', $Engine, '--timeframe', $Timeframe, '--horizon', "$HorizonBars",
   '--profit', "$ProfitPct", '--loss', "$LossPct", '--hours', "$Hours", '--trades', "$MaxTrades"
 )
-if ($Engine -eq 'mtf') {
+if ($Engine -eq 'mtf' -or $Engine -eq 'unified') {
   if ($Symbols) { $argsList += @('--symbols', $Symbols) }
   if ($HistoryBars -gt 0) { $argsList += @('--bars', "$HistoryBars") }
   if ($ForceTrain) { $argsList += '--force-train' }

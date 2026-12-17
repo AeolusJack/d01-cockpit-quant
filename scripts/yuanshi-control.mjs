@@ -305,16 +305,101 @@ async function trainMtfAction({ configure = !flag('no-configure'), quiet = false
   return 0
 }
 
+async function trainUnifiedAction({ configure = !flag('no-configure'), quiet = false } = {}) {
+  await startService()
+  const normalized = await import('../packages/d01-quant/quant/yuanxi/mtf-collector.js')
+  const { trainUnified } = await import('../packages/d01-quant/quant/yuanxi/unified.js')
+  const { resolveYuanxiConfig } = await import('../packages/d01-quant/quant/yuanxi/provider.js')
+  const { loadConfig, saveConfig } = await import('../packages/d01-quant/quant/config.js')
+  const config = loadConfig()
+  const cfg = resolveYuanxiConfig(config)
+  const requestedRaw = opt('timeframes', opt('timeframe', ''))
+  // start-yuanshi-paper passes `--timeframe auto` by default. When there is no
+  // active model yet, that must mean "train all eight profiles", not a
+  // timeframe literally named auto.
+  const requested = requestedRaw && requestedRaw !== 'auto' ? requestedRaw : ''
+  const timeframes = requested ? String(requested).split(',').map(item => item.trim()).filter(Boolean) : null
+  const horizonBars = Math.max(1, Math.min(24, Math.round(positive(opt('horizon', opt('horizon-bars', 1)), 1))))
+  const symbols = parseSymbols(opt('symbols')) ?? undefined
+  const historyBars = positive(opt('bars', opt('history-bars', 0)), 0) || null
+  const client = await makeClient()
+  if (!(await health())) throw new Error(`模型服务未在 ${baseUrl} 运行`)
+  if (!quiet) console.log(`训练 YUANSHI-Unified（单模型，多周期/多持有期作为输入因子）：${timeframes ? timeframes.join(',') : '3m,5m,15m,1h,4h,8h,12h,24h'} / 每品种历史 ${historyBars ?? '默认'} 根 / GPU 优先…`)
+  const startedAt = Date.now()
+  const result = await trainUnified({ cfg, timeframes, horizonBars, symbols, historyBars, client, now: Date.now() })
+  const model = result.model
+  if (!model) throw new Error('训练未返回统一模型信息')
+  const passedProfiles = model.gate?.passed_profiles ?? []
+  const passed = passedProfiles.length > 0 && (model.status === 'active' || model.status === 'shadow')
+  let configured = false
+  let selectedProfile = null
+  if (passed && configure) {
+    const preferred = opt('timeframe') ? `${opt('timeframe')}|${horizonBars}` : null
+    // Default to the fastest profile that actually passed the gate (4h|1 on
+    // the 2026-12-17 default data); an explicit --timeframe overrides it.
+    const order = Object.keys(normalized.MTF_TIMEFRAMES)
+    const fastest = [...passedProfiles].sort((a, b) => {
+      const [ta, ha] = a.split('|')
+      const [tb, hb] = b.split('|')
+      return (order.indexOf(ta) - order.indexOf(tb)) || (Number(ha) - Number(hb))
+    })[0]
+    const chosen = (preferred && passedProfiles.includes(preferred) ? preferred : null) ?? fastest
+    const [tf, h] = chosen.split('|')
+    selectedProfile = chosen
+    saveConfig({ yuanxi: { enabled: true, engine: 'unified', timeframe: tf, horizonBars: Number(h) || 1, mode: 'primary', baseUrl } })
+    configured = true
+  }
+  const profileRows = Object.entries(model.profiles ?? {}).map(([key, row]) => ({
+    key,
+    passed: row.gate?.passed === true,
+    direction_accuracy: row.metrics?.direction_accuracy ?? null,
+    val_net_mean: row.metrics?.val_net_mean ?? null,
+    val_loss: row.metrics?.val_loss ?? null,
+    val_samples: row.metrics?.val_samples ?? null,
+    trades: row.metrics?.trades ?? null,
+    reasons: row.gate?.reasons ?? [],
+  }))
+  const summary = {
+    kind: 'unified',
+    version: model.version,
+    status: model.status,
+    device: model.device ?? result.device ?? null,
+    architecture: model.architecture ?? null,
+    input_dim: model.input_dim ?? null,
+    elapsed_ms: model.training?.duration_ms ?? null,
+    wall_ms: Date.now() - startedAt,
+    passed_profiles: passedProfiles,
+    rejected_profiles: model.gate?.rejected_profiles ?? [],
+    profiles: profileRows,
+    cache: result.cache ?? null,
+    uniqueCounts: result.uniqueCounts ?? null,
+    dataErrors: result.dataErrors ?? {},
+    configured,
+    selected_profile: selectedProfile,
+  }
+  console.log(`[unified] ${model.version} status=${model.status} device=${summary.device} train=${((summary.elapsed_ms ?? 0) / 1000).toFixed(1)}s wall=${((summary.wall_ms ?? 0) / 1000).toFixed(1)}s passed=${passedProfiles.join(',') || '-'} cacheHits=${result.cache?.hits ?? 0} fetchedPages=${result.cache?.fetchedPages ?? 0}`)
+  console.log(JSON.stringify(summary, null, 2))
+  if (!passed) {
+    console.error('没有任何 profile 通过验证门：该统一版本保存为 rejected，不会用于交易。')
+    return 3
+  }
+  if (configured) console.log(`已配置：engine=unified，当前 profile=${selectedProfile}（启用 ${passedProfiles.join(', ')}）`)
+  return 0
+}
+
 async function startPaper() {
   const normalized = await import('../packages/d01-quant/quant/yuanxi/mtf-collector.js')
   const { resolveYuanxiConfig } = await import('../packages/d01-quant/quant/yuanxi/provider.js')
   const { loadConfig, saveConfig } = await import('../packages/d01-quant/quant/config.js')
   const config = loadConfig()
   const cfg = resolveYuanxiConfig(config)
-  const engine = opt('engine', 'mtf') === 'ys' ? 'ys' : 'mtf'
-  const timeframe = opt('timeframe', cfg.timeframe)
+  const engineRaw = opt('engine', 'unified')
+  const engine = engineRaw === 'ys' ? 'ys' : engineRaw === 'mtf' ? 'mtf' : 'unified'
+  const timeframeOpt = opt('timeframe', 'auto')
+  const autoProfile = engine === 'unified' && timeframeOpt === 'auto'
+  let timeframe = autoProfile ? cfg.timeframe : timeframeOpt
   if (!normalized.MTF_TIMEFRAMES[timeframe]) throw new Error(`不支持的周期 ${timeframe}`)
-  const horizonBars = Math.max(1, Math.min(24, Math.round(positive(opt('horizon', opt('horizon-bars', cfg.horizonBars)), 1))))
+  let horizonBars = Math.max(1, Math.min(24, Math.round(positive(opt('horizon', opt('horizon-bars', cfg.horizonBars)), 1))))
   const goals = {
     profitPct: positive(opt('profit'), 2),
     lossPct: positive(opt('loss'), 1),
@@ -337,7 +422,56 @@ async function startPaper() {
   }
   await startService()
   await stopRunner()
-  if (engine === 'mtf') {
+  if (engine === 'unified') {
+    const { unifiedClient } = await import('../packages/d01-quant/quant/yuanxi/unified.js')
+    const rawClient = await makeClient()
+    const u = unifiedClient(rawClient)
+    const order = Object.keys(normalized.MTF_TIMEFRAMES)
+    const fastestActive = map => {
+      const keys = Object.keys(map ?? {}).filter(k => map[k])
+      keys.sort((a, b) => {
+        const [ta, ha] = a.split('|')
+        const [tb, hb] = b.split('|')
+        return (order.indexOf(ta) - order.indexOf(tb)) || (Number(ha) - Number(hb))
+      })
+      return keys[0] ?? null
+    }
+    let key = autoProfile ? null : `${timeframe}|${horizonBars}`
+    let models = await u.mtfModels()
+    let active = key ? (models?.active?.[key] ?? null) : null
+    if (autoProfile) {
+      const picked = fastestActive(models?.active)
+      if (picked) {
+        key = picked
+        ;[timeframe, horizonBars] = picked.split('|').map((v, i) => i === 1 ? Number(v) : v)
+        active = models.active[picked]
+      }
+    }
+    if (!active || flag('force-train')) {
+      const rc = await trainUnifiedAction({ configure: true, quiet: false })
+      if (rc !== 0) {
+        models = await u.mtfModels()
+        const again = models?.active ?? {}
+        if (autoProfile) key = fastestActive(again)
+        if (!key || !again[key]) throw new Error('没有可用的 Unified active 模型，训练未通过验证门；纸面 runner 不启动')
+        ;[timeframe, horizonBars] = key.split('|').map((v, i) => i === 1 ? Number(v) : v)
+        console.log(`新训练未通过，继续使用已有 active 模型 ${again[key]}`)
+      }
+      if (flag('force-train') || !active) {
+        models = await u.mtfModels()
+        const again = models?.active ?? {}
+        if (autoProfile) key = fastestActive(again)
+        if (!key || !again[key]) throw new Error('没有可用的 Unified active 模型，训练未通过验证门；纸面 runner 不启动')
+        ;[timeframe, horizonBars] = key.split('|').map((v, i) => i === 1 ? Number(v) : v)
+        active = again[key]
+      }
+    } else {
+      console.log(`使用已有 Unified 模型：${key} → ${active}`)
+    }
+    saveConfig({ universe: tradeUniverse, yuanxi: { enabled: true, engine: 'unified', timeframe, horizonBars, mode: opt('mode', 'primary') === 'advisory' ? 'advisory' : 'primary', baseUrl } })
+    const cfgNow = resolveYuanxiConfig(loadConfig())
+    console.log(`配置：engine=unified timeframe=${timeframe} horizonBars=${horizonBars} enabled=true mode=${cfgNow.mode}（单模型，多周期为输入因子）`)
+  } else if (engine === 'mtf') {
     const client = await makeClient()
     const key = `${timeframe}|${horizonBars}`
     const models = await client.mtfModels()
@@ -392,7 +526,7 @@ async function startPaper() {
   console.log(`纸面 runner 已启动（pid ${runner.pid}）：目标 +${goals.profitPct}% / -${goals.lossPct}% / ${goals.hours}h / 最多 ${goals.maxTrades} 笔`)
   console.log(`日志：${runnerLog}`)
   console.log(`停止：.\\scripts\\stop-yuanshi-paper.ps1（或 node scripts/yuanshi-control.mjs stop-paper）`)
-  console.log(JSON.stringify({ ok: true, engine, timeframe: engine === 'mtf' ? timeframe : null, horizonBars, goals, universe: tradeUniverse, service: baseUrl, runnerPid: runner.pid, log: runnerLog }, null, 2))
+  console.log(JSON.stringify({ ok: true, engine, timeframe: engine === 'ys' ? null : timeframe, horizonBars, goals, universe: tradeUniverse, service: baseUrl, runnerPid: runner.pid, log: runnerLog }, null, 2))
 }
 
 async function printStatus() {
@@ -441,6 +575,8 @@ async function main() {
       return 0
     case 'train-mtf':
       return await trainMtfAction()
+    case 'train-unified':
+      return await trainUnifiedAction()
     case 'start-paper':
       await startPaper()
       return 0
@@ -449,7 +585,7 @@ async function main() {
       return 0
     case 'help':
     case '--help':
-      console.log('usage: node scripts/yuanshi-control.mjs <start|stop|status|start-paper|stop-paper|train-mtf> [options]')
+      console.log('usage: node scripts/yuanshi-control.mjs <start|stop|status|start-paper|stop-paper|train-unified|train-mtf> [options]')
       return 0
     default:
       throw new Error(`未知命令 ${command}`)

@@ -138,5 +138,15 @@ export function createYuanxiClient({
       request('/v1/mtf/forecast', { method: 'POST', body, timeoutMs: forecastTimeoutMs }),
     mtfActivate: (version, reason = 'activated from D-01') =>
       request(`/v1/mtf/models/${encodeURIComponent(version)}/activate`, { method: 'POST', body: { reason } }),
+    // Parameter-conditioned unified model (one weight set for all timeframes
+    // and horizons). Training sends all profiles in one request and may take a
+    // few minutes on CPU, so it gets a longer timeout than forecasts.
+    unifiedModels: () => request('/v1/unified/models'),
+    unifiedTrain: (body, { timeoutMs: trainTimeoutMs = 900000 } = {}) =>
+      request('/v1/unified/train', { method: 'POST', body, timeoutMs: trainTimeoutMs }),
+    unifiedForecast: (body, { timeoutMs: forecastTimeoutMs = 30000 } = {}) =>
+      request('/v1/unified/forecast', { method: 'POST', body, timeoutMs: forecastTimeoutMs }),
+    unifiedActivate: (version, reason = 'activated from D-01') =>
+      request(`/v1/unified/models/${encodeURIComponent(version)}/activate`, { method: 'POST', body: { reason } }),
   }
 }

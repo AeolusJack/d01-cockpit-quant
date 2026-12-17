@@ -13,7 +13,7 @@ const root = fileURLToPath(new URL('../', import.meta.url))
 const scripts = name => join(root, 'scripts', name)
 
 test('one-click start/stop/status/train wrappers exist for PowerShell and POSIX shells', () => {
-  for (const base of ['start-yuanshi', 'stop-yuanshi', 'status-yuanshi', 'start-yuanshi-paper', 'stop-yuanshi-paper', 'yuanshi-mtf-train']) {
+  for (const base of ['start-yuanshi', 'stop-yuanshi', 'status-yuanshi', 'start-yuanshi-paper', 'stop-yuanshi-paper', 'yuanshi-mtf-train', 'yuanshi-unified-train']) {
     assert.ok(existsSync(scripts(`${base}.ps1`)), `${base}.ps1 missing`)
     assert.ok(existsSync(scripts(`${base}.sh`)), `${base}.sh missing`)
   }
@@ -23,16 +23,16 @@ test('one-click start/stop/status/train wrappers exist for PowerShell and POSIX 
 })
 
 test('PowerShell wrappers carry a UTF-8 BOM so Windows PowerShell 5.1 parses Chinese messages', () => {
-  for (const base of ['start-yuanshi', 'stop-yuanshi', 'status-yuanshi', 'start-yuanshi-paper', 'stop-yuanshi-paper', 'yuanshi-mtf-train']) {
+  for (const base of ['start-yuanshi', 'stop-yuanshi', 'status-yuanshi', 'start-yuanshi-paper', 'stop-yuanshi-paper', 'yuanshi-mtf-train', 'yuanshi-unified-train']) {
     const bytes = readFileSync(scripts(`${base}.ps1`))
     assert.deepEqual([...bytes.subarray(0, 3)], [0xEF, 0xBB, 0xBF], `${base}.ps1 must start with UTF-8 BOM`)
   }
 })
 
-test('paper scripts default to the 12h MTF profile and never switch trading.mode to live', () => {
+test('paper scripts default to the Unified engine with automatic fastest-passing profile and never switch trading.mode to live', () => {
   const ps = readFileSync(scripts('start-yuanshi-paper.ps1'), 'utf8')
-  assert.match(ps, /\$Timeframe\s*=\s*'12h'/)
-  assert.match(ps, /\$Engine\s*=\s*'mtf'/)
+  assert.match(ps, /\$Timeframe\s*=\s*'auto'/)
+  assert.match(ps, /\$Engine\s*=\s*'unified'/)
   const control = readFileSync(scripts('yuanshi-control.mjs'), 'utf8')
   assert.match(control, /trading\??\.mode === 'live'/)
   assert.match(control, /trading\.mode=live/)

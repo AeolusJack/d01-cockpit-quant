@@ -12,6 +12,12 @@ Electron 窗口、DeepSeek 风格外壳和本地 HTTP 桥接，不维护第二�
 完整设计、启动链路、安全边界、打包流水线和验证清单见
 [`docs/DESKTOP-APP.md`](../../docs/DESKTOP-APP.md)。
 
+> **Windows 便携包**：`node scripts/make-win.mjs` 产出 `dist/D-01 Cockpit-win32-x64/` 与
+> `dist/D-01 Cockpit-1.0.51-win32-x64.zip`；应用启动后会探测并自动启动 YUANSHI 模型服务
+> （默认 `127.0.0.1:8787`，`--no-auto-train`，退出时只结束自己启动的进程）。Windows 适配、Python
+> 要求、演示启动与故障排查见 [`docs/WINDOWS-APP.md`](../../docs/WINDOWS-APP.md)。从 DSH 终端启动请用
+> 包内 `D-01 Cockpit.cmd`（清除继承的 `ELECTRON_RUN_AS_NODE`）。
+
 ## 架构
 
 ```
@@ -54,6 +60,16 @@ npm run dmg         # universal .app + DMG + 安装说明
 - bundle id：`com.d01.cockpit`；
 - ad-hoc 签名，不公证；
 - DMG 输出到 `apps/desktop/dist/`，安装说明包含只读锁和 502 排查。
+
+Windows（在仓库根已有 `Project-YUANSHI` 同级目录时）：
+
+```powershell
+# node 不在 PATH 时用绝对路径；脚本会先 build.mjs，再 electron-packager + zip
+& 'C:\Users\peng\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\node\bin\node.exe' scripts\make-win.mjs
+```
+
+输出 `dist/D-01 Cockpit-win32-x64/`（含 `D-01 Cockpit.exe`、`D-01 Cockpit.cmd`）与
+`dist/D-01 Cockpit-1.0.51-win32-x64.zip`；详见 [`docs/WINDOWS-APP.md`](../../docs/WINDOWS-APP.md)。
 
 ## 状态与只读锁
 

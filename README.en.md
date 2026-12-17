@@ -67,6 +67,15 @@ Artifacts land in `apps/desktop/dist/`. Current version **1.0.6**, Intel + Apple
 ad-hoc signed and not notarized. Architecture, boot path, build pipeline, security
 boundary and verification checklist: [`docs/DESKTOP-APP.md`](docs/DESKTOP-APP.md).
 
+## Windows desktop app
+
+`apps/desktop/` also builds a Windows x64 portable package: `apps/desktop/dist/D-01 Cockpit-win32-x64/` (`D-01 Cockpit.exe`, `D-01 Cockpit.cmd`) and `D-01 Cockpit-1.0.51-win32-x64.zip` (~144 MiB; see `apps/desktop/dist/BUILD-INFO.json` for the final version and size).
+
+- Unzip and double-click the exe; when launching from a terminal that carries `ELECTRON_RUN_AS_NODE`, use `D-01 Cockpit.cmd`.
+- The app probes or reuses the YUANSHI service at `http://127.0.0.1:8787`; if absent it starts one with a local Python that has `torch`/`numpy` (bundled `runtime/yuanxi`; Python/torch are not bundled, and the window still opens if Python is missing).
+- Shares the state root and ledger with the DSH plugin (`D01_STATE_DIR`, default `~/.dsh/d01-quant`); `YUANSHI_PYTHON` selects Python and `YUANSHI_DEVICE=cpu` forces CPU; the single-writer lock and read-only behavior are unchanged.
+- The app only starts the service and does not change `yuanxi.engine`; train or switch the unified model with the repository scripts or a prepared demo state. Full notes, packaging, verification and limits: [`docs/WINDOWS-APP.md`](docs/WINDOWS-APP.md); demo: [`docs/YUANSHI-DEMO.md`](docs/YUANSHI-DEMO.md).
+
 ---
 
 ## What you get
@@ -98,13 +107,14 @@ Declare four boundaries for the round first: take-profit %, stop-loss %, duratio
 
 ### Optional YUANSHI model bridge
 
-D-01 uses two model families through a separately running YUANSHI model service: `engine=ys` (the 43-factor, 1h-bar, 8h-horizon three-seed perps ensemble; matured outcomes flow back to train challengers) and `engine=mtf` (multi-timeframe `3m`–`24h` price/volume models with optional multi-interval context inputs, trained and activated per `(timeframe, horizonBars)`). The service only returns direction, expected return, upside/downside risk and relative size; accounts, risk, the paper ledger and execution stay in D-01.
+D-01 uses three model families through a separately running YUANSHI model service: `engine=unified` (one `538→384→192→3` network covering eight timeframes/horizons; default), `engine=mtf` (per-timeframe models; legacy) and `engine=ys` (the 43-factor, 1h-bar, 8h-horizon three-seed perps ensemble; legacy; matured outcomes flow back to train challengers). The service only returns direction, expected return, upside/downside risk and relative size; accounts, risk, the paper ledger and execution stay in D-01.
 
 - **Off by default**: `yuanxi.enabled=false`; `advisory` only records and displays forecasts, while `primary` lets the active model own direction for covered crypto perps (BTC/ETH/SOL/BNB). The market brain keeps veto / freeze / trail only and cannot flip the model.
-- **Scripts**: `scripts/start-yuanshi.ps1` starts the service; `scripts/start-yuanshi-paper.ps1` starts the service and a headless paper runner (defaults: `mtf`, `12h`, 1-bar horizon) and never changes `trading.mode` to `live`. `stop` / `status` / `yuanshi-mtf-train` wrappers and their `.sh` counterparts are included; the runner refuses live mode and needs the runtime lock.
-- **Current status**: on the 2026-12-17 default data with the default multi-interval contexts, only `12h|1` passed the validation gate; the other seven timeframes are `rejected` and are not tradable. `15m`/`5m`/`8h` direction accuracy improved over the no-context baseline, but their after-cost mean return is still negative. The no-context baseline also passed only `12h|1`; the old paper record comes from that baseline. The `ys` perps research result for Nov–Dec 2026 was negative. Auto-promotion and live trading are off by default; the gate is a single hold-out screen, not a return promise.
+- **Scripts**: `scripts/yuanshi-unified-train.ps1` trains all eight profiles in one run; `scripts/start-yuanshi-paper.ps1` starts the service and a headless paper runner (defaults: `unified`, `auto` — 4h in the 171257 demo snapshot, 12h in the 17:26Z rerun — 1-bar horizon) and never changes `trading.mode` to `live`. `yuanshi-mtf-train.ps1` and `-Engine mtf|ys` remain legacy. The unified model uses the GPU by default (CUDA when available, CPU fallback) and caches history under `<state root>/state/yuanxi/cache/bars` (about 60 s first run, about 29 s on a cache hit). Runners refuse live mode and need the runtime lock.
+- **Current status**: in the 2026-12-17 17:13Z demo snapshot, the unified model activated **`4h`, `8h` and `12h`** of eight profiles: `12h` acc≈0.5350 / `val_net_mean`≈+2.85e−4, `4h`≈0.5174/+4.86e−5, `8h`≈0.5342/+8.14e−5; `3m/5m/15m/1h/24h` are `rejected` and not tradable (24h has positive net but direction accuracy 0.4932 < 50%). **The passing set is not fixed**: a 17:26Z rerun from a clean state with no active model and a stale demo cache produced `ys-unified-20261217-172623` with only `12h` and `24h` passing (4h/8h failed this time) and `auto` picked 12h. The per-timeframe context MTF (legacy) passed only `12h`; the `ys` perps research result for Nov–Dec 2026 was negative. Single hold-out; 15m/5m still need work; auto-promotion and live trading are off; no return is promised.
+- **Performance view**: the 元始 tab adds a "Unified model performance" card: GPU/CPU, version, architecture, input dim, an eight-timeframe table (accuracy, `val_net_mean`, `val_loss`, validation samples, trades, gate), and per-profile validation cumulative-return curve, training loss and low/high-volatility buckets.
 
-Usage: [YUANSHI quick start](docs/YUANSHI-QUICKSTART.md) (Chinese) · [`ys` data flow and contract](docs/YUANSHI-INTEGRATION.md) · [multi-timeframe](docs/YUANSHI-MULTI-TIMEFRAME.md).
+Usage: [YUANSHI quick start](docs/YUANSHI-QUICKSTART.md) (Chinese) · [unified model](docs/YUANSHI-UNIFIED.md) · [demo](docs/YUANSHI-DEMO.md) · legacy: [`ys`](docs/YUANSHI-INTEGRATION.md), [multi-timeframe](docs/YUANSHI-MULTI-TIMEFRAME.md).
 
 ### AI takeover (MCP)
 
@@ -212,9 +222,9 @@ d01-suite/
 ├── icon.svg  locale/{zh,en}.json
 ├── README.md / README.en.md / CHANGELOG.md / LICENSE
 ├── compatibility-matrix.json  # DSH/Node/upstream commit matrix
-├── docs/                      # CORE-DESIGN / ARCHITECTURE / DATA-SOURCES / STRATEGY-AUTHORING / PROGRESS / SPEC-GAPS / YUANSHI-*
+├── docs/                      # CORE-DESIGN / ARCHITECTURE / WINDOWS-APP / YUANSHI-* / PROGRESS ...
 ├── apps/desktop/              # standalone macOS app (Electron, reuses host/UI)
-    ├── tests/                     # 396 regression tests
+├── tests/                     # 411 regression tests
 └── packages/
     ├── cockpit/               # cockpit client source (split screen, signal strip, research, agent, about)
     ├── market-radar/          # panel "D-01 Market"
@@ -228,7 +238,7 @@ d01-suite/
         ├── client.js          #   client source
         ├── mcp/               #   MCP stdio server (27 tools)
         └── quant/             #   engine modules
-            ├── yuanxi/        #   YUANSHI bridge: ys 8h / mtf multi-timeframe; collect / protocol / cache / learning (off by default)
+            ├── yuanxi/        #   YUANSHI bridge: unified / ys 8h / mtf multi-timeframe; collect / protocol / cache / learning (off by default)
             ├── engine.js / paper.js / risk.js / execution.js / archive.js
             ├── session.js / config.js / paths.js / runtime-lock.js
             ├── strategies.js / user.js / library.js / notes.js / export.js / importer.js
@@ -246,7 +256,7 @@ Runtime state lives in the user home directory at `~/.dsh/d01-quant/state/` (ove
 
 - Host side has no build: edit `packages/*/index.js`, reload the plugin row;
 - The browser side is one artifact: edit `packages/<pkg>/client.js` → `node scripts/bundle-client.mjs` → wait for Client HMR;
-- Checks: `npm run check` (bundle --check + node --check) + `npm test` (396 tests);
+- Checks: `npm run check` (bundle --check + node --check) + `npm test` (411 tests);
 - Debug endpoints (read-only, anonymous): `/market-radar/api/health|caps`, `/d01/api/health|snapshot|session|execution|catalog|archive|about|caps`;
 - Release: bump `package.json` `version`, update `CHANGELOG.md`, commit, `git tag vX.Y.Z && git push --tags`, write the GitHub release notes.
 

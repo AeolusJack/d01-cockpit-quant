@@ -5,5 +5,6 @@
   },
   "cockpit.view.yuanxi": "元始",
   "cockpit.yuanxi.title": "元始模型",
+  "cockpit.yuanxi.unified.title": "统一模型效果",
   "cockpit.yuanxi.description": "YUANSHI 模型集成：服务健康、当前预测、模型版本、训练作业与配置。"
 }

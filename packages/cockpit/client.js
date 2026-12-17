@@ -272,6 +272,55 @@ window.__ModuleLoader__.load({
       'cockpit.yuanxi.lastRefreshSaved': '保存',
       'cockpit.yuanxi.lastRefreshFailed': '失败',
       'cockpit.yuanxi.refreshErrors': '刷新错误',
+      'cockpit.yuanxi.unified.title': '统一模型效果',
+      'cockpit.yuanxi.unified.single': '单模型 · 多周期',
+      'cockpit.yuanxi.unified.kind': '统一模型',
+      'cockpit.yuanxi.unified.engine': '引擎',
+      'cockpit.yuanxi.unified.version': '统一模型版本',
+  'cockpit.yuanxi.unified.hint': '同一套权重覆盖全部周期；每个周期独立留出验证并各自过 gate，只有通过 gate 的周期才生效。',
+      'cockpit.yuanxi.unified.none': '尚无统一模型；等待服务连接或训练完成后会显示各周期效果。',
+      'cockpit.yuanxi.unified.device': '设备',
+      'cockpit.yuanxi.unified.architecture': '架构',
+      'cockpit.yuanxi.unified.inputDim': '输入维度',
+      'cockpit.yuanxi.unified.trainDuration': '训练耗时',
+      'cockpit.yuanxi.unified.gpuMemory': '峰值显存',
+      'cockpit.yuanxi.unified.valSamples': '验证样本',
+      'cockpit.yuanxi.unified.gateProfiles': '验证门 profile',
+      'cockpit.yuanxi.unified.gateFailedShort': '未过',
+      'cockpit.yuanxi.unified.overallAcc': '整体方向准确率',
+      'cockpit.yuanxi.unified.overallNet': '整体 val_net_mean',
+      'cockpit.yuanxi.unified.contexts': '上下文周期',
+      'cockpit.yuanxi.unified.trainParams': '训练参数',
+      'cockpit.yuanxi.unified.byTimeframe': '按周期效果',
+      'cockpit.yuanxi.unified.selectHint': '点击任一行查看该周期的验证曲线与波动分桶',
+      'cockpit.yuanxi.unified.legendSelected': '当前选中',
+      'cockpit.yuanxi.unified.legendPassed': '通过验证',
+      'cockpit.yuanxi.unified.legendFailed': '未通过',
+      'cockpit.yuanxi.unified.profileUnit': '个周期',
+      'cockpit.yuanxi.unified.col.timeframe': '周期',
+      'cockpit.yuanxi.unified.col.hold': '持有 H',
+      'cockpit.yuanxi.unified.col.acc': '方向准确率',
+      'cockpit.yuanxi.unified.col.net': '扣费后 val_net_mean',
+      'cockpit.yuanxi.unified.col.loss': 'val_loss',
+      'cockpit.yuanxi.unified.col.samples': '验证样本',
+      'cockpit.yuanxi.unified.col.trades': '交易数',
+      'cockpit.yuanxi.unified.col.gate': '验证门',
+      'cockpit.yuanxi.unified.noProfiles': '统一模型尚未返回各周期效果数据',
+      'cockpit.yuanxi.unified.selected': '选中周期',
+      'cockpit.yuanxi.unified.reason': '未过原因',
+      'cockpit.yuanxi.unified.valCurve': '验证累计收益曲线',
+      'cockpit.yuanxi.unified.trainLoss': '训练损失',
+      'cockpit.yuanxi.unified.noCharts': '该周期暂无验证曲线与训练损失历史',
+      'cockpit.yuanxi.unified.buckets': '波动分桶（CIRL 视角）',
+      'cockpit.yuanxi.unified.bucketsHint': '按低波动 / 高波动分层看方向准确率与扣费后均值',
+      'cockpit.yuanxi.unified.bucket': '分桶',
+      'cockpit.yuanxi.unified.lowVol': '低波动 low_vol',
+      'cockpit.yuanxi.unified.highVol': '高波动 high_vol',
+      'cockpit.yuanxi.unified.bucketSamples': '样本数',
+      'cockpit.yuanxi.unified.noBuckets': '该周期暂无波动分桶数据',
+      'cockpit.yuanxi.unified.points': '点',
+      'cockpit.yuanxi.unified.seriesTrain': '训练',
+      'cockpit.yuanxi.unified.seriesVal': '验证',
       'about.title': 'D-01 Cockpit · 量化',
       'about.tagline': '一台装好：读懂今天、按纪律执行、让 AI 接管。',
       'about.version': '版本',
@@ -463,6 +512,55 @@ window.__ModuleLoader__.load({
       'cockpit.yuanxi.lastRefreshSaved': 'saved',
       'cockpit.yuanxi.lastRefreshFailed': 'failed',
       'cockpit.yuanxi.refreshErrors': 'Refresh errors',
+      'cockpit.yuanxi.unified.title': 'Unified model performance',
+      'cockpit.yuanxi.unified.single': 'One model · multi-timeframe',
+      'cockpit.yuanxi.unified.kind': 'unified',
+      'cockpit.yuanxi.unified.engine': 'engine',
+      'cockpit.yuanxi.unified.version': 'Unified version',
+  'cockpit.yuanxi.unified.hint': 'One weight set covers every timeframe; each profile has its own held-out validation gate and only passing profiles take effect.',
+      'cockpit.yuanxi.unified.none': 'No unified model yet — per-timeframe results appear once the service is reachable and training has completed.',
+      'cockpit.yuanxi.unified.device': 'Device',
+      'cockpit.yuanxi.unified.architecture': 'Architecture',
+      'cockpit.yuanxi.unified.inputDim': 'Input dim',
+      'cockpit.yuanxi.unified.trainDuration': 'Train time',
+      'cockpit.yuanxi.unified.gpuMemory': 'Peak VRAM',
+      'cockpit.yuanxi.unified.valSamples': 'Val samples',
+      'cockpit.yuanxi.unified.gateProfiles': 'Profile gates',
+      'cockpit.yuanxi.unified.gateFailedShort': 'failed',
+      'cockpit.yuanxi.unified.overallAcc': 'Overall dir. acc.',
+      'cockpit.yuanxi.unified.overallNet': 'Overall val_net_mean',
+      'cockpit.yuanxi.unified.contexts': 'Context timeframes',
+      'cockpit.yuanxi.unified.trainParams': 'Training',
+      'cockpit.yuanxi.unified.byTimeframe': 'Performance by timeframe',
+      'cockpit.yuanxi.unified.selectHint': 'Click any row to inspect its validation curve and volatility buckets',
+      'cockpit.yuanxi.unified.legendSelected': 'selected',
+      'cockpit.yuanxi.unified.legendPassed': 'gate passed',
+      'cockpit.yuanxi.unified.legendFailed': 'not passed',
+      'cockpit.yuanxi.unified.profileUnit': 'timeframes',
+      'cockpit.yuanxi.unified.col.timeframe': 'TF',
+      'cockpit.yuanxi.unified.col.hold': 'Hold H',
+      'cockpit.yuanxi.unified.col.acc': 'Dir. accuracy',
+      'cockpit.yuanxi.unified.col.net': 'Net after fees',
+      'cockpit.yuanxi.unified.col.loss': 'val_loss',
+      'cockpit.yuanxi.unified.col.samples': 'Val samples',
+      'cockpit.yuanxi.unified.col.trades': 'Trades',
+      'cockpit.yuanxi.unified.col.gate': 'Gate',
+      'cockpit.yuanxi.unified.noProfiles': 'The unified model has not reported per-timeframe results yet',
+      'cockpit.yuanxi.unified.selected': 'Selected',
+      'cockpit.yuanxi.unified.reason': 'Reason',
+      'cockpit.yuanxi.unified.valCurve': 'Validation cumulative return',
+      'cockpit.yuanxi.unified.trainLoss': 'Training loss',
+      'cockpit.yuanxi.unified.noCharts': 'No validation curve or training-loss history for this profile',
+      'cockpit.yuanxi.unified.buckets': 'Volatility buckets (CIRL view)',
+      'cockpit.yuanxi.unified.bucketsHint': 'Direction accuracy and after-fee mean by low / high volatility regime',
+      'cockpit.yuanxi.unified.bucket': 'Bucket',
+      'cockpit.yuanxi.unified.lowVol': 'Low vol',
+      'cockpit.yuanxi.unified.highVol': 'High vol',
+      'cockpit.yuanxi.unified.bucketSamples': 'Samples',
+      'cockpit.yuanxi.unified.noBuckets': 'No volatility bucket data for this profile',
+      'cockpit.yuanxi.unified.points': 'pts',
+      'cockpit.yuanxi.unified.seriesTrain': 'train',
+      'cockpit.yuanxi.unified.seriesVal': 'val',
       'about.title': 'D-01 Cockpit',
       'about.tagline': 'One install: read the tape, trade the plan, let an AI take over.',
       'about.version': 'Version',
@@ -1416,6 +1514,8 @@ window.__ModuleLoader__.load({
       const [yxBusy, setYxBusy] = useState(null)
       const [yxBaseUrl, setYxBaseUrl] = useState('')
       const [yxStalePolicy, setYxStalePolicy] = useState('flatten')
+      // 统一模型效果面板当前选中的 profile（'12h|1' 等）；null 时按 config/通过列表推导默认值。
+      const [yxProfileKey, setYxProfileKey] = useState(null)
       const [dragging, setDragging] = useState(false)
       const [narrow, setNarrow] = useState(false)
       const [uiConfig, setUiConfig] = useState(null)
@@ -1876,6 +1976,13 @@ window.__ModuleLoader__.load({
         )
         const hasForecastData = forecasts.some(rowHasData)
 
+        // 统一模型（YuanShi-Unified）识别：models 里可能混着旧 ys / mtf 版本，不能假设 models[0]。
+        // 只有 kind==='unified' 或带 profiles 的版本才渲染「统一模型效果」面板；旧状态完全走旧布局。
+        const isUnifiedModel = (m) => Boolean(m && typeof m === 'object' && (m.kind === 'unified' || (m.profiles && typeof m.profiles === 'object')))
+        const unifiedModels = models.filter(isUnifiedModel)
+        const unified = unifiedModels.find((m) => m.status === 'active') ?? unifiedModels[0] ?? null
+        const unifiedEngine = yxText(yuanxi?.engine ?? cfg.engine ?? '', '') === 'unified'
+
         const cardStyle = { display: 'flex', flexDirection: 'column', gap: 10, padding: 12, borderRadius: 8, background: 'var(--dsw-alias-bg-layer-2)', border: `1px solid ${LINE}` }
         const chipStyle = (color, small) => ({
           display: 'inline-flex', alignItems: 'center', gap: 4, whiteSpace: 'nowrap',
@@ -2110,6 +2217,404 @@ window.__ModuleLoader__.load({
             chip(`${t('cockpit.yuanxi.autoPromote')} ${boolLabel(autoPromote)}`, autoPromote === true ? DOWN : MUTED)),
           h('div', { style: { fontSize: 10.5, color: MUTED, lineHeight: 1.6 } }, t('cockpit.yuanxi.configReadonly')))
 
+        // ── 统一模型（YuanShi-Unified）效果：只读展示，沿用现有刷新/训练按钮与轮询 ──
+        // models[] 里的统一模型带 kind:'unified' + profiles；旧 ys/mtf 没有这些字段，unified 为 null，
+        // 本卡片完全不渲染，旧布局与旧测试不受影响。所有字段缺失时降级为「—」/空态，不抛错。
+        let unifiedCard = null
+        if (unified) {
+          const YX_TF_ORDER = ['3m', '5m', '15m', '1h', '4h', '8h', '12h', '24h']
+          const uTw = unified.training && typeof unified.training === 'object' ? unified.training : {}
+          const uGate = unified.gate && typeof unified.gate === 'object' ? unified.gate : {}
+          const uMetrics = unified.metrics && typeof unified.metrics === 'object' ? unified.metrics : {}
+          const uOverallSrc = uMetrics.overall && typeof uMetrics.overall === 'object' ? uMetrics.overall : uMetrics
+          const numOf = (v) => { if (v == null || v === '' || typeof v === 'boolean') return null; const n = Number(v); return Number.isFinite(n) ? n : null }
+          // 方向准确率按 0..1 的小数展示为百分比（若后端已是百分数则原样保留）。
+          const fmtAcc = (v) => { const n = numOf(v); if (n == null) return '—'; return `${(n <= 1 ? n * 100 : n).toFixed(1)}%` }
+          // lead 确认：val_net_mean / cum_net 都是原始小数收益，×10000 显示 bp（0.0000702 → +0.70 bp）。
+          // 负值用红色警示（按需求：负值红色）；正值用主题的 DOWN 绿色。
+          const fmtBp = (v) => {
+            const n = numOf(v)
+            if (n == null) return '—'
+            const bp = n * 10000
+            if (Math.abs(bp) < 0.005) return '0.0 bp'
+            return `${bp > 0 ? '+' : ''}${bp.toFixed(Math.abs(bp) < 1 ? 2 : 1)} bp`
+          }
+          const fmtLoss = (v) => { const n = numOf(v); return n == null ? '—' : n.toFixed(4) }
+          const fmtInt = (v) => { const n = numOf(v); return n == null ? '—' : String(Math.round(n)) }
+          const netColor = (v) => { const n = numOf(v); return n == null ? MUTED : n < 0 ? UP : n > 0 ? DOWN : MUTED }
+          const fmtDuration = (ms) => {
+            const n = numOf(ms)
+            if (n == null) return '—'
+            if (n >= 3600000) return `${Math.floor(n / 3600000)}h ${Math.round((n % 3600000) / 60000)}m`
+            if (n >= 60000) return `${Math.floor(n / 60000)}m ${Math.round((n % 60000) / 1000)}s`
+            if (n >= 1000) return `${(n / 1000).toFixed(1)}s`
+            return `${Math.round(n)}ms`
+          }
+          const fmtMem = (mb) => {
+            const n = numOf(mb)
+            if (n == null) return '—'
+            return n >= 1024 ? `${(n / 1024).toFixed(1)} GB` : `${Math.round(n)} MB`
+          }
+
+          // 设备：模型顶层 device 优先，其次 training.device / status.service.device（/health）。
+          const engineRaw = yxText(yuanxi?.engine ?? cfg.engine ?? '', '')
+          const deviceValue = unified.device ?? uTw.device ?? svc.device ?? yuanxi?.device ?? ''
+          const deviceRaw = typeof deviceValue === 'object' && deviceValue ? yxText(deviceValue.type ?? deviceValue.name ?? deviceValue.device ?? '', '') : yxText(deviceValue, '')
+          const isGpu = /cuda|gpu/i.test(deviceRaw)
+          const deviceLabel = !deviceRaw ? '—' : isGpu ? (deviceRaw.toLowerCase() === 'gpu' ? 'GPU' : `GPU · ${deviceRaw.toUpperCase()}`) : /^cpu/i.test(deviceRaw) ? 'CPU' : deviceRaw
+          const architecture = yxText(unified.architecture ?? unified.arch ?? '', '')
+          const inputDim = unified.input_dim ?? unified.inputDim ?? unified.input_dimension ?? null
+          const versionText = yxText(unified.version ?? unified.id ?? '—')
+          const uStatus = typeof unified.status === 'string'
+            ? unified.status.toLowerCase()
+            : (svc.activeVersion != null && String(svc.activeVersion) === versionText ? 'active' : '')
+
+          // profiles：按 context_timeframes / 默认周期顺序排（3m→24h），同周期按 horizon 升序。
+          // gate 优先取 profiles[key].gate，再取统一 gate.profiles[key]；passed 可用 passed_profiles /
+          // rejected_profiles 兜底；reasons 合并两处，保证 rejected 行能看到原因。
+          const tfOrder = Array.isArray(unified.context_timeframes) && unified.context_timeframes.length ? unified.context_timeframes.map((tf) => String(tf)) : YX_TF_ORDER
+          const tfRank = (tf) => {
+            const i = tfOrder.indexOf(tf)
+            if (i >= 0) return i
+            const j = YX_TF_ORDER.indexOf(tf)
+            return j >= 0 ? 100 + j : 200
+          }
+          const profilesRaw = unified.profiles && typeof unified.profiles === 'object' ? unified.profiles : {}
+          const passedProfiles = Array.isArray(uGate.passed_profiles) ? uGate.passed_profiles.map(String) : []
+          const rejectedProfiles = Array.isArray(uGate.rejected_profiles) ? uGate.rejected_profiles.map(String) : []
+          const gateProfilesMap = uGate.profiles && typeof uGate.profiles === 'object' ? uGate.profiles : {}
+          const reasonsOf = (gate) => {
+            const out = []
+            const push = (r) => {
+              if (r == null || r === '') return
+              if (Array.isArray(r)) { r.forEach(push); return }
+              if (typeof r === 'string') { out.push(r); return }
+              if (typeof r === 'object') { out.push(yxDetail(r.message ?? r.reason ?? r.code ?? r)); return }
+              out.push(String(r))
+            }
+            push(gate?.reasons)
+            push(gate?.reason)
+            return out
+          }
+          const profileRows = Object.entries(profilesRaw).map(([key, raw], index) => {
+            const p = raw && typeof raw === 'object' ? raw : {}
+            const pm = p.metrics && typeof p.metrics === 'object' ? p.metrics : p
+            const parts = String(key).split('|')
+            const gateKey = String(key)
+            const ownGate = p.gate && typeof p.gate === 'object' ? p.gate : null
+            const globalGate = gateProfilesMap[gateKey] && typeof gateProfilesMap[gateKey] === 'object' ? gateProfilesMap[gateKey] : null
+            const gateRaw = ownGate ?? globalGate
+            let passed = null
+            if (ownGate && typeof ownGate.passed === 'boolean') passed = ownGate.passed
+            else if (globalGate && typeof globalGate.passed === 'boolean') passed = globalGate.passed
+            else if (passedProfiles.includes(gateKey)) passed = true
+            else if (rejectedProfiles.includes(gateKey)) passed = false
+            else if (typeof p.passed === 'boolean') passed = p.passed
+            else if (typeof pm.passed === 'boolean') passed = pm.passed
+            // profile.gate.reasons 与统一 gate.profiles[key].reasons 任一处有都展示（并集去重）。
+            const reasons = [...new Set([...reasonsOf(gateRaw), ...reasonsOf(ownGate), ...reasonsOf(globalGate), ...reasonsOf(p)])]
+            return {
+              key: gateKey, index,
+              timeframe: yxText(p.timeframe ?? parts[0] ?? '—'),
+              horizon: p.horizon_bars ?? p.horizonBars ?? (parts[1] != null ? parts[1] : '—'),
+              passed, reasons,
+              acc: pm.direction_accuracy ?? p.direction_accuracy ?? null,
+              net: pm.val_net_mean ?? p.val_net_mean ?? null,
+              loss: pm.val_loss ?? p.val_loss ?? null,
+              samples: p.val_samples ?? pm.val_samples ?? null,
+              trades: p.trades ?? pm.trades ?? null,
+              profile: p,
+            }
+          }).sort((a, b) => tfRank(a.timeframe) - tfRank(b.timeframe) || (Number(a.horizon) || 0) - (Number(b.horizon) || 0) || a.index - b.index)
+
+          const passedCount = profileRows.filter((row) => row.passed === true).length
+          const rejectedCount = profileRows.filter((row) => row.passed === false).length
+          const passedTotal = passedProfiles.length || passedCount
+          const rejectedTotal = rejectedProfiles.length || rejectedCount
+          // 默认选中：显式 active_profile → config.timeframe/horizonBars 对应的当前周期 → 第一个通过行 → 第一行。
+          // 用户点击表格行后以 yxProfileKey 为准；若新快照里没有该 key 则回退。
+          const preferredTf = String(cfg.timeframe ?? '').toLowerCase()
+          const preferredH = numOf(cfg.horizonBars ?? cfg.horizon_bars)
+          const explicitActive = unified.active_profile ?? unified.activeProfile ?? yuanxi?.activeProfile ?? yuanxi?.service?.activeProfile ?? null
+          const passedKeys = passedProfiles.length ? passedProfiles : profileRows.filter((row) => row.passed === true).map((row) => row.key)
+          const preferredRow = preferredTf
+            ? (profileRows.find((row) => row.timeframe === preferredTf && (preferredH == null || Number(row.horizon) === preferredH)) ?? profileRows.find((row) => row.timeframe === preferredTf))
+            : null
+          const defaultKey = (explicitActive != null && profileRows.some((row) => row.key === String(explicitActive)) ? String(explicitActive) : null)
+            ?? preferredRow?.key
+            ?? passedKeys.find((key) => profileRows.some((row) => row.key === key))
+            ?? profileRows[0]?.key
+            ?? ''
+          const selectedKey = yxProfileKey != null && profileRows.some((row) => row.key === String(yxProfileKey)) ? String(yxProfileKey) : defaultKey
+          const selectedRow = profileRows.find((row) => row.key === selectedKey) ?? null
+
+          const sampleSum = profileRows.reduce((sum, row) => sum + (numOf(row.samples) ?? 0), 0)
+          const totalSamples = numOf(uMetrics.val_samples ?? uOverallSrc.val_samples ?? unified.val_samples) ?? (sampleSum > 0 ? sampleSum : null)
+          const overallAcc = uOverallSrc.direction_accuracy ?? uMetrics.direction_accuracy ?? null
+          const overallNet = uOverallSrc.val_net_mean ?? uMetrics.val_net_mean ?? null
+          const durationMs = uTw.duration_ms ?? uTw.durationMs ?? uTw.train_duration_ms ?? uTw.duration ?? null
+          const peakMemMb = uTw.peak_gpu_memory_mb ?? uTw.peakGpuMemoryMb ?? uTw.gpu_memory_mb ?? uTw.peak_memory_mb ?? uTw.peak_vram_mb ?? null
+          const epochs = uTw.epochs ?? uTw.epoch ?? null
+          const batchSize = uTw.batch_size ?? uTw.batchSize ?? null
+          const lr = uTw.lr ?? uTw.learning_rate ?? uTw.learningRate ?? null
+          const ctxTfs = Array.isArray(unified.context_timeframes) ? unified.context_timeframes.map((tf) => String(tf)) : []
+          const paramsBits = []
+          if (epochs != null) paramsBits.push(`epochs ${yxText(epochs)}`)
+          if (batchSize != null) paramsBits.push(`batch ${yxText(batchSize)}`)
+          if (lr != null) paramsBits.push(`lr ${yxText(lr)}`)
+          const paramsText = paramsBits.join(' · ')
+
+          // 纯 SVG 小图：0 轴（zero:true）与任意折线；不引入依赖。x 用序号等距，y 按数据域映射。
+          const spark = (seriesList, { zero = false, label = 'chart' } = {}) => {
+            const valid = (Array.isArray(seriesList) ? seriesList : []).filter((s) => s && Array.isArray(s.values) && s.values.length >= 2 && s.values.every((v) => Number.isFinite(v)))
+            if (!valid.length) return null
+            const all = valid.flatMap((s) => s.values)
+            let lo = Math.min(...all)
+            let hi = Math.max(...all)
+            if (zero) { lo = Math.min(lo, 0); hi = Math.max(hi, 0) }
+            if (!Number.isFinite(lo) || !Number.isFinite(hi)) return null
+            if (lo === hi) { const pad = Math.abs(lo || 1) * 0.1 || 1; lo -= pad; hi += pad }
+            const W = 320
+            const H = 72
+            const padX = 5
+            const padY = 7
+            const px = (i, len) => padX + (len <= 1 ? 0 : (i / (len - 1)) * (W - padX * 2))
+            const py = (v) => padY + ((hi - v) / (hi - lo)) * (H - padY * 2)
+            const zeroY = py(0)
+            return h('svg', { viewBox: `0 0 ${W} ${H}`, preserveAspectRatio: 'none', role: 'img', 'aria-label': label, style: { width: '100%', height: 78, display: 'block' } },
+              zero && lo <= 0 && hi >= 0
+                ? h('line', { x1: padX, x2: W - padX, y1: zeroY, y2: zeroY, stroke: MUTED, strokeWidth: 1, strokeDasharray: '3 3', vectorEffect: 'non-scaling-stroke', opacity: 0.75 })
+                : null,
+              valid.map((s, si) => h('polyline', {
+                key: `series-${si}`,
+                points: s.values.map((v, i) => `${px(i, s.values.length).toFixed(1)},${py(v).toFixed(1)}`).join(' '),
+                fill: 'none', stroke: s.color ?? BRAND, strokeWidth: 1.8, strokeLinejoin: 'round', strokeLinecap: 'round',
+                strokeDasharray: s.dash ? '4 3' : undefined, vectorEffect: 'non-scaling-stroke',
+              })))
+          }
+          const chartCard = (title, right, svg, footer) => h('div', { style: { flex: '1 1 260px', minWidth: 220, padding: 10, borderRadius: 8, border: `1px solid ${LINE}`, display: 'flex', flexDirection: 'column', gap: 4 } },
+            h('div', { style: { display: 'flex', alignItems: 'baseline', gap: 8, flexWrap: 'wrap' } },
+              h('span', { style: { fontSize: 10.5, fontWeight: 650, color: MUTED } }, title),
+              right != null ? h('span', { style: { marginLeft: 'auto', fontSize: 11.5, fontWeight: 650, fontVariantNumeric: 'tabular-nums' } }, right) : null),
+            svg,
+            footer ? h('div', { style: { fontSize: 9.5, color: MUTED, lineHeight: 1.5 } }, footer) : null)
+
+          // 选中 profile 的验证累计收益曲线：cum_net 是小数，×10000 显示 bp；含 0 轴，终点颜色按正负。
+          // 空数组/空对象视为缺失，继续走下一层 fallback（例如 profile 无 history 时用模型级 training_history）。
+          const nonEmpty = (item) => (Array.isArray(item) && item.length > 0) || (Boolean(item) && typeof item === 'object' && !Array.isArray(item) && Object.keys(item).length > 0)
+          const rawCurve = selectedRow
+            ? ([selectedRow.profile.val_curve, selectedRow.profile.valCurve, selectedRow.profile.curve].find(nonEmpty) ?? null)
+            : null
+          const curvePoints = (Array.isArray(rawCurve) ? rawCurve : []).map((pt, i) => {
+            if (typeof pt === 'number') return Number.isFinite(pt) ? { x: i, y: pt } : null
+            if (!pt || typeof pt !== 'object') return null
+            const y = numOf(pt.cum_net ?? pt.cumNet ?? pt.cumulative_net ?? pt.cumulative ?? pt.value)
+            if (y == null) return null
+            const xr = yxEpoch(pt.entry_ms ?? pt.entryMs ?? pt.at ?? pt.time)
+            return { x: Number.isFinite(xr) ? xr : i, y }
+          }).filter(Boolean).sort((a, b) => a.x - b.x)
+          const curveVals = curvePoints.map((pt) => pt.y)
+          const curveLast = curveVals.length ? curveVals[curveVals.length - 1] : null
+          const curveColor = curveLast == null ? MUTED : curveLast < 0 ? UP : DOWN
+          const curveSvg = spark([{ values: curveVals, color: curveColor }], { zero: true, label: t('cockpit.yuanxi.unified.valCurve') })
+          const curveFooter = curvePoints.length >= 2
+            ? `${yxTime(curvePoints[0].x)} → ${yxTime(curvePoints[curvePoints.length - 1].x)} · ${curvePoints.length} ${t('cockpit.yuanxi.unified.points')}`
+            : ''
+          const curveCard = curveSvg
+            ? chartCard(t('cockpit.yuanxi.unified.valCurve'), h('span', { style: { color: curveColor } }, fmtBp(curveLast)), curveSvg, curveFooter)
+            : null
+
+          // 训练损失：lead 统一为 [{epoch, train_loss}]；同时兼容 [{loss}]、[{val_loss}]、{train_loss:[...]}。
+          // 没有 training_history 就不画；有 val_loss 时用虚线叠加。
+          const rawHistory = selectedRow
+            ? ([selectedRow.profile.training_history, selectedRow.profile.trainingHistory, unified.training_history, unified.trainingHistory, uTw.training_history, uTw.history].find(nonEmpty) ?? null)
+            : null
+          const historyPoints = []
+          if (Array.isArray(rawHistory)) {
+            rawHistory.forEach((item, i) => {
+              if (typeof item === 'number') { if (Number.isFinite(item)) historyPoints.push({ train: item, val: null }); return }
+              if (!item || typeof item !== 'object') return
+              const tr = numOf(item.train_loss ?? item.trainLoss ?? item.loss ?? item.train ?? item.value)
+              const va = numOf(item.val_loss ?? item.valLoss ?? item.val ?? item.validation_loss)
+              if (tr == null && va == null) return
+              historyPoints.push({ train: tr, val: va })
+            })
+          } else if (rawHistory && typeof rawHistory === 'object') {
+            const trArr = Array.isArray(rawHistory.train_loss) ? rawHistory.train_loss : Array.isArray(rawHistory.train) ? rawHistory.train : []
+            const vaArr = Array.isArray(rawHistory.val_loss) ? rawHistory.val_loss : Array.isArray(rawHistory.val) ? rawHistory.val : []
+            const len = Math.max(trArr.length, vaArr.length)
+            for (let i = 0; i < len; i++) {
+              const tr = numOf(trArr[i])
+              const va = numOf(vaArr[i])
+              if (tr == null && va == null) continue
+              historyPoints.push({ train: tr, val: va })
+            }
+          }
+          const trainVals = historyPoints.filter((pt) => pt.train != null).map((pt) => pt.train)
+          const valVals = historyPoints.filter((pt) => pt.val != null).map((pt) => pt.val)
+          const lossSeries = []
+          if (trainVals.length >= 2) lossSeries.push({ values: trainVals, color: BRAND })
+          if (valVals.length >= 2) lossSeries.push({ values: valVals, color: WARN, dash: true })
+          const lossSvg = spark(lossSeries, { zero: false, label: t('cockpit.yuanxi.unified.trainLoss') })
+          const lossLast = trainVals.length ? trainVals[trainVals.length - 1] : (valVals.length ? valVals[valVals.length - 1] : null)
+          const lossColor = trainVals.length >= 2 ? BRAND : WARN
+          const lossFooterBits = []
+          if (historyPoints.length) lossFooterBits.push(`${historyPoints.length} ${t('cockpit.yuanxi.unified.points')}`)
+          if (trainVals.length >= 2 && valVals.length >= 2) lossFooterBits.push(`${t('cockpit.yuanxi.unified.seriesTrain')} / ${t('cockpit.yuanxi.unified.seriesVal')}`)
+          const lossCard = lossSvg
+            ? chartCard(t('cockpit.yuanxi.unified.trainLoss'), h('span', { style: { color: lossColor } }, fmtLoss(lossLast)), lossSvg, lossFooterBits.join(' · '))
+            : null
+          const chartsRow = (curveCard || lossCard)
+            ? h('div', { style: { display: 'flex', gap: 10, flexWrap: 'wrap', alignItems: 'stretch' } }, curveCard, lossCard)
+            : h('div', { style: { fontSize: 10.5, color: MUTED } }, t('cockpit.yuanxi.unified.noCharts'))
+
+          // 波动分桶：val_buckets.low_vol / high_vol 各含 direction_accuracy / val_net_mean / val_samples。
+          const rawBuckets = selectedRow
+            ? ([selectedRow.profile.val_buckets, selectedRow.profile.valBuckets, selectedRow.profile.buckets].find(nonEmpty) ?? null)
+            : null
+          const bucketOf = (b) => {
+            if (!b || typeof b !== 'object') return null
+            const bm = b.metrics && typeof b.metrics === 'object' ? b.metrics : b
+            return {
+              acc: bm.direction_accuracy ?? b.direction_accuracy ?? null,
+              net: bm.val_net_mean ?? b.val_net_mean ?? null,
+              samples: bm.val_samples ?? bm.samples ?? b.val_samples ?? b.samples ?? b.n ?? b.count ?? null,
+            }
+          }
+          const lowBucket = rawBuckets && typeof rawBuckets === 'object' ? bucketOf(rawBuckets.low_vol ?? rawBuckets.lowVol ?? rawBuckets.low ?? null) : null
+          const highBucket = rawBuckets && typeof rawBuckets === 'object' ? bucketOf(rawBuckets.high_vol ?? rawBuckets.highVol ?? rawBuckets.high ?? null) : null
+          const bucketTable = (lowBucket || highBucket)
+            ? h('table', { style: { width: '100%', borderCollapse: 'collapse', fontVariantNumeric: 'tabular-nums' } },
+              h('thead', null, h('tr', null, th(t('cockpit.yuanxi.unified.bucket')), th(t('cockpit.yuanxi.unified.col.acc')), th(t('cockpit.yuanxi.unified.col.net')), th(t('cockpit.yuanxi.unified.bucketSamples')))),
+              h('tbody', null, [{ label: t('cockpit.yuanxi.unified.lowVol'), view: lowBucket }, { label: t('cockpit.yuanxi.unified.highVol'), view: highBucket }].map(({ label, view }) =>
+                h('tr', { key: label },
+                  td(label),
+                  td(view ? fmtAcc(view.acc) : '—'),
+                  td(view ? h('span', { style: { color: netColor(view.net), fontWeight: 650 } }, fmtBp(view.net)) : '—'),
+                  td(view ? fmtInt(view.samples) : '—')))))
+            : h('div', { style: { fontSize: 10.5, color: MUTED } }, t('cockpit.yuanxi.unified.noBuckets'))
+          const bucketsCard = h('div', { style: { flex: '1 1 260px', minWidth: 240, padding: 10, borderRadius: 8, border: `1px solid ${LINE}`, display: 'flex', flexDirection: 'column', gap: 6 } },
+            h('div', { style: { fontSize: 10.5, fontWeight: 650, color: MUTED } }, t('cockpit.yuanxi.unified.buckets')),
+            h('div', { style: { fontSize: 9.5, color: MUTED, lineHeight: 1.5 } }, t('cockpit.yuanxi.unified.bucketsHint')),
+            bucketTable)
+
+          const statTile = (label, value, color, title) => h('div', { title, style: { display: 'flex', flexDirection: 'column', gap: 2, padding: '6px 9px', borderRadius: 7, border: `1px solid ${LINE}`, minWidth: 96, flex: '1 1 108px' } },
+            h('span', { style: { fontSize: 9.5, color: MUTED, lineHeight: 1.4, whiteSpace: 'nowrap' } }, label),
+            h('span', { style: { fontSize: 11.5, fontWeight: 650, color: color ?? INK, lineHeight: 1.45, fontVariantNumeric: 'tabular-nums', wordBreak: 'break-word' } }, value))
+          const statTiles = [
+            statTile(t('cockpit.yuanxi.unified.device'), deviceLabel, isGpu ? BRAND : INK),
+            statTile(t('cockpit.yuanxi.unified.architecture'), architecture || '—', INK, architecture || undefined),
+            statTile(t('cockpit.yuanxi.unified.inputDim'), inputDim != null ? yxText(inputDim) : '—'),
+            statTile(t('cockpit.yuanxi.unified.trainDuration'), fmtDuration(durationMs)),
+            peakMemMb != null ? statTile(t('cockpit.yuanxi.unified.gpuMemory'), fmtMem(peakMemMb)) : null,
+            statTile(t('cockpit.yuanxi.unified.valSamples'), fmtInt(totalSamples)),
+            statTile(t('cockpit.yuanxi.unified.gateProfiles'), (passedTotal + rejectedTotal) > 0
+              ? h('span', null,
+                h('span', { style: { color: DOWN } }, `${t('cockpit.yuanxi.gatePassed')} ${passedTotal}`),
+                h('span', { style: { color: MUTED } }, ' · '),
+                h('span', { style: { color: rejectedTotal > 0 ? UP : MUTED } }, `${t('cockpit.yuanxi.unified.gateFailedShort')} ${rejectedTotal}`))
+              : '—'),
+            overallAcc != null ? statTile(t('cockpit.yuanxi.unified.overallAcc'), fmtAcc(overallAcc)) : null,
+            overallNet != null ? statTile(t('cockpit.yuanxi.unified.overallNet'), fmtBp(overallNet), netColor(overallNet)) : null,
+          ].filter(Boolean)
+
+          const legendDot = (color) => h('span', { style: { display: 'inline-block', width: 6, height: 6, borderRadius: 999, background: color, flexShrink: 0 } })
+          const legendItem = (color, label) => h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 9.5, color: MUTED } }, legendDot(color), label)
+
+          unifiedCard = h('div', { style: { ...cardStyle, border: `1px solid ${BRAND}` } },
+            h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+              h('span', { style: { fontSize: 13, fontWeight: 700, color: INK, letterSpacing: '0.01em' } }, `◆ ${t('cockpit.yuanxi.unified.title')}`),
+              chip('YuanShi-Unified', BRAND),
+              chip(t('cockpit.yuanxi.unified.single'), BRAND),
+              engineRaw ? chip(`${t('cockpit.yuanxi.unified.engine')} ${engineRaw}`, BRAND) : null,
+              profileRows.length ? chip(`${profileRows.length} ${t('cockpit.yuanxi.unified.profileUnit')}`, MUTED) : null,
+              uStatus ? chip(modelStatusLabel(uStatus), modelStatusColor(uStatus)) : null,
+              h('span', { style: { fontSize: 11, color: MUTED } }, t('cockpit.yuanxi.unified.version')),
+              h('span', { style: { fontSize: 12, fontWeight: 700, color: INK, fontVariantNumeric: 'tabular-nums', wordBreak: 'break-all' } }, versionText)),
+            h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 6 } }, statTiles),
+            (ctxTfs.length || paramsText)
+              ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 2, fontSize: 10.5, color: MUTED, lineHeight: 1.6 } },
+                ctxTfs.length ? h('div', null, h('span', { style: { fontWeight: 600, color: INK } }, t('cockpit.yuanxi.unified.contexts')), `: ${ctxTfs.join(' · ')}`) : null,
+                paramsText ? h('div', null, h('span', { style: { fontWeight: 600, color: INK } }, t('cockpit.yuanxi.unified.trainParams')), `: ${paramsText}`) : null)
+              : null,
+            h('div', { style: { fontSize: 10.5, color: MUTED, lineHeight: 1.6 } }, t('cockpit.yuanxi.unified.hint')),
+            h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6 } },
+              h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+                h('span', { style: { fontSize: 11.5, fontWeight: 650, color: INK } }, t('cockpit.yuanxi.unified.byTimeframe')),
+                h('span', { style: { fontSize: 10, color: MUTED } }, t('cockpit.yuanxi.unified.selectHint')),
+                h('span', { style: { marginLeft: 'auto', display: 'inline-flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+                  legendItem(BRAND, t('cockpit.yuanxi.unified.legendSelected')),
+                  legendItem(DOWN, t('cockpit.yuanxi.unified.legendPassed')),
+                  legendItem(UP, t('cockpit.yuanxi.unified.legendFailed')))),
+              profileRows.length
+                ? h('div', { style: { overflowX: 'auto' } },
+                  h('table', { style: { width: '100%', minWidth: 880, borderCollapse: 'collapse', fontVariantNumeric: 'tabular-nums' } },
+                    h('thead', null, h('tr', null,
+                      th(t('cockpit.yuanxi.unified.col.timeframe')), th(t('cockpit.yuanxi.unified.col.hold')), th(t('cockpit.yuanxi.unified.col.acc')),
+                      th(t('cockpit.yuanxi.unified.col.net')), th(t('cockpit.yuanxi.unified.col.loss')), th(t('cockpit.yuanxi.unified.col.samples')),
+                      th(t('cockpit.yuanxi.unified.col.trades')), th(t('cockpit.yuanxi.unified.col.gate')))),
+                    h('tbody', null, profileRows.map((row) => {
+                      const selected = row.key === selectedKey
+                      const gateColor = row.passed === true ? DOWN : row.passed === false ? UP : MUTED
+                      const gateLabel = row.passed === true ? t('cockpit.yuanxi.gatePassed') : row.passed === false ? t('cockpit.yuanxi.gateFailed') : '—'
+                      const reasonText = row.reasons.join('; ')
+                      // 通过验证的行始终带绿色底（选中时加深）；未通过的选中行用品牌蓝底；行首圆点标当前选中。
+                      const rowBg = row.passed === true
+                        ? (selected ? 'rgba(48,164,108,0.14)' : 'rgba(48,164,108,0.07)')
+                        : (selected ? 'rgba(59,130,246,0.10)' : 'transparent')
+                      return h('tr', {
+                        key: row.key,
+                        tabIndex: 0,
+                        'data-selected': selected ? 'true' : 'false',
+                        'data-profile': row.key,
+                        onClick: () => setYxProfileKey(row.key),
+                        onKeyDown: (event) => {
+                          if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); setYxProfileKey(row.key) }
+                        },
+                        title: `${row.timeframe} · ${t('cockpit.yuanxi.unified.col.hold')} ${row.horizon}${reasonText ? ` · ${reasonText}` : ''}`,
+                        style: { cursor: 'pointer', background: rowBg },
+                      },
+                        td(h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: 5, fontWeight: selected ? 700 : 600 } },
+                          h('span', { style: { width: 6, height: 6, borderRadius: 999, display: 'inline-block', flexShrink: 0, background: selected ? BRAND : row.passed === true ? DOWN : row.passed === false ? UP : 'transparent', border: selected || row.passed != null ? 'none' : `1px solid ${LINE}` } }),
+                          row.timeframe)),
+                        td(yxText(row.horizon)),
+                        td(h('span', { style: { fontWeight: 600 } }, fmtAcc(row.acc))),
+                        td(h('span', { style: { color: netColor(row.net), fontWeight: 650 } }, fmtBp(row.net))),
+                        td(fmtLoss(row.loss)),
+                        td(fmtInt(row.samples)),
+                        td(fmtInt(row.trades)),
+                        td(h('div', { style: { display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 2, whiteSpace: 'normal' } },
+                          h('span', { style: { ...chipStyle(gateColor, true), background: 'transparent' }, title: reasonText || undefined }, gateLabel),
+                          row.passed === false && reasonText
+                            ? h('span', { title: reasonText, style: { fontSize: 9.5, color: MUTED, maxWidth: 230, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', display: 'inline-block' } }, reasonText)
+                            : null), { whiteSpace: 'normal' }),
+                      )
+                    }))),
+                )
+                : h('div', { style: { fontSize: 11, color: MUTED, padding: '4px 0' } }, t('cockpit.yuanxi.unified.noProfiles'))),
+            selectedRow
+              ? h('div', { style: { borderTop: `1px dashed ${LINE}`, paddingTop: 10, display: 'flex', flexDirection: 'column', gap: 8 } },
+                h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+                  h('span', { style: { fontSize: 11.5, fontWeight: 650, color: INK } }, `${t('cockpit.yuanxi.unified.selected')}: ${selectedRow.timeframe} · ${t('cockpit.yuanxi.unified.col.hold')} ${yxText(selectedRow.horizon)}`),
+                  selectedRow.passed === true ? chip(t('cockpit.yuanxi.gatePassed'), DOWN, true) : selectedRow.passed === false ? chip(t('cockpit.yuanxi.gateFailed'), UP, true) : null,
+                  selectedRow.passed === false && selectedRow.reasons.length
+                    ? h('span', { title: selectedRow.reasons.join('; '), style: { fontSize: 10.5, color: WARN, lineHeight: 1.5, wordBreak: 'break-word' } }, `${t('cockpit.yuanxi.unified.reason')}: ${selectedRow.reasons.join('; ')}`)
+                    : null),
+                chartsRow,
+                bucketsCard)
+              : null)
+        } else if (unifiedEngine) {
+          // 引擎已切到 unified 但服务还没返回统一模型（首次训练前/服务离线）：给一个明确的空态，
+          // 不让「统一模型效果」入口凭空消失。旧 ys/mtf 状态 engine 不是 unified，不会出现此卡片。
+          unifiedCard = h('div', { style: { ...cardStyle, border: `1px solid ${BRAND}` } },
+            h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+              h('span', { style: { fontSize: 13, fontWeight: 700, color: INK, letterSpacing: '0.01em' } }, `◆ ${t('cockpit.yuanxi.unified.title')}`),
+              chip('YuanShi-Unified', BRAND),
+              chip(t('cockpit.yuanxi.unified.single'), BRAND),
+              chip(`${t('cockpit.yuanxi.unified.engine')} unified`, BRAND)),
+            h('div', { style: { fontSize: 11, color: MUTED, lineHeight: 1.6 } }, t('cockpit.yuanxi.unified.none')))
+        }
+
         const forecastCard = h('div', { style: cardStyle },
           sectionTitle(t('cockpit.yuanxi.forecasts'), h('span', { style: { fontSize: 10, color: MUTED } }, String(forecasts.filter(rowHasData).length))),
           forecasts.length && hasForecastData
@@ -2171,9 +2676,11 @@ window.__ModuleLoader__.load({
                 return h('div', { key: `${versionText}-${index}`, style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', padding: '7px 9px', borderRadius: 7, border: `1px solid ${LINE}` } },
                   h('span', { style: { fontSize: 11.5, fontWeight: 650, color: INK, fontVariantNumeric: 'tabular-nums' } }, versionText),
                   chip(modelStatusLabel(statusRaw), modelStatusColor(statusRaw), true),
+                  isUnifiedModel(m) ? chip(t('cockpit.yuanxi.unified.kind'), BRAND, true) : null,
                   h('span', { style: { fontSize: 10.5, color: MUTED } }, `${t('cockpit.yuanxi.parent')} ${yxText(m?.parent ?? m?.parentVersion ?? m?.parent_version)}`),
                   h('span', { style: { fontSize: 10.5, color: MUTED } }, `${t('cockpit.yuanxi.created')} ${yxTime(m?.created_at ?? m?.createdAt ?? m?.created)}`),
-                  h('span', { title: m?.gate != null ? yxDetail(m.gate) : undefined, style: { fontSize: 10.5, color: gate.passed === false ? WARN : MUTED } }, gateInfo),
+                  // 统一模型的 gate 带 profiles/checks，整段 JSON 太长，不做 title；简略显示 passed。
+                  h('span', { title: m?.gate != null && !isUnifiedModel(m) ? yxDetail(m.gate) : undefined, style: { fontSize: 10.5, color: gate.passed === false ? WARN : MUTED } }, gateInfo),
                   statusRaw === 'shadow' || statusRaw === 'archived'
                     ? h('div', { style: { marginLeft: 'auto', display: 'flex', gap: 6, flexWrap: 'wrap' } },
                       actionBtn(yxBusy === promoteKey ? t('cockpit.yuanxi.acting') : promoteLabel,
@@ -2213,7 +2720,7 @@ window.__ModuleLoader__.load({
             : h('div', { style: { fontSize: 11, color: MUTED, padding: '4px 0' } }, t('cockpit.yuanxi.jobs.empty')))
 
         body = h('div', { style: { flex: 1, minHeight: 0, overflow: 'auto', padding: 16, display: 'flex', flexDirection: 'column', gap: 14 } },
-          statusCard, configCard, forecastCard, modelCard, jobsCard)
+          statusCard, unifiedCard, configCard, forecastCard, modelCard, jobsCard)
       } else if (view === 'market') {
         body = h('div', { style: { flex: 1, minHeight: 0, height: '100%', overflow: 'hidden' } },
           h(marketPanel, { t: marketT, locale }))
