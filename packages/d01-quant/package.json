@@ -1,6 +1,6 @@
 {
   "name": "@local/d01-quant",
-  "version": "3.7.18",
+  "version": "3.7.20",
   "private": true,
   "type": "module",
   "icon": "./icon.svg",

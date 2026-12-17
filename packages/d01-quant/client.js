@@ -1115,7 +1115,9 @@ function createStore(initial) {
       const stopped = session.status === 'stopped'
       const live = venue.live === true
       const shadow = venue.shadow === true
-      const equity = stats.equity ?? session.baselineEquity ?? 0
+      const liveAccount = live && Array.isArray(snapshot.reconcile?.remotePositions)
+      const equity = liveAccount && Number.isFinite(snapshot.reconcile.equity) ? snapshot.reconcile.equity : (stats.equity ?? session.baselineEquity ?? 0)
+      const openPositions = liveAccount ? snapshot.reconcile.remotePositions : (stats.openPositions ?? [])
       const base = session.baselineEquity ?? equity
       const runPnl = equity - base
       const runPct = base ? (runPnl / base) * 100 : 0
@@ -1176,7 +1178,7 @@ function createStore(initial) {
                 label: t('account.positions'),
                 hint: t('account.positionsHint'),
                 value: [
-                  `${stats.openPositions?.length ?? 0}`,
+                  `${openPositions.length}`,
                   (progress?.inherited ?? 0) > 0
                     ? h('span', { key: 'inh', style: { fontSize: 10, color: MUTED, fontWeight: 500 } }, ` ${t('account.inherited')} ${progress.inherited}`)
                     : null,
@@ -1303,11 +1305,13 @@ function createStore(initial) {
       const stats = snapshot.stats ?? {}
       const session = state.session ?? {}
       const curve = (stats.curve ?? []).map(point => ({ t: point.ts, v: point.equity }))
-      const equity = stats.equity ?? 0
+      const liveAccount = snapshot.venue?.live && Array.isArray(snapshot.reconcile?.remotePositions)
+      const livePositions = liveAccount ? snapshot.reconcile.remotePositions : null
+      const equity = liveAccount && Number.isFinite(snapshot.reconcile.equity) ? snapshot.reconcile.equity : (stats.equity ?? 0)
       const base = session.baselineEquity ?? equity
       const runPnl = equity - base
-      const open = stats.book?.positions ?? stats.openPositions ?? []
-      const totals = stats.book?.totals ?? {}
+      const open = livePositions ?? stats.book?.positions ?? stats.openPositions ?? []
+      const totals = liveAccount ? { ...(stats.book?.totals ?? {}), freeMargin: snapshot.reconcile.available ?? equity } : (stats.book?.totals ?? {})
       const unrealised = open.reduce((sum, position) => sum + (position.unrealised ?? 0), 0)
       const cumulative = stats.pnl ?? 0
       const realised = cumulative - unrealised
@@ -6250,8 +6254,10 @@ function createStore(initial) {
       const session = state.session ?? {}
       if (session.status !== 'running') return null
       const stats = state.snapshot?.stats ?? {}
-      const base = session.baselineEquity ?? stats.equity ?? 0
-      const pct = base ? ((stats.equity - base) / base) * 100 : 0
+      const liveAccount = state.venue?.live && Array.isArray(state.snapshot?.reconcile?.remotePositions)
+      const equity = liveAccount && Number.isFinite(state.snapshot.reconcile.equity) ? state.snapshot.reconcile.equity : (stats.equity ?? 0)
+      const base = session.baselineEquity ?? equity
+      const pct = base ? ((equity - base) / base) * 100 : 0
       return h('span', {
         title: t('status.running'),
         style: { fontSize: 9.5, color: active ? INK : MUTED, fontVariantNumeric: 'tabular-nums' },

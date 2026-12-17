@@ -40,7 +40,15 @@ export async function check(local = {}, info = venueInfo(), adapter = info.venue
     if (!Array.isArray(orders) || orders.length) throw new Error('交易所挂单未清')
     if (!Number.isFinite(wallet?.available) || wallet.available <= 0) throw new Error('可用保证金不足或未知')
     const diff = diffPositions(local, remote)
-    return { ...diff, available: wallet.available, accountFingerprint: info.accountFingerprint, venue: info.venue, checkedAt: Date.now() }
+    return {
+      ...diff,
+      available: wallet.available,
+      equity: Number.isFinite(wallet.balance) ? wallet.balance : wallet.available,
+      remotePositions: remote.map(row => ({ key: row.key ?? row.symbol, side: row.side, qty: row.baseQty ?? Math.abs(row.amt ?? 0), entry: row.entryPrice ?? 0, price: row.markPrice ?? 0, unrealised: row.unrealised ?? 0 })),
+      accountFingerprint: info.accountFingerprint,
+      venue: info.venue,
+      checkedAt: Date.now(),
+    }
   } catch (error) {
     return { ok: null, error: String(error?.message ?? error).slice(0, 160), venue: info.venue, checkedAt: Date.now() }
   }
