@@ -1679,7 +1679,7 @@ export function apply(ctx) {
 
     endpoint('memory/river', async (url) => {
       const { from, to } = rangeOf(url)
-      return { ok: true, ...memoryRiver(mem(), { from, to }) }
+      return { ok: true, ...memoryRiver(mem(), { from, to, environment: url.searchParams.get('environment') ?? 'all' }) }
     })
 
     endpoint('memory/snapshots', async (url) => ({
@@ -1701,6 +1701,7 @@ export function apply(ctx) {
           from, to,
           minSamples: bounded(url.searchParams.get('minSamples'), 5, 200),
           dueDays: bounded(url.searchParams.get('dueDays'), 7, 90),
+          environment: url.searchParams.get('environment') ?? 'all',
         }),
       }
     })

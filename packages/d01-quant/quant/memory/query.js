@@ -116,9 +116,11 @@ export function summarize(event) {
 }
 
 /** Daily river: flow position, per-day rollup and drill-down orders/decisions. */
-export function river(db, { from, to } = {}) {
+export function river(db, { from, to, environment = 'all' } = {}) {
   const end = Number(to ?? Date.now())
   const start = Number(from ?? end - 30 * 86400000)
+  const envFilter = environment && environment !== 'all' ? ' AND environment = ?' : ''
+  const envArgs = environment && environment !== 'all' ? [environment] : []
   const daySql = "strftime('%Y-%m-%d', occurred_at / 1000, 'unixepoch', 'localtime')"
   const days = new Map()
   const runs = new Map()
@@ -129,7 +131,7 @@ export function river(db, { from, to } = {}) {
   }
   // River 只需要“计数 + 逐日本身”，不能把所有 tick 快照读进内存：
   // 旧实现固定 limit 5000 且按时间升序，30 天时只能拿到最早的一天。
-  const counts = db.prepare(`SELECT ${daySql} AS day, COUNT(*) AS n FROM memory_events WHERE occurred_at >= ? AND occurred_at <= ? GROUP BY day ORDER BY day`).all(start, end)
+  const counts = db.prepare(`SELECT ${daySql} AS day, COUNT(*) AS n FROM memory_events WHERE occurred_at >= ? AND occurred_at <= ?${envFilter} GROUP BY day ORDER BY day`).all(start, end, ...envArgs)
   for (const row of counts) {
     days.set(row.day, {
       day: row.day, events: row.n, decisions: 0, opens: 0, trades: 0, wins: 0, losses: 0,
@@ -144,6 +146,7 @@ export function river(db, { from, to } = {}) {
     limit: 50000,
     maxLimit: 50000,
     order: 'asc',
+    environment,
   }).events
   for (const event of events) {
     const day = dayKey(event.occurredAt)
@@ -186,7 +189,7 @@ export function river(db, { from, to } = {}) {
     days.set(day, bucket)
   }
   // 权益只取快照里的 equity 字段，不再拉整包 payload。
-  const equityRows = db.prepare(`SELECT occurred_at, run_id, json_extract(payload, '$.equity') AS equity FROM memory_events WHERE type = 'market.snapshot' AND occurred_at >= ? AND occurred_at <= ? ORDER BY occurred_at ASC`).all(start, end)
+  const equityRows = db.prepare(`SELECT occurred_at, run_id, json_extract(payload, '$.equity') AS equity FROM memory_events WHERE type = 'market.snapshot' AND occurred_at >= ? AND occurred_at <= ?${envFilter} ORDER BY occurred_at ASC`).all(start, end, ...envArgs)
   const runEquity = new Map()
   for (const row of equityRows) {
     if (row.equity == null) continue
@@ -214,10 +217,19 @@ export function river(db, { from, to } = {}) {
     if (event.type === 'session.stop') { run.status = 'stopped'; run.pnl = p.pnl ?? run.pnl }
     if (event.type === 'review') run.status = 'reviewed'
   }
+  const ordered = [...days.values()].sort((a, b) => a.day.localeCompare(b.day))
+  let cumulativePnl = 0
+  const curve = []
+  for (const bucket of ordered) {
+    cumulativePnl += Number(bucket.pnl ?? 0)
+    curve.push({ day: bucket.day, pnl: Math.round(Number(bucket.pnl ?? 0) * 100) / 100, cumulativePnl: Math.round(cumulativePnl * 100) / 100, equity: bucket.equity })
+  }
   return {
     from: start,
     to: end,
-    days: [...days.values()].sort((a, b) => a.day.localeCompare(b.day)).map(bucket => ({
+    environment,
+    curve,
+    days: ordered.map(bucket => ({
       ...bucket,
       runs: [...bucket.runs],
       instruments: [...bucket.instruments],

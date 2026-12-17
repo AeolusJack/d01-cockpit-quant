@@ -364,6 +364,7 @@ export function listEvents(db, options = {}) {
     args.push(...options.types)
   }
   if (options.runId) { where.push('run_id = ?'); args.push(options.runId) }
+  if (options.environment && options.environment !== 'all') { where.push('environment = ?'); args.push(options.environment) }
   if (options.instrument) { where.push('instrument = ?'); args.push(options.instrument) }
   if (options.status) { where.push('status = ?'); args.push(options.status) }
   if (options.from) { where.push('occurred_at >= ?'); args.push(Number(options.from)) }
@@ -446,6 +447,7 @@ export function listScenarios(db, options = {}) {
   const where = []
   const args = []
   if (options.runId) { where.push('run_id = ?'); args.push(options.runId) }
+  if (options.environment && options.environment !== 'all') { where.push('environment = ?'); args.push(options.environment) }
   if (options.from) { where.push('data_as_of >= ?'); args.push(Number(options.from)) }
   const limit = Math.min(500, Math.max(1, Number(options.limit ?? 40)))
   return db.prepare(`SELECT * FROM memory_scenarios ${where.length ? `WHERE ${where.join(' AND ')}` : ''} ORDER BY updated_at DESC LIMIT ?`)

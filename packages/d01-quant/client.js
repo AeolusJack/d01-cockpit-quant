@@ -187,6 +187,7 @@ function createStore(initial) {
       defaultsNote: null,
       evolution: {
         tab: 'overview',
+        environment: 'all',
         concept: null,
         conceptNode: null,
         growth: null,
@@ -3463,11 +3464,12 @@ function createStore(initial) {
       const { from, to } = evRange(ev)
       evPatch({ busy: true, error: null })
       try {
-        const query = new URLSearchParams({ from: String(from), to: String(to), limit: '260' })
+        const environment = ev.environment ?? 'all'
+        const query = new URLSearchParams({ from: String(from), to: String(to), limit: '260', environment })
         // Phase 1: the overview needs only these. Render them immediately instead
         // of holding the whole page behind river/graph/audit scans.
         const fast = await Promise.allSettled([
-          readJson(`${API}/memory/metrics?from=${from}&to=${to}`),
+          readJson(`${API}/memory/metrics?from=${from}&to=${to}&environment=${environment}`),
           readJson(`${API}/memory/growth`),
           readJson(`${API}/memory/core`),
           readJson(`${API}/memory/contract?limit=400`),
@@ -3484,28 +3486,31 @@ function createStore(initial) {
           node: keepNode ? store.get().evolution.node : null,
           trace: store.get().evolution.trace,
         })
-        // Phase 2: evidence-heavy views fill in the background; the page is
-        // already interactive and each tab shows its own empty state until ready.
-        const slow = await Promise.allSettled([
-          readJson(`${API}/memory/graph?${query.toString()}`),
-          readJson(`${API}/memory/experiences?limit=100`),
-          readJson(`${API}/memory/lineage?limit=120`),
-          readJson(`${API}/memory/river?from=${from}&to=${to}`),
-          readJson(`${API}/memory/gaps?limit=60`),
-          readJson(`${API}/memory/snapshots?limit=40`),
-          readJson(`${API}/memory/concept?from=${from}&to=${to}`),
-          readJson(`${API}/memory/audit?limit=80`),
-        ])
+        // Phase 2: evidence-heavy views fill in independently. A slow scan
+        // must not hold the overview/concept tabs behind one global promise.
+        const slowRequests = [
+          ['graph', `${API}/memory/graph?${query.toString()}`],
+          ['experiences', `${API}/memory/experiences?limit=100`],
+          ['lineage', `${API}/memory/lineage?limit=120`],
+          ['river', `${API}/memory/river?from=${from}&to=${to}&environment=${environment}`],
+          ['gaps', `${API}/memory/gaps?limit=60`],
+          ['snapshots', `${API}/memory/snapshots?limit=40`],
+          ['concept', `${API}/memory/concept?from=${from}&to=${to}`],
+          ['audit', `${API}/memory/audit?limit=80`],
+        ]
+        const slowFailures = []
+        await Promise.allSettled(slowRequests.map(async ([key, url]) => {
+          try {
+            const value = await readJson(url)
+            if (request === evolutionRequest) evPatch({ [key]: value })
+          } catch (error) {
+            slowFailures.push(key)
+            if (request === evolutionRequest) evPatch({ error: `部分数据读取失败：${key}` })
+            throw error
+          }
+        }))
         if (request !== evolutionRequest) return
-        const slowLabels = ['图谱', '经验', '血缘', '时间河', '盲区', '快照', '概念', '审计']
-        const slowValues = slow.map(result => (result.status === 'fulfilled' ? result.value : null))
-        const [graph, experiences, lineage, river, gaps, snapshots, concept, audit] = slowValues
-        const slowFailed = slow.map((result, index) => (result.status === 'rejected' ? slowLabels[index] : null)).filter(Boolean)
-        evPatch({
-          graph, experiences, lineage, river, gaps, snapshots, concept, audit,
-          busy: false,
-          error: fastFailed.length || slowFailed.length ? `部分数据读取失败：${[...fastFailed, ...slowFailed].join('、')}；其余已加载，可稍后刷新重试。` : null,
-        })
+        if (slowFailures.length) evPatch({ error: `部分数据读取失败：${slowFailures.join('、')}；其余已加载，可稍后刷新重试。` })
       } catch (error) {
         evPatch({ busy: false, error: String(error?.message ?? error) })
       }
@@ -3824,6 +3829,13 @@ function createStore(initial) {
       const band = `${bandTop} L ${anchors[anchors.length - 1][0]} ${anchors[anchors.length - 1][1] + 34} L ${anchors[anchors.length - 1][0]} ${anchors[anchors.length - 1][1] - 34} ${bandBottom} Z`
       const selected = ev.riverDay ? days.find(day => day.day === ev.riverDay) : null
       const maxEvents = Math.max(1, ...days.map(day => Number(day.events ?? 0)))
+      const curve = river.curve ?? []
+      const curveValues = curve.map(point => Number(point.cumulativePnl ?? 0))
+      const curveMin = curveValues.length ? Math.min(0, ...curveValues) : 0
+      const curveMax = curveValues.length ? Math.max(0, ...curveValues) : 0
+      const curveSpan = Math.max(0.01, curveMax - curveMin)
+      const curveY = value => 120 - ((Number(value) - curveMin) / curveSpan) * 90
+      const curveText = values => values.map((value, index) => `${index === 0 ? 'M' : 'L'} ${curve.length === 1 ? 500 : 30 + index * (940 / (curve.length - 1))} ${curveY(value)}`).join(' ')
       const orderRows = (selected?.orders ?? []).slice(0, 40).map(order => h('div', {
         key: order.eventId ?? `${order.at}-${order.key}`,
         style: { display: 'flex', gap: 8, fontSize: 9, padding: '3px 0', borderBottom: `1px solid ${LINE}`, color: INK },
@@ -3835,7 +3847,7 @@ function createStore(initial) {
       h('span', { style: { marginLeft: 'auto', color: order.pnl > 0 ? UP : order.pnl < 0 ? DOWN : MUTED } }, order.pnl == null ? '未平' : fmtMoney(order.pnl))))
       return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10, position: 'relative' } },
         h('div', { style: { fontSize: 9.5, color: MUTED, lineHeight: 1.6 } },
-          '一条按时间流动的河：每个浮球是一天，大小=当天事件量，颜色=当天已实现盈亏。点浮球看当天开单、盈亏和决策，再点“看这一天轨迹”继续下钻。',
+          '一条按时间流动的河：每个浮球是一天，大小=当天事件量，颜色=当天已实现盈亏。点浮球看当天开单、盈亏和决策，再点“看这一天轨迹”继续下钻。', h('span', { style: { marginLeft: 6, color: MUTED } }, `当前：${(river.environment ?? ev.environment ?? 'all') === 'live' ? '实盘' : (river.environment ?? ev.environment ?? 'all') === 'paper' ? '模拟' : '混合'}`),
           days.length === 1 ? h('span', { style: { color: WARN, marginLeft: 6 } }, '目前只有 1 天记录（采集从本轮开始），运行越久河会越长。') : null),
         h('div', { style: { width: '100%', overflowX: 'auto', background: 'var(--dsw-alias-bg-base)', borderRadius: 10, border: `1px solid ${LINE}` } },
           h('svg', { viewBox: `0 0 ${width} ${height}`, style: { width: '100%', minWidth: 620, display: 'block' } },
@@ -3868,6 +3880,29 @@ function createStore(initial) {
             }),
           ),
         ),
+        curve.length
+          ? h('div', { style: { border: `1px solid ${LINE}`, borderRadius: 10, padding: 10, background: 'var(--dsw-alias-bg-base)' } },
+            h('div', { style: { display: 'flex', alignItems: 'baseline', gap: 8, marginBottom: 4 } },
+              h('span', { style: { fontSize: 11, fontWeight: 650, color: INK } }, '盈亏轨迹'),
+              h('span', { style: { fontSize: 8.5, color: MUTED } }, '按天累计已实现盈亏；点上方浮球可查看当天明细'),
+              h('span', { style: { marginLeft: 'auto', fontSize: 10, fontWeight: 650, color: curveValues[curveValues.length - 1] >= 0 ? UP : DOWN } }, `累计 ${fmtMoney(curveValues[curveValues.length - 1])}`),
+            ),
+            h('svg', { viewBox: '0 0 1000 140', style: { width: '100%', height: 140, display: 'block' } },
+              h('line', { x1: 30, x2: 970, y1: 120, y2: 120, stroke: LINE, strokeWidth: 1 }),
+              curve.length > 1 ? h('path', { d: curveText(curveValues), fill: 'none', stroke: curveValues[curveValues.length - 1] >= 0 ? UP : DOWN, strokeWidth: 2.2, strokeLinejoin: 'round', strokeLinecap: 'round' }) : null,
+              curve.map((point, index) => {
+                const x = curve.length === 1 ? 500 : 30 + index * (940 / (curve.length - 1))
+                const y = curveY(point.cumulativePnl)
+                const color = Number(point.cumulativePnl) >= 0 ? UP : DOWN
+                return h('g', { key: point.day },
+                  h('circle', { cx: x, cy: y, r: 3.5, fill: color, stroke: 'var(--dsw-alias-bg-base)', strokeWidth: 1 }),
+                  h('text', { x, y: 134, textAnchor: 'middle', fontSize: 8, fill: MUTED }, point.day.slice(5)),
+                  h('title', null, `${point.day} 当日 ${fmtMoney(point.pnl)} / 累计 ${fmtMoney(point.cumulativePnl)}`),
+                )
+              }),
+            ),
+          )
+          : null,
         selected
           ? h('div', { style: { border: `1px solid ${LINE}`, borderRadius: 10, padding: 10, display: 'flex', flexDirection: 'column', gap: 8, background: 'var(--dsw-alias-bg-layer-1)' } },
             h('div', { style: { display: 'flex', gap: 8, alignItems: 'baseline', flexWrap: 'wrap' } },
@@ -3880,7 +3915,7 @@ function createStore(initial) {
                     evPatch({ asOf: end, note: `已冻结到 ${selected.day} 23:59（只读历史投影）` })
                     void (async () => {
                       try {
-                        const query = new URLSearchParams({ asOf: String(end), limit: '260' })
+                        const query = new URLSearchParams({ asOf: String(end), limit: '260', environment: ev.environment ?? 'all' })
                         const graph = await readJson(`${API}/memory/graph?${query.toString()}`)
                         evPatch({ graph })
                       } catch { /* keep last graph */ }
@@ -4792,6 +4827,23 @@ function createStore(initial) {
             },
           }, label)),
           h('div', { style: { marginLeft: 'auto', display: 'flex', gap: 6, alignItems: 'center' } },
+            h('div', { style: { display: 'flex', gap: 3, alignItems: 'center' } },
+              [['all', '混合'], ['paper', '模拟'], ['live', '实盘']].map(([value, label]) =>
+                h(Chip, { key: value, active: (ev.environment ?? 'all') === value, onClick: () => {
+                  evPatch({ environment: value, ...closeDrawers })
+                  void (async () => {
+                    const env = value
+                    const { from, to } = evRange({ ...store.get().evolution, environment: env })
+                    try {
+                      const [metrics, river] = await Promise.all([
+                        readJson(`${API}/memory/metrics?from=${from}&to=${to}&environment=${env}`),
+                        readJson(`${API}/memory/river?from=${from}&to=${to}&environment=${env}`),
+                      ])
+                      evPatch({ metrics, river })
+                    } catch { /* keep old data */ }
+                  })()
+                } }, label)),
+            ),
             h('select', {
               value: String(ev.range), onChange: event => {
                 evPatch({ ...closeDrawers, range: Number(event.target.value), asOf: null })

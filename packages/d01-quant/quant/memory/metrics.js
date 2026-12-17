@@ -20,27 +20,33 @@ function parsePayload(row) {
   try { return JSON.parse(row.payload ?? '{}') } catch { return {} }
 }
 
-function closesIn(db, from, to) {
+function closesIn(db, from, to, env = 'all') {
+  const extra = env && env !== 'all' ? ' AND environment = ?' : ''
+  const args = env && env !== 'all' ? [from, to, env] : [from, to]
   return db.prepare(`
     SELECT occurred_at, run_id, instrument, strategy_id, regime, payload FROM memory_events
-    WHERE type = 'execution.order' AND occurred_at >= ? AND occurred_at <= ? ORDER BY occurred_at ASC
-  `).all(from, to).map(row => ({ ...row, p: parsePayload(row) }))
+    WHERE type = 'execution.order' AND occurred_at >= ? AND occurred_at <= ?${extra} ORDER BY occurred_at ASC
+  `).all(...args).map(row => ({ ...row, p: parsePayload(row) }))
     .filter(row => row.p?.action === 'close')
 }
 
-function decisionsIn(db, from, to) {
+function decisionsIn(db, from, to, env = 'all') {
+  const extra = env && env !== 'all' ? ' AND environment = ?' : ''
+  const args = env && env !== 'all' ? [from, to, env] : [from, to]
   return db.prepare(`
     SELECT occurred_at, run_id, instrument, strategy_id, regime, availability, payload FROM memory_events
-    WHERE type = 'decision' AND occurred_at >= ? AND occurred_at <= ? ORDER BY occurred_at ASC
-  `).all(from, to).map(row => ({ ...row, p: parsePayload(row) }))
+    WHERE type = 'decision' AND occurred_at >= ? AND occurred_at <= ?${extra} ORDER BY occurred_at ASC
+  `).all(...args).map(row => ({ ...row, p: parsePayload(row) }))
 }
 
-function ticksIn(db, from, to, limit = 4000) {
+function ticksIn(db, from, to, limit = 4000, env = 'all') {
+  const extra = env && env !== 'all' ? ' AND environment = ?' : ''
+  const args = env && env !== 'all' ? [from, to, env, limit] : [from, to, limit]
   return db.prepare(`
     SELECT occurred_at, run_id, availability, payload FROM memory_events
-    WHERE type = 'market.snapshot' AND occurred_at >= ? AND occurred_at <= ?
+    WHERE type = 'market.snapshot' AND occurred_at >= ? AND occurred_at <= ?${extra}
     ORDER BY occurred_at ASC LIMIT ?
-  `).all(from, to, limit).map(row => ({ ...row, p: parsePayload(row) }))
+  `).all(...args).map(row => ({ ...row, p: parsePayload(row) }))
 }
 
 function grouping(rows, keyFn, valueFn) {
@@ -79,9 +85,10 @@ export function computeMetrics(db, options = {}) {
   const from = Number(options.from ?? to - 30 * 86400000)
   const minSamples = Math.max(3, Number(options.minSamples ?? 5))
   const dueDays = Math.max(1, Number(options.dueDays ?? 7))
-  const decisions = decisionsIn(db, from, to)
-  const closes = closesIn(db, from, to)
-  const ticks = ticksIn(db, from, to)
+  const env = options.environment ?? 'all'
+  const decisions = decisionsIn(db, from, to, env)
+  const closes = closesIn(db, from, to, env)
+  const ticks = ticksIn(db, from, to, 4000, env)
 
   // ---- evidence completeness ----------------------------------------------
   const complete = decisions.filter(row => row.availability === 'complete').length
