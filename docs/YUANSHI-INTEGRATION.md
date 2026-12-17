@@ -350,7 +350,8 @@ macOS/Linux 用 `scripts/start-yuanshi.sh`。脚本只启动模型服务，不�
 | 跨进程 E2E（真实 Python 服务 + Node 客户端） | `node scripts/yuanshi-e2e.mjs` → **PASS**：64 个合成 packet/标签 → 训练 job 完成 → gate passed → `shadow` → promote → rollback，active 验证一致；训练后/晋升前 active 未变 |
 | 真实公开数据预窗口 smoke | `node scripts/yuanshi-live-smoke.mjs BTC`（entry **2026-12-17T16:00Z**，`made_at 15:02:20Z`）→ `late=false, onTime=true`；direction=long，size=0.566996，net=0.7907%，up=1.4354%，down=0.5760%，valid 至 2026-12-18T00:00Z；服务 active `ys-perps-0.2.0` |
 | 真实采集/特征互操作 | 真实 16:00Z packet（binance/BTC、okx/ETH、binance/SOL）通过服务 `validate_packet`，特征 `(24,43)` 全有限、digest 非空 |
-| 旧功能回归 | 全量 `node --test "tests/*.test.mjs"` → **381 tests, 378 pass, 3 fail**；3 个失败在干净基线 `1d0e95a` 同样复现：`data-lifecycle` 的 Windows `endsWith('/cold')`、其临时目录清理 EPERM、`import-export` 的符号链接权限 EPERM（均与本次改动无关） |
+| 旧功能回归 | 全量 `node --test "tests/*.test.mjs"` → **381 tests, 380 pass, 1 fail**；唯一失败是本机未授予 Windows 符号链接权限的 `import-export` 用例（同一用例在 GitHub Windows runner 的基线/本次 CI 均通过）。另外顺手修复了基线在 Windows 必现的两个 `data-lifecycle` 测试问题（路径分隔符断言与未关闭的 SQLite 单例），见第二条提交 |
+| GitHub Actions | Project-YUANSHI `yuanxi-service` workflow：success（push + PR）；D-01 `test` matrix push run（`ubuntu-latest` / `windows-latest` / `macos-latest` × Node 22/24）全部通过；PR run 的 Ubuntu/Windows 已通过，macOS 仍在排队 |
 | 静态检查 | `node scripts/bundle-client.mjs --check` 通过；`node --check client.js`、`packages/d01-quant/index.js` 等通过 |
 
 > 未验收：真实账户下单、真实资金费率结算（只做纸面/公开数据）、多个完整月的候选晋升观察。按第 9 节计划，
