@@ -12,11 +12,18 @@ Electron 窗口、DeepSeek 风格外壳和本地 HTTP 桥接，不维护第二�
 完整设计、启动链路、安全边界、打包流水线和验证清单见
 [`docs/DESKTOP-APP.md`](../../docs/DESKTOP-APP.md)。
 
-> **Windows 便携包**：`node scripts/make-win.mjs` 产出 `dist/D-01 Cockpit-win32-x64/` 与
-> `dist/D-01 Cockpit-1.0.51-win32-x64.zip`；应用启动后会探测并自动启动 YUANSHI 模型服务
-> （默认 `127.0.0.1:8787`，`--no-auto-train`，退出时只结束自己启动的进程）。Windows 适配、Python
-> 要求、演示启动与故障排查见 [`docs/WINDOWS-APP.md`](../../docs/WINDOWS-APP.md)。从 DSH 终端启动请用
-> 包内 `D-01 Cockpit.cmd`（清除继承的 `ELECTRON_RUN_AS_NODE`）。
+> **Windows 安装版（当前推荐，1.0.53）**：`node scripts/make-installer.mjs` 通过 electron-builder
+> 产出 `dist-installer/D-01-Cockpit-Setup-1.0.53.exe`（约 110MB，per-user 安装、桌面/开始菜单快捷方式）
+> 与 `latest.yml`；应用标题栏右上角的更新 pill 通过 electron-updater 检查 GitHub 最新 Release，点击后
+> 下载并自动重启安装，保留状态目录里的模型/缓存/纸面账本。安装包在本机桌面与「下载」，Release 为
+> [v1.0.53](https://github.com/AeolusJack/d01-cockpit-quant/releases/tag/v1.0.53)。
+>
+> **Windows 便携包（历史 1.0.51）**：`node scripts/make-win.mjs` 产出 `dist/D-01 Cockpit-win32-x64/` 与
+> `dist/D-01 Cockpit-1.0.51-win32-x64.zip`，不支持应用内更新；不要用 1.0.53 源码重建便携包。
+>
+> 应用启动后会探测并自动启动 YUANSHI 模型服务（默认 `127.0.0.1:8787`，`--no-auto-train`，退出时只结束
+> 自己启动的进程）。Windows 适配、Python 要求、安装/更新/发布、演示启动与故障排查见
+> [`docs/WINDOWS-APP.md`](../../docs/WINDOWS-APP.md)。从 DSH 终端启动便携包请用包内 `D-01 Cockpit.cmd`。
 
 ## 架构
 

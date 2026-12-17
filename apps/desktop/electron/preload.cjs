@@ -20,4 +20,15 @@ contextBridge.exposeInMainWorld('d01Desktop', {
       ipcRenderer.send('d01:theme', theme === 'dark' ? 'dark' : 'light')
     } catch { /* non-fatal */ }
   },
+  update: {
+    getState: () => ipcRenderer.invoke('d01:update:state'),
+    check: () => ipcRenderer.invoke('d01:update:check'),
+    download: () => ipcRenderer.invoke('d01:update:download'),
+    install: () => ipcRenderer.invoke('d01:update:install'),
+    onState(callback) {
+      const listener = (_event, state) => { try { callback(state) } catch { /* ignore */ } }
+      ipcRenderer.on('d01:update:state', listener)
+      return () => { try { ipcRenderer.removeListener('d01:update:state', listener) } catch { /* ignore */ } }
+    },
+  },
 })

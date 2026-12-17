@@ -69,12 +69,14 @@ boundary and verification checklist: [`docs/DESKTOP-APP.md`](docs/DESKTOP-APP.md
 
 ## Windows desktop app
 
-`apps/desktop/` also builds a Windows x64 portable package: `apps/desktop/dist/D-01 Cockpit-win32-x64/` (`D-01 Cockpit.exe`, `D-01 Cockpit.cmd`) and `D-01 Cockpit-1.0.51-win32-x64.zip` (~144 MiB; see `apps/desktop/dist/BUILD-INFO.json` for the final version and size).
+**Installer (recommended):** `D-01-Cockpit-Setup-1.0.53.exe` (~110 MB per-user NSIS install under `%LOCALAPPDATA%\Programs\`, no admin, desktop/Start-menu shortcuts). Download from the [v1.0.53 release](https://github.com/AeolusJack/d01-cockpit-quant/releases/tag/v1.0.53); on this machine it is also on the Desktop and in Downloads.
 
-- Unzip and double-click the exe; when launching from a terminal that carries `ELECTRON_RUN_AS_NODE`, use `D-01 Cockpit.cmd`.
+- **In-app updates:** after installing once, the update pill in the top-right title bar shows `v1.0.53 · up to date` / `new version vX · click to update` / `downloading xx%` / `restart to install`. Clicking downloads and restarts into the new version; models, cache, paper ledger and config in the state root are kept. No re-download/unzip is needed. The older portable zip remains under `apps/desktop/dist/` and does not self-update.
 - The app probes or reuses the YUANSHI service at `http://127.0.0.1:8787`; if absent it starts one with a local Python that has `torch`/`numpy` (bundled `runtime/yuanxi`; Python/torch are not bundled, and the window still opens if Python is missing).
 - Shares the state root and ledger with the DSH plugin (`D01_STATE_DIR`, default `~/.dsh/d01-quant`); `YUANSHI_PYTHON` selects Python and `YUANSHI_DEVICE=cpu` forces CPU; the single-writer lock and read-only behavior are unchanged.
 - The app only starts the service and does not change `yuanxi.engine`; train or switch the unified model with the repository scripts or a prepared demo state. Full notes, packaging, verification and limits: [`docs/WINDOWS-APP.md`](docs/WINDOWS-APP.md); demo: [`docs/YUANSHI-DEMO.md`](docs/YUANSHI-DEMO.md).
+
+Release flow: bump `version` in `apps/desktop/package.json` → run `node apps/desktop/scripts/make-installer.mjs` → upload `dist-installer/D-01-Cockpit-Setup-<version>.exe`, its `.blockmap` and `latest.yml` to a new non-draft, non-prerelease GitHub Release. See the update chapter in [`docs/WINDOWS-APP.md`](docs/WINDOWS-APP.md).
 
 ---
 

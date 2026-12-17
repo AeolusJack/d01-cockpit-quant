@@ -207,6 +207,14 @@ function discoverPythonCandidates({ appRoot, env = process.env } = {}) {
   }
   for (const root of roots) addVenv(path.join(root, '.venv'), `.venv under ${root}`)
 
+  // Installed-app fallback: the MSI/NSIS app lives under
+  // %LOCALAPPDATA%\Programs and is no longer a child of the repo checkout, so
+  // the ancestor-derived candidates above cannot find this machine's venv.
+  // Try the well-known harness venv and a user-profile checkout explicitly.
+  // User-set YUANSHI_PYTHON and ancestor .venvs still win (order above).
+  addVenv('C:\\deepseek-harness\\.venv', 'harness venv fallback C:\\deepseek-harness\\.venv')
+  addVenv(path.join(os.homedir(), 'deepseek-harness', '.venv'), 'user-profile harness venv fallback')
+
   // A Python runtime placed next to the executable (manual / future bundle).
   const exeDir = path.dirname(process.execPath)
   addVenv(path.join(exeDir, 'runtime', 'python'), 'runtime/python next to exe')

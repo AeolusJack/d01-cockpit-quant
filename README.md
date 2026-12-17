@@ -70,12 +70,15 @@ npm run dmg         # universal .app + DMG
 
 ## Windows 桌面应用
 
-`apps/desktop/` 同时产出 Windows x64 便携包：`apps/desktop/dist/D-01 Cockpit-win32-x64/`（含 `D-01 Cockpit.exe`、`D-01 Cockpit.cmd`）与 `D-01 Cockpit-1.0.51-win32-x64.zip`（约 144 MiB；版本与大小以 `apps/desktop/dist/BUILD-INFO.json` 为准）。
+**安装版（推荐）**：`D-01-Cockpit-Setup-1.0.53.exe`（约 110 MB，按用户安装到 `%LOCALAPPDATA%\Programs\`，无需管理员，创建桌面/开始菜单快捷方式）。可从 [v1.0.53 Release](https://github.com/AeolusJack/d01-cockpit-quant/releases/tag/v1.0.53) 下载；本机已放在桌面与「下载」。
 
-- 解压后双击 exe；从带 `ELECTRON_RUN_AS_NODE` 的终端启动时改用 `D-01 Cockpit.cmd`。
+- **应用内更新**：安装一次后，标题栏右上角的更新按钮会显示 `v1.0.53 · 已是最新` / `发现新版本 vX · 点击更新` / `正在下载 xx%` / `重启安装`；点击后自动下载并重启安装，不需要再下载 zip/解压。升级保留状态目录里的模型、缓存、纸面账本与配置。
+- 旧版 Windows x64 便携包仍在 `apps/desktop/dist/`（`D-01 Cockpit-win32-x64/`、`D-01 Cockpit-1.0.51-win32-x64.zip`，约 144 MiB）；便携包不参与应用内更新。
 - 应用自动探测/复用 `http://127.0.0.1:8787` 的 YUANSHI 服务；没有则用本机带 `torch`/`numpy` 的 Python 启动（随包 `runtime/yuanxi`，不内嵌 Python/torch，找不到时不阻塞开窗）。
 - 与 DSH 插件共用状态根与账本（`D01_STATE_DIR`，默认 `~/.dsh/d01-quant`）；`YUANSHI_PYTHON` 指定 Python，`YUANSHI_DEVICE=cpu` 强制 CPU；单写者锁与只读语义不变。
 - 应用只启动服务，不改 `yuanxi.engine`；统一模型训练/切换用仓库脚本或预置演示状态。完整说明、打包、验证与限制见 [`docs/WINDOWS-APP.md`](docs/WINDOWS-APP.md)，演示流程见 [`docs/YUANSHI-DEMO.md`](docs/YUANSHI-DEMO.md)。
+
+发布新版本：改 `apps/desktop/package.json` 的 `version` → `node apps/desktop/scripts/make-installer.mjs` → 把 `dist-installer/` 的 `D-01-Cockpit-Setup-<version>.exe`、`.exe.blockmap`、`latest.yml` 上传到新的非 draft、非 prerelease GitHub Release。详见 [WINDOWS-APP.md](docs/WINDOWS-APP.md) 的更新章节。
 
 ---
 

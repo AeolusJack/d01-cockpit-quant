@@ -109,14 +109,15 @@ legacy 入口（可选，用于对比/回退）：逐周期 MTF 用 `.\scripts\y
 
 ## Windows 桌面应用（可选）
 
-Windows x64 便携包位于 `apps/desktop/dist/`：`D-01 Cockpit-win32-x64/`（含 `D-01 Cockpit.exe`、`D-01 Cockpit.cmd`）与 `D-01 Cockpit-1.0.51-win32-x64.zip`（BUILD-INFO：`zipBytes=151,022,963`，约 144MiB；`builtAt=2026-12-17T17:18:48Z`）。完整说明见 [WINDOWS-APP.md](WINDOWS-APP.md)。
+**安装版（推荐）**：`D-01-Cockpit-Setup-1.0.53.exe`（约 110 MB）在本机桌面与「下载」各有一份，也可从 [v1.0.53 Release](https://github.com/AeolusJack/d01-cockpit-quant/releases/tag/v1.0.53) 下载。按用户安装到 `%LOCALAPPDATA%\Programs\`，无需管理员，创建桌面/开始菜单快捷方式。完整说明见 [WINDOWS-APP.md](WINDOWS-APP.md)。
 
-1. 解压 `D-01 Cockpit-1.0.51-win32-x64.zip` 到任意本地目录（不要在压缩包里直接运行）。
-2. 双击 `D-01 Cockpit.exe`（或 `D-01 Cockpit.cmd`）。应用会自动探测/复用 `http://127.0.0.1:8787` 的 YUANSHI 服务；没有则用本机带 `torch`/`numpy` 的 Python 在后台启动（`--no-auto-train --no-auto-promote`，只启动服务，不改 D-01 配置）。找不到 Python 时窗口仍可打开，「元始」显示服务未连接。
-3. 顶部「元始」页查看服务健康、GPU/设备、预测、统一模型效果与训练入口；「量化」页看纸面会话。
-4. 使用统一模型：桌面应用不会自动把 `engine` 改成 `unified`（默认 `engine=ys`、`enabled=false`）。可在仓库侧用同一 `D01_STATE_DIR` 运行 `yuanshi-unified-train.ps1`（会写入 `engine=unified`、`timeframe` 为最快通过项），或使用预置的演示状态；演示步骤见 [YUANSHI-DEMO.md](YUANSHI-DEMO.md)。**注意桌面应用运行时持有状态目录写锁**，headless runner 不要与它同时作为写实例；先跑完纸面或只用应用观察。
-5. 常用环境变量：`D01_STATE_DIR`（状态根，应用与服务共用）、`YUANSHI_PYTHON`（指定 Python）、`YUANSHI_DEVICE=cpu`（强制 CPU；不设时服务自动选 CUDA/CPU）、`YUANSHI_AUTOSTART=0`（关闭自动启动）、`YUANXI_PORT`（默认 8787）。日志：`<状态根>/state/yuanxi/run/app-service.log`。
-6. 从 DSH 终端启动 exe 时需先清 `ELECTRON_RUN_AS_NODE`（`Remove-Item Env:ELECTRON_RUN_AS_NODE`），或用 `D-01 Cockpit.cmd`。包未做代码签名，SmartScreen 可能提示；不内嵌 Python/torch，换机需自备 Python 环境。详见 [WINDOWS-APP.md](WINDOWS-APP.md) 第 5–9 节。
+1. 运行 `D-01-Cockpit-Setup-1.0.53.exe`（静默安装可加 `/S`）；安装完成后双击桌面「D-01 Cockpit」或应用内自动启动。
+2. 应用会自动探测/复用 `http://127.0.0.1:8787` 的 YUANSHI 服务；没有则用本机带 `torch`/`numpy` 的 Python 在后台启动（`--no-auto-train --no-auto-promote`，只启动服务，不改 D-01 配置）。找不到 Python 时窗口仍可打开，「元始」显示服务未连接。
+3. 顶部「元始」页查看服务健康、GPU/设备、预测、统一模型效果与训练入口；「量化」页看纸面会话。本机默认状态根已预置演示用的统一模型（`4h/8h/12h` active、缓存、2 笔纸面持仓、4 条预测）。
+4. **应用内更新**：标题栏右上角的更新按钮自动检查 GitHub Release。显示 `发现新版本 vX · 点击更新` 时点一下 → 下载（显示百分比）→ 自动重启安装；完成后按钮显示 `vX · 已是最新`。升级保留 `D01_STATE_DIR`/默认状态根里的模型、缓存、纸面账本与配置；不需要重新下载 zip/解压。更新失败会保留旧版本，按钮显示 `更新检查失败 · 重试`（刚发布时可重试或重启应用）。
+5. 使用统一模型：桌面应用不会自动把 `engine` 改成 `unified`（默认 `engine=ys`、`enabled=false`）。可在仓库侧用同一 `D01_STATE_DIR` 运行 `yuanshi-unified-train.ps1`（会写入 `engine=unified`、`timeframe` 为最快通过项），或使用预置的演示状态；演示步骤见 [YUANSHI-DEMO.md](YUANSHI-DEMO.md)。**注意桌面应用运行时持有状态目录写锁**，headless runner 不要与它同时作为写实例；先跑完纸面或只用应用观察。
+6. 常用环境变量：`D01_STATE_DIR`（状态根，应用与服务共用）、`YUANSHI_PYTHON`（指定 Python；本机用户级已设置，应用也会自动查找常见 venv）、`YUANSHI_DEVICE=cpu`（强制 CPU；不设时服务自动选 CUDA/CPU）、`D01_UPDATE_PROXY`（更新代理；本机自动探测 7890）、`YUANSHI_AUTOSTART=0`（关闭自动启动）、`YUANXI_PORT`（默认 8787）。日志：`<状态根>/state/yuanxi/run/app-service.log`、`app-update.log`。
+7. 旧版便携包仍在 `apps/desktop/dist/`（`D-01 Cockpit-1.0.51-win32-x64.zip`；不参与应用内更新）。从 DSH 终端启动便携 exe 时需先清 `ELECTRON_RUN_AS_NODE`（`Remove-Item Env:ELECTRON_RUN_AS_NODE`），或用 `D-01 Cockpit.cmd`。包未做代码签名，SmartScreen 可能提示；不内嵌 Python/torch，换机需自备 Python 环境。详见 [WINDOWS-APP.md](WINDOWS-APP.md)。
 
 ## 停止
 

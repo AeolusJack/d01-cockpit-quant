@@ -3,6 +3,7 @@ const { appendFileSync, mkdirSync, writeFileSync } = require('node:fs')
 const path = require('node:path')
 const { pathToFileURL } = require('node:url')
 const { createYuanxiSupervisor } = require('./yuanxi-service.cjs')
+const { createUpdater } = require('./updater.cjs')
 
 const IS_MAC = process.platform === 'darwin'
 const IS_WINDOWS = process.platform === 'win32'
@@ -25,6 +26,7 @@ let serverHandle = null
 let mainWindow = null
 let booting = false
 let yuanxi = null
+let updater = null
 let shutdownPromise = null
 let quitting = false
 
@@ -233,7 +235,9 @@ async function boot() {
     mainWindow = win
     win.once('ready-to-show', () => { if (!win.isDestroyed()) { win.show(); win.focus() } })
     win.on('closed', () => { if (mainWindow === win) mainWindow = null })
+    win.webContents.on('did-finish-load', () => { try { updater?.pushState() } catch { /* ignore */ } })
     await win.loadURL(serverHandle.url)
+    try { updater?.pushState() } catch { /* ignore */ }
     globalShortcut.register('CommandOrControl+Shift+D', () => {
       if (win.isDestroyed()) return
       win.webContents.executeJavaScript(`(() => { const d = document.documentElement; const next = d.dataset.theme === 'dark' ? 'light' : 'dark'; d.dataset.theme = next; try { localStorage.setItem('d01-theme', next) } catch {} })()`)
@@ -257,7 +261,22 @@ ipcMain.on('d01:theme', (event, theme) => {
   try { win.setTitleBarOverlay(windowsOverlay(theme)) } catch { /* older Electron: keep the static palette */ }
 })
 
-app.whenReady().then(boot).catch((error) => {
+app.whenReady().then(async () => {
+  // In-app updates for the installed NSIS build. A portable/dev folder lacks
+  // resources/app-update.yml and reports unsupported instead of self-replacing.
+  updater = createUpdater({
+    getWindows: () => BrowserWindow.getAllWindows(),
+    onBeforeInstall: () => {
+      // electron-updater calls app.quit(); skip the async before-quit gate and
+      // stop our model-service child synchronously so NSIS can replace files.
+      quitting = true
+      try { yuanxi?.killSync() } catch { /* ignore */ }
+    },
+  })
+  updater.init()
+  await boot()
+  updater.autoCheck(3500)
+}).catch((error) => {
   console.error(error)
   booting = false
   app.quit()

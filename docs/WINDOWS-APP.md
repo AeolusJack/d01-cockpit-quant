@@ -1,22 +1,31 @@
-# D-01 Cockpit Windows 桌面应用：适配、自动服务与打包
+# D-01 Cockpit Windows 桌面应用：安装版、应用内更新、自动服务与打包
 
-Windows x64 便携包把现有的 macOS Electron 封装（[`apps/desktop`](../apps/desktop)）扩展到 Windows：
-同一个 Host、同一个前端、同一套状态库，只增加 Windows 窗口 chrome、`runtime/yuanxi` 运行时副本、
-YUANSHI 模型服务的自动启动/复用，以及 `electron-packager` 打包脚本。macOS 的 DMG 流程保持不变。
+Windows 交付分两条线，共用同一套 Electron 主进程/外壳/Host/runtime 与状态目录：
 
-- 应用版本：**1.0.51**（`apps/desktop/package.json`）；内置 D-01 Host：**3.8.4**（根 `package.json`）
-- Electron：**38.8.6**（win32-x64）
-- 产物：
-  - `apps/desktop/dist/D-01 Cockpit-win32-x64/`（便携目录，含 `D-01 Cockpit.exe`）
-  - `apps/desktop/dist/D-01 Cockpit-1.0.51-win32-x64.zip`（约 144 MB，解压即用）
-  - `apps/desktop/dist/BUILD-INFO.json`（版本/时间/大小/Electron 来源）
-- 最终构建：**2026-12-18 01:20（+08:00）**，`BUILD-INFO.json.builtAt=2026-12-17T17:20:17.280Z`；
-  含定稿 UI（根 `client.js` 01:19:58，`8C21198F668B478D…`）、`unified.py` 01:15:11 与 `httpserver.py` 01:17:48，核对见 5.5、实测见 7。
-- 设计背景与 macOS 侧细节见 [`docs/DESKTOP-APP.md`](DESKTOP-APP.md)；YUANSHI 服务契约见
+- **安装版（当前推荐，1.0.53）**：electron-builder NSIS per-user 安装包 + electron-updater 应用内更新
+  （GitHub Releases `latest.yml`）。安装一次后，后续版本在标题栏右侧更新 pill 里下载并重启安装，不再重下 zip。
+  见 **§11–§14**。
+- **便携包（历史产物，1.0.51，保留不动）**：`electron-packager` 免安装目录 + zip，不支持应用内更新。
+  见 §1–§10（该部分是 1.0.51 便携包的构建/验证记录；当前源码已是 1.0.53，不要用 1.0.53 源码重打便携包，见 §9）。
+
+- 当前源码版本：**1.0.53**（`apps/desktop/package.json`）；内置 D-01 Host：**3.8.4**（根 `package.json`）
+- Electron **38.8.6**（win32-x64）；electron-updater **6.8.11**；electron-builder **26.18.0**
+- **当前交付（安装版 1.0.53）**：
+  - `apps/desktop/dist-installer/D-01-Cockpit-Setup-1.0.53.exe` — **115,399,654 字节**，SHA-256
+    `9DB12CBCEFB36CD38B730B51ABBF6A4938A35F9ACC983122A6A96C03D0816E6D`（含 clearCache 的最终重建版，
+    已发布 GitHub Release `v1.0.53`）
+  - `D-01-Cockpit-Setup-1.0.53.exe.blockmap`（121,304 字节）、`latest.yml`（356 字节）— 同目录；Release 资产名完全一致
+  - 基线：`D-01-Cockpit-Setup-1.0.52.exe`（115,399,490 字节）+ `.blockmap` — 仅本地安装 / 52→53 回归用，未上传 Release
+  - 更新日志：`<stateRoot>\state\yuanxi\run\app-update.log`
+- **便携包（1.0.51，保留）**：`apps/desktop/dist/D-01 Cockpit-win32-x64/` + `D-01 Cockpit-1.0.51-win32-x64.zip`；
+  无更新组件（不显示更新 pill），§5–§7 为它当时的构建/验证记录。
+- 设计背景与 macOS 侧细节见 [`docs/DESKTOP-APP.md`](DESKTOP-APP.md)；YUANSHI 模型契约见
   [`docs/YUANSHI-INTEGRATION.md`](YUANSHI-INTEGRATION.md)、[`docs/YUANSHI-MULTI-TIMEFRAME.md`](YUANSHI-MULTI-TIMEFRAME.md)。
 
-本次没有改业务模型、`packages/`、根 `client.js`、`tests/`、`yuanxi_service/` 或 `docs/YUANSHI-*`；
-Windows 侧改动只在 `apps/desktop/` 与本文件。
+本次 desktop 侧改动只在 `apps/desktop/`、`docs/WINDOWS-APP.md` 与 `docs/demo/05..07` 截图；没有改业务模型、
+`packages/`、根 `client.js`、`tests/`、`yuanxi_service/` 或 `docs/YUANSHI-*`。安装版/更新代码由 lead 与 desktop-dev 协作：
+`electron/updater.cjs`、`main.cjs`、`preload.cjs`、`shell/{main.jsx,style.css}`、`package.json` 的 `build`/依赖、
+`scripts/make-installer.mjs`；desktop-dev 负责 `yuanxi-service.cjs` 的 Python 回退、安装/更新/发布实测与本文档。
 
 ## 1. 总体结构
 
@@ -178,7 +187,12 @@ home=`demo-state\state\yuanxi\service`）；`.cmd` 启动器实测 spawn 后 163
    `<dir>\repos\Project-YUANSHI\.venv\Scripts\python.exe`、`<dir>\repos\d01-cockpit-quant\.venv\Scripts\python.exe`。
    本机 `C:\deepseek-harness\.venv\Scripts\python.exe` 就是从祖先目录 `C:\deepseek-harness` 推导命中的；
    exe 同级的 `runtime\python` / `python` 目录也会被尝试（为将来内嵌 Python 预留）。
-4. PATH 上的 `py -3`、`python`。
+4. **安装版本机回退**（安装到 `%LOCALAPPDATA%\Programs\...` 后不在仓库目录内，祖先推导找不到 venv）：
+   `C:\deepseek-harness\.venv\Scripts\python.exe` 与 `%USERPROFILE%\deepseek-harness\.venv\Scripts\python.exe`
+   （位于祖先推导之后、PATH 之前，仍做 `import torch, numpy` 校验）。本机已设用户级
+   `YUANSHI_PYTHON=C:\deepseek-harness\.venv\Scripts\python.exe`（优先命中）；实测**干净环境**（仅用户级
+   `YUANSHI_PYTHON`，无 `D01_STATE_DIR`、无 `--no-sandbox`）启动安装版可自动拉起 CUDA 服务。
+5. PATH 上的 `py -3`、`python`。
 
 验证方式：`spawnSync(candidate, [...args, '-c', 'import torch, numpy'], {timeout: 30000, windowsHide:true})`，
 退出码 0 才算可用；存在但失败的候选会把原因写进日志（如 `not found`、`exit 1: No module named 'torch'`）。
@@ -226,6 +240,9 @@ GPU/设备：**默认不设置 `YUANSHI_DEVICE`**，服务自行选择 CUDA，�
 日志为追加写，每次启动有 `===== ... starting =====` 分隔；桌面侧行以 `[d01-desktop]` 开头，服务侧原样输出。
 
 ## 5. 打包
+
+> 本节及 §6–§7 记录的是 **1.0.51 便携包**（electron-packager）的构建与验证；**1.0.53 安装版**
+> （electron-builder NSIS + 应用内更新）见 §12。安装版工作中便携 `dist/` 保持未动。
 
 ### 5.1 前置
 
@@ -353,6 +370,8 @@ $repo = 'C:\deepseek-harness\repos\d01-cockpit-quant'
 
 ## 6. 直接运行
 
+> 下面是 1.0.51 便携包的直接运行方式（历史/备用）。**安装版（1.0.53）的安装与启动见 §11.1**。
+
 1. 解压 `D-01 Cockpit-1.0.51-win32-x64.zip` 到任意**本地**目录（不要在 zip 预览里直接运行；路径可含空格/中文，已实测带空格的路径）。
 2. 双击 `D-01 Cockpit.exe`（或 `D-01 Cockpit.cmd`）。首次启动会创建状态目录并引导 YUANSHI 模型（约 1–3s）。
 3. 顶部默认进入「量化」；点「元始」查看服务状态、GPU/设备、预测、模型与训练入口。
@@ -458,12 +477,21 @@ DSH 内的 D-01，再点标题栏「接管写入」。反过来 DSH 内再启动
 
 ## 9. 已知限制
 
-- **未签名、无安装器/自动更新**：交付物是便携目录 + zip；不写注册表、不需要管理员权限。SmartScreen 可能提示。
+- **未签名**：安装版与便携包都未做代码签名，SmartScreen 可能提示；安装版没有 `publisherName`，electron-updater 的
+  发布者签名校验被跳过（`verifySignature` 在无 `publisherName` 时返回 `null`），只依赖 `latest.yml` 的 SHA-512。
+- **安装版（1.0.53）与便携包（1.0.51）并存**：安装版是当前推荐交付（§11–§14）；便携包保留为历史产物，不支持应用内更新
+  （没有 `app-update.yml`，`unsupported`，不显示更新 pill）。
+- **1.0.51 便携包保留、不要用 1.0.53 源码重打**：1.0.53 的 `main.cjs` 顶层 `require('./updater.cjs')`，后者顶层
+  `require('electron-updater')`；`make-win.mjs` 忽略 `node_modules`，因此用 1.0.53 源码跑 `make-win.mjs` 得到的便携包
+  会因缺少 `electron-updater` 启动失败。现有 `dist/` 是 01:20:17 用 1.0.51 源码打的，不含更新代码、可照常运行，
+  但**不要重建**；便携版若需恢复，需把 `electron-updater` 打进包或改成惰性 require（本次未做，推荐安装版）。
 - **不内嵌 Python/torch**：目标机器需要可用的 Python + torch + numpy（CUDA 版才有 GPU）。本机通过 venv 自动发现或
   `YUANSHI_PYTHON` 使用；换机部署需先照 `requirements-gpu.txt` 准备环境。这是当前包体积可控的前提。
 - **`runtime/yuanxi` 是构建时快照**：`yuanxi_service`/`perps`/`quant`/`core`/`artifacts/perps` 改动后必须重建；
-  当前最终包为 01:20:17 重建版（含 UI `client.js` 01:19:58、`httpserver.py` 01:17:48、`unified.py` 01:15:11）；
-  若此后服务端或 UI 运行代码再变，旧的 dist 不会自动更新，必须重跑 `build.mjs` + 打包。
+  1.0.51 便携包为 01:20:17 重建版；安装版 1.0.53 由 `make-installer.mjs` 之前的 `build.mjs` 重新复制
+  （含 UI `client.js` `8C21198F668B478D…` 01:19:58、`httpserver.py` `512FA4BD4F384025…` 01:17:48、
+  `unified.py` `BF8DFD5C8AA41AE3…` 01:15:11）。若此后服务端或 UI 运行代码再变，必须重跑 `build.mjs` + 重新打包/发版；
+  旧的安装包/Release 不会自动更新。
 - **自动启动只尝试一次、无进程守护**：服务在应用运行中途崩溃不会自动重启；重新打开应用或手动在终端启动即可。
   强制结束应用会遗留服务（下次复用）；复用外部服务时，关闭应用不会停它。
 - **端口固定 8787 与 D-01 默认 baseUrl 绑定**；改 `YUANXI_PORT` 不会自动改 D-01 配置。
@@ -477,11 +505,336 @@ DSH 内的 D-01，再点标题栏「接管写入」。反过来 DSH 内再启动
 
 - `apps/desktop/electron/main.cjs`：跨平台窗口、overlay、IPC、自动启动挂接、退出清理、`D01_SMOKE_CAPTURE` 测试钩子
 - `apps/desktop/electron/yuanxi-service.cjs`：服务探测/复用、Python 发现与校验、spawn、健康轮询、日志、进程树清理
-- `apps/desktop/electron/preload.cjs`：最小 contextBridge（平台、主题）
-- `apps/desktop/shell/main.jsx`、`shell/style.css`：`platform-win` 与标题栏适配
+- `apps/desktop/electron/updater.cjs`：应用内更新状态机、electron-updater GitHub provider、代理探测、`clearCache`、IPC、`app-update.log`
+- `apps/desktop/electron/preload.cjs`：最小 contextBridge（平台、主题、`update.{getState,check,download,install,onState}`）
+- `apps/desktop/shell/main.jsx`、`shell/style.css`：`platform-win`、标题栏适配、`UpdatePill`（标题栏右侧）
 - `apps/desktop/build.mjs`：shell 构建 + `runtime/` 与 `runtime/yuanxi/` 复制
 - `apps/desktop/server/server.mjs`：退出时关闭 keep-alive 连接
 - `apps/desktop/scripts/make-win.mjs`：Windows 打包 + zip + `BUILD-INFO.json`
+- `apps/desktop/scripts/make-installer.mjs`：NSIS 安装包 + `latest.yml` + blockmap（electron-builder，`--publish never`）
 - `apps/desktop/scripts/make-win-icon.py`、`build/icon.ico`：Windows 图标
 - `apps/desktop/WINDOWS-README.txt`：随 zip 的中文启动说明
-- `apps/desktop/package.json`：`build:win` / `package:win`
+- `apps/desktop/package.json`：`build:win` / `package:win` / `installer:win`；`build`（`appId`/`productName`/`asar:false`/`nsis`/`publish` GitHub）；依赖 `electron-updater`、`electron-builder`
+- `apps/desktop/dist-installer/`：`D-01-Cockpit-Setup-1.0.52.exe`、`D-01-Cockpit-Setup-1.0.53.exe`、`*.blockmap`、`latest.yml`（发布资产；另有 `win-unpacked/` 等中间产物，勿上传）
+- `docs/demo/05-update-available.png`、`06-update-downloading.png`、`07-updated-1.0.53.png`：1.0.52→1.0.53 更新实拍
+
+## 11. 安装版与应用内更新（1.0.53，当前推荐）
+
+### 11.1 安装、目录与默认行为
+
+- 安装包：`apps/desktop/dist-installer/D-01-Cockpit-Setup-1.0.53.exe`（115,399,654 字节，SHA-256
+  `9DB12CBCEFB36CD38B730B51ABBF6A4938A35F9ACC983122A6A96C03D0816E6D`）。双击按向导安装（oneClick、per-user、无需管理员）；
+  静默安装：`Start-Process -FilePath <Setup.exe> -ArgumentList '/S' -Wait`（本机 1.0.52 实测 7.5s；52→53 的 NSIS 更新约 9s）。
+- 安装位置：`%LOCALAPPDATA%\Programs\d01-cockpit-desktop\`（目录名来自 `package.json.name`，显示名 `D-01 Cockpit`）；
+  内含 `D-01 Cockpit.exe`、`Uninstall D-01 Cockpit.exe`。
+- 快捷方式：桌面 `%USERPROFILE%\Desktop\D-01 Cockpit.lnk`、开始菜单
+  `%APPDATA%\Microsoft\Windows\Start Menu\Programs\D-01 Cockpit.lnk`
+  （`createDesktopShortcut:true`、`createStartMenuShortcut:true`、`shortcutName:'D-01 Cockpit'`）。
+  卸载：设置 → 应用 `D-01 Cockpit`，或 `Uninstall D-01 Cockpit.exe`（HKCU Uninstall 注册表项）。
+- 安装目录（`asar:false`，全部是真实文件，Python 子进程可直接读 `runtime/yuanxi`）：
+
+  ```
+  %LOCALAPPDATA%\Programs\d01-cockpit-desktop\
+    D-01 Cockpit.exe
+    resources\app-update.yml            # owner/repo/provider/releaseType/updaterCacheDirName
+    resources\app\
+      electron\{main,preload,updater,yuanxi-service}.cjs
+      server\...  shell\{index.html,dist\bundle.*}  build\{icon.ico,icon.svg}
+      runtime\{client.js,packages\...,yuanxi\...}   package.json（version）
+      node_modules\electron-updater\...（生产依赖）
+  ```
+
+- 数据目录不变：默认状态根 `%USERPROFILE%\.dsh\d01-quant`（`D01_STATE_DIR` 可改）；服务 home=`<根>\state\yuanxi\service`；
+  服务日志 `<根>\state\yuanxi\run\app-service.log`；**更新日志** `<根>\state\yuanxi\run\app-update.log`。
+  安装/升级只替换 `%LOCALAPPDATA%\Programs\d01-cockpit-desktop`，不触碰状态根；`deleteAppDataOnUninstall:false`，卸载也不删状态根
+  （需要时手动删）。
+- 首次启动同便携版：自动拉起 YUANSHI（`--no-auto-train --no-auto-promote`，默认 CUDA / CPU 回退）；Python 解析见 §4.3
+  （含安装版本机回退 + 用户级 `YUANSHI_PYTHON`）。
+- **只有 NSIS 安装版支持应用内更新**：开发模式或便携包（无 `resources/app-update.yml`）→ 更新器状态 `unsupported`，
+  `UpdatePill` 不渲染（不显示更新入口、不报错）。
+
+### 11.2 更新源、app-update.yml 与 latest.yml
+
+- 更新源：GitHub Releases（public 仓库 `AeolusJack/d01-cockpit-quant`）。`package.json build.publish`：
+
+  ```json
+  [{ "provider": "github", "owner": "AeolusJack", "repo": "d01-cockpit-quant", "releaseType": "release" }]
+  ```
+
+  electron-builder 据此在安装包写入 `resources/app-update.yml`（实测）：
+
+  ```yaml
+  owner: AeolusJack
+  repo: d01-cockpit-quant
+  provider: github
+  releaseType: release
+  updaterCacheDirName: d01-cockpit-desktop-updater
+  ```
+
+- electron-updater 6.8.11 GitHub provider（`allowPrerelease=false`）：读
+  `https://github.com/AeolusJack/d01-cockpit-quant/releases.atom` 与 `.../releases/latest` 解析最新 tag（如 `v1.0.53`），
+  再下载 `https://github.com/AeolusJack/d01-cockpit-quant/releases/download/v1.0.53/latest.yml`，按其中 `path`/`files[].url`
+  下载 `D-01-Cockpit-Setup-1.0.53.exe` 并校验 SHA-512/size；`.blockmap` 用于差分下载（首次/无旧包时退化为整包下载）。
+- `latest.yml`（`make-installer.mjs` 生成，`--publish never` 也会写）：`version`、`files[].url`、`sha512`、`size`、`path`、
+  `sha512`、`releaseDate`。**`path`/`url` 必须与 Release 资产名完全一致**；`version` 为 semver 且大于已装版本。
+- Release 必须是**非 draft、非 prerelease 的最新 Release**，且必须包含 `latest.yml`；否则报
+  `Cannot find latest.yml ... 404` 或 `ERR_UPDATER_CHANNEL_FILE_NOT_FOUND`。
+- 本机网络：`api.github.com` 可直连；`github.com/.../releases/download/...` 需代理 `http://127.0.0.1:7890`。
+  更新器依次读 `D01_UPDATE_PROXY` → `HTTPS_PROXY` → `HTTP_PROXY`；都没有时**自动探测 `127.0.0.1:7890` 是否在听**，在听就用它。
+  代理只设在 electron-updater 独立 session（`session.fromPartition('electron-updater')`，`proxyBypassRules:'<local>'`），
+  不影响渲染层访问 127.0.0.1 的本地 Host/模型服务。`app-update.log` 会记录 `proxy http://127.0.0.1:7890`。
+
+### 11.3 自动检查、状态机与标题栏更新 pill
+
+- 主进程 `createUpdater({getWindows, onBeforeInstall})`：`autoDownload=false`、`autoInstallOnAppQuit=false`、
+  `allowPrerelease=false`、`allowDowngrade=false`、`disableWebInstaller=true`、`verifyUpdateCodeSignature` 默认（无
+  `publisherName` 时不验签）。`app.whenReady()` 内 `updater.init()` 注册 IPC，`boot()` 后 `updater.autoCheck(3500)`。
+- `check()`：`unsupported` → 直接置 `unsupported`；正在 `checking/downloading/downloaded/installing` → 忽略；
+  否则 `configureProxy()` → `session.fromPartition('electron-updater').clearCache()`（**clearCache 修复**）→
+  `checkForUpdates()`；异常/`error` 事件 → 状态 `error`，旧版本继续运行。
+- 状态字段（`getState()`）：`status` ∈ `idle | checking | up-to-date | available | downloading | downloaded | installing | error | unsupported`；
+  `currentVersion`、`latestVersion`、`progress`（0–100）、`message`、`releaseName`、`releaseNotes`、`releaseDate`。
+- IPC：`ipcMain.handle('d01:update:state'|'d01:update:check'|'d01:update:download'|'d01:update:install')`；状态变化
+  `webContents.send('d01:update:state', state)`。preload：`window.d01Desktop.update = {getState, check, download, install, onState(cb)}`
+  （保留 `platform`/`setTheme`）。
+- UI：`shell/main.jsx` 的 `UpdatePill` 位于 `titlebar` 的 `titlebar-right` 内（`handoff` 之后、主题按钮与「本地运行」pill 之前），
+  **不是 fixed 浮层，不遮挡主界面/侧栏**；Windows 原生 overlay 按钮区（右侧约 138px）由 `.platform-win .titlebar` 的
+  `padding-right:148px` 预留，pill 在其左侧安全区。实测 1560 宽窗口：`update-pill` rect `x=1071.5..1244.0`
+  （宽 172.5、高 26、`y=8.5..34.5`），右缘距窗口右缘 316px，不压原生按钮。浅/深色与各状态样式见 `shell/style.css`。
+- pill 文案与点击（实测）：
+
+| 状态 | pill 文案 | 点击 | 备注 |
+| --- | --- | --- | --- |
+| `idle` | `v1.0.52 · 检查更新` | `check` | 启动初值 |
+| `checking` | `v1.0.52 · 检查中…` | 禁用 | 并发保护 |
+| `up-to-date` | `v1.0.53 · 已是最新` | `check` | 可手动再查 |
+| `available` | `发现新版本 v1.0.53 · 点击更新` | `download` | 蓝色高亮 |
+| `downloading` | `正在下载 v1.0.53 · 36%` | 禁用 | 进度来自 `download-progress` |
+| `downloaded` | `v1.0.53 已下载 · 重启安装` | `install` | 约 1.2s 后自动进入安装 |
+| `installing` | `正在重启并安装更新…` | 禁用 | 约 0.45s 后 `quitAndInstall` |
+| `error` | `更新检查失败 · 重试` | `check` | tooltip 显示 `message`；旧版本继续运行 |
+| `unsupported` | （不渲染） | — | 便携/开发模式 |
+
+- 下载完成后**无需再点**：`update-downloaded` 置 `downloaded`，1200ms 后自动 `install()`；`install()` 置 `installing`、
+  调 `onBeforeInstall()`，450ms 后 `autoUpdater.quitAndInstall(false, true)`。实测 `downloaded` 仅停留约 1.2s。
+- 日志：`<stateRoot>\state\yuanxi\run\app-update.log`（追加写）。记录 `updater ready: current=…`、`proxy …`、`state=…`、
+  `info Found version …`、`info New version … has been downloaded to …`、`info Executing: …Setup… with args: --updated,--force-run`，
+  以及 electron-updater 的 info/warn/error。
+
+### 11.4 点击更新后的完整链路（实测）
+
+1. 点 pill（available）→ `download()` → `downloadUpdate()`；`download-progress` 更新百分比（实测 0→100% 约 12s，代理下载 115 MB）。
+2. 下载到 `%LOCALAPPDATA%\d01-cockpit-desktop-updater\pending\D-01-Cockpit-Setup-1.0.53.exe`（SHA-512 校验通过）→
+   `update-downloaded` → `downloaded` → 1.2s → `install()`。
+3. `onBeforeInstall()`：`quitting=true`、`yuanxi.killSync()`（同步 `taskkill /T /F` 结束自有 YUANSHI 进程树），
+   避免 `before-quit` 的异步清理阻塞 NSIS。
+4. `quitAndInstall(false,true)` → electron-updater 执行 `…\pending\D-01-Cockpit-Setup-1.0.53.exe --updated --force-run`；
+   旧应用退出（自有 Python 服务已停）。
+5. NSIS `--updated` 覆盖安装到同一目录并 `--force-run` 重启（实测约 9s）。
+6. 新版本自动启动：命令行带 `--updated`（**不保留**原来的 `--remote-debugging-port`）；`app.getVersion()`=1.0.53；
+   3.5s 后自动检查 → `up-to-date latest=1.0.53`；自动重启 YUANSHI（新 `runtime/yuanxi`）→ `healthy`（`device=cuda`、
+   `unified_active=3`）。
+7. 状态根/模型/预测/持仓原样保留；`resources/app/runtime/yuanxi` 为新版本服务代码。
+
+### 11.5 数据/模型保留与升级边界
+
+- 实测默认状态根 `C:\Users\peng\.dsh\d01-quant`：更新后的 1.0.53 元始视图仍为 active `ys-unified-20261217-171257`、
+  8 周期表、2 持仓、4 条预测（SOL 多 +0.0908 / BNB 空 -0.0659 / BTC·ETH 空仓）；`state\yuanxi\service\unified\` mtime 保持
+  `01:44:23`、`registry.json` 保持 `01:13:26`，未被升级改动。
+- 升级只替换 `%LOCALAPPDATA%\Programs\d01-cockpit-desktop`；`%USERPROFILE%\.dsh\d01-quant`（或 `D01_STATE_DIR`）不动。
+- **`D01_STATE_DIR` 注意**：本次 52→53 实测走默认状态根（未设 `D01_STATE_DIR`）。若自定义状态根只写在启动时的临时 shell
+  环境变量里，经 NSIS `--updated --force-run` 重启后是否保留取决于 `ExecShellAsUser` 的环境传递，本次**未单独实测**；
+  需要固定自定义根时，请设**用户级环境变量**（`setx D01_STATE_DIR "D:\d01-state"`）后重新打开应用/登录。`YUANSHI_PYTHON`
+  已是用户级变量，重启后正常继承；代码另有 §4.3 回退。
+- 升级后不保留旧的 `--remote-debugging-port`；自动化验证用 `D01_SMOKE_*` 环境变量，或关掉重启实例后以
+  `--remote-debugging-port=9223` 再次启动（本次这样做）。
+
+## 12. 安装版构建与发布
+
+### 12.1 依赖
+
+- `apps/desktop` 新增：`dependencies.electron-updater ^6.8.11`（**生产依赖**，electron-builder 打进
+  `resources/app/node_modules`）、`devDependencies.electron-builder ^26.18.0`。
+- electron-builder 首次构建从 GitHub 下载 `7zip`、`nsis-3.0.4.1`、`nsis-resources-3.4.1`、`winCodeSign` 到
+  `%LOCALAPPDATA%\electron-builder\Cache`；本机经代理成功（`make-installer.mjs` 未设代理时默认用
+  `http://127.0.0.1:7890`、`ELECTRON_GET_USE_PROXY=true`）。Electron 不重新下载：`build.electronDist="node_modules/electron/dist"`；
+  `npmRebuild:false`（无原生模块）。
+- pnpm 重装后若 `node_modules/electron/dist/electron.exe` 缺失：`node node_modules/electron/install.js` 重新下载 Electron 二进制。
+
+### 12.2 配置（`apps/desktop/package.json` 的 `build`）
+
+- `appId: com.d01.cockpit`、`productName: D-01 Cockpit`、`copyright`、`asar:false`（`runtime/yuanxi`、`electron/*.cjs`
+  保持真实文件路径，Python 子进程可读）、`electronDist`、`npmRebuild:false`。
+- `directories.output: dist-installer`、`buildResources: build`；`files`: `**/*` + 排除 `dist/**`、`dist-installer/**`、
+  `electron-zip/**`、`scripts/**`、`node_modules/.cache/**`、`**/__pycache__/**`、`**/*.pyc`。因此 `electron-updater`
+  及其依赖被打进安装版 `resources/app/node_modules`。
+- `win`: `icon: build/icon.ico`、`target: [{target:'nsis', arch:['x64']}]`、
+  `artifactName: D-01-Cockpit-Setup-${version}.${ext}`（**无空格**）。
+- `nsis`: `oneClick:true`、`perMachine:false`、`allowElevation:false`、`allowToChangeInstallationDirectory:false`、
+  `createDesktopShortcut:true`、`createStartMenuShortcut:true`、`shortcutName:'D-01 Cockpit'`、`deleteAppDataOnUninstall:false`、
+  `runAfterFinish:true`。
+- `publish`: GitHub provider（§11.2）。`make-installer.mjs` 以 `--publish never` 只做本地构建与写 `latest.yml`，不自动上传。
+
+### 12.3 构建命令与产物
+
+```powershell
+$node = 'C:\Users\peng\.dsh\dsh-runtimes\dsh-primary-runtime\dependencies\node\bin\node.exe'
+$repo = 'C:\deepseek-harness\repos\d01-cockpit-quant'
+$d = "$repo\apps\desktop"
+Push-Location $d
+& $node "$repo\scripts\bundle-client.mjs"   # 仅当 packages/cockpit/client.js 改过（重新生成根 client.js）
+& $node build.mjs                           # 构建 shell + 重新复制 runtime/ 与 runtime/yuanxi/
+& $node scripts\make-installer.mjs          # electron-builder NSIS + latest.yml；约 20–40s
+Pop-Location
+```
+
+- **`make-installer.mjs` 不会自动跑 `build.mjs`**：UI / `packages/` / `yuanxi_service` 有改动时，必须先 `node build.mjs`，
+  否则安装包里的 `runtime/`、`runtime/yuanxi/` 是旧快照。本次 1.0.52、1.0.53 构建前均执行了 `build.mjs`。
+- 实测耗时：1.0.52 首次（含 7zip/nsis 下载）约 37s；1.0.53 热缓存重建约 20–30s（exe 01:52:25、latest.yml 01:52:30）。
+- 产物（`apps/desktop/dist-installer/`）：
+  - `D-01-Cockpit-Setup-<version>.exe`、`D-01-Cockpit-Setup-<version>.exe.blockmap`、`latest.yml` —— **只上传这三个**
+  - `win-unpacked/`、`d01-cockpit-desktop-<version>-x64.nsis.7z`、`builder-debug.yml` 是中间产物，勿上传。
+- 建议把 `dist-installer/` 加入 `apps/desktop/.gitignore`（安装包 115 MB 不进 git，发布走 GitHub Releases）；
+  **本次未改 `.gitignore`，提交前请 lead 处理**。
+
+### 12.4 发布新版本步骤（每次迭代）
+
+1. UI 改动先 `node scripts/bundle-client.mjs`；服务端改动确认测试通过。
+2. 改 `apps/desktop/package.json` 的 `version` 为**新的 semver**（如 `1.0.54`；必须大于 GitHub 最新 Release，
+   否则已装客户端视为 `up-to-date`）。**不要复用已发布的版本号发不同二进制**——electron-updater 只比较版本号。
+3. `node build.mjs`（复制最新 `client.js`、`packages/`、`yuanxi_service/` 到 `runtime/`）。
+4. `node scripts/make-installer.mjs`（或 node 在 PATH 时 `pnpm run installer:win`）→ `dist-installer/D-01-Cockpit-Setup-<version>.exe`、
+   `.blockmap`、`latest.yml`。
+5. 校验：exe SHA-256；`latest.yml` 的 `version`/`path`/`size`/`sha512`；`win-unpacked/resources/app-update.yml` 指向 GitHub；
+   `win-unpacked/resources/app/package.json` 版本；`runtime/yuanxi/yuanxi_service/*.py`、`runtime/client.js` 与源码哈希一致。
+6. GitHub 创建 Release：tag `v<version>`（如 `v1.0.54`），**非 draft、非 prerelease**；上传
+   `D-01-Cockpit-Setup-<version>.exe`、`D-01-Cockpit-Setup-<version>.exe.blockmap`、`latest.yml`（资产名与 `latest.yml`
+   中 `url` 完全一致）。
+7. 确认它是 latest：`https://api.github.com/repos/AeolusJack/d01-cockpit-quant/releases/latest` 的 `tag_name`；
+   `.../releases/latest` 302 指向新 tag；`.../releases/download/<tag>/latest.yml` 可下载（本机走代理）。GitHub web
+   `releases/latest` 的 302 有缓存延迟（本次约 1–2 分钟）；最终版更新器每次检查前 `clearCache()`，仍提示旧 tag 时稍等或重启应用。
+8. 本地回归：装上一版安装包 → 启动 → 自动检查/点 pill → 更新 → 重启后核对版本、pill、`/health`（cuda、`unified_active`）、
+   元始数据与状态目录。
+9. 把安装包放桌面/下载目录（由 lead 负责最终放置与发布资产）。
+
+### 12.5 本次 Release 资产与替换说明
+
+- Release：`v1.0.53` — https://github.com/AeolusJack/d01-cockpit-quant/releases/tag/v1.0.53
+  （`D-01 Cockpit v1.0.53 — Windows 安装版（应用内更新）`；`published_at=2026-12-17T17:49:26Z`；非 draft/prerelease；当前 latest）。
+- **最终资产（含 clearCache 的最终重建版，已替换旧资产）**：
+
+| 资产 | 大小 | SHA-256 |
+| --- | --- | --- |
+| `D-01-Cockpit-Setup-1.0.53.exe` | 115,399,654 | `9DB12CBCEFB36CD38B730B51ABBF6A4938A35F9ACC983122A6A96C03D0816E6D` |
+| `D-01-Cockpit-Setup-1.0.53.exe.blockmap` | 121,304 | `DF18271EF35A1999E7453742E738A2E9B41053CB81E42D281369D07BA6510352` |
+| `latest.yml` | 356 | `D3F0CC91448B80419618549C183C7C7070599C39892469AD45B31CEC056D3356` |
+
+  `latest.yml`：`version: 1.0.53`、`path: D-01-Cockpit-Setup-1.0.53.exe`、`size: 115399654`、
+  `sha512: U8cW9TD8nNxUYXvZKyFhMr0/9g78jgzi/T+JSmhirSD9kCqcOoHwlJrRlp5ynqezFA0JIsX20y2GmNca7WGjQA==`、
+  `releaseDate: '2026-12-17T17:52:30.780Z'`。
+- **被替换的旧 1.0.53 资产（仅用于 52→53 实测）**：exe 115,399,530 字节、SHA-256
+  `1614939BCC88BD68F78B57E31683848CB85BCE63CF9ADB01B0496C801B1D64B9`；`latest.yml` sha512
+  `lrQL/nDhNbTHU2KWUwSY0f2ilhJqtM9ltONbf8mUIY9Gq+C9XSxHuRXRz8Q3CGa2KoJ6OmM9tgJ0vWsCKhlNyA==`。
+  它没有 `clearCache()`，在“先检查（新 Release 尚未生效）→ 发布后同进程重试”时会继续读到旧 tag（§13.2、§14）。
+  lead 完成 52→旧 1.0.53 实测后，用最终重建版替换了 Release 三个资产；随后关闭旧 1.0.53 并**静默重装最终 1.0.53**
+  完成最终验证（§13.4）。
+- `1.0.52` 基线（未上传 Release）：exe 115,399,490 字节、SHA-256
+  `D4D9974948D22E9F0AD07FB2E21FDE298642D3E265DACFD389C7DD9171779CDC`；blockmap 121,253 字节、SHA-256
+  `8A0488D1E359180C9FDBF4BC2AFC2DB18C8420C108366C464FE6A046E04EF54F`。其 `latest.yml` 被 1.0.53 构建覆盖，未保留。
+- 所有释出物均**未签名**；SmartScreen 可能提示。
+
+## 13. 1.0.52 → 1.0.53 实测记录与最终重建版验证
+
+### 13.1 环境与前置
+
+- Windows；安装目录 `%LOCALAPPDATA%\Programs\d01-cockpit-desktop`；默认状态根 `C:\Users\peng\.dsh\d01-quant`
+  （已同步 unified demo 状态：active `ys-unified-20261217-171257`、2 持仓、4 预测）；用户级
+  `YUANSHI_PYTHON=C:\deepseek-harness\.venv\Scripts\python.exe`；代理 `http://127.0.0.1:7890`（更新器自动探测）；
+  Electron 来自 `node_modules/electron/dist` / `%LOCALAPPDATA%\electron\Cache`。
+- 1.0.52 静默安装：`D-01-Cockpit-Setup-1.0.52.exe /S` → 7.5s；桌面/开始菜单快捷方式创建；`resources/app-update.yml` 正确；
+  `runtime/client.js` `8C21198F…`、`unified.py` `BF8DFD5C…`、`httpserver.py` `512FA4BD…`；exe FileVersion 1.0.52。
+- 52→53 实测使用 lead 启动的 1.0.52 实例（PID 38504，`--remote-debugging-port=9222`，默认状态根）；desktop-dev 通过 CDP
+  驱动标题栏 pill 点击并截图（测试脚本在 `C:\deepseek-harness\desktop-demo-state\update-test\`，不随仓库发布）。
+
+### 13.2 时间线（2026-12-18，+08:00；UTC 见 `app-update.log`）
+
+| 时间 | 事件 |
+| --- | --- |
+| 01:48:14–19 | 构建 1.0.52：Setup 115,399,490 字节、blockmap、latest.yml；未上传 |
+| 01:48:37–45 | 静默安装 1.0.52（7.5s）；快捷方式/卸载项就绪 |
+| 01:48:49–53 | 构建旧 1.0.53（exe 115,399,530）供实测；`latest.yml` 指向 1.0.53 |
+| 01:49:07–14 | 首次启动已装 1.0.52（desktop-dev 的 `demo-state` 测试实例）；3.5s 自动检查时 v1.0.53 Release 尚未上传 → 最新 Release 是旧 `yuanshi-unified-win-20261218`（无 latest.yml）→ `error: Cannot find latest.yml ... 404`；pill「更新检查失败 · 重试」（截图 `update-error-before-release.png`） |
+| 01:49:26 | lead 上传 `v1.0.53` Release（旧 1.0.53 资产） |
+| 01:49:48、01:50:35 | 同一 1.0.52 进程内两次点 pill 重试仍报旧 tag 404：GitHub web `releases/latest` 302 在 updater session 中被缓存；**未加 `clearCache()` 的旧 1.0.53 无法在同进程内恢复** |
+| 01:51:47 | lead 启动已装 1.0.52（PID 38504，默认状态根，CDP 9222）；desktop-dev 关闭并行的 `demo-state` 测试实例，只保留该实例 |
+| 01:51:51→54 | 新进程自动检查（自动探测代理 7890）→ `available 1.0.53`；pill「发现新版本 v1.0.53 · 点击更新」；01:52:28 截图 `update-available.png` |
+| 01:52:31 | 点 pill → `downloading 0%`；01:52:34–43 进度 9→23→36→50→62→73→85→91→95→100%；01:52:37 截图 `update-downloading.png`（36%） |
+| 01:52:43.597 | `downloaded`：`New version 1.0.53 has been downloaded to C:\Users\peng\AppData\Local\d01-cockpit-desktop-updater\pending\D-01-Cockpit-Setup-1.0.53.exe`；截图 `update-downloaded.png` |
+| 01:52:44.807 | 自动 `install()` → `installing`（截图 `update-installing.png`）；01:52:45.338 `quitAndInstall(false,true)` → `Executing: ...\pending\D-01-Cockpit-Setup-1.0.53.exe with args: --updated,--force-run`；旧应用退出、自有 YUANSHI 服务停止 |
+| 01:52:54 | NSIS 完成并重启（PID 40188，参数 `--updated`；约 9s 安装）；安装目录 `package.json`=1.0.53、exe FileVersion 1.0.53 |
+| 01:52:55.334 | 新版本 `updater ready: current=1.0.53` |
+| 01:52:56→59 | 自动找 Python（`C:\deepseek-harness\.venv\Scripts\python.exe`）→ spawn（home 默认状态根）→ 01:52:59.308 `healthy after 1630 ms (device=cuda, active=ys-perps-0.2.0)`；`/health`：`device=cuda`、RTX 4060 Ti、`unified_active=3`、`cuda_available=true` |
+| 01:53:00.920 | 自动检查：`Update for version 1.0.53 is not available (latest version: 1.0.53, downgrade is disallowed)` → `up-to-date` |
+| 01:53:19 | 关闭 40188，以**干净环境**（仅用户级 `YUANSHI_PYTHON`；无 `D01_STATE_DIR`/`HTTPS_PROXY`/`--no-sandbox`）重启已升级 1.0.53（PID 38948，`--remote-debugging-port=9223`）；`/health` cuda、home 默认根、`unified_active=3`；01:53:23–24 自动检查 up-to-date；pill「v1.0.53 · 已是最新」；元始页数据完整（截图 `after-update-1.0.53.png`、`after-update-1.0.53-main.png`） |
+| 01:54:19 | lead 关闭旧 1.0.53，**静默重装最终重建版 1.0.53**（含 clearCache，exe 115,399,654）；新进程 PID 26404（`--remote-debugging-port=9222`）；01:54:24→26 自动检查 up-to-date；01:54:24.129 服务 `healthy after 1614 ms (device=cuda)` |
+
+### 13.3 结果核对（52→53）
+
+- 版本：安装目录 `resources/app/package.json` 自 01:52:55 起为 **1.0.53**；exe FileVersion 1.0.53；`app.getVersion()`=1.0.53。
+- pill：`发现新版本 v1.0.53 · 点击更新` → `正在下载 v1.0.53 · 36%` → `v1.0.53 已下载 · 重启安装` →
+  `正在重启并安装更新…` → 重启后 `v1.0.53 · 已是最新`。
+- CUDA/服务：重启后 `/health` `device=cuda`、`gpu_name=NVIDIA GeForce RTX 4060 Ti`、`torch_version=2.6.0+cu124`、
+  `unified_active=3`、`unified_device=cuda`；`app-service.log` 的 `healthy after 1630 ms`、
+  `home=C:\Users\peng\.dsh\d01-quant\state\yuanxi\service`；`app-update.log` 的 `up-to-date`。
+- 状态/模型保留：元始页 active `ys-unified-20261217-171257`、统一模型 8 周期表/验证门 3 通过·5 未过/4h 曲线；
+  当前预测 4 条（SOL 做多 +0.0908、BNB 做空 -0.0659、BTC/ETH 空仓）；`纸面 · 待机 · 持仓 2`；
+  `state\yuanxi\service\unified\` mtime 01:44:23、`registry.json` 01:13:26 未变。
+- 干净环境重启（无 `D01_STATE_DIR`、无进程级 `YUANSHI_PYTHON`、无代理 env）：仍由用户级 `YUANSHI_PYTHON` 找到 venv 并拉起
+  CUDA 服务；更新器自动探测 7890 代理并 `up-to-date`；说明从桌面/开始菜单快捷方式打开安装版可用。
+
+### 13.4 最终重建版（含 clearCache）验证
+
+- 只读核对（01:54:19 之后）：安装目录 `package.json`=1.0.53、exe FileVersion 1.0.53；`resources/app/electron/updater.cjs`
+  SHA-256 前缀 **`7830E8B72FC05F0F`**（与 repo 一致；旧 1.0.53 为 `7BBE7A7ED4BD8B90`）；进程 PID 26404（CDP 9222）；
+  `app-update.log`：`17:54:20.162 updater ready: current=1.0.53` → `17:54:24.695 proxy …` →
+  `17:54:26.655 Update for version 1.0.53 is not available (latest version: 1.0.53…)` → `state=up-to-date`；
+  `app-service.log`：`17:54:24.129 healthy after 1614 ms (device=cuda…)`；`/health`：`device=cuda`、home 默认状态根、
+  `unified_active=3`。
+- 最终重建版只改 `electron/updater.cjs` 的检查流程（`clearCache`）并重新打包，版本号仍为 1.0.53。已装旧 1.0.53 的客户端
+  不会把“同版本新二进制”当更新（`up-to-date`），所以 lead 是手动关旧 1.0.53 → 静默安装最终 1.0.53；**后续正式发版必须递增
+  版本号**（§12.4）。Release 资产已替换为最终版：API `digest`：exe `sha256:9db12cbc…`、blockmap `sha256:df18271e…`、
+  latest.yml `sha256:d3f0cc91…`。
+
+### 13.5 证据路径
+
+- 仓库内：`docs/demo/05-update-available.png`、`docs/demo/06-update-downloading.png`、`docs/demo/07-updated-1.0.53.png`
+  （最后一张为更新重启后的元始/统一模型 + `v1.0.53 · 已是最新`）。
+- 本机完整证据（位于 `C:\deepseek-harness\demo\`，不随仓库）：`update-error-before-release.png`、`update-available.png`、
+  `update-downloading.png`、`update-downloaded.png`、`update-installing.png`、`after-update-1.0.53-main.png`、
+  `after-update-1.0.53.png`、`after-update-1.0.53.txt`、`update-history.jsonl`、`update-app-update.log`、`update-app-service.log`。
+- 运行日志：`C:\Users\peng\.dsh\d01-quant\state\yuanxi\run\app-update.log`、`app-service.log`。
+- 测试脚本/状态：`C:\deepseek-harness\desktop-demo-state\update-test\{drive-update.mjs,cdp.mjs,cdp9223.mjs,update-history.jsonl}`；
+  安装包：`apps/desktop/dist-installer/`。
+
+### 13.6 本次未覆盖
+
+真实屏幕上的更新 pill 外观（CDP/`capturePage` 截图是网页内容，不含 Windows 原生 overlay 按钮；pill 属网页内容故可见）；
+真实 SmartScreen/UAC 提示（未签名；per-user 无 UAC 弹窗）；自定义 `D01_STATE_DIR` 跨 NSIS 重启的继承（仅默认根实测）；
+回滚/降级（`allowDowngrade=false`，未做）；差分下载成功路径（首次为整包；blockmap 已上传）；同版本重复发布的支持（不支持，
+仅记录）；macOS 安装版（未做）；1.0.53 更新失败后自动回滚（仅确认失败保留旧版本，未构造失败注入）。
+
+## 14. 更新故障排查
+
+| 现象 | 可能原因 / 处理 |
+| --- | --- |
+| pill「更新检查失败 · 重试」，`app-update.log` 写 `Cannot find latest.yml ... (旧 tag)/latest.yml: 404` | 最新 Release 不是预期的 `v1.0.53`（仍是旧 release / draft / prerelease），或刚发布时 GitHub web `releases/latest` 302 仍有缓存。确认 `https://api.github.com/repos/AeolusJack/d01-cockpit-quant/releases/latest` 的 `tag_name`，以及 `releases/download/<tag>/latest.yml` 可下载；等 1–2 分钟再点 pill。**最终版每次 `check()` 前 `clearCache()`**；旧 1.0.53/旧 1.0.52 进程若卡在旧 tag，重启应用再试。本机下载需代理 `http://127.0.0.1:7890`。 |
+| 报 `ERR_UPDATER_CHANNEL_FILE_NOT_FOUND` / `Cannot find latest.yml` | Release 缺 `latest.yml`，或资产名与 `latest.yml` 中 `url`/`path` 不一致。重新上传三个资产（exe、blockmap、latest.yml）；确认 non-draft/non-prerelease 且为 latest。 |
+| 报网络错误 `net::ERR_*` / 超时 | `github.com` 下载需代理；更新器读 `D01_UPDATE_PROXY`/`HTTPS_PROXY`/`HTTP_PROXY`，都没有时自动探测 `127.0.0.1:7890`。若代理不在 7890 或未开：设 `D01_UPDATE_PROXY=http://127.0.0.1:7890`（或实际代理）后重启应用；看 `app-update.log` 是否有 `proxy …`。 |
+| 下载到一半失败 / pill 变回「更新检查失败 · 重试」 | 旧版本继续运行；点 pill 重试（`error → check` → available → download）。必要时关应用后清 `%LOCALAPPDATA%\d01-cockpit-desktop-updater\pending\` 再试。 |
+| 下载完没安装 / 停在 downloaded | `downloaded` 约 1.2s 后自动 `install()`；也可点 pill「重启安装」。看 `app-update.log` 是否出现 `Install on explicit quitAndInstall` / `Executing: … --updated,--force-run`；安装程序被安全软件拦截时放行后重试。 |
+| 安装后版本号没变 | 看安装目录 `resources/app/package.json`。仍 1.0.52 → NSIS 没跑完（被拦截/文件被占用），重装 Setup；已是 1.0.53 但刚被同版本新二进制替换 → 预期（同版本不更新），重跑新 Setup 或等下一版本。 |
+| 更新后元始“服务未连接” | 看当前状态根下 `state\yuanxi\run\app-service.log` 的 `looking for Python`/`using Python`/`spawned`/`healthy`；Python 解析见 §4.3；本机建议用户级 `YUANSHI_PYTHON`；检查 8787 是否被旧进程占用。 |
+| 更新后模型/持仓/账本不见 | 更新不删状态；多半是状态根变了：默认 `%USERPROFILE%\.dsh\d01-quant`；临时 shell 的 `D01_STATE_DIR` 经 NSIS 重启可能不保留。用 `app-update.log` 所在目录或 `/health` 的 `home` 判断当前根；固定自定义根请设**用户级** `D01_STATE_DIR`。 |
+| 安装版不显示更新 pill | 仅安装版（存在 `resources/app-update.yml`）显示；1.0.51 便携包/开发模式不显示（`unsupported`）。安装版不显示时确认 `resources/app-update.yml` 存在与 preload 加载（`window.d01Desktop.update`）。 |
+| 更新后 `--remote-debugging-port` 没了 | NSIS `--updated --force-run` 重启只带 `--updated`；需要 CDP 时关闭后以 `--remote-debugging-port=9223` 重启，或用 `D01_SMOKE_*` 自动截图。 |
+| 更新日志/缓存位置 | `<stateRoot>\state\yuanxi\run\app-update.log`（默认 `C:\Users\peng\.dsh\d01-quant\state\yuanxi\run\app-update.log`）；`%LOCALAPPDATA%\d01-cockpit-desktop-updater\`（`pending\D-01-Cockpit-Setup-<version>.exe`）。 |
