@@ -1,5 +1,6 @@
 import { build } from 'esbuild'
 import { cp, mkdir, rm, copyFile, stat } from 'node:fs/promises'
+import { existsSync } from 'node:fs'
 import { join, dirname, basename, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -49,13 +50,21 @@ function keepRuntimeFile(src) {
   if (parts.includes('tests')) return false
   return true
 }
-for (const [relative, source] of yuanxiSources) {
-  const target = join(yuanxiRuntime, ...relative.split('/'))
-  await mkdir(dirname(target), { recursive: true })
-  await cp(source, target, { recursive: true, filter: keepRuntimeFile })
-}
-for (const name of ['requirements-gpu.txt', 'requirements-service.txt']) {
-  try { await copyFile(join(yuanxiRepo, name), join(yuanxiRuntime, name)) } catch { /* optional reference file */ }
+// The sibling YUANSHI checkout is present in the release workspace but not in
+// D-01-only CI or a standalone checkout. In that case the shell still builds;
+// the app falls back to a sibling/environment service location at launch.
+const hasYuanxiRuntime = existsSync(join(yuanxiRepo, 'yuanxi_service')) && existsSync(join(yuanxiRepo, 'artifacts', 'perps'))
+if (hasYuanxiRuntime) {
+  for (const [relative, source] of yuanxiSources) {
+    const target = join(yuanxiRuntime, ...relative.split('/'))
+    await mkdir(dirname(target), { recursive: true })
+    await cp(source, target, { recursive: true, filter: keepRuntimeFile })
+  }
+  for (const name of ['requirements-gpu.txt', 'requirements-service.txt']) {
+    try { await copyFile(join(yuanxiRepo, name), join(yuanxiRuntime, name)) } catch { /* optional reference file */ }
+  }
+} else {
+  console.warn('Project-YUANSHI sibling not found; skipped runtime/yuanxi bundle (D-01-only build)')
 }
 
 async function dirSize(dir) {
@@ -74,4 +83,4 @@ async function dirSize(dir) {
   return { bytes: total, files }
 }
 const runtimeSize = await dirSize(join(root, 'runtime'))
-console.log(`built web shell + runtime (${(runtimeSize.bytes / 1048576).toFixed(1)} MB, ${runtimeSize.files} files; yuanxi service runtime included)`)
+console.log(`built web shell + runtime (${(runtimeSize.bytes / 1048576).toFixed(1)} MB, ${runtimeSize.files} files; yuanxi service runtime ${hasYuanxiRuntime ? 'included' : 'not bundled'})`)
