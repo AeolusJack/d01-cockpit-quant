@@ -146,6 +146,13 @@ export function resetYuanxiRuntimeForTests() {
   RUNTIME.lastRefreshAttemptAt = 0
 }
 
+/** Canonical engine id: yuanshi | mtf | ys | rules. Legacy 'unified' -> 'yuanshi'. */
+export function normalizeYuanxiEngine(value) {
+  if (value === 'mtf' || value === 'ys' || value === 'rules') return value
+  // 'yuanshi', legacy 'unified', missing and unknown values all use the new default.
+  return 'yuanshi'
+}
+
 export function resolveYuanxiConfig(config) {
   const raw = config?.yuanxi ?? {}
   let baseUrl = DEFAULT_YUANXI_BASE_URL
@@ -153,11 +160,17 @@ export function resolveYuanxiConfig(config) {
   return {
     enabled: Boolean(raw.enabled),
     mode: raw.mode === 'advisory' ? 'advisory' : 'primary',
-    // 'ys' keeps the frozen 1h-bar/8h-horizon 43-factor ensemble. 'mtf' selects
-    // the separately trained YUANSHI-MTF timeframe models. 'unified' is the
-    // parameter-conditioned family: one weight set for every timeframe and
-    // horizon (see unified.js). MTF scheduling is reused for unified.
-    engine: raw.engine === 'unified' ? 'unified' : raw.engine === 'mtf' ? 'mtf' : 'ys',
+    // Engine identifiers: 'yuanshi' = the single parameter-conditioned unified
+    // model family (version prefix stays `ys-unified-*`); 'mtf' = separately
+    // trained per-timeframe models; 'ys' = frozen 1h/8h 43-factor ensemble;
+    // 'rules' = classic D-01 strategies only. Legacy 'unified' is an alias of
+    // 'yuanshi'; missing/unknown values normalize to 'yuanshi'.
+    engine: normalizeYuanxiEngine(raw.engine),
+    // No valid signal from a model engine -> 'rules' hands control back to the
+    // classic D-01 combiner; 'flat' keeps the bridge in charge under
+    // stalePolicy. CPU-only service is NOT a fallback reason.
+    autoFallback: raw.autoFallback !== false,
+    fallbackEngine: raw.fallbackEngine === 'flat' ? 'flat' : 'rules',
     timeframe: MTF_TIMEFRAMES[raw.timeframe] ? raw.timeframe : '12h',
     horizonBars: clamp(raw.horizonBars, 1, 24, 1),
     delayMs: clamp(raw.delaySec, 0, 60, 5) * 1000,
@@ -311,6 +324,8 @@ function publicConfigView(cfg) {
     enabled: cfg.enabled,
     mode: cfg.mode,
     engine: cfg.engine,
+    autoFallback: cfg.autoFallback,
+    fallbackEngine: cfg.fallbackEngine,
     timeframe: cfg.timeframe,
     horizonBars: Math.round(cfg.horizonBars),
     delaySec: Math.round(cfg.delayMs / 1000),
@@ -328,6 +343,75 @@ function publicConfigView(cfg) {
     autoPromote: cfg.autoPromote,
     hasToken: Boolean(cfg.token),
   }
+}
+
+/** Presentation fields shared by every status shape (legacy ys, mtf/yuanshi, rules). */
+function serviceStatusView(snapshot, now, { activeVersion } = {}) {
+  const health = snapshot?.health ?? null
+  return {
+    ok: Boolean(snapshot?.ok),
+    error: snapshot?.ok ? null : (snapshot?.errors?.[0]?.error ?? 'YUANSHI 服务不可用'),
+    activeVersion: activeVersion === undefined ? (snapshot?.active ?? null) : activeVersion,
+    autoTrain: health?.auto_train ?? null,
+    autoPromote: health?.auto_promote ?? null,
+    device: health?.device ?? null,
+    cudaAvailable: health?.cuda_available ?? null,
+    gpuName: health?.gpu_name ?? null,
+    torchVersion: health?.torch_version ?? null,
+    torchCudaVersion: health?.torch_cuda_version ?? null,
+    version: health?.version ?? null,
+    nowMs: Number(health?.now_ms ?? snapshot?.at ?? now),
+    datasets: snapshot?.dataset ?? null,
+    errors: snapshot?.errors ?? [],
+  }
+}
+
+function signalFallbackInfo(cfg, active, reason, extra = {}) {
+  return { active, from: cfg.engine, to: cfg.fallbackEngine, reason, ...extra }
+}
+
+/**
+ * Apply the auto-fallback policy to a prepared model signal set.
+ *  - signals present -> normal bridge; fallback inactive, reason null;
+ *  - no signals + autoFallback=false -> unchanged, fallback_disabled / wouldFallback;
+ *  - no signals + fallbackEngine='flat' -> stay in charge (empty signals); stalePolicy governs;
+ *  - no signals + fallbackEngine='rules' -> hand control back to classic D-01
+ *    (enabled:false, empty coverage/signals) so the classic combiner owns all symbols.
+ */
+function applySignalFallback(result, cfg) {
+  const signals = result?.signals instanceof Map ? result.signals : new Map()
+  if (signals.size > 0) return { ...result, fallback: signalFallbackInfo(cfg, false, null) }
+  let reason = 'no_valid_signal'
+  if (result?.error) reason = 'model_error'
+  else if (result?.status?.service === false || (RUNTIME.service && RUNTIME.service.ok === false)) reason = 'service_unavailable'
+  else if (result?.status?.lastRefresh && result.status.lastRefresh.ok === false) reason = 'model_error'
+  if (!cfg.autoFallback) {
+    return { ...result, fallback: signalFallbackInfo(cfg, false, 'fallback_disabled', { wouldFallback: true }) }
+  }
+  if (cfg.fallbackEngine === 'flat') {
+    return { ...result, fallback: signalFallbackInfo(cfg, true, reason) }
+  }
+  return {
+    enabled: false,
+    mode: cfg.mode,
+    engine: cfg.engine,
+    venue: null,
+    covered: new Set(),
+    signals: new Map(),
+    staleKeys: [],
+    neverSeen: new Set(),
+    ...(result?.error ? { error: result.error } : {}),
+    fallback: signalFallbackInfo(cfg, true, reason),
+    status: result?.status,
+  }
+}
+
+/** Status-time fallback decision (no side effects). */
+function statusFallback(cfg, { serviceOk, activeVersion, validCount }) {
+  if (serviceOk && activeVersion && validCount > 0) return signalFallbackInfo(cfg, false, null)
+  const reason = !serviceOk ? 'service_unavailable' : !activeVersion ? 'no_active_model' : 'no_valid_forecast'
+  if (!cfg.autoFallback) return signalFallbackInfo(cfg, false, reason, { wouldFallback: true })
+  return signalFallbackInfo(cfg, true, reason)
 }
 
 async function mapLimit(items, limit, worker) {
@@ -565,12 +649,40 @@ async function settleOutcomes({ cfg, now, client, collector, force = false }) {
  */
 export async function prepareYuanxi({ defs = [], config, marketVenue = 'binance', now = Date.now(), awaitRefresh = false, client, collector, http } = {}) {
   const cfg = resolveYuanxiConfig(config)
-  if (!cfg.enabled) {
-    return { enabled: false, mode: cfg.mode, venue: null, covered: new Set(), signals: new Map(), staleKeys: [], neverSeen: new Set(), status: { enabled: false, service: RUNTIME.service?.ok ?? null } }
+  // engine='rules': classic D-01 strategies own every symbol; no model call and
+  // no service dependency. The status view still explains the active mode.
+  if (cfg.engine === 'rules') {
+    return {
+      enabled: false,
+      mode: cfg.mode,
+      engine: 'rules',
+      venue: null,
+      covered: new Set(),
+      signals: new Map(),
+      staleKeys: [],
+      neverSeen: new Set(),
+      fallback: { active: true, from: 'rules', to: 'rules', reason: 'rules_engine' },
+      status: { enabled: false, engine: 'rules', service: RUNTIME.service?.ok ?? null },
+    }
   }
-  if (cfg.engine === 'mtf' || cfg.engine === 'unified') {
+  if (!cfg.enabled) {
+    return {
+      enabled: false,
+      mode: cfg.mode,
+      engine: cfg.engine,
+      venue: null,
+      covered: new Set(),
+      signals: new Map(),
+      staleKeys: [],
+      neverSeen: new Set(),
+      fallback: { active: false, from: cfg.engine, to: cfg.fallbackEngine, reason: 'disabled' },
+      status: { enabled: false, engine: cfg.engine, service: RUNTIME.service?.ok ?? null },
+    }
+  }
+  if (cfg.engine === 'mtf' || cfg.engine === 'yuanshi') {
     const api = makeClient(cfg, client)
-    return prepareMtf({ cfg, defs, now, awaitRefresh, client: cfg.engine === 'unified' ? unifiedClient(api) : api, http })
+    const result = await prepareMtf({ cfg, defs, now, awaitRefresh, client: cfg.engine === 'yuanshi' ? unifiedClient(api) : api, http })
+    return applySignalFallback(result, cfg)
   }
   loadState(now)
   try {
@@ -604,7 +716,7 @@ export async function prepareYuanxi({ defs = [], config, marketVenue = 'binance'
         if (!everSeen(venue, target.key, now)) neverSeen.add(target.key)
       }
     }
-    return {
+    return applySignalFallback({
       enabled: true,
       mode: cfg.mode,
       venue,
@@ -622,10 +734,10 @@ export async function prepareYuanxi({ defs = [], config, marketVenue = 'binance'
         nextEntryMs: entryMs,
         stalePolicy: cfg.stalePolicy,
       },
-    }
+    }, cfg)
   } catch (error) {
     RUNTIME.lastError = `YUANSHI bridge 异常：${errorText(error)}`
-    return {
+    return applySignalFallback({
       enabled: true,
       mode: cfg.mode,
       venue: null,
@@ -635,7 +747,7 @@ export async function prepareYuanxi({ defs = [], config, marketVenue = 'binance'
       neverSeen: new Set(),
       error: RUNTIME.lastError,
       status: { enabled: true, service: false, lastError: RUNTIME.lastError },
-    }
+    }, cfg)
   }
 }
 
@@ -647,9 +759,12 @@ export async function prepareYuanxi({ defs = [], config, marketVenue = 'binance'
 export async function manualYuanxiRefresh({ config, defs = [], now = Date.now(), allowLate = false, marketVenue = 'binance', client, collector, http } = {}) {
   loadState(now)
   const cfg = resolveYuanxiConfig(config)
-  if (cfg.engine === 'mtf' || cfg.engine === 'unified') {
+  if (cfg.engine === 'rules') {
+    return { ok: false, code: 'rules_engine', error: '当前 engine=rules（经典规则策略），不调用模型、不刷新预测；如需预测请切换 engine=yuanshi/mtf/ys', nextEntryMs: nextEntryMs(now) }
+  }
+  if (cfg.engine === 'mtf' || cfg.engine === 'yuanshi') {
     const api = makeClient(cfg, client)
-    return manualMtfRefresh({ cfg, defs, now, client: cfg.engine === 'unified' ? unifiedClient(api) : api, http })
+    return manualMtfRefresh({ cfg, defs, now, client: cfg.engine === 'yuanshi' ? unifiedClient(api) : api, http })
   }
   const venue = resolveVenue(cfg, marketVenue)
   const targets = yuanxiTargets(defs, venue)
@@ -736,14 +851,34 @@ export async function yuanxiStatus({ config, defs = [], now = Date.now(), market
   } catch (error) {
     snapshot = { ok: false, at: now, errors: [{ block: 'service', error: errorText(error) }], health: null, active: null, models: [], jobs: [], dataset: null }
   }
-  if (cfg.engine === 'mtf' || cfg.engine === 'unified') {
+  if (cfg.engine === 'rules') {
+    const upcoming = nextEntryMs(now)
+    return {
+      ok: true,
+      at: now,
+      engine: 'rules',
+      config: publicConfigView(cfg),
+      service: serviceStatusView(snapshot, now, { activeVersion: null }),
+      coverage: { venue: 'binance', keys: [], covered: [] },
+      forecasts: [],
+      models: [],
+      jobs: [],
+      dataset: null,
+      prewindow: { nextEntryMs: upcoming, startsAt: upcoming - cfg.prewindowMs, open: false, inFlight: false },
+      lastRefresh: null,
+      lastOutcomeCheck: null,
+      lastError: RUNTIME.lastError,
+      fallback: { active: true, from: 'rules', to: 'rules', reason: 'rules_engine' },
+    }
+  }
+  if (cfg.engine === 'mtf' || cfg.engine === 'yuanshi') {
     const api = makeClient(cfg, client)
     return mtfStatusView({
       cfg,
       defs,
       now,
       snapshot,
-      client: cfg.engine === 'unified' ? unifiedClient(api) : api,
+      client: cfg.engine === 'yuanshi' ? unifiedClient(api) : api,
       configView: publicConfigView(cfg),
     })
   }
@@ -758,19 +893,9 @@ export async function yuanxiStatus({ config, defs = [], now = Date.now(), market
   return {
     ok: true,
     at: now,
+    engine: cfg.engine,
     config: publicConfigView(cfg),
-    service: {
-      ok: Boolean(snapshot?.ok),
-      error: snapshot?.ok ? null : (snapshot?.errors?.[0]?.error ?? 'YUANSHI 服务不可用'),
-      activeVersion: snapshot?.active ?? null,
-      autoTrain: snapshot?.health?.auto_train ?? null,
-      autoPromote: snapshot?.health?.auto_promote ?? null,
-      device: snapshot?.health?.device ?? null,
-      version: snapshot?.health?.version ?? null,
-      nowMs: Number(snapshot?.health?.now_ms ?? snapshot?.at ?? now),
-      datasets: snapshot?.dataset ?? null,
-      errors: snapshot?.errors ?? [],
-    },
+    service: serviceStatusView(snapshot, now),
     coverage: { venue, keys: targets.map(t => t.key), covered: targets.map(t => ({ key: t.key, symbol: t.symbol, venue: t.venue })) },
     forecasts,
     models: (snapshot?.models ?? []).map(summarizeModelForStatus),
@@ -780,12 +905,17 @@ export async function yuanxiStatus({ config, defs = [], now = Date.now(), market
     lastRefresh: RUNTIME.state.lastRefresh,
     lastOutcomeCheck: RUNTIME.state.lastOutcomeCheck,
     lastError: RUNTIME.lastError,
+    fallback: statusFallback(cfg, {
+      serviceOk: Boolean(snapshot?.ok),
+      activeVersion: snapshot?.active ?? null,
+      validCount: forecasts.filter(f => f.valid === true).length,
+    }),
   }
 }
 
 export async function startYuanxiTraining({ config, overrides = {}, client, now = Date.now(), http } = {}) {
   const cfg = resolveYuanxiConfig(config)
-  if (cfg.engine === 'unified' || overrides?.unified === true) {
+  if (cfg.engine === 'yuanshi' || overrides?.unified === true) {
     const api = unifiedClient(makeClient(cfg, client))
     const result = await trainUnified({
       cfg,
@@ -848,6 +978,9 @@ export async function startYuanxiTraining({ config, overrides = {}, client, now 
         }
         : null,
     }
+  }
+  if (cfg.engine === 'rules') {
+    throw new Error('engine=rules 仅使用经典 D-01 规则策略，不训练/不调用模型；请切换 engine=yuanshi/mtf/ys，或显式传 unified/mtf 覆盖')
   }
   return startTrainingJob(makeClient(cfg, client), overrides)
 }

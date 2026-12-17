@@ -106,7 +106,7 @@ test('统一模型效果面板按 kind/profiles 检测、按周期×持有展示
   has(/const unifiedModels = models\.filter\(isUnifiedModel\)/, 'unified models should be filtered out of the mixed models list')
   has(/unifiedModels\.find\(\(m\) => m\.status === 'active'\) \?\? unifiedModels\[0\]/, 'prefer the active unified model, then the first unified one')
   assert.ok(!/const unified = models\[0\]/.test(source), 'unified must not assume models[0]')
-  has(/else if \(unifiedEngine\)/, 'engine=unified without a model should show the explicit empty state')
+  has(/else if \(unifiedEngine\)/, 'engine=yuanshi without a model should show the explicit empty state')
   has(/'cockpit\.yuanxi\.unified\.none'/, 'empty-state copy for unified without a model')
 
   // Timeframe table: default 3m..24h order, context_timeframes first, per-profile gate/reasons.
@@ -148,13 +148,52 @@ test('统一模型效果面板按 kind/profiles 检测、按周期×持有展示
 
   // Read-only: no new request, action, timer or button code inside the unified block.
   const start = source.indexOf('// ── 统一模型（YuanShi-Unified）效果')
-  const end = source.indexOf('const forecastCard = h(', start)
+  const end = source.indexOf('// ── 运行提示 banner', start)
   assert.ok(start > 0 && end > start, 'unified block not found')
   const block = source.slice(start, end)
   assert.ok(!/postJson\(/.test(block), 'unified panel must not add write requests')
   assert.ok(!/yxAct\(/.test(block), 'unified panel must not add actions')
   assert.ok(!/setInterval\(/.test(block), 'unified panel must not add timers')
   assert.ok(!/fetch\(/.test(block), 'unified panel must not fetch directly')
+})
+
+test('引擎显示 yuanshi 去重：旧 unified 仅为别名；运行/回退提示与运行设置保存按新契约接线', () => {
+  const has = (pattern, message) => assert.ok(pattern.test(source), message)
+  // Engine display normalization: old 'unified' is an alias of 'yuanshi'; model family stays kind:'unified' / ys-unified-*.
+  has(/const engineKind = engineRaw === 'unified' \? 'yuanshi' : engineRaw/, 'legacy unified engine alias normalizes to yuanshi for display')
+  has(/const unifiedEngine = engineKind === 'yuanshi'/, 'unified model card detection accepts both yuanshi and legacy unified')
+  has(/engineKind \? chip\(`\$\{t\('cockpit\.yuanxi\.unified\.engine'\)\} \$\{engineKind\}`/, 'engine chip shows normalized yuanshi')
+  has(/chip\(`\$\{t\('cockpit\.yuanxi\.unified\.engine'\)\} \$\{engineKind \|\| 'yuanshi'\}`, BRAND\)/, 'empty state shows the actual normalized engine')
+  assert.ok(!/引擎 unified/.test(source), 'no hard-coded 引擎 unified label')
+  has(/m\.kind === 'unified' \|\| \(m\.profiles && typeof m\.profiles === 'object'\)/, 'model-family detection must stay unified/ys-unified-*')
+  has(/'cockpit\.yuanxi\.run\.engine\.yuanshi'/, 'yuanshi engine option')
+  has(/'cockpit\.yuanxi\.run\.engine\.rules'/, 'rules engine option')
+  has(/'cockpit\.yuanxi\.run\.engineNote'/, 'engine/version-prefix explanation')
+
+  // Banners: rules engine, fallback active (rules/flat), autoFallback off, CPU hints; service offline does not misreport.
+  has(/if \(engineKind === 'rules'\) \{/, 'rules engine banner branch')
+  has(/fb\.active === true/, 'fallback.active banner branch')
+  has(/fbTo === 'flat'/, 'fallback to flat banner')
+  has(/fbTo === 'rules' && fbReason !== 'rules_engine'/, 'fallback to rules banner (rules_engine covered by the rules banner)')
+  has(/fb\.active === false && \(fb\.wouldFallback === true \|\| fbReason === 'fallback_disabled'\)/, 'autoFallback=false / wouldFallback banner')
+  has(/cudaAvailable === false/, 'no-CUDA CPU banner')
+  has(/cudaAvailable === true/, 'forced-CPU banner')
+  has(/runIsCpu && svc\.ok !== false/, 'CPU hints require an explicit cpu device and not an offline service')
+  has(/reasonLabel'\)\}\$\{runReasonText\(fbReason\)\}/, 'fallback reason is mapped to readable text')
+
+  // Runtime settings: engine / fallbackEngine / autoFallback controls + save through the existing config endpoint.
+  has(/const runCard = h\('div', \{ style: cardStyle \}/, 'runtime & fallback card')
+  has(/yxAct\('run', 'config', \{ engine: yxEngineDraft, fallbackEngine: yxFallbackDraft, autoFallback: yxAutoFallbackDraft === true \}, 'cockpit\.yuanxi\.run\.saved'\)/, 'save body is exactly {engine, fallbackEngine, autoFallback} via existing config endpoint')
+  const start = source.indexOf('// ── 运行与回退设置卡')
+  const end = source.indexOf('const forecastCard = h(', start)
+  assert.ok(start > 0 && end > start, 'runtime settings block not found')
+  const runBlock = source.slice(start, end)
+  assert.ok(!/setYuanxi\(/.test(runBlock), 'saving runtime settings must not clear the local model/status snapshot')
+  assert.ok(!/setYxProfileKey\(/.test(runBlock), 'runtime settings must not reset model/profile data')
+  for (const reason of ['rules_engine', 'service_unavailable', 'no_active_model', 'no_valid_forecast', 'no_valid_signal', 'fallback_disabled', 'model_error', 'disabled', 'unknown']) {
+    assert.ok(zhKeys.has(`cockpit.yuanxi.run.reason.${reason}`), `missing zh reason key: ${reason}`)
+    assert.ok(enKeys.has(`cockpit.yuanxi.run.reason.${reason}`), `missing en reason key: ${reason}`)
+  }
 })
 
 test('元始 copy exists in both inline dictionaries, both locale files, and every literal key is defined', () => {
@@ -359,15 +398,21 @@ function createCockpitHarness() {
   class FakeResizeObserver { observe() {} unobserve() {} disconnect() {} }
   class FakeCustomEvent { constructor(type, init) { this.type = type; this.detail = init?.detail } }
   const intervals = []
+  const requests = []
   const jsonResponse = (status, payload) => ({
     ok: status >= 200 && status < 300,
     status,
     statusText: status === 200 ? 'OK' : 'Not Found',
     json: async () => payload,
   })
-  async function fakeFetch(url) {
+  async function fakeFetch(url, options = {}) {
     const route = String(url).replace(/^https?:\/\/[^/]+/, '')
+    const method = String(options.method ?? 'GET').toUpperCase()
+    let body = null
+    try { body = options.body ? JSON.parse(options.body) : null } catch { body = options.body }
+    requests.push({ route, method, body })
     if (route === '/d01/api/yuanxi/status') return jsonResponse(200, statusPayload)
+    if (route === '/d01/api/yuanxi/config' && method === 'POST') return jsonResponse(200, { ok: true, config: statusPayload.config })
     if (route === '/d01/api/config') return jsonResponse(200, { config: { ui: { mode: 'pro' } } })
     if (route === '/d01/api/snapshot') return jsonResponse(200, { session: { status: 'running' }, venue: { mode: 'paper' }, instruments: [] })
     if (route === '/market-radar/api/health') return jsonResponse(200, { session: { state: 'open' }, sources: [] })
@@ -415,7 +460,7 @@ function createCockpitHarness() {
     await settle()
   }
   return {
-    rt, boot, refresh, settle,
+    rt, boot, refresh, settle, requests,
     setStatus(payload) { statusPayload = payload },
     pageText, textOf, elementsOf, buttons, rowByKey,
   }
@@ -471,18 +516,19 @@ const uModelArchived = () => ({
   profiles: { '12h|1': uProfile('12h', 0) },
   training: { duration_ms: 700000, epochs: 20, batch_size: 64, lr: 0.0002, peak_gpu_memory_mb: 2048 },
 })
-const uBaseConfig = () => ({ enabled: true, mode: 'primary', baseUrl: 'http://127.0.0.1:8787', venue: 'auto', stalePolicy: 'flatten', autoTrainEnabled: true, autoPromote: false, engine: 'unified', timeframe: '12h', horizonBars: 1 })
+const uBaseConfig = () => ({ enabled: true, mode: 'primary', baseUrl: 'http://127.0.0.1:8787', venue: 'auto', stalePolicy: 'flatten', autoTrainEnabled: true, autoPromote: false, engine: 'yuanshi', fallbackEngine: 'rules', autoFallback: true, timeframe: '12h', horizonBars: 1 })
 const uBaseStatus = (overrides = {}) => ({
   ok: true,
-  engine: 'unified',
+  engine: 'yuanshi',
   config: uBaseConfig(),
-  service: { ok: true, error: null, activeVersion: 'ys-unified-20261218-a', nowMs: U_T0, device: 'cuda' },
+  service: { ok: true, error: null, activeVersion: 'ys-unified-20261218-a', nowMs: U_T0, device: 'cuda', cudaAvailable: true, gpuName: 'NVIDIA GeForce RTX' },
   coverage: { venue: 'binance', keys: ['BTCUSDT'], covered: [{ key: 'BTCUSDT', symbol: 'BTC', venue: 'binance' }] },
   forecasts: uForecasts(),
   models: [],
   jobs: [],
   lastRefresh: { at: U_T0, entryMs: U_T0, ok: true, saved: 1, expected: 1, errors: {} },
   lastError: null,
+  fallback: null,
   ...overrides,
 })
 
@@ -503,7 +549,7 @@ test('统一模型效果（渲染）：旧 ys/mtf 状态不显示面板且不崩
   assert.ok(text.includes('ys-perps-0.2.0'), 'old layout still renders old model versions')
   assert.ok(text.includes('ys-mtf-20261217-12h'), 'old layout still renders old mtf models')
 
-  // engine=unified but the service has not returned a unified model yet -> explicit empty state.
+  // engine=yuanshi but the service has not returned a unified model yet -> explicit empty state.
   app.setStatus(uBaseStatus({
     service: { ok: true, error: null, activeVersion: null, nowMs: U_T0, device: 'cuda' },
     models: [uOldYs(), uOldMtf()],
@@ -511,8 +557,10 @@ test('统一模型效果（渲染）：旧 ys/mtf 状态不显示面板且不崩
   await app.refresh()
   assertRenderClean(app.rt)
   text = app.pageText()
-  assert.ok(text.includes('统一模型效果'), 'engine=unified should show the unified card title')
-  assert.ok(text.includes('尚无统一模型'), 'engine=unified without a unified model should show the explicit empty state')
+  assert.ok(text.includes('统一模型效果'), 'engine=yuanshi should show the unified card title')
+  assert.ok(text.includes('尚无统一模型'), 'engine=yuanshi without a unified model should show the explicit empty state')
+  assert.ok(text.includes('引擎 yuanshi'), 'empty state should show the normalized yuanshi engine')
+  assert.ok(!/引擎\s*unified/.test(text), 'legacy unified engine must not be displayed as 引擎 unified')
   assert.ok(!text.includes('按周期效果'), 'empty unified state must not render a per-timeframe table')
   assert.ok(text.includes('ys-perps-0.2.0'), 'old models remain listed while waiting for a unified model')
 })
@@ -528,7 +576,14 @@ test('统一模型效果（渲染）：混排旧模型时识别 active 统一模
   has('统一模型效果')
   has('YuanShi-Unified')
   has('单模型 · 多周期')
-  has('引擎 unified')
+  has('引擎 yuanshi')
+  assert.ok(!text.includes('引擎 unified'), 'engine chip must not repeat unified (version prefix ys-unified-* stays)')
+  has('GPU · CUDA 运行中')
+  has('运行与回退')
+  has('运行引擎')
+  has('推理设备')
+  has('保存运行设置')
+  has('版本前缀 ys-unified-* 是模型家族/训练版本')
   has('8 个周期')
   has('active · 生效中')
   has('ys-unified-20261218-a')
@@ -638,7 +693,8 @@ test('统一模型效果（渲染）：缺字段/无 profiles/仅 rejected/模�
     assert.ok(text.includes(needle), `missing ${JSON.stringify(needle)} for rejected-only unified state\n--- page ---\n${text.slice(0, 4000)}`)
   }
 
-  // Model-level training_history + gate.profiles fallback + model.device precedence over service.device.
+  // Model-level training_history + gate.profiles fallback. The device tile follows the
+  // runtime /health device (cpu here); the model's training device stays in the tooltip.
   app.setStatus(uBaseStatus({
     service: { ok: true, error: null, activeVersion: 'ys-unified-b', nowMs: U_T0, device: 'cpu' },
     models: [{
@@ -652,7 +708,7 @@ test('统一模型效果（渲染）：缺字段/无 profiles/仅 rejected/模�
   await app.refresh()
   assertRenderClean(app.rt)
   text = app.pageText()
-  for (const needle of ['GPU · CUDA:0', '通过 1', '训练损失', '0.5', '+1.0 bp']) {
+  for (const needle of ['CPU', '通过 1', '训练损失', '0.5', '+1.0 bp']) {
     assert.ok(text.includes(needle), `missing ${JSON.stringify(needle)} for model-level history/gate fallback\n--- page ---\n${text.slice(0, 4000)}`)
   }
 
@@ -690,4 +746,220 @@ test('统一模型效果（渲染）：缺字段/无 profiles/仅 rejected/模�
   assert.ok(text.includes('未通过'), 'failed gate from unified gate.profiles')
   assert.ok(text.includes('-1.0 bp'), 'negative net -0.0001 -> -1.0 bp')
   assertRenderClean(app.rt)
+})
+
+test('引擎命名（渲染）：显示 引擎 yuanshi + ys-unified-* 版本；旧 engine=unified 仍识别为统一模型卡片', async () => {
+  const app = createCockpitHarness()
+  app.setStatus(uBaseStatus({ models: [uOldYs(), uModelA()] }))
+  await app.boot()
+  assertRenderClean(app.rt)
+  let text = app.pageText()
+  assert.ok(text.includes('引擎 yuanshi'), 'engine chip shows yuanshi')
+  assert.ok(text.includes('ys-unified-20261218-a'), 'model version keeps the ys-unified-* family prefix')
+  assert.ok(!/引擎\s*unified/.test(text), 'no 引擎 unified label')
+  assert.ok(text.includes('统一模型效果'), 'unified panel shows for engine yuanshi')
+  assert.ok(text.includes('版本前缀 ys-unified-* 是模型家族/训练版本'), 'engine/version relation is explained')
+
+  // Legacy engine:'unified' alias -> same unified card, normalized engine label.
+  app.setStatus(uBaseStatus({ engine: 'unified', config: { ...uBaseConfig(), engine: 'unified' }, models: [uOldYs(), uModelA()] }))
+  await app.refresh()
+  assertRenderClean(app.rt)
+  text = app.pageText()
+  assert.ok(text.includes('统一模型效果'), 'legacy engine=unified still renders the unified model card')
+  assert.ok(text.includes('引擎 yuanshi'), 'legacy unified is displayed as yuanshi')
+  assert.ok(!/引擎\s*unified/.test(text), 'legacy unified is never shown as 引擎 unified')
+  assert.ok(text.includes('ys-unified-20261218-a'), 'legacy engine keeps ys-unified-* version display')
+
+  // Legacy engine 'unified' without models -> same normalized empty state.
+  app.setStatus(uBaseStatus({ engine: 'unified', config: { ...uBaseConfig(), engine: 'unified' }, models: [] }))
+  await app.refresh()
+  assertRenderClean(app.rt)
+  text = app.pageText()
+  assert.ok(text.includes('尚无统一模型'), 'legacy unified with no model shows the empty state')
+  assert.ok(text.includes('引擎 yuanshi'), 'legacy unified empty state shows yuanshi')
+  assert.ok(!/引擎\s*unified/.test(text))
+})
+
+test('运行提示（渲染）：无 CUDA / 强制 CPU / CUDA 未上报 / GPU 正常 / 服务离线不误报', async () => {
+  const app = createCockpitHarness()
+  const baseSvc = (extra) => ({ ok: true, error: null, activeVersion: 'ys-unified-20261218-a', nowMs: U_T0, device: 'cpu', ...extra })
+  app.setStatus(uBaseStatus({ models: [uModelA()], service: baseSvc({ cudaAvailable: false }) }))
+  await app.boot()
+  assertRenderClean(app.rt)
+  let text = app.pageText()
+  assert.ok(text.includes('未检测到可用 NVIDIA CUDA，统一模型正在 CPU 运行'), 'no-CUDA banner title')
+  assert.ok(text.includes('requirements-gpu.txt'), 'CUDA PyTorch hint')
+  assert.ok(text.includes('YUANSHI_DEVICE=auto'), 'auto device hint')
+  assert.ok(text.includes('CPU（无 CUDA）'), 'device read-only label: CPU no CUDA')
+  assert.ok(text.includes('推理设备: CPU（无 CUDA）'), 'device read-only line')
+  assert.ok(text.includes('Windows 安装版仅支持 Windows'), 'Mac/Windows device note')
+  assert.ok(!text.includes('GPU · CUDA 运行中'), 'no GPU-running strip on CPU')
+
+  // cudaAvailable === true while device is cpu -> forced CPU hint.
+  app.setStatus(uBaseStatus({ models: [uModelA()], service: baseSvc({ cudaAvailable: true }) }))
+  await app.refresh()
+  assertRenderClean(app.rt)
+  text = app.pageText()
+  assert.ok(text.includes('检测到 CUDA，但当前被强制使用 CPU'), 'forced-CPU banner title')
+  assert.ok(text.includes('YUANSHI_DEVICE=cpu'), 'forced-CPU hint')
+  assert.ok(text.includes('推理设备: CPU（已强制）'), 'device read-only label: CPU forced')
+  assert.ok(!text.includes('未检测到可用 NVIDIA CUDA'), 'forced CPU must not claim CUDA is absent')
+
+  // cudaAvailable == null -> CPU, CUDA status not reported.
+  app.setStatus(uBaseStatus({ models: [uModelA()], service: baseSvc({ cudaAvailable: null }) }))
+  await app.refresh()
+  assertRenderClean(app.rt)
+  text = app.pageText()
+  assert.ok(text.includes('当前设备为 CPU（未上报 CUDA 状态）'), 'unknown-CUDA banner title')
+  assert.ok(text.includes('推理设备: CPU（未上报 CUDA 状态）'), 'device read-only label: CPU unknown')
+  assert.ok(!text.includes('未检测到可用 NVIDIA CUDA'), 'unknown CUDA must not be reported as no CUDA')
+
+  // GPU normal -> light running strip, no CPU warnings.
+  app.setStatus(uBaseStatus({ models: [uModelA()] }))
+  await app.refresh()
+  assertRenderClean(app.rt)
+  text = app.pageText()
+  assert.ok(text.includes('GPU · CUDA 运行中'), 'light GPU-running strip')
+  assert.ok(text.includes('推理设备: GPU · CUDA'), 'device read-only label: GPU')
+  assert.ok(!text.includes('未检测到可用 NVIDIA CUDA') && !text.includes('当前设备为 CPU'), 'no CPU warning on GPU')
+
+  // Offline service + cpu device + missing cudaAvailable -> no CPU misreport based on undefined fields.
+  app.setStatus(uBaseStatus({ models: [], service: { ok: false, error: 'connect ECONNREFUSED', activeVersion: null, nowMs: U_T0, device: 'cpu' } }))
+  await app.refresh()
+  assertRenderClean(app.rt)
+  text = app.pageText()
+  assert.ok(text.includes('服务错误'), 'existing service error remains')
+  assert.ok(!text.includes('未检测到可用 NVIDIA CUDA') && !text.includes('当前设备为 CPU'), 'offline service must not produce CPU warnings from missing fields')
+})
+
+test('运行提示（渲染）：rules 引擎、fallback→rules/flat 原因映射、autoFallback 关闭提示', async () => {
+  const app = createCockpitHarness()
+  const gpuSvc = { ok: true, error: null, activeVersion: null, nowMs: U_T0, device: 'cuda', cudaAvailable: true }
+  // rules engine: no unified card, no CPU warning, rules banner; rules_engine reason is not duplicated as a fallback banner.
+  app.setStatus(uBaseStatus({
+    engine: 'rules',
+    config: { ...uBaseConfig(), engine: 'rules' },
+    service: gpuSvc,
+    forecasts: [], models: [], jobs: [],
+    fallback: { active: true, from: 'rules', to: 'rules', reason: 'rules_engine' },
+  }))
+  await app.boot()
+  assertRenderClean(app.rt)
+  let text = app.pageText()
+  assert.ok(text.includes('当前为经典规则策略引擎（yuanxi.engine=rules）'), 'rules banner title')
+  assert.ok(text.includes('YuanShi 模型不参与'), 'rules banner: model is not used')
+  assert.ok(text.includes('切回 yuanshi（统一模型，默认）'), 'rules banner: how to switch back')
+  assert.ok(!text.includes('统一模型效果'), 'rules engine must not show the unified model card')
+  assert.ok(!text.includes('已自动回退到经典规则策略'), 'rules_engine must not duplicate the fallback banner')
+  assert.ok(!text.includes('未检测到可用 NVIDIA CUDA'), 'rules engine must not show CPU warnings')
+  assert.equal(app.elementsOf('select').find((s) => s.props['aria-label'] === '运行引擎')?.props.value, 'rules', 'engine draft synced to rules')
+
+  // fallback to rules with mapped reasons.
+  for (const [reason, label] of [['service_unavailable', '服务不可用'], ['no_active_model', '无 active 模型'], ['no_valid_forecast', '当前无有效预测'], ['model_error', '模型或预测刷新失败']]) {
+    app.setStatus(uBaseStatus({
+      models: [], forecasts: [], service: gpuSvc,
+      fallback: { active: true, from: 'yuanshi', to: 'rules', reason },
+    }))
+    await app.refresh()
+    assertRenderClean(app.rt)
+    text = app.pageText()
+    assert.ok(text.includes('当前没有可用模型信号，已自动回退到经典规则策略'), `fallback-rules banner for ${reason}`)
+    assert.ok(text.includes(`原因：${label}`), `reason mapping for ${reason}`)
+    assert.ok(text.includes('模型恢复后会自动切回'), 'fallback-rules recovery note')
+  }
+
+  // fallback to flat.
+  app.setStatus(uBaseStatus({
+    models: [], forecasts: [], service: gpuSvc,
+    fallback: { active: true, from: 'yuanshi', to: 'flat', reason: 'no_valid_forecast' },
+  }))
+  await app.refresh()
+  text = app.pageText()
+  assert.ok(text.includes('当前没有可用模型信号，回退为不开新仓（flat）'), 'fallback-flat banner title')
+  assert.ok(text.includes('已有仓位按退出规则管理'), 'fallback-flat body')
+  assert.ok(text.includes('原因：当前无有效预测'), 'fallback-flat reason')
+
+  // autoFallback=false + wouldFallback / fallback_disabled.
+  app.setStatus(uBaseStatus({
+    config: { ...uBaseConfig(), autoFallback: false },
+    models: [], forecasts: [], service: gpuSvc,
+    fallback: { active: false, from: 'yuanshi', to: 'rules', reason: 'fallback_disabled', wouldFallback: true },
+  }))
+  await app.refresh()
+  assertRenderClean(app.rt)
+  text = app.pageText()
+  assert.ok(text.includes('模型暂无可用信号，且自动回退已关闭（autoFallback=false）'), 'autoFallback-off banner title')
+  assert.ok(text.includes('当前不会开新仓'), 'autoFallback-off body')
+  assert.ok(text.includes('把「模型不可用时」设为 rules'), 'autoFallback-off guidance')
+  assert.ok(!text.includes('已自动回退到经典规则策略'), 'autoFallback off must not claim an automatic fallback happened')
+
+  // autoFallback=false + specific no_valid_signal reason.
+  app.setStatus(uBaseStatus({
+    config: { ...uBaseConfig(), autoFallback: false },
+    models: [], forecasts: [], service: gpuSvc,
+    fallback: { active: false, from: 'yuanshi', to: 'rules', reason: 'no_valid_signal', wouldFallback: true },
+  }))
+  await app.refresh()
+  text = app.pageText()
+  assert.ok(text.includes('模型暂无可用信号，且自动回退已关闭（autoFallback=false）'), 'autoFallback-off banner for no_valid_signal')
+  assert.ok(text.includes('原因：当前无有效信号'), 'autoFallback-off includes the specific reason')
+})
+
+test('运行设置（渲染）：保存 engine/fallbackEngine/autoFallback → POST config，刷新 status 并同步草稿；不清空模型', async () => {
+  const app = createCockpitHarness()
+  app.setStatus(uBaseStatus({ models: [uOldYs(), uModelA()] }))
+  await app.boot()
+  assertRenderClean(app.rt)
+  const byAria = (type, label) => {
+    const el = app.elementsOf(type).find((item) => item.props['aria-label'] === label)
+    assert.ok(el, `missing ${type}[aria-label=${label}]\n--- page ---\n${app.pageText().slice(0, 3000)}`)
+    return el
+  }
+  let engineSelect = byAria('select', '运行引擎')
+  let fallbackSelect = byAria('select', '模型不可用时')
+  let autoBox = byAria('input', '模型不可用时自动回退')
+  assert.equal(engineSelect.props.value, 'yuanshi', 'engine draft defaults to yuanshi')
+  assert.deepEqual(engineSelect.children.map((o) => o.props.value), ['yuanshi', 'mtf', 'ys', 'rules'], 'engine options')
+  assert.deepEqual(fallbackSelect.children.map((o) => o.props.value), ['rules', 'flat'], 'fallbackEngine options')
+  assert.equal(fallbackSelect.props.value, 'rules')
+  assert.equal(autoBox.props.checked, true, 'autoFallback defaults to true')
+  assert.ok(app.pageText().includes('保存后下一轮 tick 生效；修改引擎不会删除模型或状态'), 'save note')
+
+  // edit controls, then save through the existing yuanxi config endpoint.
+  engineSelect.props.onChange({ target: { value: 'rules' } })
+  fallbackSelect.props.onChange({ target: { value: 'flat' } })
+  autoBox.props.onChange({ target: { checked: false } })
+  await app.settle()
+  const before = app.requests.length
+  const saveBtn = app.buttons().find((b) => app.textOf(b) === '保存运行设置')
+  assert.ok(saveBtn, 'save runtime settings button')
+  assert.equal(saveBtn.props.disabled === true, false, 'save button enabled')
+  await saveBtn.props.onClick({ preventDefault() {}, stopPropagation() {} })
+  await app.settle()
+  assertRenderClean(app.rt)
+  const after = app.requests.slice(before)
+  const posts = after.filter((r) => r.method === 'POST' && r.route === '/d01/api/yuanxi/config')
+  assert.equal(posts.length, 1, 'one config POST')
+  assert.deepEqual(posts[0].body, { engine: 'rules', fallbackEngine: 'flat', autoFallback: false }, 'save body is exactly {engine, fallbackEngine, autoFallback}')
+  assert.ok(after.some((r) => r.method === 'GET' && r.route === '/d01/api/yuanxi/status'), 'status is reloaded after save')
+  assert.ok(app.pageText().includes('运行设置已保存'), 'saved notice')
+  assert.ok(app.pageText().includes('统一模型效果'), 'saving engine settings does not clear the local model/status snapshot')
+
+  // Server echoes the new config / status; drafts sync from status.config and the rules banner appears.
+  app.setStatus(uBaseStatus({
+    engine: 'rules',
+    config: { ...uBaseConfig(), engine: 'rules', fallbackEngine: 'flat', autoFallback: false },
+    forecasts: [], models: [], jobs: [],
+    service: { ok: true, error: null, activeVersion: null, nowMs: U_T0, device: 'cuda', cudaAvailable: true },
+    fallback: { active: true, from: 'rules', to: 'rules', reason: 'rules_engine' },
+  }))
+  await app.refresh()
+  assertRenderClean(app.rt)
+  engineSelect = byAria('select', '运行引擎')
+  fallbackSelect = byAria('select', '模型不可用时')
+  autoBox = byAria('input', '模型不可用时自动回退')
+  assert.equal(engineSelect.props.value, 'rules', 'engine draft synced from status.config.engine')
+  assert.equal(fallbackSelect.props.value, 'flat', 'fallbackEngine draft synced from status.config')
+  assert.equal(autoBox.props.checked, false, 'autoFallback draft synced from status.config')
+  assert.ok(app.pageText().includes('当前为经典规则策略引擎（yuanxi.engine=rules）'), 'rules banner after server switches engine')
 })

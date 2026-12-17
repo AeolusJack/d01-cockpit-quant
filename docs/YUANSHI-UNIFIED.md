@@ -1,19 +1,19 @@
-# YUANSHI 统一模型（engine=unified）
+# YUANSHI 统一模型（engine=yuanshi）
 
 > 分支：`feat/yuanshi-integration` · 2026-12-17 实现基线；2026-12-18 校验。
 > 相关：[快速开始](YUANSHI-QUICKSTART.md) · [演示](YUANSHI-DEMO.md) · [Windows 桌面应用](WINDOWS-APP.md) · [逐周期 MTF（legacy）](YUANSHI-MULTI-TIMEFRAME.md) · [YS 8 小时模型（legacy）](YUANSHI-INTEGRATION.md)。
 
-`engine=unified` 是 YUANSHI 当前的统一模型家族：一个 `538 → 384 → 192 → 3` 的网络用同一套权重覆盖 8 个基础周期与持有期。一个版本可以同时激活多个 profile；每个 profile 仍有独立的时间切分、验证门与 active 指针。`engine=mtf`（逐周期训练）与 `engine=ys`（43 因子、1 小时 bar、8 小时持有）保留为 legacy，旧端点与旧模型不变。
+`engine=yuanshi` 是 YUANSHI 当前的统一模型家族：一个 `538 → 384 → 192 → 3` 的网络用同一套权重覆盖 8 个基础周期与持有期。一个版本可以同时激活多个 profile；每个 profile 仍有独立的时间切分、验证门与 active 指针。`engine=mtf`（逐周期训练）与 `engine=ys`（43 因子、1 小时 bar、8 小时持有）保留为 legacy，旧端点与旧模型不变。**引擎名 `yuanshi` 与模型版本 `ys-unified-*` 是两个命名：**旧配置里的 `engine=unified` 仍可读，D-01 读入后归一化为 `yuanshi`；模型版本前缀 `ys-unified-`、`kind:"unified"`、`/v1/unified/*`、`train-unified` 命令名与状态目录 `unified/` 均不变（见第 15 节）。
 
 ## 1. 范围与当前结果
 
-- 一键脚本默认走统一模型：`scripts/start-yuanshi-paper.ps1` 默认 `Engine=unified`、`Timeframe=auto`；`scripts/yuanshi-unified-train.ps1` 默认一次训练 8 个 profile（`3m/5m/15m/1h/4h/8h/12h/24h`，`H=1`）。
+- 一键脚本默认走统一模型：`scripts/start-yuanshi-paper.ps1` 默认 `Engine=yuanshi`、`Timeframe=auto`；`scripts/yuanshi-unified-train.ps1` 默认一次训练 8 个 profile（`3m/5m/15m/1h/4h/8h/12h/24h`，`H=1`）。
 - 模型只用量价数据（基础 19 因子 + 8 个上下文周期的摘要特征），标的为 Binance USDT 永续 BTC/ETH/SOL/BNB；标签只含价格收益，不含资金费；不接触交易所密钥，不发单。
 - 2026-12-17 17:13Z 演示快照的真实训练：**8 个 profile 中 `4h`、`8h`、`12h` 通过验证门并 active，版本 `ys-unified-20261217-171257`，active map 为 `4h|1`、`8h|1`、`12h|1`**。`3m/5m/15m/1h/24h` 为 `rejected`，不是可交易周期；其中 `24h` 的 `val_net_mean` 转正（+1.88e−4），但方向准确率 0.4932 < 0.50，仍不过门。
 - **过门集合不是固定的**：2026-12-17 17:26Z 在无 active 的干净状态 + 过期缓存复跑（`clean-test`），版本 `ys-unified-20261217-172623` 只有 `12h`、`24h` 过门（`4h`、`8h` 本次未过；`3m/5m/15m/1h` 仍不过），默认 `auto` 选中 `12h|1`。gate 边缘的 profile 会随数据窗口/缓存增量变化；`4h/8h/12h` 是 171257 快照，不是永久结论。见 6.2。
 - 与逐周期上下文版 MTF 相比（171257 快照、同一批数据、同一门槛）：通过验证门的 profile 从 1 个（12h）增加到 3 个（4h/8h/12h）；12h 的 `direction_accuracy` 0.5100→0.5350、`val_net_mean` +7.02e−5→+2.85e−4；4h 与 8h 由未过门转为通过；`3m/5m/15m/1h` 的准确率反而低于逐周期版，仍 rejected，`24h` 仍 rejected。**统一模型不是所有周期都更好**，15m/5m 仍需改进。
 - 结果来自单次留出段（每个 profile 最后 20% entry slots），不是组合净值，不是实盘准入证明，不保证盈利。
-- `config.json` 的出厂 `yuanxi.engine` 仍是 `ys`（向后兼容）；`yuanshi-unified-train.ps1` 通过 gate 后、`start-yuanshi-paper.ps1` 启动时会把配置切到 `unified`。手动切换见第 10、11 节。
+- `config.json` 的出厂 `yuanxi.engine` 仍是 `ys`（向后兼容）；`yuanshi-unified-train.ps1` 通过 gate 后、`start-yuanshi-paper.ps1` 启动时会把配置切到 `yuanshi`。手动切换见第 10、11 节。
 
 ## 2. 为什么从逐周期模型改为统一模型
 
@@ -131,7 +131,7 @@ Project-YUANSHI 的 [README](https://github.com/AeolusJack/Project-YUANSHI/blob/
 - `12h` 的 `val_net_sum` 为 +0.17071；`4h` +0.04473、`8h` +0.06190、`24h` +0.08258。这些是验证样本逐笔 PnL 之和，不是组合净值；`+0.00028451` 是 12h 每个验证样本平均约 +2.85bp。
 - 本次 registry 还保留 `ys-unified-20261217-171127` 与 `ys-unified-20261217-171221` 两个旧版本，三次运行的 passed 集合与 8 个 profile 的指标相同；当前 active 为 `171257`。
 - 设备 `cuda`：`171127` 训练 29.65 秒、wall 60.28 秒（首次抓取 + 训练）、峰值 GPU 251.02MB（预留 416MB）；`171257` 训练 28.40 秒、wall 29.19 秒（缓存命中）、峰值 GPU 251.66MB（预留 416MB）。
-- 纸面 runner 记录（同一状态、`engine=unified`、`timeframe=4h`、`horizonBars=1`、真实 Binance 公开行情）：4 条有效预测、开 2 笔（`SOLUSDT` long、`BNBUSDT` short，`strategyIds=["yuanshi"]`），权益 100,000 → 99,983.62（含开仓成本），`failures=0`。记录只说明链路可运行，不是收益证明。
+- 纸面 runner 记录（同一状态、`engine=yuanshi`、`timeframe=4h`、`horizonBars=1`、真实 Binance 公开行情）：4 条有效预测、开 2 笔（`SOLUSDT` long、`BNBUSDT` short，`strategyIds=["yuanshi"]`），权益 100,000 → 99,983.62（含开仓成本），`failures=0`。记录只说明链路可运行，不是收益证明。
 - 结果来自单次留出段；行情、历史根数、随机种子与门槛都会改变数值。4h/8h 的 `val_net_mean` 只有约 4.9bp / 8.1bp（每样本），余量很小；不能把过门当作未来收益或实盘准入。**换数据窗口/缓存增量后过门集合会变**：17:26Z 复跑（`172623`）为 `12h/24h`，4h/8h 未过，见 6.2。
 
 ### 6.1 与逐周期上下文版 MTF 的对比
@@ -179,7 +179,7 @@ Project-YUANSHI 的 [README](https://github.com/AeolusJack/Project-YUANSHI/blob/
 
 | 家族 | engine | 服务端点 | 训练入口 | 设备 | 状态 |
 | --- | --- | --- | --- | --- | --- |
-| 统一模型 | `unified` | `/v1/unified/*` | `yuanshi-unified-train.ps1`、`train-unified`、`POST /d01/api/yuanxi/unified/train`、元始页「启动训练」 | CUDA（默认）/CPU 回退 | 当前默认方向 |
+| 统一模型 | `yuanshi` | `/v1/unified/*` | `yuanshi-unified-train.ps1`、`train-unified`、`POST /d01/api/yuanxi/unified/train`、元始页「启动训练」 | CUDA（默认）/CPU 回退 | 当前默认方向 |
 | 逐周期 MTF | `mtf` | `/v1/mtf/*` | `yuanshi-mtf-train.ps1`、`train-mtf`、`POST /d01/api/yuanxi/mtf/train` | CPU | legacy，保留用于对比/回退 |
 | YS 8 小时 | `ys` | `/v1/forecasts`、`/v1/models` 等 | `POST /v1/training/jobs`、服务自动训练挑战者 | CPU | legacy；默认 `config.engine` 仍为 `ys` |
 
@@ -251,13 +251,13 @@ Project-YUANSHI 的 [README](https://github.com/AeolusJack/Project-YUANSHI/blob/
 | 方法与路径 | 作用 |
 | --- | --- |
 | `POST /d01/api/yuanxi/unified/train` | 拉取/复用缓存历史并训练统一模型；`timeframes`（数组或逗号串，默认 8 个）、`horizonBars`、`historyBars`（或 `bars`）、`symbols`、`options` 可覆盖 |
-| `POST /d01/api/yuanxi/train` | 按当前 `engine` 触发：`unified` → 统一训练全部 8 profile；`mtf` → 当前周期逐周期训练；`ys` → YS 训练作业 |
+| `POST /d01/api/yuanxi/train` | 按当前 `engine` 触发：`yuanshi` → 统一训练全部 8 profile；`mtf` → 当前周期逐周期训练；`ys` → YS 训练作业 |
 | `POST /d01/api/yuanxi/promote` | 版本号以 `ys-unified-` 开头 → `activate`（恢复该版本所有通过 profile）；`ys-mtf-` 开头 → MTF activate；其它 → YS promote |
 | `POST /d01/api/yuanxi/reject` | 不支持统一模型/MTF（用重训或 activate 回退）；YS 仍可拒绝 shadow |
-| `POST /d01/api/yuanxi/config` | 可保存 `engine`（`unified`、`mtf`、`ys`）、`timeframe`、`horizonBars`、`delaySec`、`graceSec`、`historyBars` 等 |
-| `GET /d01/api/yuanxi/status` | `engine=unified` 时返回当前 profile 的预测、active 版本、统一模型列表（含各 profile 效果）、最近刷新 |
+| `POST /d01/api/yuanxi/config` | 可保存 `engine`（`yuanshi`、`mtf`、`ys`、`rules`）、`timeframe`、`horizonBars`、`delaySec`、`graceSec`、`historyBars` 等 |
+| `GET /d01/api/yuanxi/status` | `engine=yuanshi` 时返回当前 profile 的预测、active 版本、统一模型列表（含各 profile 效果）、最近刷新 |
 
-- D-01 的 `engine=unified` 复用 MTF 调度：按配置的 `timeframe` + `horizonBars` 走 5 秒 `delaySec`、30 秒 `graceSec`、`stalePolicy=flatten`、`primary|advisory`、`prewindow` 语义与风险/执行链路；预测请求走 `/v1/unified/forecast`，实时上下文按 MTF 默认上下文表采集。
+- D-01 的 `engine=yuanshi` 复用 MTF 调度：按配置的 `timeframe` + `horizonBars` 走 5 秒 `delaySec`、30 秒 `graceSec`、`stalePolicy=flatten`、`primary|advisory`、`prewindow` 语义与风险/执行链路；预测请求走 `/v1/unified/forecast`，实时上下文按 MTF 默认上下文表采集。
 - 版本回退：`元始`页模型列表对当前 profile 的 archived 统一版本提供「回退」（`promote` → `ys-unified-*` → activate）；或直接 `POST /v1/unified/models/{version}/activate`。
 - 统一模型不支持 `reject`（通过重训或 activate 管理）。
 
@@ -275,12 +275,12 @@ node scripts\yuanshi-control.mjs train-unified --timeframes 3m,15m,1h,12h --hori
 ```
 
 - `yuanshi-unified-train.ps1` / `train-unified`：启动服务（没有则拉起）→ 采集/复用历史 → 一次训练统一模型 → 输出 JSON 摘要：`version`、`status`、`device`、`architecture`、`input_dim`、`elapsed_ms`、`wall_ms`、`passed_profiles`、`rejected_profiles`、`profiles[]`（每行 acc/net/val_loss/val_samples/trades/reasons）、`cache`（hits/partial/misses/fetchedPages/saved）、`uniqueCounts`、`dataErrors`、`selected_profile`。
-- 至少一个 profile 过门 → 退出码 0；通过 gate 的 profile 全部 active；脚本默认把 D-01 配置切到 `engine=unified`，`timeframe` 取**最快通过**的 profile（顺序 3m→24h；171257 演示快照为 4h，17:26Z 复跑 172623 为 12h），`horizonBars` 取该 profile 的 H。`-Timeframes` 可限定只训练哪些 profile（例如 `-Timeframes 8h` 只训练 8h，通过后配置即 8h；`--timeframe` 是 control 的单数写法）。全部不过 → 退出码 3，版本 `rejected`，旧 active 与配置不变。
+- 至少一个 profile 过门 → 退出码 0；通过 gate 的 profile 全部 active；脚本默认把 D-01 配置切到 `engine=yuanshi`，`timeframe` 取**最快通过**的 profile（顺序 3m→24h；171257 演示快照为 4h，17:26Z 复跑 172623 为 12h），`horizonBars` 取该 profile 的 H。`-Timeframes` 可限定只训练哪些 profile（例如 `-Timeframes 8h` 只训练 8h，通过后配置即 8h；`--timeframe` 是 control 的单数写法）。全部不过 → 退出码 3，版本 `rejected`，旧 active 与配置不变。
 - 首次训练需要抓 32 条历史（约 30–40 秒，可能触发 418）；之后命中缓存约 29 秒（其中训练约 28 秒）。`-HistoryBars` 只控制基础周期根数；上下文根数按比例放大并多取 warm-up。
 - 纸面 runner 默认：
 
 ```powershell
-# 默认 Engine=unified、Timeframe=auto（演示快照 171257 选 4h；复跑 172623 选 12h）；无 active 时先训练 8 个 profile；默认目标 +2% / -1% / 24h / 最多 40 笔
+# 默认 Engine=yuanshi、Timeframe=auto（演示快照 171257 选 4h；复跑 172623 选 12h）；无 active 时先训练 8 个 profile；默认目标 +2% / -1% / 24h / 最多 40 笔
 .\scripts\start-yuanshi-paper.ps1
 # 指定已有 active 的 profile、目标、品种；-ForceTrain 强制重训；-HistoryBars 控制训练基础根数
 .\scripts\start-yuanshi-paper.ps1 -Timeframe 8h -HorizonBars 1 -ProfitPct 2 -LossPct 1 -Hours 24 -MaxTrades 40 -Symbols BTC,ETH -ForceTrain
@@ -289,16 +289,16 @@ node scripts\yuanshi-control.mjs train-unified --timeframes 3m,15m,1h,12h --hori
 .\scripts\start-yuanshi-paper.ps1 -Engine ys
 ```
 
-- `Timeframe=auto`：从 `/v1/unified/models` 的 active map 里按 `3m→5m→15m→1h→4h→8h→12h→24h` 取第一个有 active 的 profile（演示快照 171257 为 4h；17:26Z 复跑 172623 为 12h）；无 active 或带 `-ForceTrain` 时先训练全部 8 个 profile，再取最快通过项。**`auto` 只表示“取最快通过项”，不保证固定是 4h**。`-Timeframe 4h|8h|12h` 只使用/训练该 profile（已有该 profile 的 active 时直接复用；需要训练时只训练该 profile）。`-Symbols`、`-HistoryBars`、`-ForceTrain` 对 `Engine=unified` 与 `Engine=mtf` 生效；`-TickSeconds` 对所有引擎生效。
+- `Timeframe=auto`：从 `/v1/unified/models` 的 active map 里按 `3m→5m→15m→1h→4h→8h→12h→24h` 取第一个有 active 的 profile（演示快照 171257 为 4h；17:26Z 复跑 172623 为 12h）；无 active 或带 `-ForceTrain` 时先训练全部 8 个 profile，再取最快通过项。**`auto` 只表示“取最快通过项”，不保证固定是 4h**。`-Timeframe 4h|8h|12h` 只使用/训练该 profile（已有该 profile 的 active 时直接复用；需要训练时只训练该 profile）。`-Symbols`、`-HistoryBars`、`-ForceTrain` 对 `Engine=yuanshi` 与 `Engine=mtf` 生效；`-TickSeconds` 对所有引擎生效。
 - 脚本按顺序：启动服务 → 若无 active 或 `-ForceTrain` 先训练 → 把 `universe` 设为所选加密永续（默认四品种）→ 启动无头纸面 runner。`trading.mode=live` 时直接拒绝；不会把模式改成 live；止盈/止损/时长/最多笔数只是本轮停止条件，不保证盈利。
 - 调度与执行：一次 4h/1 预测对应 `4h` 的入场网格；K 线收盘后等待 `delaySec` 取数；`[madeAt, exit + graceSec)` 内有效；信号进入原 `composeEntryDecision` / `modelUpdatePolicy`；`flat` 平仓不反手；`|size|/0.60` 作为风险预算折扣；风控、账本、对账、锁与 smart 规则不变。有效信号缺失按 `stalePolicy`；首次无预测只禁止新开。
-- 面板「元始」页的「启动训练」按当前 `config.engine` 触发：`unified` 时训练全部 8 个 profile；`ys` 时触发 YS 挑战者；`mtf` 时训练当前周期。**面板没有直接选择 `engine/timeframe` 的控件**；用上面的训练脚本、`-Engine` 参数、或 `POST /d01/api/yuanxi/config` 的 `engine`/`timeframe`/`horizonBars` 切换。
-- Windows 桌面应用：解压便携包后双击 `D-01 Cockpit.exe`（或 `D-01 Cockpit.cmd`）；应用自动启动/复用本机 YUANSHI 服务，但不改 D-01 配置（默认 `engine=ys`、`enabled=false`）。要看统一模型，先按上面用脚本训练并切换到 `unified`（与桌面应用使用同一 `D01_STATE_DIR`），或使用预置的演示状态；步骤见 [WINDOWS-APP.md](WINDOWS-APP.md) 与 [YUANSHI-DEMO.md](YUANSHI-DEMO.md)。桌面应用默认 8787，`YUANSHI_PYTHON` 指定 Python，`YUANSHI_DEVICE=cpu` 可强制 CPU。
+- 面板「元始」页的「启动训练」按当前 `config.engine` 触发：`yuanshi` 时训练全部 8 个 profile；`ys` 时触发 YS 挑战者；`mtf` 时训练当前周期。**面板没有直接选择 `engine/timeframe` 的控件**；用上面的训练脚本、`-Engine` 参数、或 `POST /d01/api/yuanxi/config` 的 `engine`/`timeframe`/`horizonBars` 切换。
+- Windows 桌面应用：解压便携包后双击 `D-01 Cockpit.exe`（或 `D-01 Cockpit.cmd`）；应用自动启动/复用本机 YUANSHI 服务，但不改 D-01 配置（默认 `engine=ys`、`enabled=false`；1.0.54 起新出厂默认 `engine=yuanshi`，`enabled` 仍为 `false`）。要看统一模型，先按上面用脚本训练并切换到 `yuanshi`（与桌面应用使用同一 `D01_STATE_DIR`），或使用预置的演示状态；步骤见 [WINDOWS-APP.md](WINDOWS-APP.md) 与 [YUANSHI-DEMO.md](YUANSHI-DEMO.md)。桌面应用默认 8787，`YUANSHI_PYTHON` 指定 Python，`YUANSHI_DEVICE=cpu` 可强制 CPU。
 - 在 Windows 上从 DSH 终端启动 exe 时需清掉 `ELECTRON_RUN_AS_NODE`，或直接用 `D-01 Cockpit.cmd`；详见 [WINDOWS-APP.md](WINDOWS-APP.md) 6 节。
 
 ## 12. 驾驶舱「统一模型效果」
 
-`packages/cockpit/client.js` 的「元始」视图新增「统一模型效果」卡片。仅当状态里的模型包含统一模型（`kind === 'unified'` 或带 `profiles`）时渲染；优先取 `status==='active'` 的统一版本，否则取第一个；旧 `ys` / `mtf` 状态不显示该卡片、保持原有布局；`engine=unified` 但没有统一模型时显示空态。
+`packages/cockpit/client.js` 的「元始」视图新增「统一模型效果」卡片。仅当状态里的模型包含统一模型（`kind === 'unified'` 或带 `profiles`）时渲染；优先取 `status==='active'` 的统一版本，否则取第一个；旧 `ys` / `mtf` 状态不显示该卡片、保持原有布局；`engine=yuanshi` 但没有统一模型时显示空态。
 
 - 顶部：GPU/CPU 设备标签（读模型 `device` / `training.device` / `/health` 的 `device`，`cuda|gpu` 显示为 `GPU · CUDA`，`cpu` 显示 `CPU`）、统一模型版本、架构、输入维度、训练耗时、峰值显存、整体方向准确率、整体 `val_net_mean`、验证门 profile、上下文周期、训练参数。
 - 按周期表（固定顺序 `3m→24h`）：周期、持有 H、方向准确率、扣费后 `val_net_mean`（bp）、`val_loss`、验证样本、交易数、验证门（通过/未过 + 原因）。数据来自 `profiles[<key>].metrics/gate`。
@@ -319,7 +319,7 @@ node scripts\yuanshi-control.mjs train-unified --timeframes 3m,15m,1h,12h --hori
 | 平台统一模型测试 | `tests/yuanxi-unified-collector.test.mjs` 11 项：默认 profile/need、3 profile 切片与“每序列只抓一次”、8 profile、缓存 hit、过期只补尾部、缓存不足向前补旧、失败记录、`noCache`、损坏/错版本缓存、horizon/非法输入、多页默认历史。`tests/yuanxi-ui.test.mjs` 10 项（见 12 节）。 |
 | 真实数据训练 | 见第 6 节：171257 快照 8 profile 仅 `4h/8h/12h` 过门并 active（`ys-unified-20261217-171257`；171127/171221/171257 指标一致）；17:26Z 复跑 `ys-unified-20261217-172623` 仅 `12h/24h` 过门、auto 选 `12h`（4h/8h 未过，见 6.2）。 |
 | 缓存实测 | 首次：32 miss、176 页、保存 32 文件、wall 60.28s；二次：32 hit、0 页、wall 29.19s；缓存 12.2MB。 |
-| 真实纸面 runner | `engine=unified, timeframe=4h`：4 条有效预测、2 笔持仓（SOLUSDT long、BNBUSDT short，`strategyIds=["yuanshi"]`）、权益 100,000→99,983.62；只说明链路可运行。 |
+| 真实纸面 runner | `engine=yuanshi, timeframe=4h`：4 条有效预测、2 笔持仓（SOLUSDT long、BNBUSDT short，`strategyIds=["yuanshi"]`）、权益 100,000→99,983.62；只说明链路可运行。 |
 | Windows 应用 | 见 [WINDOWS-APP.md](WINDOWS-APP.md) 7 节：最终包 `apps/desktop/dist/D-01 Cockpit-win32-x64/` 与 `D-01 Cockpit-1.0.51-win32-x64.zip`（BUILD-INFO：zip 151,022,963 字节、约 144MiB；builtAt 2026-12-17T17:18:48Z）；自动启动/复用服务、CUDA、只读锁等验证。 |
 | 演示产物 | 见 [YUANSHI-DEMO.md](YUANSHI-DEMO.md)；`docs/demo/` 已有 62 秒录屏（2560×1440，ffmpeg gdigrab）与 4 张截图（统一模型效果、12h 曲线/分桶、训练窗口、预测与版本）。 |
 
@@ -334,7 +334,48 @@ node scripts\yuanshi-control.mjs train-unified --timeframes 3m,15m,1h,12h --hori
 - 真实训练为同一 2026-12-17 数据窗口附近的 171257 演示快照与 17:26Z 的 172623 复跑（不同数据窗口/缓存增量，单机）；未做多窗口、多随机种子重复、跨市场或滚动重训。171127/171221/171257 指标相同只说明同数据下可复现；171257 与 172623 的过门集合不同，说明 gate 边缘 profile 的稳健性不足，不是稳定性证明。
 - GPU 只在 RTX 4060 Ti + torch 2.6.0+cu124 上验证；其它 GPU/驱动/CUDA 未验证；CPU 回退能运行但速度未测；统一模型的 GPU 显存（约 251MB allocated / 416MB reserved）是本次 8 profile 默认历史的数值，会随数据量增长。
 - 历史缓存是 D-01 侧文件，没有后台刷新与 TTL；过期只在下一次训练时补尾部；首次抓取与连续重训可能触发 Binance 418；缓存目录可整体删除重建。
-- 统一模型没有自动训练/自动替换；不写预测台账、不回流训练；`ys` 的自动训练与回流链路仍为 legacy 行为。`config.json` 出厂 `engine` 仍为 `ys`，需要脚本或配置切到 `unified`。
+- 统一模型没有自动训练/自动替换；不写预测台账、不回流训练；`ys` 的自动训练与回流链路仍为 legacy 行为。`config.json` 出厂 `engine` 仍为 `ys`，需要脚本或配置切到 `yuanshi`。
 - 未验收真实账户下单、真实资金费结算、多个完整月的观察、Windows 代码签名/安装器；纸面 runner 只在 `trading.mode=paper` 下工作。桌面应用不内嵌 Python/torch，需要可用的 Python 环境（见 [WINDOWS-APP.md](WINDOWS-APP.md) 9 节）。
 - 统一模型不是完整 CIRL：四格梯度门控、候选副本在线更新、可塑性代价未实现；白皮书/Theory 的理论主张未被本次训练验证。
 - 结果不构成投资建议；不保证盈利或达到某个收益目标。
+
+## 15. 命名与运行回退（桌面 1.0.54 起）
+
+这一节对应平台侧的运行选项；服务端只提供模型家族，不实现 `rules` 与回退逻辑。更完整的机器矩阵、配置和排查见 [RUNTIME-COMPATIBILITY.md](RUNTIME-COMPATIBILITY.md)。
+
+### 15.1 引擎名与模型版本
+
+| 项 | 值 | 说明 |
+| --- | --- | --- |
+| 引擎（`yuanxi.engine`） | `yuanshi`、`mtf`、`ys`、`rules` | `yuanshi` 是统一模型，当前默认；`mtf`/`ys` 是旧模型；`rules` 是 D-01 经典规则策略，不调用模型 |
+| 旧引擎别名 | `unified` | 旧配置/旧脚本里的 `engine=unified` 仍可读，归一化为 `yuanshi`；新文档与新配置写 `yuanshi` |
+| 统一模型版本 | `ys-unified-YYYYMMDD-HHMMSS`（如 `ys-unified-20261217-171257`） | 模型家族/训练版本前缀，不改；注册表仍在 `<home>/unified/` |
+| 模型 API 与类型 | `/v1/unified/*`、`kind:"unified"`、`unified_active` | 指模型家族/接口，不改；`unified_active` 是 active profile 数 |
+| 训练命令/脚本 | `yuanshi-unified-train.ps1`、`train-unified`、`POST /d01/api/yuanxi/unified/train` | 命名词干是模型家族，不改 |
+| 出厂默认 | `yuanxi.enabled=false`、`engine=yuanshi`、`autoFallback=true`、`fallbackEngine=rules` | 1.0.54 起 `engine` 默认由 `ys` 改为 `yuanshi`；`enabled` 仍默认关闭，启用后才生效 |
+
+- 元始页会把“引擎 `yuanshi`”和“统一模型版本 `ys-unified-…`”分开展示，不再出现两个 `unified` 并列。训练脚本/`yuanshi-control` 写配置时写 `engine=yuanshi`；`start-yuanshi-paper.ps1` 默认 `-Engine yuanshi`（旧 `-Engine unified` 作为别名仍接受）。
+- `engine=unified` 的历史 config、`engine=unified` 的旧说明/旧脚本调用不用手改；D-01 读入后按 `yuanshi` 运行。旧 `ys`、`mtf` 配置不变。
+- `rules` 只存在于 D-01 平台配置；`yuanxi_service` 不认识 `rules`，`GET /v1/unified/models` 等模型接口不变。
+
+### 15.2 模型无信号时的回退
+
+回退只看模型引擎有没有有效模型信号；和 GPU/CPU 是两层（第 8 节是设备层）。
+
+| 配置 | 适用 | 行为 |
+| --- | --- | --- |
+| `autoFallback=true`（默认）、`fallbackEngine=rules`（默认） | `engine=yuanshi`/`mtf`/`ys` | 服务不可用、当前 profile 无 active、无有效预测等 → 新开仓回退经典 D-01 规则；模型恢复有有效信号后自动切回模型 |
+| `autoFallback=true`、`fallbackEngine=flat` | 同上 | 模型无信号时不开新仓；已有仓位按 D-01 原风控管理；模型恢复后自动恢复 |
+| `autoFallback=false` | 同上 | 不回退规则；模型无信号时保持不开新仓，等模型恢复 |
+| `engine=rules` | 任意机器 | 始终用经典 D-01 规则，不使用模型预测；不依赖模型服务、GPU 或 torch |
+
+- 配置入口：元始页「运行与回退」控件与提示条；`POST /d01/api/yuanxi/config` 的 `{engine, autoFallback, fallbackEngine}`；或 `config.json` 的 `yuanxi` 字段。脚本没有单独的 fallback 参数；`start-yuanshi-paper.ps1 -Engine yuanshi|mtf|ys|rules` 选引擎，`yuanshi-control.mjs start-paper --engine ...` 同效。
+- 回退不清理账本、模型、缓存或持仓记录，也不改注册表/active map；它改变的是无模型信号时的决策来源。已有仓位继续按 D-01 风控、止损/目标与既有 `stalePolicy` 处理；`flat` 只禁止新开仓。细节与常见问题见 [RUNTIME-COMPATIBILITY.md](RUNTIME-COMPATIBILITY.md) 第 4、6 节。
+- 提示：元始页会提示当前状态——无 CUDA 已用 CPU、强制 CPU、当前为规则引擎、已回退 `rules`/`flat`、自动回退已关闭。文案以 1.0.54 界面为准；含义与运行兼容性文档一致。
+
+### 15.3 无 GPU、CPU 与 macOS
+
+- 默认 `YUANSHI_DEVICE=auto`：有可用 CUDA（NVIDIA + CUDA 版 torch）用 GPU，否则用 CPU；`cpu` 强制 CPU，`cuda` 要求 GPU。**没有 GPU 不是切到 `rules` 的条件**：统一模型在 CPU 上仍可训练/推理，只是慢；想不用模型时显式 `engine=rules`。
+- 旧 `ys`/`mtf` 仍用 CPU（`legacy_device=cpu`），不因 `YUANSHI_DEVICE=cuda` 改用 GPU。
+- macOS 没有 1.0.53/1.0.54 Windows 安装版；用 DSH 插件或仓库 `.sh` 脚本 + CPU 版 torch，`auto` 会选 CPU。具体见 [RUNTIME-COMPATIBILITY.md](RUNTIME-COMPATIBILITY.md) 第 2、5 节与 [RELEASING.md](RELEASING.md)。
+- 发版/安装包/`latest.yml`/更新通道见 [RELEASING.md](RELEASING.md) 与 [WINDOWS-APP.md](WINDOWS-APP.md) 第 11–14 节；1.0.54 的改动见 [RELEASE-NOTES-v1.0.54.md](RELEASE-NOTES-v1.0.54.md)。

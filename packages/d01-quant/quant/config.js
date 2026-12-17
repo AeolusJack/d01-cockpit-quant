@@ -101,9 +101,20 @@ export const CONFIG_DEFAULTS = {
   // docs/YUANSHI-INTEGRATION.md for the data/forecast/outcome contract.
   yuanxi: {
     enabled: false,
-    // 'ys' = frozen 1h-bar/8h-horizon 43-factor ensemble; 'mtf' = separately
-    // trained multi-timeframe models (3m/5m/15m/1h/4h/8h/12h/24h).
-    engine: 'ys',
+    // 'yuanshi' = the single parameter-conditioned unified model family
+    // (one weight set for every timeframe/horizon; versions are
+    // `ys-unified-*`). 'mtf' = separately trained per-timeframe models.
+    // 'ys' = frozen 1h-bar/8h-horizon 43-factor ensemble. 'rules' = classic
+    // D-01 strategies only (no model calls). Legacy 'unified' is accepted as
+    // an alias of 'yuanshi'.
+    engine: 'yuanshi',
+    // When a model engine (yuanshi/mtf/ys) produces no valid signal for the
+    // slot: 'rules' hands control back to the classic D-01 combiner; 'flat'
+    // keeps the model bridge in charge and lets stalePolicy flatten/hold.
+    // Only a real "no signal" condition triggers this; a CPU-only service is
+    // NOT a fallback reason (the service runs on CPU when CUDA is absent).
+    autoFallback: true,
+    fallbackEngine: 'rules',
     timeframe: '12h',
     horizonBars: 1,
     delaySec: 5,

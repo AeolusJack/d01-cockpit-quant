@@ -3,7 +3,7 @@
 > 分支：`feat/yuanshi-integration` · 2026-12-18。
 > 相关：[统一模型](YUANSHI-UNIFIED.md) · [快速开始](YUANSHI-QUICKSTART.md) · [Windows 桌面应用](WINDOWS-APP.md)。
 
-本文给出统一模型演示的流程、演示状态的内容与讲解口径。全部产物在 `docs/demo/`：4 张截图 + 1 段 62 秒录屏（2560×1440，最大化窗口，ffmpeg gdigrab 录制）。
+本文给出统一模型演示的流程、演示状态的内容与讲解口径。全部产物在 `docs/demo/`：4 张截图 + 1 段 62 秒录屏（2560×1440，最大化窗口，ffmpeg gdigrab 录制）。**这些产物录制于桌面 1.0.53 时期**：界面里的引擎标签仍显示 `unified`，也没有 1.0.54 的「运行与回退」控件与提示条；1.0.54 起引擎名改为 `yuanshi`（旧 `unified` 仍读入归一化），回退与无 GPU 说明见 [RUNTIME-COMPATIBILITY.md](RUNTIME-COMPATIBILITY.md)，改动见 [RELEASE-NOTES-v1.0.54.md](RELEASE-NOTES-v1.0.54.md)。截图不重拍也成立，但不要把旧标签当作 1.0.54 的界面。
 
 ## 1. 演示产物
 
@@ -23,7 +23,7 @@
 
 | 项 | 值 |
 | --- | --- |
-| `yuanxi.engine` / `timeframe` / `horizonBars` / `mode` | `unified` / `4h` / `1` / `primary`；`enabled=true` |
+| `yuanxi.engine` / `timeframe` / `horizonBars` / `mode` | `yuanshi`（演示状态由旧 `unified` 别名读入/归一化；1.0.53 界面显示旧值）/ `4h` / `1` / `primary`；`enabled=true` |
 | `trading.mode` / `universe` | `paper` / `BTCUSDT、ETHUSDT、SOLUSDT、BNBUSDT` |
 | 统一模型版本 | registry 保留 `ys-unified-20261217-171127`、`ys-unified-20261217-171221`、`ys-unified-20261217-171257`；三者指标相同；**active 为 `171257`** |
 | active map | `4h` / H=1、`8h` / H=1、`12h` / H=1 → `ys-unified-20261217-171257` |
@@ -101,13 +101,13 @@ Invoke-WebRequest http://127.0.0.1:8787/health -UseBasicParsing
 - **复跑结果会随数据窗口/缓存新鲜度变化**：17:26Z 用独立状态根 `clean-test`（无 active、复制过期演示缓存）、默认 `start-paper --engine unified --timeframe auto` 复跑，得到 `ys-unified-20261217-172623`，passed 仅 `12h`、`24h`，auto 选 `12h`，`train=29.3s / wall=41.4s / cacheHits=24 / fetchedPages=8`——不是复现 `4h/8h/12h`。从空缓存全新抓取、换时点或换状态根也会不同；`passed_profiles` 与 `selected_profile` 以本次输出为准。
 - 第二次训练会命中缓存（32 hit、0 页），wall 约 29 秒；连续重训多个 profile 可能触发 Binance 418，等几分钟再试。
 - 桌面应用运行时持有状态目录写锁；headless runner 需要同一把锁，二者不要同时以写实例运行。先跑完纸面并 `-KeepService` 停 runner，再开桌面应用；或只开桌面应用看状态。DSH 与桌面应用共用同一状态根时同理，只留一个写入方（见 [WINDOWS-APP.md](WINDOWS-APP.md) 6.2）。
-- 用桌面应用重新从空状态跑时：应用默认只自动启动服务，不改 `engine`（默认 `ys`）；先按上面训练脚本把配置切到 `unified`（通过 gate 后自动写入 `engine=unified`、`timeframe` 为最快通过项），再用同一个 `D01_STATE_DIR` 启动应用；或直接使用预置的 `demo-state`。
+- 用桌面应用重新从空状态跑时：应用默认只自动启动服务，不改 `engine`（默认 `ys`）；先按上面训练脚本把配置切到 `yuanshi`（通过 gate 后自动写入 `engine=yuanshi`、`timeframe` 为最快通过项），再用同一个 `D01_STATE_DIR` 启动应用；或直接使用预置的 `demo-state`。
 
 ## 6. 常见问题
 
 | 现象 | 处理 |
 | --- | --- |
-| 元始页没有「统一模型效果」 | 当前状态没有统一模型（或 `engine` 仍为 `ys`/`mtf`）。先运行 `yuanshi-unified-train.ps1`，或使用 `demo-state`；`engine=unified` 但没有模型时会显示空态 |
+| 元始页没有「统一模型效果」 | 当前状态没有统一模型（或 `engine` 仍为 `ys`/`mtf`）。先运行 `yuanshi-unified-train.ps1`，或使用 `demo-state`；`engine=yuanshi` 但没有模型时会显示空态 |
 | 训练很慢或失败 | 首次需抓 32 条序列（30–40 秒）；Binance 418 限流时等待几分钟；检查 `dataErrors`、`service.log`；缓存命中后只训练约 28–30 秒 |
 | `/health` 的 `device` 是 `cpu` | 当前 Python 是 CPU 版 torch 或 CUDA 不可用；`python -c "import torch; print(torch.__version__, torch.cuda.is_available())"`。装 cu124 版 torch，或接受 CPU 回退（较慢） |
 | `passed_profiles` 与上次/文档不同 | 正常：gate 边缘的 profile 会随数据窗口/缓存增量变化（171257 为 4h/8h/12h；172623 复跑为 12h/24h）；看本次 `profiles[].reasons` 与 `selected_profile`，不要把某一快照的 active 集合当固定事实，也不要按未过门的周期交易 |
@@ -124,3 +124,5 @@ Invoke-WebRequest http://127.0.0.1:8787/health -UseBasicParsing
 - 演示产物：`docs/demo/`（`yuanshi-unified-demo.mp4` 与 `01`–`04` 四张截图）。
 - [YUANSHI-MULTI-TIMEFRAME.md](YUANSHI-MULTI-TIMEFRAME.md)：legacy 逐周期 MTF 的上下文、结果与对比。
 - [YUANSHI-INTEGRATION.md](YUANSHI-INTEGRATION.md)：legacy `engine=ys` 的 43 因子/8 小时模型与挑战者流程。
+- [RUNTIME-COMPATIBILITY.md](RUNTIME-COMPATIBILITY.md)：无 GPU/CPU/macOS、规则引擎、`autoFallback`/`fallbackEngine` 与提示。
+- [RELEASING.md](RELEASING.md)、[RELEASE-NOTES-v1.0.54.md](RELEASE-NOTES-v1.0.54.md)：安装版、更新通道与 1.0.54 改动。

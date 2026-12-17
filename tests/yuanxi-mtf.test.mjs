@@ -15,6 +15,8 @@ process.env.D01_STATE_DIR = ROOT
 process.on('exit', () => { try { rmSync(ROOT, { recursive: true, force: true }) } catch {} })
 
 const { resolveYuanxiConfig } = await import('../packages/d01-quant/quant/yuanxi/provider.js')
+const provider = await import('../packages/d01-quant/quant/yuanxi/provider.js')
+const { CONFIG_DEFAULTS } = await import('../packages/d01-quant/quant/config.js')
 const mtf = await import('../packages/d01-quant/quant/yuanxi/mtf.js')
 const {
   mtfLatestEntryMs, MTF_TIMEFRAMES, MTF_DEFAULT_CONTEXT, mtfContextsFor, normalizeMtfContexts,
@@ -326,4 +328,272 @@ test('trainMtf collects context history and sends contexts/context_bars to the s
   assert.deepEqual(result.contexts, MTF_DEFAULT_CONTEXT['15m'])
   assert.ok(result.contextCounts['3m'].BTC >= 2)
   assert.equal(result.model.status, 'active')
+})
+
+// ---------------------------------------------------------------------------
+// Engine naming (yuanshi; legacy unified alias; rules) and auto-fallback
+// ---------------------------------------------------------------------------
+
+function serviceClient({ active = {}, versions = [], health = {}, fail = false, legacy = false } = {}) {
+  const calls = { health: 0, models: 0, jobs: 0, dataset: 0 }
+  return {
+    calls,
+    async health() {
+      calls.health += 1
+      if (fail) throw new Error('service unreachable')
+      return {
+        ok: true, service: 'yuanshi-service', version: '0.2.0', active_version: null,
+        device: 'cpu', auto_train: true, auto_promote: false, now_ms: NOW, ...health,
+      }
+    },
+    async models() {
+      calls.models += 1
+      return legacy ? { ok: true, active: active?.default ?? 'ys-test', versions } : { ok: true, active, versions }
+    },
+    async mtfModels() {
+      calls.models += 1
+      return { ok: true, active, versions }
+    },
+    async jobs() { calls.jobs += 1; return { ok: true, jobs: [] } },
+    async datasetStats() { calls.dataset += 1; return { ok: true, stats: {} } },
+  }
+}
+
+/** A fake MTF client that also exposes the /v1/unified/* methods the yuanshi engine calls. */
+function unifiedFake(base) {
+  return {
+    ...base,
+    unifiedForecast: (...args) => base.mtfForecast(...args),
+    unifiedModels: (...args) => base.mtfModels(...args),
+    unifiedTrain: (...args) => base.mtfTrain(...args),
+    unifiedActivate: (...args) => base.mtfActivate(...args),
+  }
+}
+
+test('engine naming: config default is yuanshi; legacy unified normalizes; rules/mtf/ys kept; fallback defaults', () => {
+  assert.equal(CONFIG_DEFAULTS.yuanxi.enabled, false)
+  assert.equal(CONFIG_DEFAULTS.yuanxi.engine, 'yuanshi')
+  assert.equal(CONFIG_DEFAULTS.yuanxi.autoFallback, true)
+  assert.equal(CONFIG_DEFAULTS.yuanxi.fallbackEngine, 'rules')
+
+  assert.equal(provider.normalizeYuanxiEngine('unified'), 'yuanshi')
+  assert.equal(provider.normalizeYuanxiEngine('yuanshi'), 'yuanshi')
+  assert.equal(provider.normalizeYuanxiEngine('mtf'), 'mtf')
+  assert.equal(provider.normalizeYuanxiEngine('ys'), 'ys')
+  assert.equal(provider.normalizeYuanxiEngine('rules'), 'rules')
+  assert.equal(provider.normalizeYuanxiEngine(undefined), 'yuanshi')
+  assert.equal(provider.normalizeYuanxiEngine('nonsense'), 'yuanshi')
+
+  const resolve = over => resolveYuanxiConfig({ yuanxi: { enabled: true, ...over } })
+  assert.equal(resolve({}).engine, 'yuanshi', 'missing engine -> new canonical default')
+  assert.equal(resolve({ engine: 'unified' }).engine, 'yuanshi', 'legacy unified alias')
+  assert.equal(resolve({ engine: 'yuanshi' }).engine, 'yuanshi')
+  assert.equal(resolve({ engine: 'mtf' }).engine, 'mtf')
+  assert.equal(resolve({ engine: 'ys' }).engine, 'ys')
+  assert.equal(resolve({ engine: 'rules' }).engine, 'rules')
+  assert.equal(resolve({ engine: 'bogus' }).engine, 'yuanshi')
+  assert.equal(resolve({}).autoFallback, true)
+  assert.equal(resolve({}).fallbackEngine, 'rules')
+  assert.equal(resolve({ autoFallback: false }).autoFallback, false)
+  assert.equal(resolve({ autoFallback: 'no' }).autoFallback, true)
+  assert.equal(resolve({ fallbackEngine: 'flat' }).fallbackEngine, 'flat')
+  assert.equal(resolve({ fallbackEngine: 'nonsense' }).fallbackEngine, 'rules')
+})
+
+test('engine=rules: prepare hands all symbols to classic D-01 without touching the model service; status is structured', async () => {
+  provider.resetYuanxiRuntimeForTests()
+  let touched = 0
+  const forbidden = { async health() { touched += 1; throw new Error('rules must not call the service') }, async models() { touched += 1; throw new Error('rules must not call the service') } }
+  const state = await provider.prepareYuanxi({ defs: DEFS, config: config({ engine: 'rules' }), marketVenue: 'binance', now: NOW, awaitRefresh: true, client: forbidden, collector: {} })
+  assert.equal(touched, 0, 'rules engine never calls the model service or collector')
+  assert.equal(state.enabled, false, 'classic D-01 engine takes over')
+  assert.equal(state.engine, 'rules')
+  assert.equal(state.venue, null)
+  assert.equal(state.covered.size, 0)
+  assert.equal(state.signals.size, 0)
+  assert.deepEqual(state.staleKeys, [])
+  assert.equal(state.neverSeen.size, 0)
+  assert.deepEqual(state.fallback, { active: true, from: 'rules', to: 'rules', reason: 'rules_engine' })
+
+  const svc = serviceClient({ health: { device: 'cpu', cuda_available: false, gpu_name: null, torch_version: '2.5.0+cpu', torch_cuda_version: null } })
+  const status = await provider.yuanxiStatus({ config: config({ engine: 'rules' }), defs: DEFS, now: NOW, client: svc, forceService: true })
+  assert.equal(status.ok, true)
+  assert.equal(status.engine, 'rules')
+  assert.equal(status.config.engine, 'rules')
+  assert.equal(status.config.autoFallback, true)
+  assert.equal(status.config.fallbackEngine, 'rules')
+  assert.deepEqual(status.fallback, { active: true, from: 'rules', to: 'rules', reason: 'rules_engine' })
+  assert.deepEqual(status.forecasts, [])
+  assert.deepEqual(status.models, [])
+  assert.deepEqual(status.jobs, [])
+  assert.deepEqual(status.coverage, { venue: 'binance', keys: [], covered: [] })
+  assert.equal(status.dataset, null)
+  assert.equal(typeof status.prewindow.nextEntryMs, 'number')
+  assert.equal(status.prewindow.open, false)
+  // service info stays available (device/CUDA fields drive the no-GPU notice)
+  assert.equal(status.service.ok, true)
+  assert.equal(status.service.device, 'cpu')
+  assert.equal(status.service.cudaAvailable, false)
+  assert.equal(status.service.gpuName, null)
+  assert.equal(status.service.torchVersion, '2.5.0+cpu')
+  assert.equal(status.service.torchCudaVersion, null)
+  assert.equal(status.service.activeVersion, null)
+
+  // manual refresh is an explicit no-op for rules (no model call)
+  const refreshed = await provider.manualYuanxiRefresh({ config: config({ engine: 'rules' }), defs: DEFS, now: NOW, client: forbidden, collector: {} })
+  assert.equal(refreshed.ok, false)
+  assert.equal(refreshed.code, 'rules_engine')
+  assert.equal(touched, 0)
+})
+
+test('prepare fallback: no valid signal -> rules (hand control back), flat (keep bridge), or disabled', async () => {
+  // --- mtf, signals 0 (before the first ready boundary), fallbackEngine=rules ---
+  provider.resetYuanxiRuntimeForTests()
+  mtf.resetMtfRuntimeForTests()
+  const earlyHttp = fakeHttp()
+  const folded = await provider.prepareYuanxi({ defs: DEFS, config: config({ engine: 'mtf' }), now: ENTRY + 1000, awaitRefresh: true, client: fakeClient(), http: earlyHttp })
+  assert.equal(folded.enabled, false, 'rules fallback disables the model bridge')
+  assert.equal(folded.engine, 'mtf')
+  assert.equal(folded.venue, null)
+  assert.equal(folded.covered.size, 0)
+  assert.equal(folded.signals.size, 0)
+  assert.deepEqual(folded.staleKeys, [])
+  assert.equal(folded.neverSeen.size, 0)
+  assert.deepEqual(folded.fallback, { active: true, from: 'mtf', to: 'rules', reason: 'no_valid_signal' })
+
+  // --- flat: stay enabled with empty signals; stalePolicy governs the seat ---
+  const flatHttp = fakeHttp()
+  const flat = await provider.prepareYuanxi({ defs: DEFS, config: config({ engine: 'mtf', fallbackEngine: 'flat' }), now: ENTRY + 1000, awaitRefresh: true, client: fakeClient(), http: flatHttp })
+  assert.equal(flat.enabled, true)
+  assert.equal(flat.covered.size, 2)
+  assert.equal(flat.signals.size, 0)
+  assert.equal(flat.staleKeys.length, 2)
+  assert.deepEqual(flat.fallback, { active: true, from: 'mtf', to: 'flat', reason: 'no_valid_signal' })
+
+  // --- autoFallback=false: behaviour unchanged, explains what would happen ---
+  const off = await provider.prepareYuanxi({ defs: DEFS, config: config({ engine: 'mtf', autoFallback: false }), now: ENTRY + 1000, awaitRefresh: true, client: fakeClient(), http: fakeHttp() })
+  assert.equal(off.enabled, true)
+  assert.equal(off.covered.size, 2)
+  assert.equal(off.signals.size, 0)
+  assert.deepEqual(off.fallback, { active: false, from: 'mtf', to: 'rules', reason: 'fallback_disabled', wouldFallback: true })
+
+  // --- yuanshi with valid signals: normal bridge, fallback inactive ---
+  mtf.resetMtfRuntimeForTests()
+  const yuanshiClient = unifiedFake(fakeClient())
+  const live = await provider.prepareYuanxi({ defs: DEFS, config: config({ engine: 'yuanshi' }), now: NOW, awaitRefresh: true, client: yuanshiClient, http: fakeHttp() })
+  assert.equal(live.enabled, true)
+  assert.equal(live.covered.size, 2)
+  assert.equal(live.signals.size, 2)
+  assert.equal(live.signals.get('BTCUSDT').direction, 'long')
+  assert.equal(live.signals.get('ETHUSDT').direction, 'flat')
+  assert.deepEqual(live.fallback, { active: false, from: 'yuanshi', to: 'rules', reason: null })
+
+  // --- legacy unified alias behaves exactly like yuanshi ---
+  mtf.resetMtfRuntimeForTests()
+  const alias = await provider.prepareYuanxi({ defs: DEFS, config: config({ engine: 'unified' }), now: NOW, awaitRefresh: true, client: unifiedFake(fakeClient()), http: fakeHttp() })
+  assert.equal(alias.enabled, true)
+  assert.equal(alias.signals.size, 2)
+  assert.deepEqual(alias.fallback, { active: false, from: 'yuanshi', to: 'rules', reason: null }, 'legacy unified is normalized to from=yuanshi')
+
+  // --- explicit flat target + valid signals -> inactive with to=flat ---
+  mtf.resetMtfRuntimeForTests()
+  const liveFlat = await provider.prepareYuanxi({ defs: DEFS, config: config({ engine: 'yuanshi', fallbackEngine: 'flat' }), now: NOW, awaitRefresh: true, client: unifiedFake(fakeClient()), http: fakeHttp() })
+  assert.deepEqual(liveFlat.fallback, { active: false, from: 'yuanshi', to: 'flat', reason: null })
+})
+
+test('mtf/yuanshi status fallback reasons: healthy+active+valid, service_unavailable, no_active_model, no_valid_forecast', async () => {
+  const versions = [{ version: 'ys-mtf-15m-1b-new', status: 'active', timeframe: '15m', horizon_bars: 1, gate: { passed: true } }]
+  const health = { device: 'cpu', cuda_available: false, gpu_name: null, torch_version: '2.5.0+cpu', torch_cuda_version: null }
+  const active = { '15m|1': 'ys-mtf-15m-1b-new' }
+
+  // Prepare valid forecasts at NOW with engine=mtf.
+  provider.resetYuanxiRuntimeForTests()
+  mtf.resetMtfRuntimeForTests()
+  await provider.prepareYuanxi({ defs: DEFS, config: config({ engine: 'mtf' }), now: NOW, awaitRefresh: true, client: fakeClient(), http: fakeHttp() })
+
+  // a) healthy service + active model + valid forecasts -> no fallback
+  const healthy = serviceClient({ active, versions, health })
+  const okView = await provider.yuanxiStatus({ config: config({ engine: 'mtf' }), defs: DEFS, now: NOW + 1000, client: healthy, forceService: true })
+  assert.equal(okView.engine, 'mtf')
+  assert.equal(okView.service.ok, true)
+  assert.equal(okView.service.activeVersion, 'ys-mtf-15m-1b-new')
+  assert.ok(okView.forecasts.some(f => f.valid === true))
+  assert.deepEqual(okView.fallback, { active: false, from: 'mtf', to: 'rules', reason: null })
+  assert.equal(okView.service.device, 'cpu')
+  assert.equal(okView.service.cudaAvailable, false, 'CPU-only is a notice, not a fallback reason')
+  assert.equal(okView.service.gpuName, null)
+  assert.equal(okView.service.torchVersion, '2.5.0+cpu')
+  assert.equal(okView.service.torchCudaVersion, null)
+
+  // b) service unreachable (health fails) -> service_unavailable
+  const down = serviceClient({ active, versions, health, fail: true })
+  const downView = await provider.yuanxiStatus({ config: config({ engine: 'mtf' }), defs: DEFS, now: NOW + 1000, client: down, forceService: true })
+  assert.equal(downView.service.ok, false)
+  assert.deepEqual(downView.fallback, { active: true, from: 'mtf', to: 'rules', reason: 'service_unavailable' })
+
+  // c) service healthy but no active version for the requested profile -> no_active_model
+  const noActive = serviceClient({ active: {}, versions: [], health })
+  const noActiveView = await provider.yuanxiStatus({ config: config({ engine: 'mtf' }), defs: DEFS, now: NOW + 1000, client: noActive, forceService: true })
+  assert.equal(noActiveView.service.activeVersion, null)
+  assert.deepEqual(noActiveView.fallback, { active: true, from: 'mtf', to: 'rules', reason: 'no_active_model' })
+
+  // d) healthy + active but every forecast is invalid/expired -> no_valid_forecast
+  mtf.resetMtfRuntimeForTests()
+  const noForecast = await provider.yuanxiStatus({ config: config({ engine: 'mtf' }), defs: DEFS, now: NOW + 1000, client: serviceClient({ active, versions, health }), forceService: true })
+  assert.ok(noForecast.forecasts.every(f => f.valid === false))
+  assert.deepEqual(noForecast.fallback, { active: true, from: 'mtf', to: 'rules', reason: 'no_valid_forecast' })
+
+  // e) autoFallback=false -> reports what would happen, does not activate fallback
+  const offView = await provider.yuanxiStatus({ config: config({ engine: 'mtf', autoFallback: false }), defs: DEFS, now: NOW + 1000, client: serviceClient({ active, versions, health }), forceService: true })
+  assert.deepEqual(offView.fallback, { active: false, from: 'mtf', to: 'rules', reason: 'no_valid_forecast', wouldFallback: true })
+
+  // f) fallbackEngine=flat is reflected in the status target
+  const flatView = await provider.yuanxiStatus({ config: config({ engine: 'mtf', fallbackEngine: 'flat' }), defs: DEFS, now: NOW + 1000, client: serviceClient({ active, versions, health }), forceService: true })
+  assert.deepEqual(flatView.fallback, { active: true, from: 'mtf', to: 'flat', reason: 'no_valid_forecast' })
+
+  // g) yuanshi engine status: from=yuanshi; no forecasts -> no_valid_forecast
+  const yuanshiSvc = serviceClient({ active, versions, health })
+  yuanshiSvc.unifiedModels = (...args) => yuanshiSvc.mtfModels(...args) // unifiedClient maps mtfModels -> unifiedModels
+  const yuanshiView = await provider.yuanxiStatus({ config: config({ engine: 'yuanshi' }), defs: DEFS, now: NOW + 1000, client: yuanshiSvc, forceService: true })
+  assert.equal(yuanshiView.engine, 'yuanshi')
+  assert.equal(yuanshiView.config.engine, 'yuanshi')
+  assert.deepEqual(yuanshiView.fallback, { active: true, from: 'yuanshi', to: 'rules', reason: 'no_valid_forecast' })
+})
+
+test('legacy ys status: exposes device/CUDA fields and a fallback decision; config view carries fallback settings', async () => {
+  provider.resetYuanxiRuntimeForTests()
+  const legacy = {
+    async health() {
+      return {
+        ok: true, service: 'yuanshi-service', version: '0.2.0', active_version: 'ys-test', device: 'cuda',
+        cuda_available: true, gpu_name: 'NVIDIA RTX 4090', torch_version: '2.5.0+cu121', torch_cuda_version: '12.1',
+        auto_train: true, auto_promote: false, now_ms: NOW,
+      }
+    },
+    async models() { return { ok: true, active: 'ys-test', versions: [{ version: 'ys-test', status: 'active', gate: { passed: true } }] } },
+    async jobs() { return { ok: true, jobs: [] } },
+    async datasetStats() { return { ok: true, stats: {} } },
+  }
+  const status = await provider.yuanxiStatus({ config: config({ engine: 'ys' }), defs: DEFS, now: NOW, client: legacy, forceService: true })
+  assert.equal(status.ok, true)
+  assert.equal(status.engine, 'ys')
+  assert.equal(status.config.engine, 'ys')
+  assert.equal(status.config.autoFallback, true)
+  assert.equal(status.config.fallbackEngine, 'rules')
+  assert.equal(status.service.ok, true)
+  assert.equal(status.service.activeVersion, 'ys-test')
+  assert.equal(status.service.device, 'cuda')
+  assert.equal(status.service.cudaAvailable, true)
+  assert.equal(status.service.gpuName, 'NVIDIA RTX 4090')
+  assert.equal(status.service.torchVersion, '2.5.0+cu121')
+  assert.equal(status.service.torchCudaVersion, '12.1')
+  assert.ok(status.forecasts.every(f => f.valid === false), 'no sealed ys forecasts in this fixture')
+  assert.deepEqual(status.fallback, { active: true, from: 'ys', to: 'rules', reason: 'no_valid_forecast' })
+
+  // legacy 'unified' config is normalized everywhere in the status view
+  provider.resetYuanxiRuntimeForTests()
+  const alias = await provider.yuanxiStatus({ config: config({ engine: 'unified' }), defs: DEFS, now: NOW, client: serviceClient({ active: { '15m|1': 'ys-mtf-15m-1b-new' }, versions: [{ version: 'ys-mtf-15m-1b-new', status: 'active', timeframe: '15m', horizon_bars: 1, gate: { passed: true } }] }), forceService: true })
+  assert.equal(alias.engine, 'yuanshi')
+  assert.equal(alias.config.engine, 'yuanshi')
+  assert.equal(alias.fallback.from, 'yuanshi')
 })

@@ -314,6 +314,21 @@ function publicMtfStatus({ cfg, defs, now, snapshot, client, activeVersion, mode
     return { ...base, valid: false, reason: 'invalid' }
   })
   const serviceOk = Boolean(snapshot?.ok) && !mtfError
+  const validCount = forecasts.filter(f => f.valid === true).length
+  const autoFallback = cfg.autoFallback !== false
+  const fallbackEngine = cfg.fallbackEngine === 'flat' ? 'flat' : 'rules'
+  // Status-time fallback decision: only a healthy service with an active model
+  // AND at least one valid forecast counts as "model is driving". A CPU-only
+  // service is healthy (device='cpu', cudaAvailable=false) and never falls back.
+  let fallback
+  if (serviceOk && activeVersion && validCount > 0) {
+    fallback = { active: false, from: cfg.engine ?? 'mtf', to: fallbackEngine, reason: null }
+  } else {
+    const reason = !serviceOk ? 'service_unavailable' : !activeVersion ? 'no_active_model' : 'no_valid_forecast'
+    fallback = autoFallback
+      ? { active: true, from: cfg.engine ?? 'mtf', to: fallbackEngine, reason }
+      : { active: false, from: cfg.engine ?? 'mtf', to: fallbackEngine, reason, wouldFallback: true }
+  }
   return {
     ok: true,
     at: now,
@@ -326,6 +341,10 @@ function publicMtfStatus({ cfg, defs, now, snapshot, client, activeVersion, mode
       autoTrain: null,
       autoPromote: null,
       device: snapshot?.health?.device ?? null,
+      cudaAvailable: snapshot?.health?.cuda_available ?? null,
+      gpuName: snapshot?.health?.gpu_name ?? null,
+      torchVersion: snapshot?.health?.torch_version ?? null,
+      torchCudaVersion: snapshot?.health?.torch_cuda_version ?? null,
       version: snapshot?.health?.version ?? null,
       nowMs: Number(snapshot?.health?.now_ms ?? snapshot?.at ?? now),
       datasets: snapshot?.dataset ?? null,
@@ -347,6 +366,7 @@ function publicMtfStatus({ cfg, defs, now, snapshot, client, activeVersion, mode
     lastRefresh: RUNTIME.state.lastRefresh,
     lastOutcomeCheck: null,
     lastError: RUNTIME.lastError,
+    fallback,
   }
 }
 

@@ -1,5 +1,5 @@
 ﻿param(
-  [ValidateSet('unified', 'mtf', 'ys')][string]$Engine = 'unified',
+  [ValidateSet('yuanshi', 'unified', 'mtf', 'ys', 'rules')][string]$Engine = 'yuanshi',
   [string]$Timeframe = 'auto',
   [int]$HorizonBars = 1,
   [double]$ProfitPct = 2,
@@ -40,10 +40,16 @@ if ($ServiceHome) { $env:YUANSHI_SERVICE_HOME = $ServiceHome }
 
 $argsList = @(
   (Join-Path $PSScriptRoot 'yuanshi-control.mjs'), 'start-paper',
-  '--engine', $Engine, '--timeframe', $Timeframe, '--horizon', "$HorizonBars",
+  '--engine', $Engine,
   '--profit', "$ProfitPct", '--loss', "$LossPct", '--hours', "$Hours", '--trades', "$MaxTrades"
 )
-if ($Engine -eq 'mtf' -or $Engine -eq 'unified') {
+# Model engines need a timeframe / active model; rules is the classic D-01 path
+# and must not pass `--timeframe auto` or trigger any training.
+if ($Engine -ne 'rules') {
+  $argsList += @('--timeframe', $Timeframe, '--horizon', "$HorizonBars")
+}
+# Symbols / history bars / force-train only apply to model engines.
+if ($Engine -eq 'yuanshi' -or $Engine -eq 'unified' -or $Engine -eq 'mtf') {
   if ($Symbols) { $argsList += @('--symbols', $Symbols) }
   if ($HistoryBars -gt 0) { $argsList += @('--bars', "$HistoryBars") }
   if ($ForceTrain) { $argsList += '--force-train' }

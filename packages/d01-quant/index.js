@@ -2041,7 +2041,11 @@ export function apply(ctx) {
       const patch = {}
       if ('enabled' in body) patch.enabled = body.enabled === true
       if ('mode' in body) patch.mode = body.mode === 'advisory' ? 'advisory' : 'primary'
-      if ('engine' in body) patch.engine = body.engine === 'unified' ? 'unified' : body.engine === 'mtf' ? 'mtf' : 'ys'
+      // Canonical engine ids: yuanshi | mtf | ys | rules. Legacy 'unified' is
+      // stored as 'yuanshi'; unknown values normalize to the default 'yuanshi'.
+      if ('engine' in body) patch.engine = body.engine === 'mtf' || body.engine === 'ys' || body.engine === 'rules' ? body.engine : 'yuanshi'
+      if ('autoFallback' in body) patch.autoFallback = body.autoFallback === true
+      if ('fallbackEngine' in body) patch.fallbackEngine = body.fallbackEngine === 'flat' ? 'flat' : 'rules'
       if ('timeframe' in body) {
         if (!MTF_TIMEFRAMES[body.timeframe]) return { ok: false, error: `不支持的周期 ${String(body.timeframe)}；可用：${Object.keys(MTF_TIMEFRAMES).join(' / ')}` }
         patch.timeframe = body.timeframe
@@ -2155,7 +2159,7 @@ export function apply(ctx) {
         ...config,
         yuanxi: {
           ...base,
-          engine: 'unified',
+          engine: 'yuanshi',
           timeframe: MTF_TIMEFRAMES[timeframes[0]] ? timeframes[0] : (base.timeframe ?? '12h'),
           horizonBars,
         },

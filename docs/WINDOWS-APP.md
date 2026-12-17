@@ -2,30 +2,39 @@
 
 Windows 交付分两条线，共用同一套 Electron 主进程/外壳/Host/runtime 与状态目录：
 
-- **安装版（当前推荐，1.0.53）**：electron-builder NSIS per-user 安装包 + electron-updater 应用内更新
+- **安装版（当前推荐，1.0.54）**：electron-builder NSIS per-user 安装包 + electron-updater 应用内更新
   （GitHub Releases `latest.yml`）。安装一次后，后续版本在标题栏右侧更新 pill 里下载并重启安装，不再重下 zip。
-  见 **§11–§14**。
+  1.0.54 起引擎命名改为 `yuanshi`（旧 `unified` 兼容别名），新增 `rules` / `autoFallback` / `fallbackEngine`、
+  无 CUDA→CPU 提示与元始页「运行与回退」。见 **§11–§16**。
 - **便携包（历史产物，1.0.51，保留不动）**：`electron-packager` 免安装目录 + zip，不支持应用内更新。
-  见 §1–§10（该部分是 1.0.51 便携包的构建/验证记录；当前源码已是 1.0.53，不要用 1.0.53 源码重打便携包，见 §9）。
+  见 §1–§10（该部分是 1.0.51 便携包的构建/验证记录；当前源码已是 1.0.54，不要用 1.0.54 源码重打便携包，见 §9）。
 
-- 当前源码版本：**1.0.53**（`apps/desktop/package.json`）；内置 D-01 Host：**3.8.4**（根 `package.json`）
+- 当前源码版本：**1.0.54**（`apps/desktop/package.json`）；内置 D-01 Host：**3.8.4**（根 `package.json`）
 - Electron **38.8.6**（win32-x64）；electron-updater **6.8.11**；electron-builder **26.18.0**
-- **当前交付（安装版 1.0.53）**：
-  - `apps/desktop/dist-installer/D-01-Cockpit-Setup-1.0.53.exe` — **115,399,654 字节**，SHA-256
-    `9DB12CBCEFB36CD38B730B51ABBF6A4938A35F9ACC983122A6A96C03D0816E6D`（含 clearCache 的最终重建版，
-    已发布 GitHub Release `v1.0.53`）
-  - `D-01-Cockpit-Setup-1.0.53.exe.blockmap`（121,304 字节）、`latest.yml`（356 字节）— 同目录；Release 资产名完全一致
-  - 基线：`D-01-Cockpit-Setup-1.0.52.exe`（115,399,490 字节）+ `.blockmap` — 仅本地安装 / 52→53 回归用，未上传 Release
+- **当前交付（安装版 1.0.54，GitHub latest）**：
+  - `apps/desktop/dist-installer/D-01-Cockpit-Setup-1.0.54.exe` — **115,406,677 字节**，SHA-256
+    `BA730C949F4BE1FD5318A623E574FC7ADB203DA57B3F84475C6A2086A7DD9FDC`（最终重建版；初版 115,406,574 /
+    `24F9D785…` 只用于 1.0.53→1.0.54 实测，见 §16.4）
+  - `D-01-Cockpit-Setup-1.0.54.exe.blockmap`（121,327 字节，SHA-256 `374D144E…`）、`latest.yml`
+    （356 字节，SHA-256 `FA0401D8…`；`sha512 wFafHLht…`，`releaseDate 2026-12-17T18:16:01.489Z`）
+  - Release：`v1.0.54` — https://github.com/AeolusJack/d01-cockpit-quant/releases/tag/v1.0.54
+    （`published_at=2026-12-17T18:12:12Z`；`updated_at=2026-12-17T18:16:40Z` 资产替换为最终重建版；latest；
+    非 draft/prerelease；除 3 个安装资产外还附
+    `RELEASING.md`、`RUNTIME-COMPATIBILITY.md`、`RELEASE-NOTES-v1.0.54.md`）
   - 更新日志：`<stateRoot>\state\yuanxi\run\app-update.log`
+- **上一版安装包（1.0.53，保留，不再 latest）**：`D-01-Cockpit-Setup-1.0.53.exe`（115,399,654 字节，SHA-256
+  `9DB12CBC…`）+ blockmap + `latest.yml` 历史见 §12.5；GitHub Release `v1.0.53` 仍可下载；1.0.52 基线
+  （115,399,490 字节）只在本地。1.0.53 构建/实测历史保留在 §12.5、§13。
 - **便携包（1.0.51，保留）**：`apps/desktop/dist/D-01 Cockpit-win32-x64/` + `D-01 Cockpit-1.0.51-win32-x64.zip`；
   无更新组件（不显示更新 pill），§5–§7 为它当时的构建/验证记录。
 - 设计背景与 macOS 侧细节见 [`docs/DESKTOP-APP.md`](DESKTOP-APP.md)；YUANSHI 模型契约见
   [`docs/YUANSHI-INTEGRATION.md`](YUANSHI-INTEGRATION.md)、[`docs/YUANSHI-MULTI-TIMEFRAME.md`](YUANSHI-MULTI-TIMEFRAME.md)。
 
-本次 desktop 侧改动只在 `apps/desktop/`、`docs/WINDOWS-APP.md` 与 `docs/demo/05..07` 截图；没有改业务模型、
+本次 desktop 侧改动只在 `apps/desktop/`、`docs/WINDOWS-APP.md` 与 `docs/demo/05..15` 截图；没有改业务模型、
 `packages/`、根 `client.js`、`tests/`、`yuanxi_service/` 或 `docs/YUANSHI-*`。安装版/更新代码由 lead 与 desktop-dev 协作：
 `electron/updater.cjs`、`main.cjs`、`preload.cjs`、`shell/{main.jsx,style.css}`、`package.json` 的 `build`/依赖、
-`scripts/make-installer.mjs`；desktop-dev 负责 `yuanxi-service.cjs` 的 Python 回退、安装/更新/发布实测与本文档。
+`scripts/make-installer.mjs`；1.0.54 的引擎/回退/CPU 提示平台与 UI 由 collector-dev、ui-dev 与 lead 完成；
+desktop-dev 负责 `yuanxi-service.cjs` 的 Python 回退、安装/更新/发布实测、1.0.53→1.0.54 更新验证与本文档。
 
 ## 1. 总体结构
 
@@ -517,10 +526,13 @@ DSH 内的 D-01，再点标题栏「接管写入」。反过来 DSH 内再启动
 - `apps/desktop/package.json`：`build:win` / `package:win` / `installer:win`；`build`（`appId`/`productName`/`asar:false`/`nsis`/`publish` GitHub）；依赖 `electron-updater`、`electron-builder`
 - `apps/desktop/dist-installer/`：`D-01-Cockpit-Setup-1.0.52.exe`、`D-01-Cockpit-Setup-1.0.53.exe`、`*.blockmap`、`latest.yml`（发布资产；另有 `win-unpacked/` 等中间产物，勿上传）
 - `docs/demo/05-update-available.png`、`06-update-downloading.png`、`07-updated-1.0.53.png`：1.0.52→1.0.53 更新实拍
+- `docs/demo/08-update-1.0.54-available.png`、`09-updated-1.0.54.png`、`10-updated-1.0.54-telemetry.png`：1.0.53→1.0.54 更新与元始/运行回退实拍；`11-cpu-no-cuda.png`、`12-rules-engine.png`、`13-fallback-rules.png`、`14-cpu-forced.png`、`15-gpu-yuanshi-final.png`：最终 1.0.54 的 CPU/规则/回退/GPU 实拍
 
-## 11. 安装版与应用内更新（1.0.53，当前推荐）
+## 11. 安装版与应用内更新（1.0.53 起；1.0.54 沿用；示例以 1.0.53 为主）
 
 ### 11.1 安装、目录与默认行为
+
+> 本节/§12/§13 是 1.0.53 引入安装版与更新通道时的通用说明与实测；1.0.54 的当前安装包/hash、更新时间线、CPU/规则/回退实拍见 §16。
 
 - 安装包：`apps/desktop/dist-installer/D-01-Cockpit-Setup-1.0.53.exe`（115,399,654 字节，SHA-256
   `9DB12CBCEFB36CD38B730B51ABBF6A4938A35F9ACC983122A6A96C03D0816E6D`）。双击按向导安装（oneClick、per-user、无需管理员）；
@@ -717,10 +729,12 @@ Pop-Location
    元始数据与状态目录。
 9. 把安装包放桌面/下载目录（由 lead 负责最终放置与发布资产）。
 
-### 12.5 本次 Release 资产与替换说明
+### 12.5 1.0.53 Release 资产与替换说明（历史）
+
+> 1.0.53 历史，保留；1.0.54 资产见 §16.1。
 
 - Release：`v1.0.53` — https://github.com/AeolusJack/d01-cockpit-quant/releases/tag/v1.0.53
-  （`D-01 Cockpit v1.0.53 — Windows 安装版（应用内更新）`；`published_at=2026-12-17T17:49:26Z`；非 draft/prerelease；当前 latest）。
+  （`D-01 Cockpit v1.0.53 — Windows 安装版（应用内更新）`；`published_at=2026-12-17T17:49:26Z`；非 draft/prerelease；当时 latest，现 latest 为 `v1.0.54`）。
 - **最终资产（含 clearCache 的最终重建版，已替换旧资产）**：
 
 | 资产 | 大小 | SHA-256 |
@@ -743,7 +757,9 @@ Pop-Location
   `8A0488D1E359180C9FDBF4BC2AFC2DB18C8420C108366C464FE6A046E04EF54F`。其 `latest.yml` 被 1.0.53 构建覆盖，未保留。
 - 所有释出物均**未签名**；SmartScreen 可能提示。
 
-## 13. 1.0.52 → 1.0.53 实测记录与最终重建版验证
+## 13. 1.0.52 → 1.0.53 实测记录与最终重建版验证（1.0.53 历史）
+
+> 1.0.53 历史，保留不回改；1.0.54 的更新实测见 §16。
 
 ### 13.1 环境与前置
 
@@ -838,3 +854,262 @@ Pop-Location
 | 安装版不显示更新 pill | 仅安装版（存在 `resources/app-update.yml`）显示；1.0.51 便携包/开发模式不显示（`unsupported`）。安装版不显示时确认 `resources/app-update.yml` 存在与 preload 加载（`window.d01Desktop.update`）。 |
 | 更新后 `--remote-debugging-port` 没了 | NSIS `--updated --force-run` 重启只带 `--updated`；需要 CDP 时关闭后以 `--remote-debugging-port=9223` 重启，或用 `D01_SMOKE_*` 自动截图。 |
 | 更新日志/缓存位置 | `<stateRoot>\state\yuanxi\run\app-update.log`（默认 `C:\Users\peng\.dsh\d01-quant\state\yuanxi\run\app-update.log`）；`%LOCALAPPDATA%\d01-cockpit-desktop-updater\`（`pending\D-01-Cockpit-Setup-<version>.exe`）。 |
+| 日志出现 `sha512 checksum mismatch after differential download` / `Cannot download differentially, fallback to full download` | 差分下载校验失败后 electron-updater **自动回退整包下载**（仍校验新包 SHA-512），最终可正常更新。1.0.53→1.0.54 实测遇到：旧版 blockmap 与本地缓存的 `installer.exe` 不一致（1.0.53 Release 资产曾被同版本替换），进度条会先到 100% 再回到 0/11% 重新走完（约多花 8s）。不是失败；想避免可先关应用清 `%LOCALAPPDATA%\d01-cockpit-desktop-updater\` 缓存再更新。 |
+| 更新重启后元始页先显示「当前没有可用模型信号，已自动回退到经典规则策略 · 原因：服务不可用」，几秒~15s 后恢复「服务健康」 | 重启后第一轮 status 轮询早于模型服务 8787 就绪，取到 `service_unavailable` 的瞬时快照；下一轮 15s 轮询或点「立即刷新」即恢复（1.0.54 实测 02:13:30→02:13:45）。不是更新失败；截图前等 `/health` 就绪 + 15s。 |
+
+## 15. 引擎命名、CPU 回退与规则回退（1.0.54 起）
+
+> 1.0.54 统一了「引擎」与「模型版本」的命名，并新增 `engine=rules`、`autoFallback`/`fallbackEngine`、无 CUDA 的
+> CPU 提示与元始页「运行与回退」卡片。平台实现见 `packages/d01-quant/quant/config.js`、
+> `packages/d01-quant/quant/yuanxi/provider.js`、`packages/d01-quant/index.js`；UI 见 `packages/cockpit/client.js`；
+> 跨平台/无 GPU/Mac 的通用说明见 [`RUNTIME-COMPATIBILITY.md`](RUNTIME-COMPATIBILITY.md)。本节是 Windows 应用侧的事实摘要。
+
+### 15.1 引擎 `yuanshi` 与版本 `ys-unified-*` 的关系
+
+- **引擎标识**（`yuanxi.engine`）回答“由谁产生方向/仓位信号”；**模型版本**（如 `ys-unified-20261217-171257`）是训练产物。
+  1.0.53 及以前，UI 同时显示 `引擎 unified` 与 `统一模型版本 ys-unified-…`，容易读成两个 unified；1.0.54 起：
+  - 引擎 chip 统一显示 **`引擎 yuanshi`**（`engineKind` 把旧 `unified` 归一化为 `yuanshi`）；版本仍显示
+    `统一模型版本 ys-unified-…`。模型家族名 `YuanShi-Unified` / 卡片标题 `统一模型效果`、接口 `/v1/unified/*`、
+    模型 `kind:'unified'` / `profiles` 字段是**内部家族名**，保留不改。
+  - `config.json` 里旧值 `engine:'unified'` 仍能读，归一化为 `yuanshi`；元始页/`POST /d01/api/yuanxi/config` 保存时写
+    `yuanshi`；缺失/未知值 → `yuanshi`（`normalizeYuanxiEngine`）。**无需手动迁移配置**。
+  - 旧 `mtf`、`ys` 仍可显式使用；`rules` 为 1.0.54 新增。切到 `mtf`/`ys`/`rules` 不删除已训练模型与状态。
+- 出厂默认（`config.js`）：`enabled:false`（未启用时旧策略与账本不变）；启用后 `engine:'yuanshi'`、
+  `autoFallback:true`、`fallbackEngine:'rules'`、`timeframe:'12h'`、`horizonBars:1`。
+- **1.0.53→1.0.54 实测的默认状态根配置仍是旧字段**：`config.json` 里 `engine:'unified'`、没有 `autoFallback`/
+  `fallbackEngine`（mtime 01:23:30 未改；`timeframe:'4h'`、`enabled:true`）。1.0.54 读入后归一化为 `yuanshi`、
+  `autoFallback:true`、`fallbackEngine:'rules'`；元始页实际显示 `引擎 yuanshi`、`运行引擎 yuanshi · 统一模型（默认）`、
+  自动回退已勾选、`模型不可用时 rules · 回退到经典规则策略（默认）`（§16.2）。**旧配置无需手改即可升级**。
+
+### 15.2 设备：GPU / CPU / 无 NVIDIA / macOS
+
+- **设备层与回退层独立**：CPU 不是切换到规则引擎的条件。没有 GPU 或强制 CPU 时仍跑统一模型 `yuanshi`
+  （`ys-unified-*`），只是更慢；只有“模型没有有效信号”才进入回退（§15.3）。
+- 取值：`YUANSHI_DEVICE=auto|cuda|cpu`（桌面/脚本环境变量）或服务 `--device`；默认 `auto`：
+  `torch.cuda.is_available()` 为真 → CUDA，否则 CPU。桌面自动启动服务**不设置** `YUANSHI_DEVICE`，原样继承用户环境。
+  - **NVIDIA + CUDA 版 torch**（本次 `torch 2.6.0+cu124`、RTX 4060 Ti）：`/health` `device=cuda`、`cuda_available=true`、
+    `gpu_name=…`；元始页显示 `GPU · CUDA` 与绿色 `GPU · CUDA 运行中` 提示；1.0.54 实测环境即此。
+  - **无 NVIDIA / AMD / Intel 核显 / 无独显（CPU 版 torch）**：自动 CPU（`device=cpu`、`cuda_available=false`、
+    `gpu_name=null`）；统一模型仍可训练/推理，慢一些；元始页提示「未检测到可用 NVIDIA CUDA，统一模型正在 CPU 运行」。
+  - **有 GPU 但想省电/避驱动问题**：设**用户级** `YUANSHI_DEVICE=cpu`（`setx YUANSHI_DEVICE cpu`）后重启应用/服务；
+    设备标签 `CPU（已强制）`，提示「检测到 CUDA，但当前被强制使用 CPU」；移除该变量并重启恢复 GPU。
+  - `YUANSHI_DEVICE=cuda` 而 CUDA 不可用：不会静默按 GPU 算；先 `python -c "import torch; print(torch.cuda.is_available())"`，
+    改回 `auto`/`cpu` 或装 CUDA 版 torch。
+  - `YUANSHI_DEVICE` 只影响统一模型（`yuanshi`）；legacy `ys`/`mtf` 固定 CPU（`/health` 的 `legacy_device=cpu`）。
+- 数据来源：`/health` 的 `device`、`cuda_available`、`gpu_name`、`torch_version`、`torch_cuda_version`、
+  `unified_device`、`legacy_device` → 平台 status 的 `service.{device,cudaAvailable,gpuName,torchVersion,torchCudaVersion}`。
+  元始页设备标签：`GPU · CUDA` / `CPU（无 CUDA）` / `CPU（已强制）` / `CPU（未上报 CUDA 状态）` / `—`。
+  `device=cpu` + `cudaAvailable=false` → 无 CUDA 提示；`device=cpu` + `cudaAvailable=true` → 强制 CPU 提示；
+  `cudaAvailable` 缺失 → 不误报“无 CUDA”。
+- **设备显示（最终 1.0.54 重建版修正）**：统一模型卡的「设备」优先显示**运行设备**（`/health.device`；无 GPU → `CPU`，
+  `GPU · CUDA` 仅在实际 CUDA 运行时显示），模型训练设备放 tooltip `训练设备`。初版 1.0.54 在 CPU 模式下该卡仍显示训练设备
+  `GPU · CUDA`（与“未检测到 CUDA / CPU 运行”提示矛盾），已修；截图 `docs/demo/11-cpu-no-cuda.png`（设备卡 `CPU`）、
+  `14-cpu-forced.png`（`CPU（已强制）`）、`15-gpu-yuanshi-final.png`（`GPU · CUDA`）。
+- **macOS**：没有 1.0.53/1.0.54 的 Windows 安装版；统一模型在 Apple Silicon/Intel Mac 上 `auto` → CPU（无 CUDA），
+  用 DSH 插件或仓库 `.sh` 脚本 + CPU 版 torch；回退规则相同。macOS 上不要下载 `D-01-Cockpit-Setup-*.exe`；
+  `apps/desktop` 的 `npm run dmg` 是旧 macOS 开发构建线（1.0.6），与 Windows 1.0.54 更新通道无关。
+- **Windows 但没装 Python/torch**：应用仍能打开（自动服务失败不阻塞窗口）；元始页显示服务未连接；默认回退 `rules`
+  （或显式 `engine=rules`）让经典规则继续；要模型则装 Python 3.12 + numpy + torch（CPU 版即可；NVIDIA 可装
+  `requirements-gpu.txt` 的 cu124）或用 `YUANSHI_PYTHON`。
+- **实测边界**：本次 1.0.54 实机验证全部在 RTX 4060 Ti + CUDA 上；无 GPU 自动 CPU / 强制 CPU 路径由服务既有实现与测试覆盖
+  （`test_unified.py` 的显式 cpu 与 cuda 不可用回退；合成 8-profile 旧记录 CUDA 22.1s vs CPU 47.3s），
+  **未在真实无 GPU Windows 机器或 Mac 上跑 1.0.54 全流程**；无 GPU 提示由 UI 代码/测试覆盖。详见 RUNTIME-COMPATIBILITY.md §3、§7。
+
+### 15.3 `engine=rules`、`autoFallback` 与 `fallbackEngine`
+
+| `engine` | 含义 | 用不用模型信号 | 设备 |
+| --- | --- | --- | --- |
+| `yuanshi`（默认） | 统一模型（按当前 timeframe/horizonBars 取 active；版本 `ys-unified-*`） | 有有效预测时用；无则按回退配置 | GPU 优先，CPU 可回退 |
+| `mtf`（legacy） | 逐周期模型 | 同上 | CPU |
+| `ys`（legacy） | 43 因子、1h bar、8h 持有永续模型 | 同上 | CPU |
+| `rules` | 经典 D-01 规则策略（原来未启用 YUANSHI 时的组合/规则） | 不用模型；服务/GPU 仅参考 | 不涉及 |
+
+- `autoFallback` 默认 `true`；`fallbackEngine` 默认 `'rules'`，可选 `'flat'`。**仅当模型引擎没有有效模型信号时触发**：
+  模型服务不可用/未启动、当前 profile 没有 active 模型、预测全部无效/`skipped`、当前不在有效窗口、无有效信号等。
+  CPU-only 不是回退原因；有 CPU 但模型有效时仍用模型。
+  - `autoFallback=true` + `fallbackEngine='rules'`（默认）：新开仓/方向来源回退到经典 D-01 规则策略（引擎让位给 classic
+    combiner）；模型恢复并给出有效预测后自动切回模型。
+  - `autoFallback=true` + `fallbackEngine='flat'`：模型桥保持负责、不开新仓；已有仓位按 D-01 既有风控/止损目标与
+    `stalePolicy` 管理；模型恢复后自动恢复。
+  - `autoFallback=false`：不回退到规则；模型无信号时保持不开新仓（等同 flat 效果），状态带 `wouldFallback:true`；
+    元始页提示「自动回退已关闭」。
+  - `engine=rules`：从头到尾用经典规则，不看模型信号、不等模型恢复；`prepareYuanxi` 直接返回 `enabled:false, engine:'rules'`，
+    状态 `fallback:{active:true, from:'rules', to:'rules', reason:'rules_engine'}`。桌面仍会尝试自动启动 YUANSHI 服务
+    （与引擎无关），`rules` 下它只作参考；没 Python/服务未连也不影响规则引擎。
+  - 回退**不会清理账户/持仓/模型/账本**；已有仓位继续由既有风控/止损/目标/账本管理；`flat` 只是不开新仓。模型侧
+    `stalePolicy=flatten` 触发时仍按原过期规则；具体某一轮看元始页 banner 与 runner 日志。
+- 状态字段：`/d01/api/yuanxi/status` 增加归一化后的 `engine` 与 `fallback`：`{active, from, to, reason, wouldFallback?}`；
+  `reason` 可为 `rules_engine`、`service_unavailable`、`no_active_model`、`no_valid_forecast`、`no_valid_signal`、
+  `fallback_disabled`（运行时的 `model_error` 仅原样显示）。`service` 增加 `cudaAvailable`、`gpuName`、`torchVersion`、
+  `torchCudaVersion`（`device` 已在 1.0.53 有）。
+- 配置方式（三选一；保存后下一轮 tick 生效，修改引擎不删模型/状态）：
+  1. 元始页「运行与回退」卡片（见 §15.4）；保存走相对地址 `POST /d01/api/yuanxi/config`，body 恰为
+     `{engine, fallbackEngine, autoFallback}`。
+  2. 直接改 `<状态根>\state\config.json` 的 `yuanxi.engine` / `autoFallback` / `fallbackEngine`（改前备份；应用/服务重读后生效）。
+  3. 脚本：`start-yuanshi-paper.ps1 -Engine yuanshi|mtf|ys|rules` / `node scripts/yuanshi-control.mjs start-paper --engine ...`
+     （旧 `unified` 仍接受并归一化）；脚本没有单独 fallback 参数，用界面/配置或 `config.json`。
+  - **端口注意**：`/d01/api/yuanxi/config` 由 D-01 Host 提供（桌面应用为随机端口，DSH 内面板走 DSH 地址）；
+    8787 是 YUANSHI **模型服务**端口，不是 D-01 的配置接口。手工调用请用实际 Host 地址，或直接改 `config.json`。
+
+### 15.4 元始页提示与「运行与回退」卡片
+
+- 顺序：`statusCard → runBanner → unifiedCard → runCard → configCard → forecastCard → modelCard → jobsCard`；
+  banner 在元始页顶部、服务状态下方，不遮主内容、无关闭按钮；各项带 `data-run-banner` 属性，运行卡片设备标签带
+  `data-run-device`，便于自动化/截图核对。
+- banner（zh，1.0.54 实测以界面为准）：
+  - `engine=rules`：**当前为经典规则策略引擎（yuanxi.engine=rules）**——模型不参与、可在下方切回 `yuanshi`；`rules` 下不再误报 CPU/回退提示。
+  - 无 CUDA（`device=cpu`、`cudaAvailable=false`，非 rules）：**未检测到可用 NVIDIA CUDA，统一模型正在 CPU 运行**
+    （legacy 模型为「…模型正在 CPU 运行」）；提示装 CUDA 版 torch 或继续 CPU / 改 `engine=rules`。
+  - 有 CUDA 但强制 CPU（`device=cpu`、`cudaAvailable=true`）：**检测到 CUDA，但当前被强制使用 CPU**——移除 `YUANSHI_DEVICE=cpu` 并重启。
+  - CUDA 状态未上报且 CPU：**当前设备为 CPU（未上报 CUDA 状态）**。
+  - 回退 rules：**当前没有可用模型信号，已自动回退到经典规则策略**（`原因：…` 服务不可用/无 active 模型/当前无有效预测/当前无有效信号；模型恢复自动切回）。
+  - 回退 flat：**当前没有可用模型信号，回退为不开新仓（flat）**。
+  - 自动回退关闭：**模型暂无可用信号，且自动回退已关闭（autoFallback=false）**——当前不会开新仓。
+  - GPU 正常：绿色小条 **GPU · CUDA 运行中**（`data-run-banner="gpu-ok"`）；1.0.54 起在 GPU 正常时也显示，用于确认设备。
+- 「运行与回退」卡片（zh）：标题 `运行与回退`；右上只读 `推理设备: GPU · CUDA / CPU（无 CUDA） / CPU（已强制） /
+  CPU（未上报 CUDA 状态）`；`运行引擎` 下拉：
+  `yuanshi · 统一模型（默认）` / `mtf · 逐周期模型（旧）` / `ys · 旧 8h 模型` / `rules · 经典规则策略（不用模型）`；
+  `模型不可用时` 下拉：`rules · 回退到经典规则策略（默认）` / `flat · 不开新仓`；`模型不可用时自动回退` 复选框；
+  `保存运行设置` 按钮（保存中显示 `保存中…`，成功提示 `运行设置已保存`）；说明「保存后下一轮 tick 生效；修改引擎不会删除模型或状态。」
+  与「引擎 yuanshi 使用统一模型家族；版本前缀 ys-unified-* 是模型家族/训练版本，不是引擎名。切到 mtf / ys / rules 不会删除模型或状态。」；
+  底部设备说明：默认 `YUANSHI_DEVICE=auto`（有 CUDA 用 GPU，否则 CPU）；强制 CPU 设 `YUANSHI_DEVICE=cpu`；强制/恢复 GPU 设
+  `auto` 或 `cuda`；修改后需重启应用/服务；Mac / 无 NVIDIA 可继续 CPU 或改用 `engine=rules`。
+- 统一模型卡片头部：`引擎 yuanshi` + `统一模型版本 ys-unified-…`（不再出现 `引擎 unified` 与 `ys-unified-…` 的重复读法）；
+  模型家族 `YuanShi-Unified` 与 `/v1/unified/*` 保留为家族名。
+
+### 15.5 1.0.54 与 1.0.53 的关系
+
+- 1.0.54 = 1.0.53 的更新通道（electron-updater/NSIS/GitHub provider/clearCache 不变，§11–§14 仍适用）+ 引擎命名与回退/CPU
+  提示 UI（新 `client.js` bundle）+ 最新 `runtime/yuanxi`；安装/更新/数据目录机制不变。
+- `v1.0.54` 发布后成为最新 Release（`v1.0.53` 保留可下载，但不再是最新）；1.0.53 的构建/实测记录保留在 §12.5、§13 不回改。
+- 1.0.53→1.0.54 的更新实测用的是**初版 1.0.54**（115,406,574 / `24F9D785…`）；实测后 lead 修 CPU 设备显示、重建并把 Release
+  三资产替换为**最终重建版**（115,406,677 / `BA730C94…`）。同版本二进制不会自动更新，最终版经静默重装交付（§16.4）。
+- 1.0.53→1.0.54 的实测、1.0.54 安装包/Release、CPU/规则/回退实拍见 §16。
+
+## 16. 1.0.54 安装包、Release 与 1.0.53 → 1.0.54 实测
+
+### 16.1 1.0.54 构建与 Release（最终重建版）
+
+- 源码版本：`apps/desktop/package.json` → **1.0.54**；最终安装版 `runtime/client.js` SHA-256 前缀 **`E5CE437ABE00BAFA`**（= 根 `client.js`）；
+  `runtime/yuanxi/.../provider.js` `0A95A8438CE5EB28…`；`runtime/yuanxi/yuanxi_service/unified.py` `BF8DFD5C8AA41AE3…`；
+  `updater.cjs` `7830E8B72FC05F0F…`（与 1.0.53 相同，clearCache 保留）。
+- 最终重建：`apps/desktop/dist-installer/D-01-Cockpit-Setup-1.0.54.exe` mtime 02:15:57；blockmap、`latest.yml` 02:16:01
+  （`build.mjs` 后 `make-installer.mjs`）。**交付 / Release 资产（最终重建版）**：
+
+| 资产 | 大小 | SHA-256 |
+| --- | --- | --- |
+| `D-01-Cockpit-Setup-1.0.54.exe` | 115,406,677 | `BA730C949F4BE1FD5318A623E574FC7ADB203DA57B3F84475C6A2086A7DD9FDC` |
+| `D-01-Cockpit-Setup-1.0.54.exe.blockmap` | 121,327 | `374D144E82337EF9EFBEE668951208458619F56B99BE7DE79EB7120987A3BDBB` |
+| `latest.yml` | 356 | `FA0401D89E4CAC97F5ED2ED35E016AE20816C36B465655307E8B54E2709B24B0` |
+
+  `latest.yml`：`version: 1.0.54`、`path: D-01-Cockpit-Setup-1.0.54.exe`、`size: 115406677`、
+  `sha512: wFafHLhtol2e6ty7g+VreaDNLZKIJ7R5uwVtHPxSoYVmWFyd2o6ez3SXoAM0wntp9jq7dCINmNO7b4JFTT26Fg==`、
+  `releaseDate: '2026-12-17T18:16:01.489Z'`。本地 `dist-installer`、Release、桌面/Downloads 三处一致。
+- **第一次构建（仅用于 1.0.53→1.0.54 更新实测，不再交付）**：exe 115,406,574 字节、SHA-256
+  `24F9D7857A4291624D346273FBB073555E92994D2BF6CDA0BE36CF888F7DB509`；blockmap 121,328；`latest.yml` sha512
+  `UUK65vDR…`、releaseDate `2026-12-17T18:11:30.562Z`。实测成功后发现 CPU 模式下统一模型卡「设备」仍显示训练设备
+  `GPU · CUDA`（与 CPU 提示矛盾）；lead 修 UI（运行设备优先取 `/health.device`，训练设备移 tooltip）后重建并替换
+  Release 三资产（Release `updated_at=2026-12-17T18:16:40Z`）。同版本新二进制不触发自动更新，最终版经**静默重装**交付（§16.4）。
+- Release：`v1.0.54` — https://github.com/AeolusJack/d01-cockpit-quant/releases/tag/v1.0.54 ；`published_at=2026-12-17T18:12:12Z`；
+  `updated_at=2026-12-17T18:16:40Z`；API `releases/latest` = `v1.0.54`；非 draft/prerelease。资产 = 上面 3 个最终资产 +
+  `RELEASING.md`（16,168 字节）、`RUNTIME-COMPATIBILITY.md`（19,229 字节）、`RELEASE-NOTES-v1.0.54.md`（8,308 字节）。
+- 旧 `v1.0.53` Release 保留可下载（不再 latest）；本地 `dist-installer` 同时保留 1.0.52/1.0.53/1.0.54 安装包。
+- **Demo 配置**：更新实测时默认状态根 `config.json` 仍是 1.0.53 的旧字段（`engine:'unified'`、无 `autoFallback`/`fallbackEngine`、
+  `timeframe:'4h'`、`enabled:true`，mtime 01:23:30）；1.0.54 读入归一化为 `yuanshi`、默认 `autoFallback:true`/`fallbackEngine:'rules'`
+  （§16.2）。随后 lead 在 CPU/rules/fallback 测试中把配置写成 `engine:'yuanshi'`、`autoFallback:true`、`fallbackEngine:'rules'`
+  （mtime 02:17:46），测试结束恢复为同一组值（当前配置：`engine=yuanshi`、`autoFallback=true`、`fallbackEngine=rules`、`enabled=true`）。
+- **安装包放置**：最终版已放桌面 `C:\Users\peng\Desktop\D-01-Cockpit-Setup-1.0.54.exe` 与 Downloads
+  `C:\Users\peng\Downloads\D-01-Cockpit-Setup-1.0.54.exe`（各 115,406,677 字节，SHA-256 `BA730C94…`）；桌面/Downloads 的旧
+  1.0.53 安装包已移除。
+
+### 16.2 1.0.53 → 1.0.54 实测（用初版 1.0.54；最终重建版见 §16.4）
+
+- 前置：已装 1.0.53（最终版，`updater.cjs` `7830E8B7…`；PID 26404，CDP 9222，默认状态根）；更新前 `/health`
+  `device=cuda`、`unified_active=3`；pill `v1.0.53 · 已是最新`（自身 up-to-date）。源码/Release `v1.0.54` 已是 GitHub latest
+  （当时 Release 资产是初版 1.0.54：exe 115,406,574 / `24F9D785…`）。
+- 点击 pill（`up-to-date → check`，触发 `clearCache`）→ `checking` → 18:12:35.427 `Found version 1.0.54` → `available`；
+  pill `发现新版本 v1.0.54 · 点击更新`；02:12:35 截 `docs/demo/08-update-1.0.54-available.png`
+  （此时仍是 1.0.53 的旧界面，可见 `引擎 unified`，正好作命名前后对照）。
+
+| 时间（2026-12-18，+08） | 事件（UTC 见 `app-update.log`） |
+| --- | --- |
+| 02:12:33.48 | 点 pill（up-to-date）→ `checking`；`proxy http://127.0.0.1:7890`；clearCache |
+| 02:12:35.43 | `Found version 1.0.54 (url: D-01-Cockpit-Setup-1.0.54.exe)` → `available`；02:12:35 截图 08 |
+| 02:12:38.35 | 点击 → `Downloading update from D-01-Cockpit-Setup-1.0.54.exe`；`Cached update sha512 checksum doesn't match the latest available update`（本地缓存旧 installer 与新版不符）→ 重新下载 |
+| 02:12:38.36–45.52 | 先尝试差分：取 v1.0.53/v1.0.54 的 blockmap，`34 changed blocks`，预计只需 ~694 KB（1%）；18:12:45.518 `warn sha512 checksum mismatch after differential download`（本地缓存旧 installer 与旧 blockmap 不同步，因 1.0.53 Release 资产曾被同版本替换）→ `Cannot download differentially, fallback to full download` |
+| 02:12:46.81–53.47 | 自动回退**整包下载**：进度 11→24→29→42→56→69→88→100%；`New version 1.0.54 has been downloaded to ...\pending\D-01-Cockpit-Setup-1.0.54.exe`；02:12:53.476 `downloaded`（进度条先从 100% 回落到 0/11% 再走完，属差分回退正常现象） |
+| 02:12:54.68 | 自动 `install()` → `installing`（`downloaded` 后约 1.2s） |
+| 02:12:55.21 | `quitAndInstall(false,true)` → `Executing: ...\pending\D-01-Cockpit-Setup-1.0.54.exe with args: --updated,--force-run`；旧 1.0.53 退出、自有 YUANSHI 服务停止 |
+| 02:13:04 | NSIS 完成并重启（新主进程 PID 19856，参数 `--updated`；安装约 9s） |
+| 02:13:05.02 | `updater ready: current=1.0.54`；安装目录 `package.json`=1.0.54、exe FileVersion 1.0.54 |
+| 02:13:07.42–09.06 | 自动找 Python（`C:\deepseek-harness\.venv\Scripts\python.exe`）→ spawn（home 默认根）→ `healthy after 1641 ms (device=cuda, active=ys-perps-0.2.0)`；`/health`：`device=cuda`、RTX 4060 Ti、home 默认根、`unified_active=3`、`unified_device=cuda`、`cuda_available=true` |
+| 02:13:10.47 | 自动检查：`Update for version 1.0.54 is not available (latest version: 1.0.54, downgrade is disallowed)` → `up-to-date latest=1.0.54` |
+| 02:13:24–28 | desktop-dev 关闭 PID 19856，以**干净环境**（无 `D01_STATE_DIR`/无进程级 `YUANSHI_PYTHON`/无代理 env，仅用户级 `YUANSHI_PYTHON`）重启用于截图：PID 27680，`--remote-debugging-port=9223`；18:13:31.618 服务 healthy（1649 ms）；18:13:32.961 自动检查 up-to-date |
+| 02:13:42–57 | `54-after-update-1.0.54-main.png`（量化视图）；切元始 → 02:13:56 截 `09-updated-1.0.54.png`；滚到「运行与回退」→ 02:13:57 截 `10-updated-1.0.54-telemetry.png` |
+
+- 验证（更新后，初版 1.0.54）：
+  - 版本：安装目录 `resources/app/package.json`=**1.0.54**、exe FileVersion 1.0.54、`app.getVersion()`=1.0.54；
+    `runtime/client.js`=`9198367D9FAA3ABF…`（初版；最终重建版为 `E5CE437A…`，§16.4）、`provider.js`=`0A95A8438CE5EB28…`、
+    `updater.cjs`=`7830E8B72FC05F0F…`。
+  - pill：`v1.0.54 · 已是最新`（`update-pill status-up-to-date`）。
+  - 服务：`/health` `device=cuda`、`gpu_name=NVIDIA GeForce RTX 4060 Ti`、`torch_version=2.6.0+cu124`、
+    `unified_active=3`、`unified_device=cuda`、home 默认根；`app-service.log` healthy 1641/1649 ms。
+  - 元始页（`09`/`10` 截图 + innerText）：**`引擎 yuanshi`**、**`统一模型版本 ys-unified-20261217-171257`**、
+    绿色 `GPU · CUDA 运行中`、8 周期表（4h/8h/12h 通过，3m/5m/15m/1h/24h 未过）、整体方向准确率 49.4% /
+    val_net_mean +0.42 bp；**不再出现「引擎 unified」**（旧 1.0.53 是 `引擎 unified` + 统一模型版本 `ys-unified-…`；
+    `08` 旧界面、`09` 新界面正好对照）。
+  - 「运行与回退」（`10`）：运行引擎选中 `yuanshi · 统一模型（默认）`；模型不可用时 `rules · 回退到经典规则策略（默认）`；
+    `模型不可用时自动回退` 已勾选；推理设备 `GPU · CUDA`；`保存运行设置` 按钮；`引擎 yuanshi 使用统一模型家族；版本前缀
+    ys-unified-* 是模型家族/训练版本，不是引擎名…` 说明。`config.json` 未改（旧 `unified`、无 fallback 字段）而 UI 已正确归一化/采用默认值。
+  - 状态保留：`纸面 · 待机 · 持仓 2`；当前预测 4 条（SOL 做多 +0.0908、BNB 做空 -0.0659、BTC/ETH 空仓，模型版本
+    `ys-unified-20261217-171257`）；模型版本 3 条（`…171127` / `…171221` / active `…171257`）；
+    `state\yuanxi\service\unified\` mtime 仍 01:44:23、`registry.json` 01:13:26 未变。
+  - **启动瞬间提示**：干净重启后第一轮元始渲染（约 02:13:30，服务 8787 尚在启动）曾显示「当前没有可用模型信号，已自动回退到
+    经典规则策略 · 原因：服务不可用」；18:13:45.07 第二轮 15s 轮询拿到 `/v1/models`、`/v1/unified/models` 后恢复
+    「服务健康 / GPU · CUDA 运行中 / 引擎 yuanshi」。这是**首轮 status 早于服务就绪的瞬时快照**，不是更新失败（旧 1.0.53 同样
+    15s 轮询，只是 1.0.54 新增回退 banner 使其更显眼）。截图前等 `/health` 就绪 + 15s，或点「立即刷新」。
+- 截图与证据：
+  - 仓库：`docs/demo/08-update-1.0.54-available.png`（1.0.53 界面 + 发现 v1.0.54）、`docs/demo/09-updated-1.0.54.png`
+    （初版 1.0.54 元始页：`引擎 yuanshi` + 统一模型版本 + `GPU · CUDA 运行中` + 周期表）、
+    `docs/demo/10-updated-1.0.54-telemetry.png`（运行与回退/推理设备/预测/模型版本）。`docs/demo/05..07` 为 1.0.53 实测，保留作历史
+    （05/07 是旧 `引擎 unified` 界面）；`11..15` 为最终重建版实拍（§16.3/§16.4）。
+  - 本机：`C:\deepseek-harness\demo\54-*.png/.txt`、`54-update-history.jsonl`、`54-app-update.log`、`54-app-service.log`；
+    脚本/状态 `C:\deepseek-harness\desktop-demo-state\update-test-54\`。
+
+### 16.3 CPU / 强制 CPU / 规则引擎 / 回退提示实拍（最终 1.0.54）
+
+以下由 lead 用已安装的**最终 1.0.54** 实测并截图（`docs/demo/`）；`fallbackEngine=flat`、`autoFallback=false` 只有自动化测试
+（UI 15/15、平台 113/113），未手工截图。
+
+| 场景 | 操作 | 实测结果 | 截图 |
+| --- | --- | --- | --- |
+| 无 CUDA → 自动 CPU | `CUDA_VISIBLE_DEVICES=-1` + `YUANSHI_DEVICE=auto` 启动 | `/health`：`device=cpu`、`cuda_available=false`、`gpu` 空、`unified_active=3`；元始页提示「未检测到可用 NVIDIA CUDA，统一模型正在 CPU 运行」；统一模型卡设备显示 `CPU`、运行与回退推理设备 `CPU（无 CUDA）`；模型仍 `ys-unified-20261217-171257`、引擎 `yuanshi`；统一模型照常工作，仅更慢 | `docs/demo/11-cpu-no-cuda.png` |
+| 强制 CPU（有 CUDA 但 `YUANSHI_DEVICE=cpu`） | 显卡可见、设 `YUANSHI_DEVICE=cpu` | `/health`：`device=cpu`、`cuda_available=true`；提示「检测到 CUDA，但当前被强制使用 CPU」；推理设备 `CPU（已强制）`；统一模型卡设备显示运行设备 `CPU`（训练设备在 tooltip `训练设备`） | `docs/demo/14-cpu-forced.png` |
+| `engine=rules` 经典规则 | 元始页「运行与回退」选 `rules · 经典规则策略（不用模型）` 并保存（config `engine=rules`） | 提示「当前为经典规则策略引擎（yuanxi.engine=rules）」；不显示统一模型卡 / GPU 提示；不需要模型信号；随后切回 `yuanshi` 恢复正常 | `docs/demo/12-rules-engine.png` |
+| 模型不可用 → 自动回退 rules | 停掉模型服务（8787） | 提示「当前没有可用模型信号，已自动回退到经典规则策略 · 原因：服务不可用」；模型恢复/重启应用后自动切回 `yuanshi` | `docs/demo/13-fallback-rules.png` |
+| 恢复默认 GPU + yuanshi（最终版） | 恢复 `YUANSHI_DEVICE=auto` 并重启 | `/health`：`device=cuda`、`cuda_available=true`、`gpu=NVIDIA GeForce RTX 4060 Ti`、`unified_active=3`；pill `v1.0.54 · 已是最新`；`引擎 yuanshi`、`统一模型版本 ys-unified-20261217-171257`、`GPU · CUDA 运行中`；当前进程 PID 7836（02:18:45 起，CDP 9222）保持运行 | `docs/demo/15-gpu-yuanshi-final.png` |
+
+- 别名兼容：升级后旧 `config.json` 的 `engine:'unified'` 首次渲染即显示 `引擎 yuanshi`（§16.2）；随后 lead 把 config 写成
+  `engine:'yuanshi'` 再测 CPU/rules/fallback；测试结束恢复 `engine=yuanshi`、`autoFallback=true`、`fallbackEngine=rules`。
+- 未手工验证：`fallbackEngine=flat`、`autoFallback=false` 的界面实拍（自动化测试覆盖）；真实无 NVIDIA 的 Windows 机器 / macOS 实机
+  （CPU 路径用 `CUDA_VISIBLE_DEVICES=-1` 模拟验证）。
+
+### 16.4 最终重建版（1.0.54）与静默重装
+
+- **最终重建版资产**（Release `v1.0.54` 于 `2026-12-17T18:16:40Z` 替换；本地 `dist-installer`、Release、桌面/Downloads 一致）：
+  exe 115,406,677 字节 / SHA-256 `BA730C949F4BE1FD5318A623E574FC7ADB203DA57B3F84475C6A2086A7DD9FDC`；blockmap 121,327 字节 /
+  SHA-256 `374D144E82337EF9EFBEE668951208458619F56B99BE7DE79EB7120987A3BDBB`；`latest.yml` 356 字节 / SHA-256
+  `FA0401D89E4CAC97F5ED2ED35E016AE20816C36B465655307E8B54E2709B24B0`（sha512 `wFafHLht…`、size 115406677、
+  releaseDate `2026-12-17T18:16:01.489Z`）。初版 115,406,574 / `24F9D785…` 只用于 §16.2 更新实测，**不再交付**。
+- **重建原因 / UI 修正**：初版在 CPU 模式下统一模型卡的「设备」仍显示模型训练设备 `GPU · CUDA`，与「未检测到 CUDA / CPU 运行」提示
+  矛盾。最终版：**运行设备优先取 `/health.device`**（无 GPU → `CPU`），训练设备移到 tooltip `训练设备`；UI 测试 15/15。
+  截图 `11`（CPU 无 CUDA，设备卡 `CPU`）、`14`（强制 CPU，`CPU（已强制）`）、`15`（GPU，`GPU · CUDA`）为最终版实拍。
+- **同版本不自动更新**：已装初版 1.0.54 的客户端看到 `latest=1.0.54` 为 `up-to-date`，不会下载同版本新二进制；lead 于 02:15:54
+  对本机**静默重装**最终 1.0.54（`D-01-Cockpit-Setup-1.0.54.exe /S`，安装目录 mtime 02:15:54）。安装后：version=1.0.54、
+  exe FileVersion 1.0.54、`runtime/client.js` SHA-256 前缀 **`E5CE437ABE00BAFA`**（= 根 `client.js`）、
+  `provider.js` `0A95A8438CE5EB28…`、`updater.cjs` `7830E8B72FC05F0F…`。后续正式发版须递增版本号（§12.4）。
+- **最终版验证**：当前实例 **PID 7836**（02:18:45 起，CDP 9222，默认状态根，GPU；保持运行），`/health` `device=cuda`、
+  `cuda_available=true`、`gpu=NVIDIA GeForce RTX 4060 Ti`、`home=C:\Users\peng\.dsh\d01-quant\state\yuanxi\service`、
+  `unified_active=3`；pill `v1.0.54 · 已是最新`；元始页 `引擎 yuanshi` + `统一模型版本 ys-unified-20261217-171257` +
+  `GPU · CUDA 运行中`（`15-gpu-yuanshi-final.png`）；配置 `engine=yuanshi`、`autoFallback=true`、`fallbackEngine=rules`、
+  `enabled=true`。

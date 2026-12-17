@@ -32,6 +32,10 @@ function baseConfig(overrides = {}) {
   return {
     yuanxi: {
       enabled: true,
+      engine: 'ys',
+      // These tests pin the legacy ys bridge mechanics (including empty-signal
+      // states); disable the new auto-fallback so no-signal ticks stay as-is.
+      autoFallback: false,
       mode: 'primary',
       baseUrl: 'http://127.0.0.1:8787',
       venue: 'auto',

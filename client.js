@@ -9601,6 +9601,7 @@ function createStore(initial) {
   'cockpit.yuanxi.unified.hint': '同一套权重覆盖全部周期；每个周期独立留出验证并各自过 gate，只有通过 gate 的周期才生效。',
       'cockpit.yuanxi.unified.none': '尚无统一模型；等待服务连接或训练完成后会显示各周期效果。',
       'cockpit.yuanxi.unified.device': '设备',
+      'cockpit.yuanxi.unified.trainingDevice': '训练设备',
       'cockpit.yuanxi.unified.architecture': '架构',
       'cockpit.yuanxi.unified.inputDim': '输入维度',
       'cockpit.yuanxi.unified.trainDuration': '训练耗时',
@@ -9642,6 +9643,56 @@ function createStore(initial) {
       'cockpit.yuanxi.unified.points': '点',
       'cockpit.yuanxi.unified.seriesTrain': '训练',
       'cockpit.yuanxi.unified.seriesVal': '验证',
+      'cockpit.yuanxi.run.title': '运行与回退',
+      'cockpit.yuanxi.run.engine': '运行引擎',
+      'cockpit.yuanxi.run.engine.yuanshi': 'yuanshi · 统一模型（默认）',
+      'cockpit.yuanxi.run.engine.mtf': 'mtf · 逐周期模型（旧）',
+      'cockpit.yuanxi.run.engine.ys': 'ys · 旧 8h 模型',
+      'cockpit.yuanxi.run.engine.rules': 'rules · 经典规则策略（不用模型）',
+      'cockpit.yuanxi.run.engineNote': '引擎 yuanshi 使用统一模型家族；版本前缀 ys-unified-* 是模型家族/训练版本，不是引擎名。切到 mtf / ys / rules 不会删除模型或状态。',
+      'cockpit.yuanxi.run.fallback': '模型不可用时',
+      'cockpit.yuanxi.run.fallback.rules': 'rules · 回退到经典规则策略（默认）',
+      'cockpit.yuanxi.run.fallback.flat': 'flat · 不开新仓',
+      'cockpit.yuanxi.run.autoFallback': '模型不可用时自动回退',
+      'cockpit.yuanxi.run.save': '保存运行设置',
+      'cockpit.yuanxi.run.saved': '运行设置已保存',
+      'cockpit.yuanxi.run.note': '保存后下一轮 tick 生效；修改引擎不会删除模型或状态。',
+      'cockpit.yuanxi.run.device': '推理设备',
+      'cockpit.yuanxi.run.device.gpu': 'GPU · CUDA',
+      'cockpit.yuanxi.run.device.cpu': 'CPU',
+      'cockpit.yuanxi.run.device.cpuNoCuda': 'CPU（无 CUDA）',
+      'cockpit.yuanxi.run.device.cpuForced': 'CPU（已强制）',
+      'cockpit.yuanxi.run.device.cpuUnknown': 'CPU（未上报 CUDA 状态）',
+      'cockpit.yuanxi.run.device.none': '—',
+      'cockpit.yuanxi.run.deviceNote': '设备由模型服务环境决定：默认 YUANSHI_DEVICE=auto（有 CUDA 用 GPU，否则 CPU）；强制 CPU 设 YUANSHI_DEVICE=cpu；强制/恢复 GPU 设 auto 或 cuda；修改后需重启应用/服务。Mac / 无 NVIDIA 的机器可继续用 CPU，或改用规则引擎（engine=rules）；Windows 安装版仅支持 Windows，Mac 请用 DSH/脚本 + CPU。',
+      'cockpit.yuanxi.run.reasonLabel': '原因：',
+      'cockpit.yuanxi.run.reason.rules_engine': 'rules 引擎',
+      'cockpit.yuanxi.run.reason.service_unavailable': '服务不可用',
+      'cockpit.yuanxi.run.reason.no_active_model': '无 active 模型',
+      'cockpit.yuanxi.run.reason.no_valid_forecast': '当前无有效预测',
+      'cockpit.yuanxi.run.reason.no_valid_signal': '当前无有效信号',
+      'cockpit.yuanxi.run.reason.fallback_disabled': '自动回退已关闭',
+      'cockpit.yuanxi.run.reason.model_error': '模型或预测刷新失败',
+      'cockpit.yuanxi.run.reason.disabled': '元始模型未启用',
+      'cockpit.yuanxi.run.reason.unknown': '原因未上报',
+      'cockpit.yuanxi.run.banner.rulesTitle': '当前为经典规则策略引擎（yuanxi.engine=rules）',
+      'cockpit.yuanxi.run.banner.rulesBody': 'D-01 原有规则策略参与决策，YuanShi 模型不参与；模型 / GPU 仅参考。可在下方「运行与回退」切回 yuanshi（统一模型，默认）。',
+      'cockpit.yuanxi.run.banner.cpuNoCudaTitle': '未检测到可用 NVIDIA CUDA，统一模型正在 CPU 运行',
+      'cockpit.yuanxi.run.banner.cpuNoCudaTitleModel': '未检测到可用 NVIDIA CUDA，模型正在 CPU 运行',
+      'cockpit.yuanxi.run.banner.cpuNoCudaBody': '训练与推理会慢一些，功能可用。有 NVIDIA 显卡：安装 CUDA 版 PyTorch（requirements-gpu.txt），保持 YUANSHI_DEVICE=auto（默认）或 cuda；无 GPU 的电脑 / Mac 可继续用 CPU，或改用规则引擎（设置 engine=rules）。',
+      'cockpit.yuanxi.run.banner.cpuForcedTitle': '检测到 CUDA，但当前被强制使用 CPU',
+      'cockpit.yuanxi.run.banner.cpuForcedBody': '可能是 YUANSHI_DEVICE=cpu（或被配置强制）；移除该环境变量并重启服务/应用即可恢复 GPU。',
+      'cockpit.yuanxi.run.banner.cpuUnknownTitle': '当前设备为 CPU（未上报 CUDA 状态）',
+      'cockpit.yuanxi.run.banner.cpuUnknownBody': '训练与推理会慢一些，功能可用。有 NVIDIA 显卡请确认 CUDA 版 PyTorch 与 YUANSHI_DEVICE=auto；否则可继续用 CPU，或改用规则引擎（engine=rules）。',
+      'cockpit.yuanxi.run.banner.gpuTitle': 'GPU · CUDA 运行中',
+      'cockpit.yuanxi.run.banner.fallbackRulesTitle': '当前没有可用模型信号，已自动回退到经典规则策略',
+      'cockpit.yuanxi.run.banner.fallbackRulesBody': '模型恢复后会自动切回；当前由经典规则策略参与决策。',
+      'cockpit.yuanxi.run.banner.fallbackFlatTitle': '当前没有可用模型信号，回退为不开新仓（flat）',
+      'cockpit.yuanxi.run.banner.fallbackFlatBody': '已有仓位按退出规则管理；模型恢复后会自动切回。',
+      'cockpit.yuanxi.run.banner.fallbackOtherTitle': '当前模型信号不可用，已进入回退',
+      'cockpit.yuanxi.run.banner.fallbackOtherBody': '请检查下方「运行与回退」设置。',
+      'cockpit.yuanxi.run.banner.autoOffTitle': '模型暂无可用信号，且自动回退已关闭（autoFallback=false）',
+      'cockpit.yuanxi.run.banner.autoOffBody': '当前不会开新仓。可在下方「运行与回退」开启自动回退，或把「模型不可用时」设为 rules。',
       'about.title': 'D-01 Cockpit · 量化',
       'about.tagline': '一台装好：读懂今天、按纪律执行、让 AI 接管。',
       'about.version': '版本',
@@ -9841,6 +9892,7 @@ function createStore(initial) {
   'cockpit.yuanxi.unified.hint': 'One weight set covers every timeframe; each profile has its own held-out validation gate and only passing profiles take effect.',
       'cockpit.yuanxi.unified.none': 'No unified model yet — per-timeframe results appear once the service is reachable and training has completed.',
       'cockpit.yuanxi.unified.device': 'Device',
+      'cockpit.yuanxi.unified.trainingDevice': 'Trained on',
       'cockpit.yuanxi.unified.architecture': 'Architecture',
       'cockpit.yuanxi.unified.inputDim': 'Input dim',
       'cockpit.yuanxi.unified.trainDuration': 'Train time',
@@ -9882,6 +9934,56 @@ function createStore(initial) {
       'cockpit.yuanxi.unified.points': 'pts',
       'cockpit.yuanxi.unified.seriesTrain': 'train',
       'cockpit.yuanxi.unified.seriesVal': 'val',
+      'cockpit.yuanxi.run.title': 'Runtime & fallback',
+      'cockpit.yuanxi.run.engine': 'Runtime engine',
+      'cockpit.yuanxi.run.engine.yuanshi': 'yuanshi · unified model (default)',
+      'cockpit.yuanxi.run.engine.mtf': 'mtf · per-timeframe models (legacy)',
+      'cockpit.yuanxi.run.engine.ys': 'ys · legacy 8h model',
+      'cockpit.yuanxi.run.engine.rules': 'rules · classic rule strategy (no model)',
+      'cockpit.yuanxi.run.engineNote': 'Engine yuanshi uses the unified model family; the ys-unified-* prefix is the model family / training version, not the engine name. Switching to mtf / ys / rules never deletes models or state.',
+      'cockpit.yuanxi.run.fallback': 'When the model is unavailable',
+      'cockpit.yuanxi.run.fallback.rules': 'rules · fall back to the classic rule strategy (default)',
+      'cockpit.yuanxi.run.fallback.flat': 'flat · no new positions',
+      'cockpit.yuanxi.run.autoFallback': 'Auto-fallback when the model is unavailable',
+      'cockpit.yuanxi.run.save': 'Save runtime settings',
+      'cockpit.yuanxi.run.saved': 'Runtime settings saved',
+      'cockpit.yuanxi.run.note': 'Takes effect on the next tick; changing the engine does not delete models or state.',
+      'cockpit.yuanxi.run.device': 'Inference device',
+      'cockpit.yuanxi.run.device.gpu': 'GPU · CUDA',
+      'cockpit.yuanxi.run.device.cpu': 'CPU',
+      'cockpit.yuanxi.run.device.cpuNoCuda': 'CPU (no CUDA)',
+      'cockpit.yuanxi.run.device.cpuForced': 'CPU (forced)',
+      'cockpit.yuanxi.run.device.cpuUnknown': 'CPU (CUDA status not reported)',
+      'cockpit.yuanxi.run.device.none': '—',
+      'cockpit.yuanxi.run.deviceNote': 'The device comes from the model service environment: YUANSHI_DEVICE=auto (default) uses GPU when CUDA is available, otherwise CPU; set YUANSHI_DEVICE=cpu to force CPU; set auto or cuda to force/restore GPU; restart the app/service after changing it. Macs and machines without NVIDIA can stay on CPU or switch to the rule engine (engine=rules); the Windows installer supports Windows only — on Mac use DSH/scripts + CPU.',
+      'cockpit.yuanxi.run.reasonLabel': 'Reason: ',
+      'cockpit.yuanxi.run.reason.rules_engine': 'rules engine',
+      'cockpit.yuanxi.run.reason.service_unavailable': 'service unavailable',
+      'cockpit.yuanxi.run.reason.no_active_model': 'no active model',
+      'cockpit.yuanxi.run.reason.no_valid_forecast': 'no valid forecast',
+      'cockpit.yuanxi.run.reason.no_valid_signal': 'no valid signal',
+      'cockpit.yuanxi.run.reason.fallback_disabled': 'auto-fallback is disabled',
+      'cockpit.yuanxi.run.reason.model_error': 'model or forecast refresh failed',
+      'cockpit.yuanxi.run.reason.disabled': 'YuanShi is disabled',
+      'cockpit.yuanxi.run.reason.unknown': 'reason not reported',
+      'cockpit.yuanxi.run.banner.rulesTitle': 'Classic rule strategy engine is active (yuanxi.engine=rules)',
+      'cockpit.yuanxi.run.banner.rulesBody': 'D-01 classic rule strategies make the decisions; the YuanShi model is not used (model / GPU are shown for reference only). Switch back to yuanshi (unified model, default) in Runtime & fallback below.',
+      'cockpit.yuanxi.run.banner.cpuNoCudaTitle': 'No usable NVIDIA CUDA detected — the unified model is running on CPU',
+      'cockpit.yuanxi.run.banner.cpuNoCudaTitleModel': 'No usable NVIDIA CUDA detected — the model is running on CPU',
+      'cockpit.yuanxi.run.banner.cpuNoCudaBody': 'Training and inference will be slower, but everything works. With an NVIDIA GPU: install CUDA PyTorch (requirements-gpu.txt) and keep YUANSHI_DEVICE=auto (default) or cuda; machines without a GPU / Macs can stay on CPU or switch to the rule engine (engine=rules).',
+      'cockpit.yuanxi.run.banner.cpuForcedTitle': 'CUDA is available, but CPU is currently forced',
+      'cockpit.yuanxi.run.banner.cpuForcedBody': 'This is likely YUANSHI_DEVICE=cpu (or forced by config); remove that environment variable and restart the service/app to restore GPU.',
+      'cockpit.yuanxi.run.banner.cpuUnknownTitle': 'Running on CPU (CUDA status not reported)',
+      'cockpit.yuanxi.run.banner.cpuUnknownBody': 'Training and inference will be slower, but everything works. If this machine has an NVIDIA GPU, make sure CUDA PyTorch is installed and YUANSHI_DEVICE=auto; otherwise stay on CPU or switch to the rule engine (engine=rules).',
+      'cockpit.yuanxi.run.banner.gpuTitle': 'GPU · CUDA running',
+      'cockpit.yuanxi.run.banner.fallbackRulesTitle': 'No usable model signal — automatically falling back to the classic rule strategy',
+      'cockpit.yuanxi.run.banner.fallbackRulesBody': 'Switches back automatically when the model recovers; the classic rule strategy is deciding now.',
+      'cockpit.yuanxi.run.banner.fallbackFlatTitle': 'No usable model signal — falling back to flat (no new positions)',
+      'cockpit.yuanxi.run.banner.fallbackFlatBody': 'Existing positions are managed by the exit rules; switches back automatically when the model recovers.',
+      'cockpit.yuanxi.run.banner.fallbackOtherTitle': 'Model signal unavailable — fallback is active',
+      'cockpit.yuanxi.run.banner.fallbackOtherBody': 'Check the Runtime & fallback settings below.',
+      'cockpit.yuanxi.run.banner.autoOffTitle': 'No usable model signal and auto-fallback is off (autoFallback=false)',
+      'cockpit.yuanxi.run.banner.autoOffBody': 'No new positions will be opened. Enable auto-fallback in Runtime & fallback below, or set "When the model is unavailable" to rules.',
       'about.title': 'D-01 Cockpit',
       'about.tagline': 'One install: read the tape, trade the plan, let an AI take over.',
       'about.version': 'Version',
@@ -10837,6 +10939,10 @@ function createStore(initial) {
       const [yxStalePolicy, setYxStalePolicy] = useState('flatten')
       // 统一模型效果面板当前选中的 profile（'12h|1' 等）；null 时按 config/通过列表推导默认值。
       const [yxProfileKey, setYxProfileKey] = useState(null)
+      // 运行与回退草稿（engine / fallbackEngine / autoFallback），随 status.config 同步，轮询不覆盖正在编辑的值。
+      const [yxEngineDraft, setYxEngineDraft] = useState('yuanshi')
+      const [yxFallbackDraft, setYxFallbackDraft] = useState('rules')
+      const [yxAutoFallbackDraft, setYxAutoFallbackDraft] = useState(true)
       const [dragging, setDragging] = useState(false)
       const [narrow, setNarrow] = useState(false)
       const [uiConfig, setUiConfig] = useState(null)
@@ -10915,12 +11021,20 @@ function createStore(initial) {
           setYuanxi(data)
           setYxLoadError(null)
           const cfg = data.config ?? {}
-          const signature = `${cfg.baseUrl ?? ''}|${cfg.stalePolicy ?? ''}`
+          // 引擎草稿：旧 unified 归一化为 yuanshi；未知值回退 yuanshi。fallbackEngine 默认 rules、autoFallback 默认 true。
+          const rawEngine = String(cfg.engine ?? data.engine ?? '').toLowerCase()
+          const draftEngine = ['mtf', 'ys', 'rules'].includes(rawEngine) ? rawEngine : 'yuanshi'
+          const draftFallback = cfg.fallbackEngine === 'flat' ? 'flat' : 'rules'
+          const draftAuto = cfg.autoFallback !== false
+          const signature = `${cfg.baseUrl ?? ''}|${cfg.stalePolicy ?? ''}|${draftEngine}|${draftFallback}|${draftAuto}`
           // 只有服务端配置真的变了才覆盖草稿；15s 轮询不会打断正在输入/选择的用户。
           if (yxDraftRef.current !== signature) {
             yxDraftRef.current = signature
             setYxBaseUrl(cfg.baseUrl == null ? '' : String(cfg.baseUrl))
             setYxStalePolicy(cfg.stalePolicy === 'hold' ? 'hold' : 'flatten')
+            setYxEngineDraft(draftEngine)
+            setYxFallbackDraft(draftFallback)
+            setYxAutoFallbackDraft(draftAuto)
           }
         }).catch((error) => {
           setYxLoadError(yxErrorText(error, 'status unavailable'))
@@ -11302,7 +11416,23 @@ function createStore(initial) {
         const isUnifiedModel = (m) => Boolean(m && typeof m === 'object' && (m.kind === 'unified' || (m.profiles && typeof m.profiles === 'object')))
         const unifiedModels = models.filter(isUnifiedModel)
         const unified = unifiedModels.find((m) => m.status === 'active') ?? unifiedModels[0] ?? null
-        const unifiedEngine = yxText(yuanxi?.engine ?? cfg.engine ?? '', '') === 'unified'
+        // 引擎标识统一显示 yuanshi：旧 unified 只是别名；模型家族/版本前缀仍是 ys-unified-*（不要改 kind/profiles 判断）。
+        const engineRaw = yxText(yuanxi?.engine ?? cfg.engine ?? '', '').toLowerCase()
+        const engineKind = engineRaw === 'unified' ? 'yuanshi' : engineRaw
+        const unifiedEngine = engineKind === 'yuanshi'
+        // 运行提示/设置用的设备与回退字段（平台新契约；缺失时降级不误报）。
+        const cudaAvailable = typeof svc.cudaAvailable === 'boolean' ? svc.cudaAvailable : null
+        const runDeviceRaw = yxText(svc.device ?? yuanxi?.device ?? '', '').toLowerCase()
+        const runIsGpu = /cuda|gpu/.test(runDeviceRaw)
+        const runIsCpu = /^cpu/.test(runDeviceRaw)
+        const runDeviceTitle = [svc.gpuName, svc.torchVersion ? `torch ${svc.torchVersion}` : '', svc.torchCudaVersion ? `CUDA ${svc.torchCudaVersion}` : '', svc.device ? `device ${svc.device}` : ''].filter(Boolean).join(' · ') || undefined
+        const fallbackInfo = yuanxi?.fallback && typeof yuanxi.fallback === 'object' ? yuanxi.fallback : null
+        const runReasonText = (reason) => {
+          if (!reason) return t('cockpit.yuanxi.run.reason.unknown')
+          const key = `cockpit.yuanxi.run.reason.${String(reason).toLowerCase()}`
+          const label = t(key)
+          return label && label !== key ? label : yxText(reason)
+        }
 
         const cardStyle = { display: 'flex', flexDirection: 'column', gap: 10, padding: 12, borderRadius: 8, background: 'var(--dsw-alias-bg-layer-2)', border: `1px solid ${LINE}` }
         const chipStyle = (color, small) => ({
@@ -11577,12 +11707,16 @@ function createStore(initial) {
             return n >= 1024 ? `${(n / 1024).toFixed(1)} GB` : `${Math.round(n)} MB`
           }
 
-          // 设备：模型顶层 device 优先，其次 training.device / status.service.device（/health）。
-          const engineRaw = yxText(yuanxi?.engine ?? cfg.engine ?? '', '')
-          const deviceValue = unified.device ?? uTw.device ?? svc.device ?? yuanxi?.device ?? ''
+          // 运行设备：/health 的 device 优先（无 GPU 时这里会是 CPU），
+          // 服务不可用/未上报时才退回模型训练时记录的 device；训练设备保留在 tooltip。
+          const runtimeDeviceValue = svc.device ?? yuanxi?.device ?? ''
+          const trainingDeviceValue = unified.device ?? uTw.device ?? ''
+          const deviceValue = runtimeDeviceValue || trainingDeviceValue || ''
           const deviceRaw = typeof deviceValue === 'object' && deviceValue ? yxText(deviceValue.type ?? deviceValue.name ?? deviceValue.device ?? '', '') : yxText(deviceValue, '')
           const isGpu = /cuda|gpu/i.test(deviceRaw)
           const deviceLabel = !deviceRaw ? '—' : isGpu ? (deviceRaw.toLowerCase() === 'gpu' ? 'GPU' : `GPU · ${deviceRaw.toUpperCase()}`) : /^cpu/i.test(deviceRaw) ? 'CPU' : deviceRaw
+          const trainingDeviceRaw = typeof trainingDeviceValue === 'object' && trainingDeviceValue ? yxText(trainingDeviceValue.type ?? trainingDeviceValue.name ?? trainingDeviceValue.device ?? '', '') : yxText(trainingDeviceValue, '')
+          const deviceTitle = trainingDeviceRaw ? `${t('cockpit.yuanxi.unified.trainingDevice')}: ${trainingDeviceRaw}` : undefined
           const architecture = yxText(unified.architecture ?? unified.arch ?? '', '')
           const inputDim = unified.input_dim ?? unified.inputDim ?? unified.input_dimension ?? null
           const versionText = yxText(unified.version ?? unified.id ?? '—')
@@ -11823,7 +11957,7 @@ function createStore(initial) {
             h('span', { style: { fontSize: 9.5, color: MUTED, lineHeight: 1.4, whiteSpace: 'nowrap' } }, label),
             h('span', { style: { fontSize: 11.5, fontWeight: 650, color: color ?? INK, lineHeight: 1.45, fontVariantNumeric: 'tabular-nums', wordBreak: 'break-word' } }, value))
           const statTiles = [
-            statTile(t('cockpit.yuanxi.unified.device'), deviceLabel, isGpu ? BRAND : INK),
+          statTile(t('cockpit.yuanxi.unified.device'), deviceLabel, isGpu ? BRAND : INK, deviceTitle),
             statTile(t('cockpit.yuanxi.unified.architecture'), architecture || '—', INK, architecture || undefined),
             statTile(t('cockpit.yuanxi.unified.inputDim'), inputDim != null ? yxText(inputDim) : '—'),
             statTile(t('cockpit.yuanxi.unified.trainDuration'), fmtDuration(durationMs)),
@@ -11847,7 +11981,7 @@ function createStore(initial) {
               h('span', { style: { fontSize: 13, fontWeight: 700, color: INK, letterSpacing: '0.01em' } }, `◆ ${t('cockpit.yuanxi.unified.title')}`),
               chip('YuanShi-Unified', BRAND),
               chip(t('cockpit.yuanxi.unified.single'), BRAND),
-              engineRaw ? chip(`${t('cockpit.yuanxi.unified.engine')} ${engineRaw}`, BRAND) : null,
+              engineKind ? chip(`${t('cockpit.yuanxi.unified.engine')} ${engineKind}`, BRAND) : null,
               profileRows.length ? chip(`${profileRows.length} ${t('cockpit.yuanxi.unified.profileUnit')}`, MUTED) : null,
               uStatus ? chip(modelStatusLabel(uStatus), modelStatusColor(uStatus)) : null,
               h('span', { style: { fontSize: 11, color: MUTED } }, t('cockpit.yuanxi.unified.version')),
@@ -11932,9 +12066,121 @@ function createStore(initial) {
               h('span', { style: { fontSize: 13, fontWeight: 700, color: INK, letterSpacing: '0.01em' } }, `◆ ${t('cockpit.yuanxi.unified.title')}`),
               chip('YuanShi-Unified', BRAND),
               chip(t('cockpit.yuanxi.unified.single'), BRAND),
-              chip(`${t('cockpit.yuanxi.unified.engine')} unified`, BRAND)),
+              chip(`${t('cockpit.yuanxi.unified.engine')} ${engineKind || 'yuanshi'}`, BRAND)),
             h('div', { style: { fontSize: 11, color: MUTED, lineHeight: 1.6 } }, t('cockpit.yuanxi.unified.none')))
         }
+
+        // ── 运行提示 banner（rules / 回退 / 自动回退关闭 / CPU 无 CUDA / 强制 CPU / GPU 正常）──
+        // 只在元始页顶部、服务状态下方显示；不遮主内容，不新增关闭按钮。engine='rules' 时不再基于
+        // 模型/GPU 状态误报 CPU 提示；fallback.reason='rules_engine' 由 rules 提示覆盖，不重复。
+        const runBanners = []
+        if (engineKind === 'rules') {
+          runBanners.push({ key: 'rules', color: BRAND, title: t('cockpit.yuanxi.run.banner.rulesTitle'), body: t('cockpit.yuanxi.run.banner.rulesBody') })
+        } else if (engineKind === 'yuanshi' || engineKind === 'mtf' || engineKind === 'ys' || engineKind === '') {
+          const fb = fallbackInfo
+          const fbTo = fb && typeof fb.to === 'string' ? fb.to.toLowerCase() : ''
+          const fbReason = fb && typeof fb.reason === 'string' ? fb.reason : ''
+          if (fb && fb.active === true) {
+            if (fbTo === 'flat') {
+              runBanners.push({ key: 'fallback-flat', color: WARN, title: t('cockpit.yuanxi.run.banner.fallbackFlatTitle'), body: `${t('cockpit.yuanxi.run.reasonLabel')}${runReasonText(fbReason)} · ${t('cockpit.yuanxi.run.banner.fallbackFlatBody')}` })
+            } else if (fbTo === 'rules' && fbReason !== 'rules_engine') {
+              runBanners.push({ key: 'fallback-rules', color: WARN, title: t('cockpit.yuanxi.run.banner.fallbackRulesTitle'), body: `${t('cockpit.yuanxi.run.reasonLabel')}${runReasonText(fbReason)} · ${t('cockpit.yuanxi.run.banner.fallbackRulesBody')}` })
+            } else if (fbTo !== 'rules') {
+              runBanners.push({ key: 'fallback-other', color: WARN, title: t('cockpit.yuanxi.run.banner.fallbackOtherTitle'), body: `${t('cockpit.yuanxi.run.reasonLabel')}${runReasonText(fbReason)} · ${t('cockpit.yuanxi.run.banner.fallbackOtherBody')}` })
+            }
+          } else if (fb && fb.active === false && (fb.wouldFallback === true || fbReason === 'fallback_disabled')) {
+            const cause = fbReason && fbReason !== 'fallback_disabled' ? `${t('cockpit.yuanxi.run.reasonLabel')}${runReasonText(fbReason)} · ` : ''
+            runBanners.push({ key: 'auto-off', color: WARN, title: t('cockpit.yuanxi.run.banner.autoOffTitle'), body: `${cause}${t('cockpit.yuanxi.run.banner.autoOffBody')}` })
+          }
+          // CPU 提示：设备必须明确为 cpu 且服务未标记离线；cudaAvailable 缺失/未上报时不误报“无 CUDA”。
+          if (runIsCpu && svc.ok !== false) {
+            if (cudaAvailable === false) {
+              runBanners.push({
+                key: 'cpu-no-cuda', color: WARN,
+                title: t(engineKind === 'yuanshi' ? 'cockpit.yuanxi.run.banner.cpuNoCudaTitle' : 'cockpit.yuanxi.run.banner.cpuNoCudaTitleModel'),
+                body: t('cockpit.yuanxi.run.banner.cpuNoCudaBody'),
+              })
+            } else if (cudaAvailable === true) {
+              runBanners.push({ key: 'cpu-forced', color: WARN, title: t('cockpit.yuanxi.run.banner.cpuForcedTitle'), body: t('cockpit.yuanxi.run.banner.cpuForcedBody') })
+            } else {
+              runBanners.push({ key: 'cpu-unknown', color: WARN, title: t('cockpit.yuanxi.run.banner.cpuUnknownTitle'), body: t('cockpit.yuanxi.run.banner.cpuUnknownBody') })
+            }
+          }
+        }
+        const gpuRunning = runIsGpu && svc.ok !== false
+        const bannerBg = (color) => color === BRAND ? 'rgba(59,130,246,0.09)' : color === DOWN ? 'rgba(48,164,108,0.08)' : 'rgba(217,166,54,0.10)'
+        const runBanner = (runBanners.length || gpuRunning)
+          ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6 } },
+            runBanners.map((banner) => h('div', {
+              key: banner.key,
+              role: 'status',
+              'data-run-banner': banner.key,
+              style: { display: 'flex', flexDirection: 'column', gap: 2, padding: '8px 11px', borderRadius: 8, border: `1px solid ${banner.color}`, background: bannerBg(banner.color), lineHeight: 1.55 },
+            },
+              h('div', { style: { display: 'flex', alignItems: 'flex-start', gap: 6, fontSize: 11.5, fontWeight: 650, color: INK } },
+                h('span', { style: { color: banner.color, flexShrink: 0 } }, banner.color === BRAND ? '◆' : '▲'),
+                h('span', null, banner.title)),
+              h('div', { style: { fontSize: 10.5, color: INK, opacity: 0.86, paddingLeft: 16, wordBreak: 'break-word' } }, banner.body))),
+            gpuRunning
+              ? h('div', { 'data-run-banner': 'gpu-ok', style: { display: 'flex', alignItems: 'center', gap: 6, padding: '5px 10px', borderRadius: 8, border: `1px solid ${DOWN}`, background: 'rgba(48,164,108,0.08)', fontSize: 10.5, fontWeight: 600, color: INK } },
+                h('span', { style: { width: 6, height: 6, borderRadius: 999, background: DOWN, flexShrink: 0 } }),
+                t('cockpit.yuanxi.run.banner.gpuTitle'))
+              : null)
+          : null
+
+        // ── 运行与回退设置卡（engine / fallbackEngine / autoFallback + 只读设备说明）──────────
+        // 保存走现有 yxAct('run','config',...) → POST /d01/api/yuanxi/config，body 恰为三个 key；
+        // 成功/失败后由 yxAct 立即 reload status。切到 rules/mtf/ys 不会清空本地模型/状态。
+        const runDeviceLabel = runIsGpu
+          ? t('cockpit.yuanxi.run.device.gpu')
+          : runIsCpu
+            ? (cudaAvailable === false ? t('cockpit.yuanxi.run.device.cpuNoCuda') : cudaAvailable === true ? t('cockpit.yuanxi.run.device.cpuForced') : t('cockpit.yuanxi.run.device.cpuUnknown'))
+            : t('cockpit.yuanxi.run.device.none')
+        const runDeviceColor = runIsGpu ? DOWN : runIsCpu ? (cudaAvailable === true ? WARN : INK) : MUTED
+        const runSelectStyle = { ...selectStyle, minWidth: 200, maxWidth: '100%' }
+        const runEngineOptions = [['yuanshi', 'cockpit.yuanxi.run.engine.yuanshi'], ['mtf', 'cockpit.yuanxi.run.engine.mtf'], ['ys', 'cockpit.yuanxi.run.engine.ys'], ['rules', 'cockpit.yuanxi.run.engine.rules']]
+        const runFallbackOptions = [['rules', 'cockpit.yuanxi.run.fallback.rules'], ['flat', 'cockpit.yuanxi.run.fallback.flat']]
+        const saveRunSettings = () => {
+          if (yxBusy) return
+          yxAct('run', 'config', { engine: yxEngineDraft, fallbackEngine: yxFallbackDraft, autoFallback: yxAutoFallbackDraft === true }, 'cockpit.yuanxi.run.saved')
+        }
+        const runCard = h('div', { style: cardStyle },
+          h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+            h('span', { style: { fontSize: 11.5, fontWeight: 650, color: INK } }, t('cockpit.yuanxi.run.title')),
+            h('span', { style: { marginLeft: 'auto', display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 10.5, color: MUTED } },
+              h('span', null, `${t('cockpit.yuanxi.run.device')}:`),
+              h('span', { 'data-run-device': 'true', title: runDeviceTitle, style: { fontWeight: 650, color: runDeviceColor } }, runDeviceLabel))),
+          h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+            h('span', { style: { fontSize: 11, color: MUTED, minWidth: 110 } }, t('cockpit.yuanxi.run.engine')),
+            h('select', {
+              value: yxEngineDraft, 'aria-label': t('cockpit.yuanxi.run.engine'),
+              onChange: (event) => setYxEngineDraft(['yuanshi', 'mtf', 'ys', 'rules'].includes(event.target.value) ? event.target.value : 'yuanshi'),
+              style: runSelectStyle,
+            }, runEngineOptions.map(([value, key]) => h('option', { key: value, value }, t(key)))),
+            h('span', { style: { fontSize: 10, color: MUTED, lineHeight: 1.5, flex: '1 1 260px' } }, t('cockpit.yuanxi.run.engineNote'))),
+          h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+            h('span', { style: { fontSize: 11, color: MUTED, minWidth: 110 } }, t('cockpit.yuanxi.run.fallback')),
+            h('select', {
+              value: yxFallbackDraft, 'aria-label': t('cockpit.yuanxi.run.fallback'),
+              onChange: (event) => setYxFallbackDraft(event.target.value === 'flat' ? 'flat' : 'rules'),
+              style: runSelectStyle,
+            }, runFallbackOptions.map(([value, key]) => h('option', { key: value, value }, t(key)))),
+            h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: 5, fontSize: 11, color: INK, cursor: 'pointer' } },
+              h('input', {
+                type: 'checkbox', checked: yxAutoFallbackDraft === true,
+                'aria-label': t('cockpit.yuanxi.run.autoFallback'),
+                onChange: (event) => setYxAutoFallbackDraft(event.target.checked === true),
+                style: { width: 14, height: 14, accentColor: BRAND, verticalAlign: 'middle', margin: 0 },
+              }),
+              t('cockpit.yuanxi.run.autoFallback')),
+            h('div', { style: { marginLeft: 'auto' } },
+              actionBtn(yxBusy === 'run' ? t('cockpit.yuanxi.saving') : t('cockpit.yuanxi.run.save'), saveRunSettings, { primary: true }))),
+          h('div', { style: { fontSize: 10.5, color: MUTED, lineHeight: 1.6 } }, t('cockpit.yuanxi.run.note')),
+          h('div', { style: { borderTop: `1px dashed ${LINE}`, paddingTop: 8, display: 'flex', flexDirection: 'column', gap: 3, fontSize: 10.5, color: MUTED, lineHeight: 1.6 } },
+            h('div', null,
+              h('span', { style: { fontWeight: 600, color: INK } }, `${t('cockpit.yuanxi.run.device')}: `),
+              h('span', { title: runDeviceTitle, style: { fontWeight: 650, color: runDeviceColor } }, runDeviceLabel)),
+            h('div', { style: { wordBreak: 'break-word' } }, t('cockpit.yuanxi.run.deviceNote'))))
 
         const forecastCard = h('div', { style: cardStyle },
           sectionTitle(t('cockpit.yuanxi.forecasts'), h('span', { style: { fontSize: 10, color: MUTED } }, String(forecasts.filter(rowHasData).length))),
@@ -12041,7 +12287,7 @@ function createStore(initial) {
             : h('div', { style: { fontSize: 11, color: MUTED, padding: '4px 0' } }, t('cockpit.yuanxi.jobs.empty')))
 
         body = h('div', { style: { flex: 1, minHeight: 0, overflow: 'auto', padding: 16, display: 'flex', flexDirection: 'column', gap: 14 } },
-          statusCard, unifiedCard, configCard, forecastCard, modelCard, jobsCard)
+          statusCard, runBanner, unifiedCard, runCard, configCard, forecastCard, modelCard, jobsCard)
       } else if (view === 'market') {
         body = h('div', { style: { flex: 1, minHeight: 0, height: '100%', overflow: 'hidden' } },
           h(marketPanel, { t: marketT, locale }))

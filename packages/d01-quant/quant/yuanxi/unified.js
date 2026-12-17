@@ -31,6 +31,13 @@ export function unifiedClient(client) {
   return api
 }
 
+/**
+ * Engine-name alias: engine 'yuanshi' selects its family client as
+ * `${engine}Client` (see scripts/yuanshi-control.mjs). Same object/factory as
+ * `unifiedClient`; the `ys-unified-*` model family name is unchanged.
+ */
+export const yuanshiClient = unifiedClient
+
 /** Build the requested profile list from a timeframe subset. */
 export function unifiedProfileList({ timeframes = null, horizonBars = 1 } = {}) {
   const H = mtfHorizonBars(horizonBars)

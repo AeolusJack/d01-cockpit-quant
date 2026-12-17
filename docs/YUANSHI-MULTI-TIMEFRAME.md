@@ -1,11 +1,11 @@
 # YUANSHI 多周期（engine=mtf）
 
 > 分支：`feat/yuanshi-integration` · 实现基线：2026-12-17 工作树；2026-12-18 增加多周期上下文输入。
-> **本文是 legacy：逐周期模型（`engine=mtf`）。新默认是统一模型 `engine=unified`，见 [YUANSHI-UNIFIED.md](YUANSHI-UNIFIED.md)；首次使用见 [YUANSHI-QUICKSTART.md](YUANSHI-QUICKSTART.md)；`engine=ys` 见 [YUANSHI-INTEGRATION.md](YUANSHI-INTEGRATION.md)。**
+> **本文是 legacy：逐周期模型（`engine=mtf`）。新默认是统一模型 `engine=yuanshi`（旧值 `unified` 仍可读，归一化为 `yuanshi`），见 [YUANSHI-UNIFIED.md](YUANSHI-UNIFIED.md)；首次使用见 [YUANSHI-QUICKSTART.md](YUANSHI-QUICKSTART.md)；`engine=ys` 见 [YUANSHI-INTEGRATION.md](YUANSHI-INTEGRATION.md)；无 GPU/CPU、规则引擎与运行回退见 [RUNTIME-COMPATIBILITY.md](RUNTIME-COMPATIBILITY.md)。**
 
 `engine=mtf` 是 YUANSHI-MTF 模型族：按 `(timeframe, horizonBars)` 独立训练、验证和激活。每个模型以基础周期的 24×19 窗口为主输入，并可追加若干上下文周期的 8 项摘要特征（见 3.3）；上下文为空时退回 456 维基础模型。它与 `engine=ys`（43 因子、1 小时 bar、8 小时持有，`ys-perps-0.2.0`）不共享权重；`ys` 的权重与配置不能直接用于 3m/5m/15m/4h/12h/24h。
 
-2026-12-18 起，一键脚本默认改为统一模型（[YUANSHI-UNIFIED.md](YUANSHI-UNIFIED.md)）：一套 `538→384→192→3` 权重覆盖 8 个 profile。逐周期 MTF 保留为 legacy，用于对比与回退：`yuanshi-mtf-train.ps1`、`train-mtf`、`start-yuanshi-paper.ps1 -Engine mtf`、`POST /d01/api/yuanxi/mtf/train`、`/v1/mtf/*` 均保留，行为与门槛不变。本文的 4.3/4.4 结果保留为 legacy 对比；同一批数据下统一模型为 4h/8h/12h 过门（见统一模型文档 6.1）。
+2026-12-18 起，一键脚本默认改为统一模型（[YUANSHI-UNIFIED.md](YUANSHI-UNIFIED.md)）：一套 `538→384→192→3` 权重覆盖 8 个 profile。逐周期 MTF 保留为 legacy，用于对比与回退：`yuanshi-mtf-train.ps1`、`train-mtf`、`start-yuanshi-paper.ps1 -Engine mtf`、`POST /d01/api/yuanxi/mtf/train`、`/v1/mtf/*` 均保留，行为与门槛不变。`engine` 取值见 [RUNTIME-COMPATIBILITY.md](RUNTIME-COMPATIBILITY.md)：`yuanshi`（统一模型，默认）、`mtf`、`ys`、`rules`（经典规则）；`unified` 作为旧别名仍可读。本文的 4.3/4.4 结果保留为 legacy 对比；同一批数据下统一模型为 4h/8h/12h 过门（见统一模型文档 6.1）。
 
 ## 1. 范围
 
@@ -14,7 +14,7 @@
 - 平台按配置的周期采集、调用服务、按信号执行；账户、杠杆、止损/目标、移动止损、相关性/集中度、对账与恢复暂停仍由 D-01 原有逻辑负责。
 - MTF 只用量价因子（含上下文的 8 项量价摘要），不使用资金费、持仓量、宏观与 ETF 数据；标签只含价格收益，资金费由纸面账本或交易所结算处理。这些输入仍属于 `engine=ys` 与盘面大脑。
 - MTF 预测不写预测台账，不自动回流训练，没有后台自动训练或自动替换；更新模型靠重新拉历史训练。`ys` 的预测 → 标签 → 挑战者训练链路不受影响。
-- 本 legacy 路径的配置 `timeframe=12h`、`horizonBars=1`（`engine` 出厂默认仍是 `ys`；需要脚本或配置显式切到 `mtf`）。**2026-12-17 默认数据（含默认多周期上下文）下，逐周期 MTF 只有 `12h|1` 通过验证门；其余 7 个周期为 `rejected`，没有 active 模型，不是可交易周期。** 无上下文基线同样只有 `12h|1` 过门，见 4.4。新默认统一模型见 [YUANSHI-UNIFIED.md](YUANSHI-UNIFIED.md)（4h/8h/12h 过门）。
+- 本 legacy 路径的配置 `timeframe=12h`、`horizonBars=1`（1.0.54 出厂默认 `engine=yuanshi`；旧配置可能仍是 `ys`；跑 MTF 需要脚本或配置显式切到 `mtf`）。**2026-12-17 默认数据（含默认多周期上下文）下，逐周期 MTF 只有 `12h|1` 通过验证门；其余 7 个周期为 `rejected`，没有 active 模型，不是可交易周期。** 无上下文基线同样只有 `12h|1` 过门，见 4.4。新默认统一模型见 [YUANSHI-UNIFIED.md](YUANSHI-UNIFIED.md)（171257 快照 4h/8h/12h 过门；17:26Z 复跑 12h/24h）。
 
 ## 2. 周期、网格与 tick
 
@@ -217,17 +217,17 @@ MTF 的预测与模型走同一个服务进程；平台不读取模型权重，�
 .\scripts\status-yuanshi.ps1
 .\scripts\stop-yuanshi.ps1
 
-# 注意：start-yuanshi-paper.ps1 现默认 Engine=unified、Timeframe=auto（新默认）。
+# 注意：start-yuanshi-paper.ps1 现默认 Engine=yuanshi、Timeframe=auto（新默认）。
 # 跑 legacy 逐周期 MTF 必须显式 -Engine mtf；Timeframe 默认 12h、HorizonBars=1
 .\scripts\start-yuanshi-paper.ps1 -Engine mtf -Timeframe 12h -HorizonBars 1
-# 指定目标与品种（-Symbols / -HistoryBars / -ForceTrain 在 Engine=mtf 与 unified 下生效）
+# 指定目标与品种（-Symbols / -HistoryBars / -ForceTrain 在 Engine=mtf 与 yuanshi 下生效）
 .\scripts\start-yuanshi-paper.ps1 -Engine mtf -Timeframe 12h -HorizonBars 1 -ProfitPct 2 -LossPct 1 -Hours 24 -MaxTrades 40 -Symbols BTC,ETH
 .\scripts\stop-yuanshi-paper.ps1
 ```
 
-- `start-yuanshi-paper.ps1` 的流程：启动服务 → 若所选 `(timeframe, horizonBars)` 没有 active（或带 `-ForceTrain`）则先训练 → 把 `universe` 设为所选加密永续 → 启动 headless 纸面 runner。不传 `-Symbols` 时训练与交易都用四品种（`BTC/ETH/SOL/BNB`）；传 `-Symbols` 时两者都只用传入品种。脚本会重写 `config.universe`，之后跑普通会话前需要时在配置里改回。**该脚本现默认 `Engine=unified`；legacy MTF 必须加 `-Engine mtf`。**
+- `start-yuanshi-paper.ps1` 的流程：启动服务 → 若所选 `(timeframe, horizonBars)` 没有 active（或带 `-ForceTrain`）则先训练 → 把 `universe` 设为所选加密永续 → 启动 headless 纸面 runner。不传 `-Symbols` 时训练与交易都用四品种（`BTC/ETH/SOL/BNB`）；传 `-Symbols` 时两者都只用传入品种。脚本会重写 `config.universe`，之后跑普通会话前需要时在配置里改回。**该脚本现默认 `Engine=yuanshi`；legacy MTF 必须加 `-Engine mtf`。**
 - 训练与实时刷新会自动带上 3.3 的默认上下文；无需额外参数。训练请求因此比 456 维模式大（15m + 7 个上下文实测约 5.76MB；拉取约 27 秒、训练约 8.75 秒），训练耗时略增；预测时若某个上下文采集失败，该品种会被服务跳过，不会零填。
-- 参数：`-Engine unified|mtf|ys`（默认 `unified`）、`-Timeframe`（unified 下默认 `auto`；mtf 下默认 `12h`）、`-HorizonBars`、`-ProfitPct`、`-LossPct`、`-Hours`、`-MaxTrades`、`-Symbols`、`-HistoryBars`、`-TickSeconds`、`-ForceTrain`、`-Port`、`-Python`、`-Repo`、`-ServiceHome`。`-Engine ys` 走 8 小时永续模型。`-Symbols`、`-HistoryBars`、`-ForceTrain` 在 `-Engine mtf` 与 `-Engine unified` 时生效；`-TickSeconds` 不传时 runner 按周期取默认 tick。
+- 参数：`-Engine yuanshi|mtf|ys|rules`（默认 `yuanshi`；旧值 `unified` 仍接受；`rules` 是经典 D-01 规则、不使用模型预测）、`-Timeframe`（yuanshi 下默认 `auto`；mtf 下默认 `12h`）、`-HorizonBars`、`-ProfitPct`、`-LossPct`、`-Hours`、`-MaxTrades`、`-Symbols`、`-HistoryBars`、`-TickSeconds`、`-ForceTrain`、`-Port`、`-Python`、`-Repo`、`-ServiceHome`。`-Engine ys` 走 8 小时永续模型。`-Symbols`、`-HistoryBars`、`-ForceTrain` 在 `-Engine mtf` 与 `-Engine yuanshi` 时生效；`-TickSeconds` 不传时 runner 按周期取默认 tick。运行回退（模型无信号时 `rules`/`flat`）由 `yuanxi.autoFallback`/`fallbackEngine` 控制，见 [RUNTIME-COMPATIBILITY.md](RUNTIME-COMPATIBILITY.md)。
 - 纸面 runner 使用 D-01 同一套 `engine` / `paper` / `risk` 与同一本纸面账本，不是独立账本。它拒绝 `trading.mode=live`（退出码 2）；脚本本身不会把 `trading.mode` 改为 live。实盘仍走 D-01 原流程。
 - runner 启动时需要 state 目录的 runtime lock。DSH 中加载着 D-01 量化实例时它持锁，runner 会退出（日志写 `状态目录已被另一个 D-01 实例持有`）；先让 DSH 里的 D-01 量化实例退出（卸载/停用插件或退出 DSH；只停止一轮会话不释放锁），或直接用面板启动纸面会话和训练。
 - 止盈、止损、时长、最多笔数只是本轮的停止条件，任意一条触发即停止并写复盘；不保证盈利。
@@ -266,7 +266,7 @@ MTF 的预测与模型走同一个服务进程；平台不读取模型权重，�
 | 服务单测 | `python -m unittest discover -s yuanxi_service/tests -p "test_*.py"` → 179 tests OK（121 YS + `yuanxi_service/tests/test_mtf.py` 45：MTF 33 + 上下文 `MtfContext*` 12 + 统一模型 `test_unified.py` 13） |
 | 全量回归 | `node --test "tests/*.test.mjs"` → 411 项：410 pass；1 fail 为本机未授予 Windows 符号链接权限的 `import-export` 用例（环境问题，不是本次改动） |
 | 真实数据训练（legacy 逐周期 MTF，多周期上下文） | 2026-12-17 16:37–16:40 UTC 左右，真实 Binance 历史、默认根数、4 品种、H=1、3.3 默认上下文：8 个周期仅 `12h|1` 过门并 active（`ys-mtf-12h-1b-20261217-163941`，acc 0.510000、val_net_mean +0.00007019），其余 7 个 `rejected`；15m/5m/8h 方向准确率较基线提升但扣费后仍为负（见 4.3） |
-| 统一模型（新默认） | 同一批 2026-12-17 默认数据下，`engine=unified` 的 8 个 profile 中 `4h/8h/12h` 过门并 active（`ys-unified-20261217-171257`）；逐周期 MTF 仅 `12h`。对比、GPU 与缓存见 [YUANSHI-UNIFIED.md](YUANSHI-UNIFIED.md) 第 6、8、9 节 |
+| 统一模型（新默认） | 同一批 2026-12-17 默认数据下，`engine=yuanshi` 的 8 个 profile 中 `4h/8h/12h` 过门并 active（`ys-unified-20261217-171257`）；逐周期 MTF 仅 `12h`。对比、GPU 与缓存见 [YUANSHI-UNIFIED.md](YUANSHI-UNIFIED.md) 第 6、8、9 节 |
 | 上下文训练实测 | 15m 默认上下文：请求体 5.76MB（<8MB）、拉取约 27 秒、默认参数训练 8.75 秒、样本 7804 / 训练 6244 / 验证 1560、val_loss 0.0501；额外 5m H=2/H=3、3m H=2 rejected；15m H=2/H=4、8h H=2 因 Binance 418 限流未完成 |
 | 真实 12h 纸面 runner（无上下文 12h active） | 隔离状态目录、真实公开行情与 2026-12-17 的 12h active 模型：`engine=mtf, timeframe=12h, horizonBars=1` 的 headless runner 在 tick 2 后持有 `BTCUSDT`、`ETHUSDT` 两笔 long，`strategyIds=["yuanshi"]`；权益 100,000 → 99,952.01（含开仓成本），`failures=0`。该模型 `context_timeframes=[]`，当前 runner 附带默认上下文时它按 meta 忽略 `context_bars` |
 | 跨进程 E2E | `node scripts/yuanshi-e2e.mjs` → PASS（`engine=ys` 预测 → 标签 → 训练 → 晋升 → 回退） |

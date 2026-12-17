@@ -268,7 +268,9 @@ async function trainMtfAction({ configure = !flag('no-configure'), quiet = false
   const { loadConfig, saveConfig } = await import('../packages/d01-quant/quant/config.js')
   const config = loadConfig()
   const cfg = resolveYuanxiConfig(config)
-  const timeframe = opt('timeframe', cfg.timeframe)
+  const timeframeOptRaw = opt('timeframe', cfg.timeframe)
+  // `--timeframe auto` (the PS1 default) means "use the configured/default timeframe".
+  const timeframe = timeframeOptRaw === 'auto' ? cfg.timeframe : timeframeOptRaw
   if (!normalized.MTF_TIMEFRAMES[timeframe]) throw new Error(`不支持的周期 ${timeframe}；可用：${Object.keys(normalized.MTF_TIMEFRAMES).join(' / ')}`)
   const horizonBars = Math.max(1, Math.min(24, Math.round(positive(opt('horizon', opt('horizon-bars', cfg.horizonBars)), 1))))
   const symbols = parseSymbols(opt('symbols')) ?? normalized.MTF_SYMBOLS
@@ -346,7 +348,7 @@ async function trainUnifiedAction({ configure = !flag('no-configure'), quiet = f
     const chosen = (preferred && passedProfiles.includes(preferred) ? preferred : null) ?? fastest
     const [tf, h] = chosen.split('|')
     selectedProfile = chosen
-    saveConfig({ yuanxi: { enabled: true, engine: 'unified', timeframe: tf, horizonBars: Number(h) || 1, mode: 'primary', baseUrl } })
+    saveConfig({ yuanxi: { enabled: true, engine: 'yuanshi', timeframe: tf, horizonBars: Number(h) || 1, mode: 'primary', baseUrl } })
     configured = true
   }
   const profileRows = Object.entries(model.profiles ?? {}).map(([key, row]) => ({
@@ -383,7 +385,7 @@ async function trainUnifiedAction({ configure = !flag('no-configure'), quiet = f
     console.error('没有任何 profile 通过验证门：该统一版本保存为 rejected，不会用于交易。')
     return 3
   }
-  if (configured) console.log(`已配置：engine=unified，当前 profile=${selectedProfile}（启用 ${passedProfiles.join(', ')}）`)
+  if (configured) console.log(`已配置：engine=yuanshi（统一模型家族 ys-unified-*），当前 profile=${selectedProfile}（启用 ${passedProfiles.join(', ')}）`)
   return 0
 }
 
@@ -393,12 +395,23 @@ async function startPaper() {
   const { loadConfig, saveConfig } = await import('../packages/d01-quant/quant/config.js')
   const config = loadConfig()
   const cfg = resolveYuanxiConfig(config)
-  const engineRaw = opt('engine', 'unified')
-  const engine = engineRaw === 'ys' ? 'ys' : engineRaw === 'mtf' ? 'mtf' : 'unified'
+  const engineRaw = opt('engine', 'yuanshi')
+  // Canonical engine ids: yuanshi | mtf | ys | rules. Legacy 'unified' is an
+  // alias of 'yuanshi' (the unified model family keeps `ys-unified-*` versions).
+  const engine = engineRaw === 'unified' || engineRaw === 'yuanshi' ? 'yuanshi'
+    : engineRaw === 'mtf' ? 'mtf'
+      : engineRaw === 'ys' ? 'ys'
+        : engineRaw === 'rules' ? 'rules'
+          : null
+  if (!engine) throw new Error(`不支持的 engine ${engineRaw}；可用：yuanshi（旧别名 unified）/ mtf / ys / rules`)
   const timeframeOpt = opt('timeframe', 'auto')
-  const autoProfile = engine === 'unified' && timeframeOpt === 'auto'
-  let timeframe = autoProfile ? cfg.timeframe : timeframeOpt
-  if (!normalized.MTF_TIMEFRAMES[timeframe]) throw new Error(`不支持的周期 ${timeframe}`)
+  // Automatic fastest-active-profile selection applies to the model families
+  // that have an active map: yuanshi (unified) and mtf. ys/rules have no auto.
+  const autoProfile = (engine === 'yuanshi' || engine === 'mtf') && timeframeOpt === 'auto'
+  // engine=rules never needs a timeframe (classic strategies, no model call).
+  // rules needs no timeframe; 'auto' on ys (a fixed 1h/8h model) just falls back to the configured one.
+  let timeframe = engine === 'rules' ? null : (autoProfile || timeframeOpt === 'auto' ? cfg.timeframe : timeframeOpt)
+  if (engine !== 'rules' && !normalized.MTF_TIMEFRAMES[timeframe]) throw new Error(`不支持的周期 ${timeframe}`)
   let horizonBars = Math.max(1, Math.min(24, Math.round(positive(opt('horizon', opt('horizon-bars', cfg.horizonBars)), 1))))
   const goals = {
     profitPct: positive(opt('profit'), 2),
@@ -420,12 +433,16 @@ async function startPaper() {
   if (config.trading?.mode === 'live') {
     throw new Error('当前 config.trading.mode=live；一键纸面脚本不会接管实盘。请先把模式改回 paper，或使用 D-01 面板。')
   }
-  await startService()
+  // engine=rules is the classic D-01 strategy path: no model service, no
+  // training and no active model are required; the runner starts as usual.
+  if (engine !== 'rules') await startService()
   await stopRunner()
-  if (engine === 'unified') {
-    const { unifiedClient } = await import('../packages/d01-quant/quant/yuanxi/unified.js')
+  if (engine === 'yuanshi') {
+    const unifiedModule = await import('../packages/d01-quant/quant/yuanxi/unified.js')
+    // yuanshiClient === unifiedClient (the `${engine}Client` family selector).
+    const selectEngineClient = unifiedModule[`${engine}Client`] ?? unifiedModule.unifiedClient
     const rawClient = await makeClient()
-    const u = unifiedClient(rawClient)
+    const u = selectEngineClient(rawClient)
     const order = Object.keys(normalized.MTF_TIMEFRAMES)
     const fastestActive = map => {
       const keys = Object.keys(map ?? {}).filter(k => map[k])
@@ -468,20 +485,56 @@ async function startPaper() {
     } else {
       console.log(`使用已有 Unified 模型：${key} → ${active}`)
     }
-    saveConfig({ universe: tradeUniverse, yuanxi: { enabled: true, engine: 'unified', timeframe, horizonBars, mode: opt('mode', 'primary') === 'advisory' ? 'advisory' : 'primary', baseUrl } })
+    saveConfig({ universe: tradeUniverse, yuanxi: { enabled: true, engine: 'yuanshi', timeframe, horizonBars, mode: opt('mode', 'primary') === 'advisory' ? 'advisory' : 'primary', baseUrl } })
     const cfgNow = resolveYuanxiConfig(loadConfig())
-    console.log(`配置：engine=unified timeframe=${timeframe} horizonBars=${horizonBars} enabled=true mode=${cfgNow.mode}（单模型，多周期为输入因子）`)
+    console.log(`配置：engine=yuanshi（统一模型家族 ys-unified-*）timeframe=${timeframe} horizonBars=${horizonBars} enabled=true mode=${cfgNow.mode}（单模型，多周期为输入因子）`)
   } else if (engine === 'mtf') {
     const client = await makeClient()
-    const key = `${timeframe}|${horizonBars}`
-    const models = await client.mtfModels()
-    const active = models?.active?.[key] ?? null
+    const order = Object.keys(normalized.MTF_TIMEFRAMES)
+    const fastestActive = map => {
+      const keys = Object.keys(map ?? {}).filter(k => map[k])
+      keys.sort((a, b) => {
+        const [ta, ha] = a.split('|')
+        const [tb, hb] = b.split('|')
+        return (order.indexOf(ta) - order.indexOf(tb)) || (Number(ha) - Number(hb))
+      })
+      return keys[0] ?? null
+    }
+    let key = autoProfile ? null : `${timeframe}|${horizonBars}`
+    let models = await client.mtfModels()
+    let active = key ? (models?.active?.[key] ?? null) : null
+    if (autoProfile) {
+      const picked = fastestActive(models?.active)
+      if (picked) {
+        key = picked
+        ;[timeframe, horizonBars] = picked.split('|').map((v, i) => i === 1 ? Number(v) : v)
+        active = models.active[picked]
+      }
+    }
     if (!active || flag('force-train')) {
       const rc = await trainMtfAction({ configure: true, quiet: false })
       if (rc !== 0) {
         const again = await client.mtfModels()
-        if (!again?.active?.[key]) throw new Error('没有可用的 MTF active 模型，训练未通过验证门；纸面 runner 不启动')
-        console.log(`新训练未通过，继续使用已有 active 模型 ${again.active[key]}`)
+        if (autoProfile) {
+          const picked = fastestActive(again?.active)
+          if (picked) {
+            key = picked
+            ;[timeframe, horizonBars] = picked.split('|').map((v, i) => i === 1 ? Number(v) : v)
+            active = again.active[picked]
+          }
+        } else if (again?.active?.[key]) {
+          active = again.active[key]
+        }
+        if (!active) throw new Error('没有可用的 MTF active 模型，训练未通过验证门；纸面 runner 不启动')
+        console.log(`新训练未通过，继续使用已有 active 模型 ${active}`)
+      } else if (!active && autoProfile) {
+        // Training passed and produced an active model; adopt the fastest profile it enabled.
+        models = await client.mtfModels()
+        const picked = fastestActive(models?.active)
+        if (!picked) throw new Error('训练完成但没有可用的 MTF active 模型；纸面 runner 不启动')
+        key = picked
+        ;[timeframe, horizonBars] = picked.split('|').map((v, i) => i === 1 ? Number(v) : v)
+        active = models.active[picked]
       }
     } else {
       console.log(`使用已有 MTF 模型：${key} → ${active}`)
@@ -489,6 +542,9 @@ async function startPaper() {
     saveConfig({ universe: tradeUniverse, yuanxi: { enabled: true, engine: 'mtf', timeframe, horizonBars, mode: opt('mode', 'primary') === 'advisory' ? 'advisory' : 'primary', baseUrl } })
     const cfgNow = resolveYuanxiConfig(loadConfig())
     console.log(`配置：engine=mtf timeframe=${timeframe} horizonBars=${horizonBars} enabled=true mode=${cfgNow.mode}`)
+  } else if (engine === 'rules') {
+    saveConfig({ universe: tradeUniverse, yuanxi: { enabled: true, engine: 'rules', mode: opt('mode', 'primary') === 'advisory' ? 'advisory' : 'primary', baseUrl } })
+    console.log('配置：engine=rules（经典 D-01 规则策略；不调用模型、不训练、不要求 active 模型）。runner 照常启动。')
   } else {
     saveConfig({ universe: tradeUniverse, yuanxi: { enabled: true, engine: 'ys', mode: opt('mode', 'primary') === 'advisory' ? 'advisory' : 'primary', baseUrl } })
     console.log('配置：engine=ys（1h bar → 8h 持有，43 因子）。runner 会在下一个预窗口产生信号；未到窗口时保持空仓/现有仓位由止损管理。')
@@ -545,7 +601,7 @@ async function printStatus() {
   const result = {
     service: { ok: Boolean(h), url: baseUrl, pid: alive(servicePid) ? servicePid : null, activeVersion: h?.active_version ?? null, autoTrain: h?.auto_train ?? null, autoPromote: h?.auto_promote ?? null },
     runner: { alive: Boolean(runnerPid && alive(runnerPid)), pid: runnerPid && alive(runnerPid) ? runnerPid : null, meta },
-    config: { enabled: yx.enabled === true, engine: yx.engine ?? 'ys', timeframe: yx.timeframe ?? null, horizonBars: yx.horizonBars ?? null, mode: yx.mode ?? 'primary', tradingMode: config.trading?.mode ?? 'paper' },
+    config: { enabled: yx.enabled === true, engine: yx.engine === 'unified' ? 'yuanshi' : (yx.engine ?? 'yuanshi'), timeframe: yx.timeframe ?? null, horizonBars: yx.horizonBars ?? null, mode: yx.mode ?? 'primary', tradingMode: config.trading?.mode ?? 'paper' },
     session: { status: session.status, runId: session.runId ?? null, stopReason: session.stopReason ?? null, goals: session.goals ?? null },
     paper: { equity: paper.equity ?? null, openPositions: Object.keys(paper.positions ?? {}).length, trades: paper.trades?.length ?? 0 },
     paths: { stateRoot, serviceHome, runnerLog, serviceLog },

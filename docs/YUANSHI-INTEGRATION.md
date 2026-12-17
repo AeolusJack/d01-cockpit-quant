@@ -1,7 +1,7 @@
 # YUANSHI 接入（engine=ys）
 
 > 分支：`feat/yuanshi-integration` · 实现基线：2026-12-17 工作树。
-> **本文是 legacy：`engine=ys`（43 因子、1 小时 bar、8 小时持有）。新默认是统一模型 `engine=unified`，见 [YUANSHI-UNIFIED.md](YUANSHI-UNIFIED.md)。** 首次使用见 [YUANSHI-QUICKSTART.md](YUANSHI-QUICKSTART.md)；逐周期 `engine=mtf`（legacy）见 [YUANSHI-MULTI-TIMEFRAME.md](YUANSHI-MULTI-TIMEFRAME.md)；Project-YUANSHI 侧说明见 [D01_INTEGRATION.md](https://github.com/AeolusJack/Project-YUANSHI/blob/feat/yuanshi-integration/docs/D01_INTEGRATION.md)。
+> **本文是 legacy：`engine=ys`（43 因子、1 小时 bar、8 小时持有）。新默认是统一模型 `engine=yuanshi`（旧值 `unified` 仍可读，归一化为 `yuanshi`），见 [YUANSHI-UNIFIED.md](YUANSHI-UNIFIED.md)。** 首次使用见 [YUANSHI-QUICKSTART.md](YUANSHI-QUICKSTART.md)；逐周期 `engine=mtf`（legacy）见 [YUANSHI-MULTI-TIMEFRAME.md](YUANSHI-MULTI-TIMEFRAME.md)；无 GPU/CPU、规则引擎与运行回退见 [RUNTIME-COMPATIBILITY.md](RUNTIME-COMPATIBILITY.md)；Project-YUANSHI 侧说明见 [D01_INTEGRATION.md](https://github.com/AeolusJack/Project-YUANSHI/blob/feat/yuanshi-integration/docs/D01_INTEGRATION.md)。
 
 `engine=ys` 指 Project-YUANSHI 原有的永续模型：1 小时 bar、8 小时持有、43 因子、三 seed 集成（`ys-perps-0.2.0`）。D-01 通过独立运行的 `yuanxi_service` 调用它；到期后由平台按公开行情和资金费计算标签并回传，服务端据此训练挑战者。
 
@@ -172,12 +172,12 @@ engine → 风控 → paper.step / 原有实盘适配器
 | 真实公开数据预窗口 smoke（`engine=ys`） | `node scripts/yuanshi-live-smoke.mjs BTC`；entry 2026-12-17T16:00Z，`made_at` 15:02:20Z → `late=false`；direction=long、size=0.566996、net=0.7907%、up=1.4354%、down=0.5760%，有效至 2026-12-18T00:00Z；active `ys-perps-0.2.0` |
 | 历史研究 | 2026-11-01 至 12-16 共 3,973 条合约预测，扣费后组合为负（见 [PERPS.md](https://github.com/AeolusJack/Project-YUANSHI/blob/feat/yuanshi-integration/docs/PERPS.md)）。本轮只验证在线链路，不改变该结论 |
 
-`engine=ys` 的 16:00Z smoke、legacy `engine=mtf` 的 12h/4h 记录、统一模型 `engine=unified` 的 4h/8h/12h 记录是三套模型的结果，不要互相引用。MTF 的记录见 [YUANSHI-MULTI-TIMEFRAME.md](YUANSHI-MULTI-TIMEFRAME.md)（旧 12h 纸面记录来自无上下文基线；带上下文 12h 为 `ys-mtf-12h-1b-20261217-163941`）；统一模型的真实结果、GPU 与缓存见 [YUANSHI-UNIFIED.md](YUANSHI-UNIFIED.md)。
+`engine=ys` 的 16:00Z smoke、legacy `engine=mtf` 的 12h/4h 记录、统一模型 `engine=yuanshi` 的 4h/8h/12h 记录是三套模型的结果，不要互相引用。MTF 的记录见 [YUANSHI-MULTI-TIMEFRAME.md](YUANSHI-MULTI-TIMEFRAME.md)（旧 12h 纸面记录来自无上下文基线；带上下文 12h 为 `ys-mtf-12h-1b-20261217-163941`）；统一模型的真实结果、GPU 与缓存见 [YUANSHI-UNIFIED.md](YUANSHI-UNIFIED.md)。
 
 ## 10. 限制
 
 - 未验收：真实账户下单、真实资金费结算（只做纸面与公开数据）、多个完整月的候选晋升观察。
 - 验证门只基于一段历史留出；研究结果为负，不能据此推断未来收益。
-- `engine=ys` 只覆盖 8 小时网格与 43 因子；其他周期使用 legacy MTF 或统一模型，权重、因子与标签口径不同，不能混用。`engine=ys` 仍是 `config.json` 的出厂默认值，一键脚本会切到 `unified`；`ys` 保留为 legacy。
+- `engine=ys` 只覆盖 8 小时网格与 43 因子；其他周期使用 legacy MTF 或统一模型，权重、因子与标签口径不同，不能混用。1.0.54 起 `config.json` 出厂 `engine` 为 `yuanshi`；旧状态/旧配置可能仍是 `ys`，需要时显式切回；`ys` 保留为 legacy，仍走 CPU。运行回退（无模型信号时用 `rules`/`flat`）与 `engine=rules` 见 [RUNTIME-COMPATIBILITY.md](RUNTIME-COMPATIBILITY.md)。
 - 数据依赖公开接口，可能限流或变更；失败即弃权，不补数据。
 - 实盘仍由用户按 D-01 原流程显式开启；本分支不会自动开启实盘，也不构成投资建议。

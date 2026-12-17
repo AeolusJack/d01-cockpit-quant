@@ -70,15 +70,16 @@ npm run dmg         # universal .app + DMG
 
 ## Windows 桌面应用
 
-**安装版（推荐）**：`D-01-Cockpit-Setup-1.0.53.exe`（约 110 MB，按用户安装到 `%LOCALAPPDATA%\Programs\`，无需管理员，创建桌面/开始菜单快捷方式）。可从 [v1.0.53 Release](https://github.com/AeolusJack/d01-cockpit-quant/releases/tag/v1.0.53) 下载；本机已放在桌面与「下载」。
+**安装版（推荐）**：`D-01-Cockpit-Setup-1.0.54.exe`（当前版本；大小与 SHA-256 以 [v1.0.54 Release](https://github.com/AeolusJack/d01-cockpit-quant/releases/tag/v1.0.54) 资产与 [RELEASE-NOTES-v1.0.54.md](docs/RELEASE-NOTES-v1.0.54.md) 为准）。按用户安装到 `%LOCALAPPDATA%\Programs\`，无需管理员，创建桌面/开始菜单快捷方式。上一版 [v1.0.53 Release](https://github.com/AeolusJack/d01-cockpit-quant/releases/tag/v1.0.53) 保留，供手动重装/回滚。
 
-- **应用内更新**：安装一次后，标题栏右上角的更新按钮会显示 `v1.0.53 · 已是最新` / `发现新版本 vX · 点击更新` / `正在下载 xx%` / `重启安装`；点击后自动下载并重启安装，不需要再下载 zip/解压。升级保留状态目录里的模型、缓存、纸面账本与配置。
+- **应用内更新**：安装一次后，标题栏右上角的更新按钮会显示 `v1.0.53 · 已是最新` / `发现新版本 vX · 点击更新` / `正在下载 xx%` / `重启安装`；点击后自动下载并重启安装，不需要再下载 zip/解压。已装 1.0.53 可直接更新到 1.0.54（1.0.53 → 1.0.54 的实测时间线由 lead 在发布前补入 Release 说明）。升级保留状态目录里的模型、缓存、纸面账本与配置。
 - 旧版 Windows x64 便携包仍在 `apps/desktop/dist/`（`D-01 Cockpit-win32-x64/`、`D-01 Cockpit-1.0.51-win32-x64.zip`，约 144 MiB）；便携包不参与应用内更新。
 - 应用自动探测/复用 `http://127.0.0.1:8787` 的 YUANSHI 服务；没有则用本机带 `torch`/`numpy` 的 Python 启动（随包 `runtime/yuanxi`，不内嵌 Python/torch，找不到时不阻塞开窗）。
 - 与 DSH 插件共用状态根与账本（`D01_STATE_DIR`，默认 `~/.dsh/d01-quant`）；`YUANSHI_PYTHON` 指定 Python，`YUANSHI_DEVICE=cpu` 强制 CPU；单写者锁与只读语义不变。
-- 应用只启动服务，不改 `yuanxi.engine`；统一模型训练/切换用仓库脚本或预置演示状态。完整说明、打包、验证与限制见 [`docs/WINDOWS-APP.md`](docs/WINDOWS-APP.md)，演示流程见 [`docs/YUANSHI-DEMO.md`](docs/YUANSHI-DEMO.md)。
+- 应用只启动服务，不改 `yuanxi.engine`；统一模型训练/切换用仓库脚本或预置演示状态。1.0.54 起元始页有「运行与回退」控件与提示：默认优先 GPU + `engine=yuanshi`，无 CUDA 自动用 CPU（仍跑统一模型），模型无有效信号时按 `autoFallback`/`fallbackEngine` 回退经典规则（`rules`）或不开新仓（`flat`）；也可直接 `engine=rules`。矩阵、配置和提示见 [`docs/RUNTIME-COMPATIBILITY.md`](docs/RUNTIME-COMPATIBILITY.md)。
+- 完整说明、打包、验证与限制见 [`docs/WINDOWS-APP.md`](docs/WINDOWS-APP.md)；演示流程见 [`docs/YUANSHI-DEMO.md`](docs/YUANSHI-DEMO.md)；发版步骤见 [`docs/RELEASING.md`](docs/RELEASING.md)；1.0.54 改动见 [`docs/RELEASE-NOTES-v1.0.54.md`](docs/RELEASE-NOTES-v1.0.54.md)。
 
-发布新版本：改 `apps/desktop/package.json` 的 `version` → `node apps/desktop/scripts/make-installer.mjs` → 把 `dist-installer/` 的 `D-01-Cockpit-Setup-<version>.exe`、`.exe.blockmap`、`latest.yml` 上传到新的非 draft、非 prerelease GitHub Release。详见 [WINDOWS-APP.md](docs/WINDOWS-APP.md) 的更新章节。
+发布新版本：改 `apps/desktop/package.json` 的 `version` → 在 `apps/desktop` 先 `node build.mjs`（更新 runtime/、runtime/yuanxi/；`make-installer` 不会自动跑）→ `node scripts/make-installer.mjs` → 把 `dist-installer/` 的 `D-01-Cockpit-Setup-<version>.exe`、`.exe.blockmap`、`latest.yml` 上传到新的非 draft、非 prerelease GitHub Release。完整步骤、检查清单与常见失败见 [`docs/RELEASING.md`](docs/RELEASING.md)，机制细节见 [WINDOWS-APP.md](docs/WINDOWS-APP.md) 第 11–14 节。
 
 ---
 
@@ -128,14 +129,15 @@ node packages/d01-quant/mcp/server.js
 
 ### YUANSHI 模型接入（可选）
 
-D-01 通过独立运行的 YUANSHI 模型服务使用三类模型：`engine=unified`（统一模型：一套 `538→384→192→3` 权重覆盖 8 个周期与持有期，默认）、`engine=mtf`（逐周期多周期模型族，legacy）与 `engine=ys`（43 因子、1 小时 bar、8 小时持有的三 seed 永续模型，legacy；预测到期后回传标签并训练挑战者）。服务只输出方向、预期收益、上下行风险与相对仓位；账户、风控、纸面账本与执行仍由 D-01 负责。
+D-01 通过独立运行的 YUANSHI 模型服务使用三类模型：`engine=yuanshi`（统一模型：一套 `538→384→192→3` 权重覆盖 8 个周期与持有期，默认；旧值 `engine=unified` 仍可读、归一化为 `yuanshi`）、`engine=mtf`（逐周期多周期模型族，legacy）与 `engine=ys`（43 因子、1 小时 bar、8 小时持有的三 seed 永续模型，legacy；预测到期后回传标签并训练挑战者）。另有 `engine=rules`：直接用 D-01 经典规则策略，不使用模型预测。服务只输出方向、预期收益、上下行风险与相对仓位；账户、风控、纸面账本与执行仍由 D-01 负责。
 
 - **默认关闭**：`yuanxi.enabled=false`，未启用时旧策略与原账本行为不变；`advisory` 只记录与展示，`primary` 下被覆盖标的（BTC/ETH/SOL/BNB 永续）的方向由 active 模型决定。盘面大脑只保留 veto / freeze / trail，不能翻转方向或改变仓位。
-- **一键脚本**：`scripts/yuanshi-unified-train.ps1` 一次训练 8 个 profile；`scripts/start-yuanshi-paper.ps1` 启动模型服务与无头纸面 runner（默认 `unified` / `auto`：演示快照 171257 选 4h、17:26Z 复跑选 12h；持有 1 根），不会把 `trading.mode` 改成 `live`；`yuanshi-mtf-train.ps1` 与 `-Engine mtf|ys` 保留为 legacy。统一模型默认用 GPU（CUDA，可用时；CPU 可回退），历史缓存在 `<状态根>/state/yuanxi/cache/bars`（首次约 60 秒、缓存命中约 29 秒）。runner 需要独占 runtime lock，`live` 下拒绝启动。
+- **一键脚本**：`scripts/yuanshi-unified-train.ps1` 一次训练 8 个 profile；`scripts/start-yuanshi-paper.ps1` 启动模型服务与无头纸面 runner（默认 `yuanshi` / `auto`：演示快照 171257 选 4h、17:26Z 复跑选 12h；持有 1 根），不会把 `trading.mode` 改成 `live`；`yuanshi-mtf-train.ps1` 与 `-Engine mtf|ys` 保留为 legacy；`-Engine rules` 走经典规则。统一模型默认用 GPU（CUDA，可用时；无 CUDA 自动用 CPU，仍跑统一模型），历史缓存在 `<状态根>/state/yuanxi/cache/bars`（首次约 60 秒、缓存命中约 29 秒）。runner 需要独占 runtime lock，`live` 下拒绝启动。
+- **命名与回退**：引擎名 `yuanshi` 与模型版本 `ys-unified-*` 是两个命名；模型版本前缀、`kind:"unified"`、`/v1/unified/*`、`train-unified` 命令名不变。引擎默认 `yuanshi`、`autoFallback=true`、`fallbackEngine=rules`；模型无有效信号时回退经典规则，`flat` 不开新仓，`autoFallback:false` 不回退；恢复后自动切回模型。配置走元始页「运行与回退」或 `POST /d01/api/yuanxi/config` 的 `{engine, autoFallback, fallbackEngine}`。机器矩阵与常见问题见 [运行环境与回退](docs/RUNTIME-COMPATIBILITY.md)。
 - **当前结果**：2026-12-17 17:13Z 演示快照下，统一模型 8 个 profile 中 **`4h`、`8h`、`12h` 通过验证门并 active**（`12h` acc≈0.5350、`val_net_mean`≈+2.85e−4；`4h`≈0.5174/+4.86e−5；`8h`≈0.5342/+8.14e−5），`3m/5m/15m/1h/24h` 为 `rejected`，不是可交易模型（24h 净收益转正但方向准确率 0.4932 < 0.50）。**过门集合不是固定的**：17:26Z 无 active 干净状态 + 旧缓存复跑得到 `ys-unified-20261217-172623`，仅 `12h`、`24h` 过门（4h/8h 本次未过），auto 选 12h。逐周期上下文版 MTF（legacy）只有 `12h` 过门；`ys` 永续模型 2026-11 至 12 的样本外研究为负。单次留出、15m/5m 仍需改进；默认不自动晋升、不自动开通实盘，不保证收益。
 - **效果界面**：驾驶舱「元始」页新增「统一模型效果」：GPU/CPU、版本、架构、输入维度、8 周期表（准确率、`val_net_mean`、`val_loss`、验证样本、交易数、gate），点击周期看验证累计收益曲线、训练损失与低/高波动分桶。
 
-用法见 [YUANSHI 快速开始](docs/YUANSHI-QUICKSTART.md)；统一模型架构、真实结果、GPU/缓存/接口/界面见 [YUANSHI 统一模型](docs/YUANSHI-UNIFIED.md)；演示见 [YUANSHI 演示](docs/YUANSHI-DEMO.md)；legacy 见 [YUANSHI 接入（ys）](docs/YUANSHI-INTEGRATION.md) 与 [YUANSHI 多周期（mtf）](docs/YUANSHI-MULTI-TIMEFRAME.md)。
+用法见 [YUANSHI 快速开始](docs/YUANSHI-QUICKSTART.md)；统一模型架构、真实结果、GPU/缓存/接口/界面见 [YUANSHI 统一模型](docs/YUANSHI-UNIFIED.md)；无 GPU/Mac/规则引擎/回退见 [运行环境与回退](docs/RUNTIME-COMPATIBILITY.md)；发版与安装版见 [发版手册](docs/RELEASING.md)、[1.0.54 Release 说明](docs/RELEASE-NOTES-v1.0.54.md)；演示见 [YUANSHI 演示](docs/YUANSHI-DEMO.md)；legacy 见 [YUANSHI 接入（ys）](docs/YUANSHI-INTEGRATION.md) 与 [YUANSHI 多周期（mtf）](docs/YUANSHI-MULTI-TIMEFRAME.md)。
 
 ---
 
