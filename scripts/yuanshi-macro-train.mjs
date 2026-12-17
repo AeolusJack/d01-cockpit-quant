@@ -141,15 +141,35 @@ export function parsePid(value) {
   return Number.isInteger(n) && n > 0 ? n : null
 }
 
+/**
+ * A child that was spawned detached can briefly be a zombie on POSIX when its
+ * parent has not reaped it yet; kill(pid, 0) still succeeds for zombies. Treat
+ * them as exited so stopTraining() reports/cleans up the same way on Linux and
+ * macOS as it does on Windows (where there are no zombies).
+ */
+function pidIsZombie(pid) {
+  try {
+    if (process.platform === 'linux') {
+      const stat = readFileSync(`/proc/${pid}/stat`, 'utf8')
+      const tail = stat.slice(stat.lastIndexOf(')'))
+      if (/^\)\s+Z\b/.test(tail)) return true
+    } else if (process.platform === 'darwin') {
+      const result = spawnSync('ps', ['-o', 'stat=', '-p', String(pid)], { encoding: 'utf8', timeout: 1200 })
+      if (result.status === 0 && /^Z/.test(String(result.stdout).trim())) return true
+    }
+  } catch { /* fall through: kill(0) result is the best available signal */ }
+  return false
+}
+
 /** process.kill(pid, 0); EPERM means the pid exists but belongs to another user -> alive. */
 export function isPidAlive(pid) {
   const n = parsePid(pid)
   if (!n) return false
   try {
     process.kill(n, 0)
-    return true
+    return !pidIsZombie(n)
   } catch (error) {
-    if (error?.code === 'EPERM') return true
+    if (error?.code === 'EPERM') return !pidIsZombie(n)
     return false
   }
 }
