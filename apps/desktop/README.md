@@ -99,3 +99,11 @@ export D01_STATE_DIR="/Volumes/你的U盘/d01-quant"
 - 全局汇总只读索引/计数，首屏不会扫描全部决策；
 - 旧归档放在 `archive/`，迁移时整体移动，不参与实时查询；
 - 不建议把 SQLite 文件放在网络共享盘；U 盘/移动 SSD 建议直接接本机 USB。
+
+
+## 数据分层
+
+- 热目录：`~/.dsh/d01-quant/state`（或 `D01_STATE_DIR`）；工作集上限 5 GB。
+- 冷目录：`~/.dsh/d01-quant/cold`，可用 `D01_COLD_DIR` 指向外接盘；不限大小。
+- 整理：设置 → 数据与云 → 整理热数据。原始事件进 `cold/events`，市场快照另抽 `cold/features`，`manifest.json` 校验通过后才删除热库行。
+- 训练：设置 → 数据与云 → 导出训练集，或 `POST /d01/api/storage/training/export`。

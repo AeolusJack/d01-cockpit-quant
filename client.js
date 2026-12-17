@@ -1803,6 +1803,14 @@ window.__ModuleLoader__.load({
       return target
     }
 
+    function fmtSize(bytes) {
+      const n = Number(bytes) || 0
+      if (n >= 1024 ** 3) return `${(n / 1024 ** 3).toFixed(2)} GB`
+      if (n >= 1024 ** 2) return `${(n / 1024 ** 2).toFixed(1)} MB`
+      if (n >= 1024) return `${(n / 1024).toFixed(1)} KB`
+      return `${n} B`
+    }
+
     async function readJson(url, timeout = 20000) {
       let lastError = null
       for (let attempt = 0; attempt < 2; attempt += 1) {
@@ -7645,6 +7653,8 @@ function createStore(initial) {
 
     function CloudCard({ state, t }) {
       const [info, setInfo] = useState(null)
+      const [storage, setStorage] = useState(null)
+      const [storageBusy, setStorageBusy] = useState(null)
       const [repoPath, setRepoPath] = useState('')
       const [auto, setAuto] = useState(false)
       const [busy, setBusy] = useState(null)
@@ -7658,7 +7668,24 @@ function createStore(initial) {
           setAuto(Boolean(next.auto))
         } catch (err) { setError(String(err?.message ?? err)) }
       }
-      useEffect(() => { void load() }, [])
+      const loadStorage = async () => { try { setStorage(await readJson(`${API}/storage/status`)) } catch { /* ignore */ } }
+      useEffect(() => { void load(); void loadStorage() }, [])
+      const maintain = async () => {
+        setStorageBusy('maintain'); setError(null); setNotice(null)
+        try {
+          const result = await postJson('storage/maintain', { hotCapGb: 5, retentionDays: 14, vacuum: true }, 600000)
+          setNotice(`已归档 ${result.archivedEvents} 条事件 / ${result.archivedFeatures} 条特征；热数据 ${fmtSize(result.after)}`)
+          await loadStorage()
+        } catch (err) { setError(String(err?.message ?? err)) } finally { setStorageBusy(null) }
+      }
+      const exportTrain = async () => {
+        setStorageBusy('train'); setError(null); setNotice(null)
+        try {
+          const result = await postJson('storage/training/export', { limit: 100000 }, 600000)
+          setNotice(result.ok ? `训练集已导出：${result.rows} 条，${result.path}` : (result.error ?? '导出失败'))
+          await loadStorage()
+        } catch (err) { setError(String(err?.message ?? err)) } finally { setStorageBusy(null) }
+      }
       const save = async () => {
         setBusy('save'); setError(null)
         try {
@@ -7683,6 +7710,18 @@ function createStore(initial) {
           h(Chip, { onClick: () => { void save() }, disabled: busy === 'save' }, busy === 'save' ? '保存中…' : '保存路径'),
           h(Chip, { onClick: () => { void sync() }, disabled: busy === 'sync' }, busy === 'sync' ? '导出中…' : '立即同步到云'),
         ),
+        storage ? h('div', { style: { border: `1px solid ${LINE}`, borderRadius: 9, padding: 10, display: 'flex', flexDirection: 'column', gap: 5 } },
+          h('div', { style: { fontWeight: 700, fontSize: 11 } }, '热数据 / 冷数据'),
+          h('div', { style: { color: MUTED } }, '热数据是当前可查询的工作集（上限 5 GB）；更早的原始行情/事件压缩进冷数据，并抽取成训练特征。冷数据不设上限，可放外接盘。'),
+          h('div', null, `热数据：${fmtSize(storage.hotBytes)} / 5 GB · 事件 ${storage.hotEvents} 条 · 可归档 ${storage.eligibleEvents} 条`),
+          h('div', null, `冷数据：${fmtSize(storage.coldBytes)} · 归档事件 ${storage.cold.events} · 训练特征 ${storage.cold.features} · 训练集 ${storage.cold.training}`),
+          h('div', { style: { color: MUTED, wordBreak: 'break-all' } }, `冷目录：${storage.coldDir}（设置 D01_COLD_DIR 可放外接盘）`),
+          h('div', { style: { color: MUTED } }, `最近整理：${storage.lastMaintenance ? new Date(storage.lastMaintenance).toLocaleString() : '尚未整理'} · 默认保留最近 ${storage.retentionDays} 天`),
+          h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 2 } },
+            h(Chip, { onClick: () => { void maintain() }, disabled: Boolean(storageBusy) }, storageBusy === 'maintain' ? '整理中…' : '整理热数据'),
+            h(Chip, { onClick: () => { void exportTrain() }, disabled: Boolean(storageBusy) }, storageBusy === 'train' ? '导出中…' : '导出训练集'),
+            h(Chip, { onClick: () => { void loadStorage() }, disabled: Boolean(storageBusy) }, '刷新')),
+        ) : null,
         info ? h('div', { style: { border: `1px solid ${LINE}`, borderRadius: 9, padding: 10, display: 'flex', flexDirection: 'column', gap: 4 } },
           h('div', null, `仓库：${info.repoPath}${info.hasGit ? '' : '（首次同步会 git init）'}`),
           h('div', null, `远端：${info.remote || '未设置；只提交到本机，稍后可手动 git remote add + push'}`),

@@ -220,7 +220,7 @@ d01-suite/
 - Host 侧没有构建：改 `packages/*/index.js` 后重载插件行；
 - 浏览器侧共用一个产物：改 `packages/<pkg>/client.js` → `node scripts/bundle-client.mjs` → 等 Client HMR 更新；
 - 桌面应用：`cd apps/desktop && node build.mjs`，再 `npm run dmg`；
-- 自检：`npm run check`（bundle --check + node --check）+ `npm test`（245 项）；
+- 自检：`npm run check`（bundle --check + node --check）+ `npm test`（303 项）；
 - 调试接口（只读、匿名）：`/market-radar/api/health|caps`、`/d01/api/health|snapshot|session|execution|catalog|archive|about|caps`；
 - 发版：改 `package.json` 的 `version` + 写 `CHANGELOG.md` → 提交 → `git tag vX.Y.Z && git push --tags` → GitHub 按标签写发布说明。
 
@@ -244,3 +244,16 @@ d01-suite/
 ## 数据目录与外接盘
 
 默认状态目录是 `~/.dsh/d01-quant/state`。退出应用后可将整个 `~/.dsh/d01-quant` 移到外接盘，并用 `D01_STATE_DIR=/Volumes/…/d01-quant` 启动。数据库启用 WAL/缓存/分页读取，汇总不扫描全库；归档在 `archive/`，可随目录整体迁移。
+
+
+## 热数据与冷数据
+
+数据不是全部塞进工作库。D-01 现在把数据分成两层：
+
+- **热数据**：`~/.dsh/d01-quant/state/`，供运行台、决策、复盘、自动训练和实盘账户使用。默认硬上限 5 GB，运行中的工作集只保留最近的数据。
+- **冷数据**：默认 `~/.dsh/d01-quant/cold/`，也可用 `D01_COLD_DIR` 放到外接盘。冷数据不做上限，存放压缩后的历史原始事件、市场特征和训练集。
+- **沉淀/归类/抽取**：整理热数据时，原始事件压缩为 `cold/events/*.jsonl.gz`；`market.snapshot` 同时抽取为紧凑的 `cold/features/*.jsonl.gz`（价格、涨跌、regime、信号净分、RSI/ADX/ATR/ret6/ret24、策略贡献）；`cold/manifest.json` 记录每批文件、行数、时间范围和 SHA-256。
+- **训练接口**：设置 → 数据与云 → “导出训练集”，或 `POST /d01/api/storage/training/export`，把冷特征合并为 `cold/training/dataset-*.jsonl.gz`。这只是数据集，不会自动改实盘模型权重。
+- **整理入口**：设置 → 数据与云 → “整理热数据”，或 `POST /d01/api/storage/maintain`，默认保留最近 14 天、归档更早数据并按 5 GB 热上限继续迁移；归档并校验 manifest 后才从热库删除，随后 `VACUUM` 收缩数据库。
+
+冷数据只读、可迁移；热数据可以丢弃或重建投影，但不会在没有成功写入冷库和 manifest 之前删除。

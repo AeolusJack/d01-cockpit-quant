@@ -19,6 +19,7 @@ import { logEvent, recentEvents, orderView, venueInfo, pendingOrders } from './q
 import { getSession, start as startSession, stop as stopSession } from './quant/session.js'
 import { userStrategyInfo } from './quant/user.js'
 import { clearSecrets, isMasked, loadConfig, publicConfig, saveConfig, saveSizing, resetConfig, universeOf, secretsOf } from './quant/config.js'
+import { storageStatus, maintain, trainingInfo, exportTraining, hotBytes } from './quant/data-lifecycle.js'
 import { applySettings, positions as venuePositions, balance as venueBalance, test as venueTest } from './quant/venue.js'
 import {
   applySettings as okxApplySettings,
@@ -328,6 +329,17 @@ export function apply(ctx) {
     timer = setInterval(() => { void autoIngestNews() }, 5 * 60 * 1000)
     return () => { clearTimeout(first); if (timer) clearInterval(timer) }
   }, 'd01-quant: news event auto ingest')
+
+  ctx.effect(() => {
+    let timer = null
+    const run = () => {
+      if (hotBytes() <= 5 * 1024 * 1024 * 1024) return
+      void maintain({ hotCapGb: 5, retentionDays: 14, vacuum: true }).catch(() => {})
+    }
+    const first = setTimeout(run, 5 * 60 * 1000)
+    timer = setInterval(run, 6 * 60 * 60 * 1000)
+    return () => { clearTimeout(first); if (timer) clearInterval(timer) }
+  }, 'd01-quant: hot data maintenance')
 
   ctx.effect(() => {
     const disposers = []
@@ -1937,6 +1949,22 @@ export function apply(ctx) {
 
 
     const cloudOf = () => ({ ...CLOUD_DEFAULTS, ...(loadConfig().cloud ?? {}) })
+    endpoint('storage/status', async () => storageStatus())
+    endpoint('storage/maintain', async (_url, req) => {
+      const body = await readJson(req).catch(() => ({}))
+      return maintain({
+        hotCapGb: Number(body?.hotCapGb) > 0 ? Number(body.hotCapGb) : undefined,
+        retentionDays: Number(body?.retentionDays) > 0 ? Number(body.retentionDays) : undefined,
+        vacuum: body?.vacuum !== false,
+        force: body?.force === true,
+      })
+    }, 'POST')
+    endpoint('storage/training', async () => trainingInfo())
+    endpoint('storage/training/export', async (_url, req) => {
+      const body = await readJson(req).catch(() => ({}))
+      return exportTraining({ limit: Math.max(1000, Math.min(500000, Number(body?.limit) || 100000)) })
+    }, 'POST')
+
     endpoint('cloud/status', async () => ({ ok: true, ...(await cloudStatus(cloudOf())) }))
     endpoint('cloud/config', async (_url, req) => {
       const body = await readJson(req)

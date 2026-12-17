@@ -60,3 +60,15 @@ export function stateDir() {
 export function legacyStateDir() {
   return LEGACY
 }
+
+/**
+ * Cold history can live on another disk; it is deliberately outside the hot
+ * state directory so it never counts toward the hot-data cap.
+ */
+export function stateRoot() {
+  return ROOT
+}
+
+export function coldDir() {
+  return (process.env.D01_COLD_DIR ?? '').trim() || join(ROOT, 'cold')
+}
