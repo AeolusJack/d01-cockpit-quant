@@ -12,7 +12,7 @@ import * as bars from './bars.js'
 import { featureSet } from './indicators.js'
 import { describeRegime } from './regime.js'
 import { analyze as chanAnalyze } from './chan.js'
-import { catalog, combine, planFor } from './strategies.js'
+import { catalog, combine } from './strategies.js'
 import { reverseDirection } from './signal-transform.js'
 import { evaluateHolding } from './holding-policy.js'
 import { summarizeDecision } from './decision.js'
@@ -43,6 +43,9 @@ import { autotrainRisk, recordAutotrain } from './autotrain.js'
 import { memoryDb } from './memory/store.js'
 import { cached, json } from '../net.js'
 import { pushMessage } from './messages.js'
+import { prepareYuanxi, resolveYuanxiConfig } from './yuanxi/provider.js'
+import { modelRiskBias } from './yuanxi/protocol.js'
+import { composeEntryDecision, yuanxiInstrumentInfo, modelUpdatePolicy } from './yuanxi/decision.js'
 
 export function recoveryStatus() {
   const pending = pendingOrders()
@@ -251,17 +254,32 @@ export async function evaluate(def, deriv, extra = [], overlay = null, tuning = 
     disabled: tuning?.disabled ?? [],
     weights: matched?.weights ?? tuning?.weights ?? {},
   })
-  // LLM overlay: a bounded nudge plus an optional veto, never a size change.
-  const adjust = overlay?.adjust?.[def.key] ?? 0
-  const vetoed = Array.isArray(overlay?.veto) && overlay.veto.includes(def.key)
-  const net = vetoed ? 0 : Number(((combined.net + adjust) * marketSession.netMult).toFixed(4))
-  const direction = vetoed ? 'flat' : net >= threshold ? 'long' : net <= -threshold ? 'short' : 'flat'
-  const shaped = { ...combined, net, direction, baseNet: combined.net, llmAdjust: adjust || null, vetoed, session: marketSession }
+  // LLM overlay + optional YUANSHI primary override live in a pure helper so
+  // the compatibility rules can be tested without fetching live bars.
   const planTuning = matched?.tuning ?? tuning?.tuning ?? loadConfig().strategies?.tuning ?? {}
-  const plan = planFor(shaped, { price: features.price, atrValue: features.atr, targetMultiple: planTuning.targetMultiple, stopMultiple: planTuning.stopMultiple })
-  const reference = plan ?? (Math.abs(net) >= 0.02
-    ? planFor({ net, direction: net > 0 ? 'long' : 'short' }, { price: features.price, atrValue: features.atr, targetMultiple: planTuning.targetMultiple, stopMultiple: planTuning.stopMultiple })
-    : null)
+  const decision = composeEntryDecision({
+    def,
+    combined,
+    threshold,
+    overlay,
+    marketSession,
+    yx: market.yuanxi ?? null,
+    features,
+    planTuning,
+  })
+  const {
+    net,
+    direction,
+    shaped,
+    plan,
+    reference,
+    vetoed,
+    yxCovered,
+    yxSignal,
+    yxValid,
+    yxPrimary,
+    thresholdUsed,
+  } = decision
   const tCombine = clock()
   const evidence = barEvidence(def, fast.at(-1), bars.qualityOf(def), Date.now())
   const lastSlow = slow?.[slow.length - 1] ?? null
@@ -304,15 +322,21 @@ export async function evaluate(def, deriv, extra = [], overlay = null, tuning = 
       net,
       baseNet: combined.net,
       direction,
-      conviction: Math.abs(net),
-      threshold: Number(threshold.toFixed(4)),
-      llmAdjust: adjust || null,
+      conviction: decision.conviction,
+      threshold: Number(thresholdUsed.toFixed(4)),
+      llmAdjust: decision.llmAdjust,
+      llmAdjustIgnored: decision.llmAdjustIgnored,
       vetoed,
-      contributions: combined.contributions,
+      engine: decision.engine,
+      modelVersion: decision.modelVersion ?? null,
+      modelSize: decision.modelSize ?? null,
+      modelNet: decision.modelNet ?? null,
+      contributions: shaped.contributions ?? combined.contributions,
       weightedTotal: combined.weightedTotal,
       weightTotal: combined.weightTotal,
       affinity: combined.affinity,
     },
+    yuanxi: yuanxiInstrumentInfo({ yx: market.yuanxi ?? null, yxCovered, yxSignal, yxValid, yxPrimary }),
     plan,
     reference,
     chan: chan ? {
@@ -545,7 +569,22 @@ async function buildSnapshot({ tick = false } = {}) {
   const flow = flowView(lastGood() ?? { instruments: [] })
   const eventByKey = new Map(defs.map(def => [def.key, eventBias(def.key, eventRows)]))
   const market = { flow, events: null, world: currentWorldScore() }
-  const settled = await Promise.allSettled(defs.map(def => evaluate(def, deriv, user.list, overlay, config.strategies, { ...market, events: eventByKey.get(def.key) ?? null })))
+  // YUANSHI is an optional external brain. prepareYuanxi never throws and never
+  // blocks on a service error: it either hands back validated signals or an
+  // empty map, and the primary-mode policy below decides how to stay flat.
+  let yuanxi = null
+  try {
+    yuanxi = await prepareYuanxi({
+      defs,
+      config,
+      marketVenue: venueInfo().live ? venueInfo().venue : 'binance',
+      now: Date.now(),
+    })
+  } catch (error) {
+    setError(`YUANSHI bridge: ${String(error?.message ?? error).slice(0, 200)}`)
+    yuanxi = { enabled: false, mode: config.yuanxi?.mode ?? 'primary', venue: null, covered: new Set(), signals: new Map(), staleKeys: [], neverSeen: new Set() }
+  }
+  const settled = await Promise.allSettled(defs.map(def => evaluate(def, deriv, user.list, overlay, config.strategies, { ...market, events: eventByKey.get(def.key) ?? null, yuanxi })))
   const instruments = []
   const failures = []
   const configHash = configFingerprint(config)
@@ -590,6 +629,8 @@ async function buildSnapshot({ tick = false } = {}) {
 
   if (tick && live && instruments.length) {
     const frozen = Date.now() < frozenUntil || Date.now() < brainFrozenUntil
+    const yxCfg = resolveYuanxiConfig(config)
+    const yxPrimaryActive = Boolean(yuanxi?.enabled && yuanxi?.mode === 'primary')
     const updates = instruments
       .filter(item => item.kind !== 'index' && item.market !== 'cn')
       .map(item => {
@@ -597,6 +638,16 @@ async function buildSnapshot({ tick = false } = {}) {
         // `flat` is not an entry, so it stays out of the book either way; a
         // reversed run only flips actual entries (long ↔ short).
         const direction = entryDirection(raw, transformMode)
+        const position = state.positions?.[item.key] ?? null
+        const policy = modelUpdatePolicy({
+          info: item.yuanxi,
+          signal: item.signal,
+          direction,
+          hasPosition: Boolean(position),
+          neverSeen: Boolean(yuanxi?.neverSeen?.has?.(item.key)),
+          stalePolicy: yxCfg.stalePolicy,
+          frozen,
+        })
         return {
           key: item.key,
           label: item.label,
@@ -607,12 +658,19 @@ async function buildSnapshot({ tick = false } = {}) {
           atr: item.features.atr,
           regime: item.regime.id,
           conviction: item.signal.conviction,
-          strategyIds: (item.signal.contributions ?? []).map(row => row.id).filter(Boolean),
+          strategyIds: item.signal.engine === 'yuanxi'
+            ? ['yuanshi']
+            : (item.signal.contributions ?? []).map(row => row.id).filter(Boolean),
           // While frozen the engine keeps managing open positions but takes no new
           // entries: dropping `direction` is enough, paper.step only opens on it.
           planId: item.tradePlan.planId, decisionId: item.tradePlan.decisionId,
           signalDirection: direction ?? (raw === 'flat' ? null : raw),
-          direction: frozen ? null : direction,
+          direction: policy.direction,
+          closeOnly: policy.closeOnly,
+          closeReason: policy.closeReason,
+          signalAt: item.yuanxi?.entryMs ?? null,
+          modelVersion: item.yuanxi?.modelVersion ?? null,
+          modelSize: item.yuanxi?.size ?? null,
           dataQuality: usableMark(item, venue) ? 'live' : 'degraded',
           ...exitPlanFor(item.plan, item.price, raw, direction),
           fundingApr: item.extras?.fundingApr ?? null,
@@ -654,9 +712,22 @@ async function buildSnapshot({ tick = false } = {}) {
     const portfolio = portfolioRisk({ ...paper.markedBook(state, marks), config })
     sizing.riskPerTrade = Number((sizing.riskPerTrade * worldScale * trainingScale * sessionRisk * sniperScale * portfolio.scale).toFixed(6))
     for (const [key, value] of Object.entries(profile?.symbolBias ?? {})) sizing.bias[key] = Number(((sizing.bias[key] ?? 1) * value).toFixed(6))
+    // YUANSHI relative size → risk-budget discount. Absolute notional is still
+    // computed by the platform risk kernel from equity, stop distance, leverage,
+    // concentration and correlation caps; the model cannot exceed those caps.
+    if (yxPrimaryActive) {
+      for (const item of instruments) {
+        if (item.signal.engine !== 'yuanxi' || !item.yuanxi?.valid || item.yuanxi.direction === 'flat') continue
+        const bias = modelRiskBias(item.yuanxi.size)
+        if (bias > 0) sizing.bias[item.key] = Number(((sizing.bias[item.key] ?? 1) * bias).toFixed(6))
+      }
+    }
     const worldBlock = Boolean(profile?.blockOpen) || strategicScale(worldScore).block
     const fastTraining = Boolean(loadConfig().training?.fast)
-    const entryThreshold = Number(profile?.threshold ?? 0.24) - (fastTraining ? 0.02 : 0)
+    // Model conviction is mapped so any non-flat model position clears the
+    // base 0.24 entry bar. Keep that bar stable in primary mode; the model's
+    // own threshold/cost filter already decided whether the edge is tradable.
+    const entryThreshold = yxPrimaryActive ? 0.24 : Number(profile?.threshold ?? 0.24) - (fastTraining ? 0.02 : 0)
     coreSummary = { ...coreSummary, world: worldScore, worldScale, worldBlock, sessionRisk, sniperRisk, sniperScale, portfolio, profile: profile ? { mode: profile.mode, direction: profile.direction, threshold: profile.threshold, weights: profile.weights, reliability: profile.reliability } : null }
     if (venue.live && (reconcileState.accountFingerprint !== venueInfo().accountFingerprint || recovery.blocked || Date.now() - (reconcileState.checkedAt ?? 0) > 60000)) {
       try {
@@ -1138,6 +1209,30 @@ async function buildSnapshot({ tick = false } = {}) {
   const totalMs = Number(((globalThis.performance?.now?.() ?? Date.now()) - startedAt).toFixed(0))
   const sortedByLatency = [...instruments].sort((a, b) => (b.latency?.totalMs ?? 0) - (a.latency?.totalMs ?? 0))
   const slowest = sortedByLatency[0] ?? null
+  const yuanxiView = yuanxi
+    ? {
+      enabled: Boolean(yuanxi.enabled),
+      mode: yuanxi.mode ?? 'primary',
+      venue: yuanxi.venue ?? null,
+      covered: [...(yuanxi.covered ?? [])],
+      staleKeys: Array.isArray(yuanxi.staleKeys) ? yuanxi.staleKeys : [],
+      neverSeen: [...(yuanxi.neverSeen ?? [])],
+      error: yuanxi.error ?? null,
+      status: yuanxi.status ?? null,
+      signals: [...(yuanxi.signals?.entries?.() ?? [])].map(([key, signal]) => ({
+        key,
+        direction: signal.direction,
+        conviction: signal.conviction,
+        net: signal.net,
+        size: signal.size,
+        modelVersion: signal.modelVersion,
+        predictionId: signal.predictionId,
+        entryMs: signal.entryMs,
+        validUntilMs: signal.validUntilMs,
+        late: Boolean(signal.late),
+      })),
+    }
+    : null
   lastSnapshot = {
     ts: Date.now(),
     instruments,
@@ -1176,6 +1271,7 @@ async function buildSnapshot({ tick = false } = {}) {
       errors: user.errors ?? [],
       dir: user.dir ?? null,
     },
+    yuanxi: yuanxiView,
     frozen: Date.now() < frozenUntil || Date.now() < brainFrozenUntil,
     frozenUntil: Math.max(Date.now() < frozenUntil ? frozenUntil : 0, Date.now() < brainFrozenUntil ? brainFrozenUntil : 0) || null,
     frozenBy: Date.now() < frozenUntil ? 'risk' : Date.now() < brainFrozenUntil ? 'brain' : null,

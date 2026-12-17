@@ -96,6 +96,14 @@ Declare four boundaries for the round first: take-profit %, stop-loss %, duratio
 - **Research lab**: one data fetch, two backtests — normal and reversed — compared side by side; also supports threshold parameter sweeps.
 - **Costs**: every close records the round-trip fee, slippage and funding at fixed-point precision.
 
+### Optional YUANSHI model bridge
+
+The platform can act as the model's data and execution tentacle: D-01 collects Binance / OKX perp candles, funding, positioning, macro and ETF-flow data into structured observations, sends them to a separately running **YUANSHI model service**, and routes validated forecasts through the existing risk kernel, paper ledger and venue adapters. Matured outcomes flow back as labels so the service can train challengers; candidates pass a chronological validation gate and stay in `shadow` until an operator promotes (or rolls back) them.
+
+The bridge is **off by default** (`yuanxi.enabled=false`) and also supports an `advisory` mode. In `primary` mode the active model owns direction and risk-budget discount for covered crypto perps (BTC/ETH/SOL/BNB); D-01 keeps accounts, leverage caps, stops/targets, trailing, correlation/concentration limits, reconciliation and recovery. The AI brain keeps veto / freeze / trail powers and cannot flip the model. The separate Python service never receives exchange keys and never sends orders. See **[YUANSHI integration design](docs/YUANSHI-INTEGRATION.md)** (Chinese) for the contract, training gates, failure modes and validation plan.
+
+> Research disclosure: YUANSHI's perps model had negative out-of-sample results in Nov–Dec 2026. Auto-promotion and live trading are off by default; observe in advisory/paper mode first.
+
 ### AI takeover (MCP)
 
 `packages/d01-quant/mcp/server.js` is a stdio MCP server that exposes the quant engine's read, compute and control surfaces to external AI (Claude Code, DSH, etc.).

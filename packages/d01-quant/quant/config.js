@@ -96,6 +96,34 @@ export const CONFIG_DEFAULTS = {
     keepAudit: true,
     auditMax: 200,
   },
+  // YUANSHI model bridge. Disabled by default: when off, the classic combiner
+  // and every existing execution path behave exactly as before. See
+  // docs/YUANSHI-INTEGRATION.md for the data/forecast/outcome contract.
+  yuanxi: {
+    enabled: false,
+    // 'primary' lets the active YUANSHI model own direction/size for covered
+    // crypto perps; 'advisory' only records and displays its forecasts.
+    mode: 'primary',
+    baseUrl: 'http://127.0.0.1:8787',
+    token: null,
+    // 'auto': paper uses Binance public data (matching paper marks), live
+    // follows the armed execution venue. Explicit 'binance' / 'okx' pins it.
+    venue: 'auto',
+    // What to do with a covered symbol when no valid forecast exists:
+    // 'flatten' closes it and blocks new entries; 'hold' keeps the old
+    // position under its stops but blocks new entries.
+    stalePolicy: 'flatten',
+    prewindowMin: 58,
+    settleDelayMin: 120,
+    requestTimeoutMs: 7000,
+    minAbsSize: 0,
+    allowLateResearch: false,
+    // null → display the service's own flags (authoritative). The model
+    // service is started with --auto-train / --auto-promote; the cockpit does
+    // not silently flip training policy from a settings save.
+    autoTrainEnabled: null,
+    autoPromote: null,
+  },
   // Out-of-band push so a stop-loss never happens silently.
   notify: {
     enabled: false,
@@ -273,6 +301,7 @@ const SECRET_PATHS = [
   ['trading', 'okx', 'apiSecret'],
   ['trading', 'okx', 'passphrase'],
   ['llm', 'apiKey'],
+  ['yuanxi', 'token'],
 ]
 
 export function isMasked(value) {
@@ -434,6 +463,16 @@ export function publicConfig() {
       keyMask: config.llm.apiKey ? mask(config.llm.apiKey) : null,
       hasKey: Boolean(config.llm.apiKey),
     },
+    yuanxi: (() => {
+      const yx = config.yuanxi ?? {}
+      const token = process.env.D01_YUANXI_TOKEN || yx.token || null
+      return {
+        ...yx,
+        token: null,
+        tokenMask: token ? mask(token) : null,
+        hasToken: Boolean(token),
+      }
+    })(),
   }
 }
 

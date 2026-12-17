@@ -297,6 +297,13 @@ export function step(state, updates, { threshold = PAPER_DEFAULTS.threshold, ts 
       } else if (sign > 0 ? update.high >= position.target1 : update.low <= position.target1) {
         exit = position.target1
         reason = 'target'
+      } else if (update.closeOnly) {
+        // A model-driven target of zero (or an expired model signal) is an
+        // explicit exit, not a flip: close at the mark and stay flat until a
+        // fresh forecast arrives. Kept after stop/target so the tighter price
+        // still wins when both happen inside the same bar.
+        exit = update.price
+        reason = update.closeReason ?? 'model-flat'
       } else if (update.direction && update.direction !== position.side && update.conviction >= threshold) {
         exit = update.price
         reason = 'flip'
@@ -310,6 +317,7 @@ export function step(state, updates, { threshold = PAPER_DEFAULTS.threshold, ts 
       position.lastPrice = update.price
       continue
     }
+    if (update.closeOnly) continue
     if (!canExecute(update, update.direction === 'long', true)) continue
     if (!Number.isFinite(state.equity) || state.equity <= 0 || !['long','short'].includes(update.direction) || !Number.isFinite(update.conviction) || update.conviction < threshold) continue
     if (foreignBook || blockAll || blockOpen === true || (blockOpen && blockOpen.has?.(update.key))) continue

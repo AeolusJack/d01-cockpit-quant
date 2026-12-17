@@ -114,6 +114,22 @@ node packages/d01-quant/mcp/server.js
 
 工具名为 `mcp__d01-quant__<tool>`。接管走 `native → 待批准 → 活跃 → 暂停` 的租约状态机，必须人工批准；决策提交要过确定性风险门，`live` 环境一律拒绝，模型自报的信心换不来风险额度。安全边界见 [`packages/d01-quant/mcp/README.md`](packages/d01-quant/mcp/README.md)。
 
+### YUANSHI 元始模型接入（可选）
+
+量化平台可以作为「触手」，把币安 / 欧易永续的行情、资金费、持仓、宏观与 ETF 流量整理成结构化观测，喂给独立运行的 **YUANSHI 模型服务**；模型输出方向、预期收益、上下行风险与相对仓位，再由 D-01 现有的风控内核、纸面账本 / 实盘适配器执行。交易结果与到期标签回流到模型服务，持续积累样本并自动训练挑战者；候选必须通过时间切分的验证门，默认只进入 `shadow`，由人一键晋升或回退。
+
+- **默认关闭**：`config.json → yuanxi.enabled=false`，未启用时旧策略与原账本行为完全不变；也支持 `advisory` 只观察。
+- **主决策边界**：`primary` 模式下模型负责被覆盖加密标的（BTC/ETH/SOL/BNB）的方向与风险预算折扣；平台仍掌握账户、杠杆上限、止损/目标、移动止损、相关性/集中度风控、对账与恢复暂停。AI 盘面大脑只保留 veto / freeze / trail 等风险权限，不能翻转模型方向。
+- **模型进程独立**：`Project-YUANSHI` 的 `yuanxi_service` 不接触交易所密钥、不发单；通过 `http://127.0.0.1:8787` 与 D-01 通信。启动方式、数据契约、训练门、故障降级与验证计划见 **[YUANSHI 融合设计](docs/YUANSHI-INTEGRATION.md)**。
+
+```powershell
+# 1) 在 Project-YUANSHI 仓库（需先安装 numpy + torch；CPU 即可）
+python -m yuanxi_service serve --home <状态目录> --port 8787
+# 2) 在 D-01：用 scripts/start-yuanshi.ps1 启动，或在驾驶舱顶部「元始」页启用并刷新
+```
+
+> 研究披露：YUANSHI 永续模型在 2026-11 至 12 的样本外研究为负，默认不自动晋升、更不自动开通实盘。启用前请先用 `advisory` 纸面观察，并阅读设计文档中的失败模式与限制。
+
 ---
 
 ## 支持与交流
@@ -202,6 +218,7 @@ d01-suite/
         ├── client.js          #   Client 源
         ├── mcp/               #   MCP stdio 服务器（27 工具）
         └── quant/             #   引擎模块
+            ├── yuanxi/        #   YUANSHI 外部模型桥：采集/协议/缓存/学习（默认关闭）
             ├── engine.js / paper.js / risk.js / execution.js / archive.js
             ├── session.js / config.js / paths.js / runtime-lock.js
             ├── strategies.js / user.js / library.js / notes.js / export.js / importer.js

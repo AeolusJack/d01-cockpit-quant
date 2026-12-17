@@ -67,8 +67,70 @@ window.__ModuleLoader__.load({
         headers: { accept: 'application/json', 'content-type': 'application/json' },
         body: JSON.stringify(body ?? {}),
       })
-      if (!response.ok) throw new Error(`${response.status} ${response.statusText}`)
+      if (!response.ok) {
+        // 失败时也把 JSON 错误体带上（如训练样本不足的 details），调用方仍按异常处理。
+        let payload = null
+        try { payload = await response.json() } catch { /* 响应不是 JSON */ }
+        const error = new Error(`${response.status} ${response.statusText}`)
+        error.status = response.status
+        error.payload = payload
+        throw error
+      }
       return response.json()
+    }
+
+    // ── 元始模型（YUANSHI）视图的展示小工具：纯格式化，无外部依赖。 ──
+    // 这些函数在组件外定义，避免每次轮询都重建一批闭包；不读取任何全局状态。
+    function yxText(value, fallback = '—') {
+      if (value == null || value === '') return fallback
+      if (typeof value === 'string') return value
+      if (typeof value === 'number' || typeof value === 'boolean') return String(value)
+      try { return JSON.stringify(value) } catch { return fallback }
+    }
+
+    // 时间戳约定是 UTC 毫秒，但配置/服务偶尔可能给秒或 ISO 字符串；展示时统一转本地时间。
+    function yxEpoch(value) {
+      if (typeof value === 'number' && Number.isFinite(value)) return value > 0 && value < 1e11 ? value * 1000 : value
+      if (typeof value === 'string' && value) {
+        if (/^\d+$/.test(value)) {
+          const n = Number(value)
+          return n > 0 && n < 1e11 ? n * 1000 : n
+        }
+        const n = Date.parse(value)
+        return Number.isFinite(n) ? n : NaN
+      }
+      return NaN
+    }
+
+    function yxTime(value) {
+      if (value == null || value === '') return '—'
+      const ms = yxEpoch(value)
+      if (!Number.isFinite(ms) || ms <= 0) return yxText(value)
+      const d = new Date(ms)
+      if (Number.isNaN(d.getTime())) return yxText(value)
+      const pad = (n) => String(n).padStart(2, '0')
+      return `${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
+    }
+
+    // 把 details / error 对象压成一行可读文本；数组逐项拼接，其余对象 JSON 序列化。
+    function yxDetail(value) {
+      if (value == null || value === '') return ''
+      if (typeof value === 'string') return value
+      if (typeof value === 'number' || typeof value === 'boolean') return String(value)
+      if (Array.isArray(value)) return value.map((item) => yxDetail(item)).filter(Boolean).join('; ')
+      try { return JSON.stringify(value) } catch { return String(value) }
+    }
+
+    // 优先取服务端 {ok:false, error, details} 里的错误与明细（404/网络错误则退回异常文本）。
+    function yxErrorText(error, fallback) {
+      const payload = error && typeof error.payload === 'object' ? error.payload : null
+      let head = payload ? yxDetail(payload.error ?? payload.message ?? '') : ''
+      if (!head) head = yxDetail(error?.message ?? error ?? '')
+      const detail = payload ? (payload.details ?? payload.detail ?? null) : null
+      const tail = detail != null ? yxDetail(detail) : ''
+      let text = head || fallback || ''
+      if (tail && tail !== head) text = text ? `${text} · ${tail}` : tail
+      return text || fallback || 'failed'
     }
 
     const ZH = {
@@ -101,6 +163,7 @@ window.__ModuleLoader__.load({
       'cockpit.agent.none': '暂无接管请求',
       'cockpit.agent.leasescope': '作用域',
       'cockpit.view.research': '研究',
+      'cockpit.view.yuanxi': '元始',
       'cockpit.research.run': '运行对比',
       'cockpit.research.busy': '回放中…',
       'cockpit.research.normal': '正向',
@@ -112,6 +175,103 @@ window.__ModuleLoader__.load({
       'cockpit.research.win': '胜率',
       'cockpit.research.dd': '最大回撤',
       'cockpit.research.pf': '盈亏比',
+      'cockpit.yuanxi.title': '元始模型',
+      'cockpit.yuanxi.hint': '元始模型在预窗口自动刷新预测。主决策：被覆盖标的的方向/仓位由模型决定；仅观察：只记录和展示，不覆盖旧策略。',
+      'cockpit.yuanxi.enabled': '已启用',
+      'cockpit.yuanxi.disabled': '未启用',
+      'cockpit.yuanxi.enabledDone': '已启用',
+      'cockpit.yuanxi.disabledDone': '已停用',
+      'cockpit.yuanxi.healthy': '服务健康',
+      'cockpit.yuanxi.unhealthy': '服务异常',
+      'cockpit.yuanxi.disconnected': '服务未连接/未启用',
+      'cockpit.yuanxi.serviceDisabled': '服务未启用',
+      'cockpit.yuanxi.activeVersion': 'active 版本',
+      'cockpit.yuanxi.venue': 'venue',
+      'cockpit.yuanxi.mode': '模式',
+      'cockpit.yuanxi.primary': '主决策',
+      'cockpit.yuanxi.advisory': '仅观察',
+      'cockpit.yuanxi.enable': '启用',
+      'cockpit.yuanxi.disable': '停用',
+      'cockpit.yuanxi.toPrimary': '切为主决策',
+      'cockpit.yuanxi.toAdvisory': '切为仅观察',
+      'cockpit.yuanxi.refresh': '立即刷新',
+      'cockpit.yuanxi.refreshing': '刷新中…',
+      'cockpit.yuanxi.saving': '保存中…',
+      'cockpit.yuanxi.acting': '处理中…',
+      'cockpit.yuanxi.serviceError': '服务错误',
+      'cockpit.yuanxi.lastError': '最近错误',
+      'cockpit.yuanxi.saved': '已保存',
+      'cockpit.yuanxi.refreshed': '已刷新',
+      'cockpit.yuanxi.trained': '训练已启动',
+      'cockpit.yuanxi.promoted': '已晋升',
+      'cockpit.yuanxi.rolledBack': '已回退',
+      'cockpit.yuanxi.rejected': '已拒绝',
+      'cockpit.yuanxi.actionFailed': '操作失败',
+      'cockpit.yuanxi.config': '配置',
+      'cockpit.yuanxi.baseUrl': '服务地址 baseUrl',
+      'cockpit.yuanxi.baseUrlEmpty': 'baseUrl 不能为空',
+      'cockpit.yuanxi.saveBaseUrl': '保存地址',
+      'cockpit.yuanxi.stalePolicy': '过期策略 stalePolicy',
+      'cockpit.yuanxi.staleFlatten': 'flatten · 平仓并禁止新开',
+      'cockpit.yuanxi.staleHold': 'hold · 保留旧仓并禁止新开',
+      'cockpit.yuanxi.savePolicy': '保存策略',
+      'cockpit.yuanxi.autoTrain': '自动训练',
+      'cockpit.yuanxi.autoPromote': '自动晋升',
+      'cockpit.yuanxi.on': '开启',
+      'cockpit.yuanxi.off': '关闭',
+      'cockpit.yuanxi.configReadonly': '自动训练 / 自动晋升从配置只读展示；如需调整，请到量化设置的配置或 config.json 修改。',
+      'cockpit.yuanxi.forecasts': '当前预测',
+      'cockpit.yuanxi.forecasts.empty': '等待预窗口刷新',
+      'cockpit.yuanxi.col.symbol': '标的',
+      'cockpit.yuanxi.col.direction': '方向',
+      'cockpit.yuanxi.col.size': '仓位 size',
+      'cockpit.yuanxi.col.net': '净收益 net',
+      'cockpit.yuanxi.col.up': '上行 up',
+      'cockpit.yuanxi.col.down': '下行 down',
+      'cockpit.yuanxi.col.entry': '入场 entry',
+      'cockpit.yuanxi.col.valid': '有效至 valid',
+      'cockpit.yuanxi.col.age': '年龄',
+      'cockpit.yuanxi.col.model': '模型版本',
+      'cockpit.yuanxi.col.status': '状态',
+      'cockpit.yuanxi.long': '做多',
+      'cockpit.yuanxi.short': '做空',
+      'cockpit.yuanxi.flat': '空仓',
+      'cockpit.yuanxi.statusValid': '有效',
+      'cockpit.yuanxi.statusLate': '迟到',
+      'cockpit.yuanxi.statusExpired': '过期',
+      'cockpit.yuanxi.statusError': '错误',
+      'cockpit.yuanxi.statusUpcoming': '待入场',
+      'cockpit.yuanxi.statusNone': '无预测',
+      'cockpit.yuanxi.models': '模型版本',
+      'cockpit.yuanxi.models.empty': '暂无模型版本',
+      'cockpit.yuanxi.model.active': 'active · 生效中',
+      'cockpit.yuanxi.model.shadow': 'shadow · 候选',
+      'cockpit.yuanxi.model.archived': 'archived · 归档',
+      'cockpit.yuanxi.model.rejected': 'rejected · 已拒绝',
+      'cockpit.yuanxi.parent': '父版本',
+      'cockpit.yuanxi.created': '创建时间',
+      'cockpit.yuanxi.gate': '门禁 gate',
+      'cockpit.yuanxi.gatePassed': '通过',
+      'cockpit.yuanxi.gateFailed': '未通过',
+      'cockpit.yuanxi.gateImprovement': '提升',
+      'cockpit.yuanxi.gateBlocked': 'gate 未通过，不可晋升',
+      'cockpit.yuanxi.promote': '晋升',
+      'cockpit.yuanxi.rollback': '回退',
+      'cockpit.yuanxi.reject': '拒绝',
+      'cockpit.yuanxi.jobs': '训练作业',
+      'cockpit.yuanxi.jobs.empty': '暂无训练作业',
+      'cockpit.yuanxi.jobs.recent': '最近 8 条',
+      'cockpit.yuanxi.train': '启动训练',
+      'cockpit.yuanxi.training': '提交中…',
+      'cockpit.yuanxi.job.status': '状态',
+      'cockpit.yuanxi.job.time': '时间',
+      'cockpit.yuanxi.job.result': '结果',
+      'cockpit.yuanxi.coverage': '覆盖标的',
+      'cockpit.yuanxi.keys': '全部标的',
+      'cockpit.yuanxi.lastRefresh': '最近刷新',
+      'cockpit.yuanxi.lastRefreshSaved': '保存',
+      'cockpit.yuanxi.lastRefreshFailed': '失败',
+      'cockpit.yuanxi.refreshErrors': '刷新错误',
       'about.title': 'D-01 Cockpit · 量化',
       'about.tagline': '一台装好：读懂今天、按纪律执行、让 AI 接管。',
       'about.version': '版本',
@@ -194,6 +354,7 @@ window.__ModuleLoader__.load({
       'cockpit.agent.none': 'No takeover request',
       'cockpit.agent.leasescope': 'Scope',
       'cockpit.view.research': 'Research',
+      'cockpit.view.yuanxi': 'Yuanshi',
       'cockpit.research.run': 'Compare',
       'cockpit.research.busy': 'Replaying…',
       'cockpit.research.normal': 'Normal',
@@ -205,6 +366,103 @@ window.__ModuleLoader__.load({
       'cockpit.research.win': 'Win rate',
       'cockpit.research.dd': 'Max DD',
       'cockpit.research.pf': 'PF',
+      'cockpit.yuanxi.title': 'YUANSHI model',
+      'cockpit.yuanxi.hint': 'YUANSHI refreshes forecasts in the pre-window. Primary: the model owns direction/size on covered symbols. Advisory: record and display only; old strategies stay in charge.',
+      'cockpit.yuanxi.enabled': 'Enabled',
+      'cockpit.yuanxi.disabled': 'Disabled',
+      'cockpit.yuanxi.enabledDone': 'Enabled',
+      'cockpit.yuanxi.disabledDone': 'Disabled',
+      'cockpit.yuanxi.healthy': 'Service healthy',
+      'cockpit.yuanxi.unhealthy': 'Service error',
+      'cockpit.yuanxi.disconnected': 'Service unavailable / not enabled',
+      'cockpit.yuanxi.serviceDisabled': 'Service not enabled',
+      'cockpit.yuanxi.activeVersion': 'active version',
+      'cockpit.yuanxi.venue': 'venue',
+      'cockpit.yuanxi.mode': 'mode',
+      'cockpit.yuanxi.primary': 'primary',
+      'cockpit.yuanxi.advisory': 'advisory',
+      'cockpit.yuanxi.enable': 'Enable',
+      'cockpit.yuanxi.disable': 'Disable',
+      'cockpit.yuanxi.toPrimary': 'Use primary',
+      'cockpit.yuanxi.toAdvisory': 'Use advisory',
+      'cockpit.yuanxi.refresh': 'Refresh now',
+      'cockpit.yuanxi.refreshing': 'Refreshing…',
+      'cockpit.yuanxi.saving': 'Saving…',
+      'cockpit.yuanxi.acting': 'Working…',
+      'cockpit.yuanxi.serviceError': 'Service error',
+      'cockpit.yuanxi.lastError': 'Last error',
+      'cockpit.yuanxi.saved': 'Saved',
+      'cockpit.yuanxi.refreshed': 'Refreshed',
+      'cockpit.yuanxi.trained': 'Training started',
+      'cockpit.yuanxi.promoted': 'Promoted',
+      'cockpit.yuanxi.rolledBack': 'Rolled back',
+      'cockpit.yuanxi.rejected': 'Rejected',
+      'cockpit.yuanxi.actionFailed': 'Action failed',
+      'cockpit.yuanxi.config': 'Configuration',
+      'cockpit.yuanxi.baseUrl': 'Service baseUrl',
+      'cockpit.yuanxi.baseUrlEmpty': 'baseUrl is required',
+      'cockpit.yuanxi.saveBaseUrl': 'Save URL',
+      'cockpit.yuanxi.stalePolicy': 'Stale policy',
+      'cockpit.yuanxi.staleFlatten': 'flatten · flatten and block new entries',
+      'cockpit.yuanxi.staleHold': 'hold · keep positions, block new entries',
+      'cockpit.yuanxi.savePolicy': 'Save policy',
+      'cockpit.yuanxi.autoTrain': 'Auto train',
+      'cockpit.yuanxi.autoPromote': 'Auto promote',
+      'cockpit.yuanxi.on': 'on',
+      'cockpit.yuanxi.off': 'off',
+      'cockpit.yuanxi.configReadonly': 'Auto-train / auto-promote are read-only here; change them in the quant settings or config.json.',
+      'cockpit.yuanxi.forecasts': 'Current forecasts',
+      'cockpit.yuanxi.forecasts.empty': 'Waiting for the pre-window refresh',
+      'cockpit.yuanxi.col.symbol': 'Symbol',
+      'cockpit.yuanxi.col.direction': 'Direction',
+      'cockpit.yuanxi.col.size': 'Size',
+      'cockpit.yuanxi.col.net': 'Net',
+      'cockpit.yuanxi.col.up': 'Up',
+      'cockpit.yuanxi.col.down': 'Down',
+      'cockpit.yuanxi.col.entry': 'Entry',
+      'cockpit.yuanxi.col.valid': 'Valid until',
+      'cockpit.yuanxi.col.age': 'Age',
+      'cockpit.yuanxi.col.model': 'Model',
+      'cockpit.yuanxi.col.status': 'Status',
+      'cockpit.yuanxi.long': 'Long',
+      'cockpit.yuanxi.short': 'Short',
+      'cockpit.yuanxi.flat': 'Flat',
+      'cockpit.yuanxi.statusValid': 'Valid',
+      'cockpit.yuanxi.statusLate': 'Late',
+      'cockpit.yuanxi.statusExpired': 'Expired',
+      'cockpit.yuanxi.statusError': 'Error',
+      'cockpit.yuanxi.statusUpcoming': 'Upcoming',
+      'cockpit.yuanxi.statusNone': 'No forecast',
+      'cockpit.yuanxi.models': 'Model versions',
+      'cockpit.yuanxi.models.empty': 'No model versions yet',
+      'cockpit.yuanxi.model.active': 'active · live',
+      'cockpit.yuanxi.model.shadow': 'shadow · candidate',
+      'cockpit.yuanxi.model.archived': 'archived · inactive',
+      'cockpit.yuanxi.model.rejected': 'rejected · rejected',
+      'cockpit.yuanxi.parent': 'parent',
+      'cockpit.yuanxi.created': 'created',
+      'cockpit.yuanxi.gate': 'gate',
+      'cockpit.yuanxi.gatePassed': 'passed',
+      'cockpit.yuanxi.gateFailed': 'failed',
+      'cockpit.yuanxi.gateImprovement': 'improvement',
+      'cockpit.yuanxi.gateBlocked': 'gate not passed — cannot promote',
+      'cockpit.yuanxi.promote': 'Promote',
+      'cockpit.yuanxi.rollback': 'Roll back',
+      'cockpit.yuanxi.reject': 'Reject',
+      'cockpit.yuanxi.jobs': 'Training jobs',
+      'cockpit.yuanxi.jobs.empty': 'No training jobs yet',
+      'cockpit.yuanxi.jobs.recent': 'latest 8',
+      'cockpit.yuanxi.train': 'Start training',
+      'cockpit.yuanxi.training': 'Starting…',
+      'cockpit.yuanxi.job.status': 'Status',
+      'cockpit.yuanxi.job.time': 'Time',
+      'cockpit.yuanxi.job.result': 'Result',
+      'cockpit.yuanxi.coverage': 'Coverage',
+      'cockpit.yuanxi.keys': 'Configured keys',
+      'cockpit.yuanxi.lastRefresh': 'Last refresh',
+      'cockpit.yuanxi.lastRefreshSaved': 'saved',
+      'cockpit.yuanxi.lastRefreshFailed': 'failed',
+      'cockpit.yuanxi.refreshErrors': 'Refresh errors',
       'about.title': 'D-01 Cockpit',
       'about.tagline': 'One install: read the tape, trade the plan, let an AI take over.',
       'about.version': 'Version',
@@ -1137,7 +1395,7 @@ window.__ModuleLoader__.load({
     function Cockpit({ t, locale, marketT, quantT, marketPanel, quantPanel }) {
       const [view, setViewState] = useState(() => {
         const v = readPref().view
-        return v === 'market' || v === 'quant' || v === 'cockpit' || v === 'agent' || v === 'research' ? v : 'cockpit'
+        return v === 'market' || v === 'quant' || v === 'cockpit' || v === 'agent' || v === 'research' || v === 'yuanxi' ? v : 'cockpit'
       })
       const [split, setSplit] = useState(() => {
         const s = Number(readPref().split)
@@ -1150,11 +1408,20 @@ window.__ModuleLoader__.load({
       const [research, setResearch] = useState(null)
       const [researchBusy, setResearchBusy] = useState(false)
       const [researchKey, setResearchKey] = useState('BTCUSDT')
+      // 元始模型（YUANSHI）：最后一个成功的 status 快照、加载/操作错误、忙碌键与配置草稿。
+      const [yuanxi, setYuanxi] = useState(null)
+      const [yxLoadError, setYxLoadError] = useState(null)
+      const [yxActionError, setYxActionError] = useState(null)
+      const [yxNotice, setYxNotice] = useState(null)
+      const [yxBusy, setYxBusy] = useState(null)
+      const [yxBaseUrl, setYxBaseUrl] = useState('')
+      const [yxStalePolicy, setYxStalePolicy] = useState('flatten')
       const [dragging, setDragging] = useState(false)
       const [narrow, setNarrow] = useState(false)
       const [uiConfig, setUiConfig] = useState(null)
       const bodyRef = useRef(null)
       const shellRef = useRef(null)
+      const yxDraftRef = useRef(null)
 
       const setView = (v) => { setViewState(v); writePref({ view: v }) }
 
@@ -1175,10 +1442,25 @@ window.__ModuleLoader__.load({
       useEffect(() => {
         const sync = () => {
           const v = readPref().view
-          if (v === 'market' || v === 'quant' || v === 'cockpit' || v === 'agent' || v === 'research') setViewState(v)
+          if (v === 'market' || v === 'quant' || v === 'cockpit' || v === 'agent' || v === 'research' || v === 'yuanxi') setViewState(v)
+        }
+        // 顶部视图切换事件：后端推送（如 YUANSHI 晋升通知）用 d01:view 指向「元始」等顶层视图。
+        // 注意 'research' 是量化面板内部页签（方法），沿用旧的 d01:view 语义，不在这里抢。
+        const onView = (event) => {
+          const target = event?.detail?.view
+          if (target !== 'cockpit' && target !== 'market' && target !== 'quant' && target !== 'agent' && target !== 'yuanxi') return
+          setViewState(target)
+          writePref({ view: target })
+          // 量化面板把任何 d01:view 都当作内部页签；切到顶层视图后把它复位到「运行台」，
+          // 免得下次回到量化时停在一个不存在的内部页签上。
+          try { window.dispatchEvent(new CustomEvent('d01:view', { detail: { view: 'desk' } })) } catch { /* no window */ }
         }
         window.addEventListener('d01:prefs', sync)
-        return () => window.removeEventListener('d01:prefs', sync)
+        window.addEventListener('d01:view', onView)
+        return () => {
+          window.removeEventListener('d01:prefs', sync)
+          window.removeEventListener('d01:view', onView)
+        }
       }, [])
 
       const loadAgent = () => {
@@ -1201,6 +1483,53 @@ window.__ModuleLoader__.load({
           .then((r) => setResearch(r))
           .catch(() => setResearch({ ok: false, error: '对比失败' }))
           .finally(() => setResearchBusy(false))
+      }
+
+      // 元始模型 status：失败时只记错误、保留上一份成功快照（不 setYuanxi(null)），
+      // 这样 404/网络错误/服务未启用只会让页面降级成「服务未连接/未启用」，不会白屏。
+      const loadYuanxi = () => {
+        void readJson(`${QUANT_API}/yuanxi/status`).then((data) => {
+          if (!data || typeof data !== 'object') throw new Error('invalid status payload')
+          if (data.ok === false) throw new Error(yxErrorText({ payload: data }, 'status unavailable'))
+          setYuanxi(data)
+          setYxLoadError(null)
+          const cfg = data.config ?? {}
+          const signature = `${cfg.baseUrl ?? ''}|${cfg.stalePolicy ?? ''}`
+          // 只有服务端配置真的变了才覆盖草稿；15s 轮询不会打断正在输入/选择的用户。
+          if (yxDraftRef.current !== signature) {
+            yxDraftRef.current = signature
+            setYxBaseUrl(cfg.baseUrl == null ? '' : String(cfg.baseUrl))
+            setYxStalePolicy(cfg.stalePolicy === 'hold' ? 'hold' : 'flatten')
+          }
+        }).catch((error) => {
+          setYxLoadError(yxErrorText(error, 'status unavailable'))
+        })
+      }
+
+      // 元始模型写操作：统一走 postJson；忙碌键防重复提交；成功/失败都在页内提示；
+      // 无论成败最后都立即重载一次 status。
+      const yxAct = (key, suffix, body, okKey) => {
+        if (yxBusy) return
+        setYxBusy(key)
+        setYxNotice(null)
+        setYxActionError(null)
+        void postJson(`${QUANT_API}/yuanxi/${suffix}`, body ?? {})
+          .then((res) => {
+            if (res && res.ok === false) {
+              const error = new Error(yxErrorText({ payload: res }, 'request failed'))
+              error.payload = res
+              throw error
+            }
+            setYxNotice(okKey ? t(okKey) : t('cockpit.yuanxi.saved'))
+            return res
+          })
+          .catch((error) => {
+            setYxActionError(yxErrorText(error, t('cockpit.yuanxi.actionFailed')))
+          })
+          .finally(() => {
+            setYxBusy(null)
+            loadYuanxi()
+          })
       }
 
       useEffect(() => {
@@ -1239,6 +1568,8 @@ window.__ModuleLoader__.load({
           void readJson(`${QUANT_API}/agent`).then((a) => {
             if (alive) setAgent(a)
           }).catch(() => {})
+          // 元始状态与其他轮询同频（15s 一次），仅在失败时静默记错，不影响其他视图。
+          loadYuanxi()
         }
         poll()
         const id = setInterval(poll, 15000)
@@ -1287,6 +1618,9 @@ window.__ModuleLoader__.load({
 
       const topAllowed = (key) => {
         if (!uiConfig) return true
+        // 元始是新增的独立模型面板：旧版「极简/自定义」菜单设置页只枚举了原来的
+        // 5 个视图，因此这里始终放行，避免切到极简/自定义后没有入口。
+        if (key === 'yuanxi') return true
         if (uiConfig.mode === 'simple') return ['cockpit', 'market', 'quant'].includes(key)
         if (uiConfig.mode === 'custom' && Array.isArray(uiConfig.top) && uiConfig.top.length) return uiConfig.top.includes(key)
         return true
@@ -1376,7 +1710,8 @@ window.__ModuleLoader__.load({
           topAllowed('market') ? navChip('market', t('cockpit.view.market')) : null,
           topAllowed('quant') ? navChip('quant', t('cockpit.view.quant')) : null,
           topAllowed('research') ? navChip('research', t('cockpit.view.research')) : null,
-          topAllowed('agent') ? navChip('agent', t('cockpit.view.agent')) : null),
+          topAllowed('agent') ? navChip('agent', t('cockpit.view.agent')) : null,
+          topAllowed('yuanxi') ? navChip('yuanxi', t('cockpit.view.yuanxi')) : null),
       )
 
       let body
@@ -1500,6 +1835,385 @@ window.__ModuleLoader__.load({
               col(t('cockpit.research.normal'), research.normal, INK),
               col(t('cockpit.research.reverse'), research.reverse, WARN))
             : h('div', { style: { fontSize: 11, color: MUTED } }, research?.error ?? t('cockpit.research.empty')))
+      } else if (view === 'yuanxi') {
+        // ── 元始模型（YUANSHI）─────────────────────────────────────────────
+        // 后端路由可能尚未上线、服务可能未启动：所有字段按「缺失也能渲染」处理。
+        // 读取失败只显示降级提示并保留上一份快照；写操作失败只在页内报错，不抛出。
+        const cfg = yuanxi?.config ?? {}
+        const svc = yuanxi?.service ?? {}
+        const cov = yuanxi?.coverage ?? {}
+        const forecasts = Array.isArray(yuanxi?.forecasts) ? yuanxi.forecasts : []
+        const models = Array.isArray(yuanxi?.models) ? yuanxi.models : []
+        const jobs = Array.isArray(yuanxi?.jobs) ? yuanxi.jobs : []
+        const enabled = cfg.enabled === true
+        const healthy = svc.ok === true
+        const mode = cfg.mode === 'advisory' ? 'advisory' : 'primary'
+        const activeModel = models.find((m) => m?.status === 'active') ?? null
+        const activeVersion = svc.activeVersion ?? activeModel?.version ?? null
+        const serviceError = yxDetail(svc.error)
+        const lastError = yxDetail(yuanxi?.lastError)
+        const lastRefresh = yuanxi && typeof yuanxi.lastRefresh === 'object' && yuanxi.lastRefresh ? yuanxi.lastRefresh : null
+        // lastRefresh.errors 在后端是 { key: '错误' } 映射（空对象表示无错误）；数组/字符串也兼容。
+        const refreshErrors = lastRefresh ? (() => {
+          const raw = lastRefresh.errors
+          if (raw == null || raw === '') return ''
+          if (Array.isArray(raw)) return raw.map((item) => yxDetail(item)).filter(Boolean).join('; ')
+          if (typeof raw === 'object') return Object.entries(raw).map(([key, value]) => `${key}: ${yxDetail(value)}`).join('; ')
+          return yxDetail(raw)
+        })() : ''
+        const nowMs = (() => { const n = yxEpoch(svc.nowMs); return Number.isFinite(n) && n > 0 ? n : Date.now() })()
+        const keyOf = (k) => yxText(typeof k === 'object' && k ? (k.key ?? k.symbol ?? '') : k, '')
+        const coveredKeys = (Array.isArray(cov.covered) ? cov.covered : []).map(keyOf).filter(Boolean)
+        const coverageKeys = (Array.isArray(cov.keys) ? cov.keys : []).map(keyOf).filter(Boolean)
+        // 当前后端里 covered 与 keys 都等于全部 target；两者一致时不重复显示「全部标的」。
+        const sameCoverage = coverageKeys.length > 0 && coverageKeys.join('|') === coveredKeys.join('|')
+        // 后端在还没生成预测时也会返回每个标的的占位行（reason='no_forecast'）。
+        // 全是占位行时按空态显示「等待预窗口刷新」，而不是一堆「无预测/过期」。
+        const rowHasData = (f) => Boolean(f) && (
+          f.madeAt != null || f.predictionId != null || f.entryMs != null || f.net != null || f.size != null
+          || f.valid === true || f.late === true || f.upcoming === true || f.error != null
+          || (typeof f.reason === 'string' && f.reason !== 'no_forecast')
+        )
+        const hasForecastData = forecasts.some(rowHasData)
+
+        const cardStyle = { display: 'flex', flexDirection: 'column', gap: 10, padding: 12, borderRadius: 8, background: 'var(--dsw-alias-bg-layer-2)', border: `1px solid ${LINE}` }
+        const chipStyle = (color, small) => ({
+          display: 'inline-flex', alignItems: 'center', gap: 4, whiteSpace: 'nowrap',
+          fontSize: small ? 9.5 : 10, fontWeight: 600, padding: '2px 8px', borderRadius: 999,
+          color, background: 'var(--dsw-alias-bg-layer-2)', border: `1px solid ${color}`,
+        })
+        const chip = (label, color, small) => h('span', { style: chipStyle(color, small) }, label)
+        const sectionTitle = (label, extra) => h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+          h('span', { style: { fontSize: 11.5, fontWeight: 650, color: INK } }, label), extra ?? null)
+        const actionBtn = (label, onClick, options = {}) => {
+          const off = !!yxBusy || options.disabled === true
+          return h('button', {
+            type: 'button', disabled: off, title: options.title, onClick,
+            style: {
+              cursor: off ? 'not-allowed' : 'pointer', fontSize: 11.5, fontWeight: 600,
+              padding: '5px 12px', borderRadius: 6, whiteSpace: 'nowrap',
+              color: options.primary ? '#fff' : INK,
+              background: options.primary ? BRAND : 'var(--dsw-alias-bg-layer-2)',
+              border: `1px solid ${options.primary ? BRAND : LINE}`,
+              opacity: off ? 0.5 : 1,
+            },
+          }, label)
+        }
+
+        const thStyle = { textAlign: 'left', padding: '6px 8px', fontSize: 10, fontWeight: 650, color: MUTED, borderBottom: `1px solid ${LINE}`, whiteSpace: 'nowrap' }
+        const tdStyle = { padding: '6px 8px', fontSize: 11, color: INK, borderBottom: `1px solid ${LINE}`, verticalAlign: 'top', whiteSpace: 'nowrap' }
+        const th = (label) => h('th', { style: thStyle }, label)
+        const td = (children, extra) => h('td', { style: extra ? { ...tdStyle, ...extra } : tdStyle }, children)
+
+        // 文档 4.2：net/up/down 是原始小数收益（0.0033 = 33bp）；展示统一 ×100 成百分比，
+        // 不做 >1 的猜测（lead 已确认 status 原样返回小数）。size 为 -0.60..0.60 相对仓位，直接显示。
+        const fmtReturn = (value) => {
+          if (value == null || value === '') return '—'
+          const n = Number(value)
+          if (!Number.isFinite(n)) return yxText(value)
+          const pct = n * 100
+          return `${pct > 0 ? '+' : ''}${pct.toFixed(2)}%`
+        }
+        const fmtSize = (value) => {
+          if (value == null || value === '') return '—'
+          const n = Number(value)
+          if (!Number.isFinite(n)) return yxText(value)
+          return `${n > 0 ? '+' : ''}${n.toFixed(4)}`
+        }
+        const fmtAge = (minutes) => {
+          if (minutes == null) return '—'
+          const m = Number(minutes)
+          if (!Number.isFinite(m)) return '—'
+          const v = Math.max(0, m)
+          if (v >= 1440) return `${(v / 1440).toFixed(1)}d`
+          if (v >= 120) return `${(v / 60).toFixed(1)}h`
+          return `${Math.round(v)}m`
+        }
+        const fmtImprovement = (value) => {
+          if (value == null || value === '') return '—'
+          const n = Number(value)
+          if (!Number.isFinite(n)) return yxText(value)
+          const fixed = Math.abs(n) < 1 ? n.toFixed(4) : n.toFixed(2)
+          return n > 0 ? `+${fixed}` : fixed
+        }
+        const dirText = (dir) => dir === 'long' ? `▲ ${t('cockpit.yuanxi.long')}` : dir === 'short' ? `▼ ${t('cockpit.yuanxi.short')}` : dir === 'flat' ? t('cockpit.yuanxi.flat') : yxText(dir)
+        const dirColor = (dir) => dir === 'long' ? UP : dir === 'short' ? DOWN : MUTED
+
+        // 后端 forecastView 还会给出 upcoming / reason（no_forecast、upcoming、not_active、expired、
+        // late 或校验错误文本）。按它映射成 有效/迟到/过期/错误 以及 待入场/无预测，避免把
+        // 盘前尚未入场的预测显示成「过期」，也避免把还没生成预测的行显示成「过期」。
+        const forecastState = (f) => {
+          const status = typeof f?.status === 'string' ? f.status.toLowerCase() : ''
+          const reason = typeof f?.reason === 'string' ? f.reason.toLowerCase() : ''
+          if (f?.error != null || status === 'error' || status === 'failed') return { key: 'error', label: t('cockpit.yuanxi.statusError'), color: UP }
+          if (f?.late === true || status === 'late' || reason === 'late') return { key: 'late', label: t('cockpit.yuanxi.statusLate'), color: WARN }
+          if (f?.upcoming === true || status === 'upcoming' || reason === 'upcoming' || reason === 'not_active') return { key: 'upcoming', label: t('cockpit.yuanxi.statusUpcoming'), color: BRAND }
+          if (reason === 'no_forecast') return { key: 'none', label: t('cockpit.yuanxi.statusNone'), color: MUTED }
+          const hasData = f?.madeAt != null || f?.entryMs != null || f?.predictionId != null || f?.net != null || f?.size != null
+          if (!hasData && f?.valid !== true) return { key: 'none', label: t('cockpit.yuanxi.statusNone'), color: MUTED }
+          const validUntil = yxEpoch(f?.validUntilMs)
+          const expired = f?.valid === false || status === 'expired' || status === 'stale' || reason === 'expired' || reason === 'stale'
+            || (f?.valid !== true && Number.isFinite(validUntil) && validUntil > 0 && nowMs > validUntil)
+          if (expired) {
+            // 不是「过期」而是校验错误（如方向与 size 冲突、字段非法）：用错误态把原因显示出来。
+            if (f?.valid === false && reason && reason !== 'expired' && reason !== 'stale') return { key: 'error', label: t('cockpit.yuanxi.statusError'), color: UP }
+            return { key: 'expired', label: t('cockpit.yuanxi.statusExpired'), color: MUTED }
+          }
+          if (f?.valid === true || status === 'valid' || status === 'ok') return { key: 'valid', label: t('cockpit.yuanxi.statusValid'), color: DOWN }
+          return { key: 'unknown', label: yxText(f?.status), color: MUTED }
+        }
+
+        // status 的 models 已带 gatePassed/promotable（lead 确认），优先用它们；
+        // 同时兼容只有 gate:{passed,improvement} 或 bootstrap 的旧形态。
+        const gateOf = (m) => {
+          const raw = m?.gate
+          let passed = null
+          if (typeof m?.gatePassed === 'boolean') passed = m.gatePassed
+          else if (typeof raw === 'boolean') passed = raw
+          else if (typeof raw === 'string') {
+            const low = raw.toLowerCase()
+            if (['passed', 'pass', 'ok', 'bootstrap'].includes(low)) passed = true
+            else if (['failed', 'fail', 'rejected'].includes(low)) passed = false
+          } else if (raw && typeof raw === 'object') {
+            if (raw.passed === true || raw.ok === true || raw.pass === true || raw.bootstrap === true) passed = true
+            else if (raw.passed === false || raw.ok === false || raw.pass === false) passed = false
+          }
+          if (passed == null && m?.bootstrap === true) passed = true
+          if (passed == null && typeof m?.promotable === 'boolean' && (m?.status === 'shadow' || m?.status === 'archived')) passed = m.promotable
+          const improvement = raw && typeof raw === 'object' ? (raw.improvement ?? raw.improvementPct ?? raw.improvement_pct ?? null) : null
+          return { passed, improvement }
+        }
+        const canPromoteModel = (m, statusRaw, gate, versionRaw) => {
+          if (versionRaw == null || versionRaw === '') return false
+          if (statusRaw !== 'shadow' && statusRaw !== 'archived') return false
+          if (typeof m?.promotable === 'boolean') return m.promotable === true
+          return gate.passed !== false
+        }
+        const modelStatusColor = (s) => s === 'active' ? DOWN : s === 'shadow' ? BRAND : s === 'rejected' ? UP : MUTED
+        const modelStatusLabel = (s) => {
+          const key = `cockpit.yuanxi.model.${s}`
+          const label = t(key)
+          return label && label !== key ? label : yxText(s)
+        }
+
+        const jobEpoch = (j) => yxEpoch(j?.created_at ?? j?.createdAt ?? j?.created ?? j?.at)
+        const recentJobs = jobs
+          .map((job, index) => ({ job, index, at: jobEpoch(job) }))
+          .sort((a, b) => (Number.isFinite(b.at) && b.at > 0 ? b.at : -1) - (Number.isFinite(a.at) && a.at > 0 ? a.at : -1) || a.index - b.index)
+          .slice(0, 8)
+          .map((entry) => entry.job)
+        const jobColor = (s) => {
+          const low = String(s ?? '').toLowerCase()
+          if (['succeeded', 'success', 'completed', 'complete', 'done', 'ok'].includes(low)) return DOWN
+          if (['failed', 'failure', 'error', 'interrupted', 'cancelled', 'canceled'].includes(low)) return UP
+          if (['running', 'training', 'in_progress', 'started'].includes(low)) return WARN
+          return MUTED
+        }
+        const jobOutcome = (job) => {
+          const bits = []
+          const err = job?.error ?? job?.reason ?? job?.result?.error
+          if (err != null && err !== '') bits.push(yxDetail(err?.message ?? err))
+          const ver = job?.modelVersion ?? job?.model_version ?? job?.version ?? job?.result?.modelVersion ?? job?.result?.model_version ?? job?.result?.version ?? job?.output?.version ?? job?.artifact?.version
+          if (ver != null && ver !== '') bits.push(`v ${yxText(ver)}`)
+          const gate = job?.gate ?? job?.result?.gate
+          if (gate != null) bits.push(`gate ${gate.passed === true ? '✓' : gate.passed === false ? '✗' : yxDetail(gate.passed ?? gate)}`)
+          if (job?.result != null && typeof job.result !== 'object') bits.push(yxText(job.result))
+          const extra = job?.details ?? job?.detail ?? job?.message ?? job?.metrics ?? job?.result?.metrics ?? job?.result?.message ?? job?.result?.details
+          if (extra != null && extra !== '') bits.push(yxDetail(extra))
+          return bits.length ? bits.join(' · ') : '—'
+        }
+
+        const serviceLabel = yxLoadError ? t('cockpit.yuanxi.disconnected') : healthy ? t('cockpit.yuanxi.healthy') : enabled ? t('cockpit.yuanxi.unhealthy') : t('cockpit.yuanxi.serviceDisabled')
+        const serviceColor = yxLoadError ? UP : healthy ? DOWN : enabled ? UP : MUTED
+        const boolLabel = (v) => v === true ? t('cockpit.yuanxi.on') : v === false ? t('cockpit.yuanxi.off') : '—'
+        const autoTrain = cfg.autoTrainEnabled ?? svc.autoTrain
+        const autoPromote = cfg.autoPromote ?? svc.autoPromote
+
+        const errLines = []
+        if (yxLoadError) errLines.push({ key: 'load', text: `${t('cockpit.yuanxi.disconnected')} · ${yxLoadError}` })
+        if (serviceError && serviceError !== yxLoadError) errLines.push({ key: 'service', text: `${t('cockpit.yuanxi.serviceError')}: ${serviceError}` })
+        if (lastError && lastError !== serviceError) errLines.push({ key: 'last', text: `${t('cockpit.yuanxi.lastError')}: ${lastError}` })
+        if (yxActionError) errLines.push({ key: 'action', text: `${t('cockpit.yuanxi.actionFailed')}: ${yxActionError}` })
+
+        const saveBaseUrl = () => {
+          if (yxBusy) return
+          const url = yxBaseUrl.trim()
+          if (!url) { setYxActionError(t('cockpit.yuanxi.baseUrlEmpty')); return }
+          yxAct('baseUrl', 'config', { baseUrl: url }, 'cockpit.yuanxi.saved')
+        }
+        const savePolicy = () => {
+          if (yxBusy) return
+          yxAct('policy', 'config', { stalePolicy: yxStalePolicy === 'hold' ? 'hold' : 'flatten' }, 'cockpit.yuanxi.saved')
+        }
+
+        const statusCard = h('div', { style: cardStyle },
+          h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+            h('span', { style: { fontSize: 12.5, fontWeight: 650, color: INK } }, t('cockpit.yuanxi.title')),
+            chip(enabled ? t('cockpit.yuanxi.enabled') : t('cockpit.yuanxi.disabled'), enabled ? DOWN : MUTED),
+            chip(serviceLabel, serviceColor),
+            h('span', { style: { fontSize: 11, color: MUTED } }, `${t('cockpit.yuanxi.activeVersion')} ${yxText(activeVersion)}`),
+            h('span', { style: { fontSize: 11, color: MUTED } }, `${t('cockpit.yuanxi.venue')} ${yxText(cfg.venue ?? cov.venue)}`),
+            h('span', { style: { fontSize: 11, color: MUTED } }, `${t('cockpit.yuanxi.mode')} ${mode === 'advisory' ? t('cockpit.yuanxi.advisory') : t('cockpit.yuanxi.primary')}`),
+            h('div', { style: { marginLeft: 'auto', display: 'flex', gap: 6, flexWrap: 'wrap' } },
+              actionBtn(yxBusy === 'enabled' ? t('cockpit.yuanxi.saving') : enabled ? t('cockpit.yuanxi.disable') : t('cockpit.yuanxi.enable'),
+                () => yxAct('enabled', 'config', { enabled: !enabled }, enabled ? 'cockpit.yuanxi.disabledDone' : 'cockpit.yuanxi.enabledDone'),
+                { primary: !enabled }),
+              actionBtn(yxBusy === 'mode' ? t('cockpit.yuanxi.saving') : mode === 'advisory' ? t('cockpit.yuanxi.toPrimary') : t('cockpit.yuanxi.toAdvisory'),
+                () => yxAct('mode', 'config', { mode: mode === 'advisory' ? 'primary' : 'advisory' }, 'cockpit.yuanxi.saved')),
+              actionBtn(yxBusy === 'refresh' ? t('cockpit.yuanxi.refreshing') : t('cockpit.yuanxi.refresh'),
+                () => yxAct('refresh', 'refresh', {}, 'cockpit.yuanxi.refreshed'), { primary: true }))),
+          h('div', { style: { fontSize: 10.5, color: MUTED, lineHeight: 1.6 } }, t('cockpit.yuanxi.hint')),
+          errLines.length
+            ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 3 } },
+              errLines.map((line) => h('div', { key: line.key, title: line.text, style: { fontSize: 11, color: UP, lineHeight: 1.55, wordBreak: 'break-word' } }, line.text)))
+            : null,
+          yxNotice ? h('div', { style: { fontSize: 11, color: DOWN, lineHeight: 1.55 } }, yxNotice) : null,
+          h('div', { style: { display: 'flex', flexDirection: 'column', gap: 3, fontSize: 10.5, color: MUTED, lineHeight: 1.55 } },
+            h('div', null,
+              h('span', { style: { fontWeight: 600, color: INK } }, t('cockpit.yuanxi.coverage')),
+              `: ${coveredKeys.length ? coveredKeys.join(' · ') : '—'}`,
+              coverageKeys.length && !sameCoverage ? `　${t('cockpit.yuanxi.keys')}: ${coverageKeys.join(' · ')}` : ''),
+            h('div', null,
+              `${t('cockpit.yuanxi.lastRefresh')}: ${lastRefresh ? yxTime(lastRefresh.at ?? lastRefresh.atMs ?? lastRefresh.time) : '—'}`,
+              lastRefresh?.entryMs != null ? ` · entry ${yxTime(lastRefresh.entryMs)}` : '',
+              lastRefresh?.saved != null ? ` · ${t('cockpit.yuanxi.lastRefreshSaved')} ${lastRefresh.saved}${lastRefresh.expected != null ? `/${lastRefresh.expected}` : ''}` : '',
+              lastRefresh?.ok === false ? ` · ${t('cockpit.yuanxi.lastRefreshFailed')}` : ''),
+            refreshErrors
+              ? h('div', { title: refreshErrors, style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', maxWidth: '100%' } }, `${t('cockpit.yuanxi.refreshErrors')}: ${refreshErrors}`)
+              : null))
+
+        const inputStyle = { fontSize: 11.5, padding: '5px 8px', borderRadius: 6, background: 'var(--dsw-alias-bg-layer-2)', color: INK, border: `1px solid ${LINE}`, flex: '1 1 240px', minWidth: 160, boxSizing: 'border-box' }
+        const selectStyle = { fontSize: 11.5, padding: '5px 8px', borderRadius: 6, background: 'var(--dsw-alias-bg-layer-2)', color: INK, border: `1px solid ${LINE}`, maxWidth: '100%' }
+        const configCard = h('div', { style: cardStyle },
+          sectionTitle(t('cockpit.yuanxi.config')),
+          h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+            h('span', { style: { fontSize: 11, color: MUTED, minWidth: 110 } }, t('cockpit.yuanxi.baseUrl')),
+            h('input', {
+              type: 'text', value: yxBaseUrl, placeholder: 'http://127.0.0.1:8787', spellCheck: false,
+              'aria-label': t('cockpit.yuanxi.baseUrl'),
+              onChange: (e) => setYxBaseUrl(e.target.value ?? ''),
+              onKeyDown: (e) => { if (e.key === 'Enter') saveBaseUrl() },
+              style: inputStyle,
+            }),
+            actionBtn(yxBusy === 'baseUrl' ? t('cockpit.yuanxi.saving') : t('cockpit.yuanxi.saveBaseUrl'), saveBaseUrl)),
+          h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+            h('span', { style: { fontSize: 11, color: MUTED, minWidth: 110 } }, t('cockpit.yuanxi.stalePolicy')),
+            h('select', {
+              value: yxStalePolicy, 'aria-label': t('cockpit.yuanxi.stalePolicy'),
+              onChange: (e) => setYxStalePolicy(e.target.value === 'hold' ? 'hold' : 'flatten'),
+              style: selectStyle,
+            },
+              h('option', { value: 'flatten' }, t('cockpit.yuanxi.staleFlatten')),
+              h('option', { value: 'hold' }, t('cockpit.yuanxi.staleHold'))),
+            actionBtn(yxBusy === 'policy' ? t('cockpit.yuanxi.saving') : t('cockpit.yuanxi.savePolicy'), savePolicy),
+            chip(`${t('cockpit.yuanxi.autoTrain')} ${boolLabel(autoTrain)}`, autoTrain === true ? DOWN : MUTED),
+            chip(`${t('cockpit.yuanxi.autoPromote')} ${boolLabel(autoPromote)}`, autoPromote === true ? DOWN : MUTED)),
+          h('div', { style: { fontSize: 10.5, color: MUTED, lineHeight: 1.6 } }, t('cockpit.yuanxi.configReadonly')))
+
+        const forecastCard = h('div', { style: cardStyle },
+          sectionTitle(t('cockpit.yuanxi.forecasts'), h('span', { style: { fontSize: 10, color: MUTED } }, String(forecasts.filter(rowHasData).length))),
+          forecasts.length && hasForecastData
+            ? h('div', { style: { overflowX: 'auto' } },
+              h('table', { style: { width: '100%', minWidth: 940, borderCollapse: 'collapse', fontVariantNumeric: 'tabular-nums' } },
+                h('thead', null, h('tr', null,
+                  th(t('cockpit.yuanxi.col.symbol')), th(t('cockpit.yuanxi.col.direction')), th(t('cockpit.yuanxi.col.size')),
+                  th(t('cockpit.yuanxi.col.net')), th(t('cockpit.yuanxi.col.up')), th(t('cockpit.yuanxi.col.down')),
+                  th(t('cockpit.yuanxi.col.entry')), th(t('cockpit.yuanxi.col.valid')), th(t('cockpit.yuanxi.col.age')),
+                  th(t('cockpit.yuanxi.col.model')), th(t('cockpit.yuanxi.col.status')))),
+                h('tbody', null, forecasts.map((f, index) => {
+                  const state = forecastState(f)
+                  const dirRaw = typeof f?.direction === 'string' ? f.direction.toLowerCase() : f?.direction
+                  const ageMin = f?.ageMin != null && Number.isFinite(Number(f.ageMin))
+                    ? Number(f.ageMin)
+                    : (Number.isFinite(yxEpoch(f?.madeAt)) ? (nowMs - yxEpoch(f?.madeAt)) / 60000 : null)
+                  const labelText = yxText(f?.label || f?.key)
+                  const keyText = yxText(f?.key)
+                  const reasonText = [f?.reason, f?.error].filter((v) => v != null && v !== '').map((v) => yxDetail(v)).join(' · ')
+                  const netNumber = Number(f?.net)
+                  const statusCell = h('div', { style: { display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 3, whiteSpace: 'normal' } },
+                    h('span', { style: { ...chipStyle(state.color, true), background: 'transparent' }, title: reasonText || undefined }, state.label),
+                    reasonText && state.key === 'error'
+                      ? h('div', { style: { fontSize: 9.5, color: MUTED, maxWidth: 160, wordBreak: 'break-word' } }, reasonText)
+                      : null)
+                  return h('tr', { key: `${keyText}-${index}` },
+                    td(h('div', { style: { display: 'flex', flexDirection: 'column', gap: 1 } },
+                      h('span', { style: { fontWeight: 600 } }, labelText),
+                      labelText !== keyText ? h('span', { style: { fontSize: 9.5, color: MUTED } }, keyText) : null)),
+                    td(h('span', { style: { color: dirColor(dirRaw), fontWeight: 650 } }, dirText(dirRaw))),
+                    td(fmtSize(f?.size)),
+                    td(h('span', { style: { color: netNumber > 0 ? UP : netNumber < 0 ? DOWN : MUTED, fontWeight: 600 } }, fmtReturn(f?.net))),
+                    td(h('span', { style: { color: UP } }, fmtReturn(f?.up))),
+                    td(h('span', { style: { color: DOWN } }, fmtReturn(f?.down))),
+                    td(yxTime(f?.entryMs)),
+                    td(yxTime(f?.validUntilMs)),
+                    td(fmtAge(ageMin)),
+                    td(yxText(f?.modelVersion ?? f?.model)),
+                    td(statusCell, { whiteSpace: 'normal' }),
+                  )
+                }))),
+            )
+            : h('div', { style: { fontSize: 11, color: MUTED, padding: '8px 0' } }, t('cockpit.yuanxi.forecasts.empty')))
+
+        const modelCard = h('div', { style: cardStyle },
+          sectionTitle(t('cockpit.yuanxi.models'), h('span', { style: { fontSize: 10, color: MUTED } }, String(models.length))),
+          models.length
+            ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6 } },
+              models.map((m, index) => {
+                const versionRaw = m?.version ?? m?.id ?? ''
+                const versionText = yxText(versionRaw)
+                const statusRaw = typeof m?.status === 'string' ? m.status.toLowerCase() : ''
+                const gate = gateOf(m)
+                const canPromote = canPromoteModel(m, statusRaw, gate, versionRaw)
+                const promoteKey = `promote:${versionText}`
+                const rejectKey = `reject:${versionText}`
+                const promoteLabel = statusRaw === 'archived' ? t('cockpit.yuanxi.rollback') : t('cockpit.yuanxi.promote')
+                const gateInfo = `${t('cockpit.yuanxi.gate')}: ${gate.passed === true ? t('cockpit.yuanxi.gatePassed') : gate.passed === false ? t('cockpit.yuanxi.gateFailed') : '—'}${gate.improvement != null ? ` · ${t('cockpit.yuanxi.gateImprovement')} ${fmtImprovement(gate.improvement)}` : ''}`
+                return h('div', { key: `${versionText}-${index}`, style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', padding: '7px 9px', borderRadius: 7, border: `1px solid ${LINE}` } },
+                  h('span', { style: { fontSize: 11.5, fontWeight: 650, color: INK, fontVariantNumeric: 'tabular-nums' } }, versionText),
+                  chip(modelStatusLabel(statusRaw), modelStatusColor(statusRaw), true),
+                  h('span', { style: { fontSize: 10.5, color: MUTED } }, `${t('cockpit.yuanxi.parent')} ${yxText(m?.parent ?? m?.parentVersion ?? m?.parent_version)}`),
+                  h('span', { style: { fontSize: 10.5, color: MUTED } }, `${t('cockpit.yuanxi.created')} ${yxTime(m?.created_at ?? m?.createdAt ?? m?.created)}`),
+                  h('span', { title: m?.gate != null ? yxDetail(m.gate) : undefined, style: { fontSize: 10.5, color: gate.passed === false ? WARN : MUTED } }, gateInfo),
+                  statusRaw === 'shadow' || statusRaw === 'archived'
+                    ? h('div', { style: { marginLeft: 'auto', display: 'flex', gap: 6, flexWrap: 'wrap' } },
+                      actionBtn(yxBusy === promoteKey ? t('cockpit.yuanxi.acting') : promoteLabel,
+                        () => yxAct(promoteKey, 'promote', { version: versionRaw }, statusRaw === 'archived' ? 'cockpit.yuanxi.rolledBack' : 'cockpit.yuanxi.promoted'),
+                        { primary: true, disabled: !canPromote, title: canPromote ? undefined : t('cockpit.yuanxi.gateBlocked') }),
+                      statusRaw === 'shadow'
+                        ? actionBtn(yxBusy === rejectKey ? t('cockpit.yuanxi.acting') : t('cockpit.yuanxi.reject'),
+                          () => yxAct(rejectKey, 'reject', { version: versionRaw }, 'cockpit.yuanxi.rejected'),
+                          { disabled: versionRaw === '' || versionRaw == null })
+                        : null)
+                    : null)
+              }))
+            : h('div', { style: { fontSize: 11, color: MUTED, padding: '4px 0' } }, t('cockpit.yuanxi.models.empty')))
+
+        const jobsCard = h('div', { style: cardStyle },
+          h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+            h('span', { style: { fontSize: 11.5, fontWeight: 650, color: INK } }, t('cockpit.yuanxi.jobs')),
+            h('span', { style: { fontSize: 10, color: MUTED } }, t('cockpit.yuanxi.jobs.recent')),
+            h('div', { style: { marginLeft: 'auto' } },
+              actionBtn(yxBusy === 'train' ? t('cockpit.yuanxi.training') : t('cockpit.yuanxi.train'),
+                () => yxAct('train', 'train', {}, 'cockpit.yuanxi.trained'), { primary: true }))),
+          recentJobs.length
+            ? h('div', { style: { overflowX: 'auto' } },
+              h('table', { style: { width: '100%', minWidth: 560, borderCollapse: 'collapse', fontVariantNumeric: 'tabular-nums' } },
+                h('thead', null, h('tr', null, th('id'), th(t('cockpit.yuanxi.job.status')), th(t('cockpit.yuanxi.job.time')), th(t('cockpit.yuanxi.job.result')))),
+                h('tbody', null, recentJobs.map((job, index) => {
+                  const jobIdText = yxText(job?.id ?? job?.jobId ?? job?.job_id)
+                  const jobStatusText = yxText(job?.status)
+                  const outcome = jobOutcome(job)
+                  return h('tr', { key: `${jobIdText}-${index}` },
+                    td(jobIdText),
+                    td(chip(jobStatusText, jobColor(jobStatusText), true)),
+                    td(yxTime(job?.created_at ?? job?.createdAt ?? job?.created ?? job?.at)),
+                    td(h('span', { title: outcome, style: { display: 'inline-block', maxWidth: 380, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', verticalAlign: 'bottom' } }, outcome)))
+                })))
+            )
+            : h('div', { style: { fontSize: 11, color: MUTED, padding: '4px 0' } }, t('cockpit.yuanxi.jobs.empty')))
+
+        body = h('div', { style: { flex: 1, minHeight: 0, overflow: 'auto', padding: 16, display: 'flex', flexDirection: 'column', gap: 14 } },
+          statusCard, configCard, forecastCard, modelCard, jobsCard)
       } else if (view === 'market') {
         body = h('div', { style: { flex: 1, minHeight: 0, height: '100%', overflow: 'hidden' } },
           h(marketPanel, { t: marketT, locale }))

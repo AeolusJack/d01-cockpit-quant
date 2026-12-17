@@ -9,7 +9,7 @@
  *
  * Routes use the host session and same-origin JSON under /d01/api.
  */
-import { snapshot as quantSnapshot, setError as setQuantError, catalogOf, recoveryStatus, recoverExecution, closePaper, lastGood, resumeIfNeeded, resetReconcile, UNIVERSE } from './quant/engine.js'
+import { snapshot as quantSnapshot, setError as setQuantError, catalogOf, recoveryStatus, recoverExecution, closePaper, lastGood, resumeIfNeeded, resetReconcile, UNIVERSE, defOf } from './quant/engine.js'
 import { backtest as runBacktestSeries } from './quant/backtest.js'
 import { ashareBars, cryptoBars, flowWindows, perpBars } from './quant/bars.js'
 import { PAPER_DEFAULTS, canInitializeCapital, loadState, resetState as resetPaperState, summarise } from './quant/paper.js'
@@ -82,6 +82,15 @@ import { openAgentDb, closeAgentDb } from './quant/agent-db.js'
 import { createRequire } from 'node:module'
 import { readFileSync } from 'node:fs'
 import { join } from 'node:path'
+import {
+  yuanxiStatus,
+  manualYuanxiRefresh,
+  performYuanxiMaintenance,
+  startYuanxiTraining,
+  promoteYuanxiVersion,
+  rejectYuanxiVersion,
+} from './quant/yuanxi/provider.js'
+import { normalizeBaseUrl } from './quant/yuanxi/client.js'
 
 const BASE = '/d01/api'
 const listPlanHistory = limit => listSizingPlans(limit)
@@ -196,6 +205,7 @@ const CAPABILITIES = {
     cost_engine: false,
     research_lab: false,
     agent_control: false,
+    yuanxi_model_bridge: true,
   },
 }
 
@@ -226,7 +236,7 @@ function buildBacktest(def, config, bars, step, transformMode) {
 }
 
 const readOnlyViews = new Set(['health', 'about', 'capabilities', 'session', 'capital', 'knowledge', 'config', 'defaults', 'catalog',
-  'snapshot', 'execution', 'archive', 'archive/session', 'archive/trades', 'messages', 'notes', 'memory/summary', 'autotrain/status'])
+  'snapshot', 'execution', 'archive', 'archive/session', 'archive/trades', 'messages', 'notes', 'memory/summary', 'autotrain/status', 'yuanxi/status'])
 
 function readOnlyRoute(suffix, url) {
   if (suffix === 'config') return !url.search
@@ -1996,6 +2006,130 @@ export function apply(ctx) {
       if (body?.confirm !== 'restore') throw new Error('恢复会覆盖本机数据；请传入 confirm=restore')
       const result = await restoreCloud({ repoPath: cloudOf().repoPath, snapshot: body.snapshot ?? 'latest' })
       return { ok: true, ...result }
+    }, 'POST')
+
+    // ---- YUANSHI external-model bridge ------------------------------------
+    // The model is a separate Python service. These routes are the only bridge
+    // between it and the cockpit: observations go out, forecasts come back, and
+    // outcomes/training are operator-visible. No route here sends an order.
+    const yuanxiError = error => ({
+      ok: false,
+      error: String(error?.message ?? error),
+      code: error?.code ?? null,
+      details: error?.details ?? null,
+    })
+    const yuanxiDefsNow = config => universeOf(config).map(defOf).filter(Boolean)
+    const yuanxiMarketVenue = () => {
+      const info = venueInfo()
+      return info.live ? info.venue : 'binance'
+    }
+
+    endpoint('yuanxi/status', async () => {
+      const config = loadConfig()
+      return yuanxiStatus({
+        config,
+        defs: yuanxiDefsNow(config),
+        now: Date.now(),
+        marketVenue: yuanxiMarketVenue(),
+        forceService: false,
+      })
+    })
+
+    endpoint('yuanxi/config', async (_url, req) => {
+      const body = await readJson(req).catch(() => ({}))
+      const patch = {}
+      if ('enabled' in body) patch.enabled = body.enabled === true
+      if ('mode' in body) patch.mode = body.mode === 'advisory' ? 'advisory' : 'primary'
+      if ('venue' in body) patch.venue = ['auto', 'binance', 'okx'].includes(body.venue) ? body.venue : 'auto'
+      if ('stalePolicy' in body) patch.stalePolicy = body.stalePolicy === 'hold' ? 'hold' : 'flatten'
+      if ('baseUrl' in body) {
+        try { patch.baseUrl = normalizeBaseUrl(body.baseUrl) } catch (error) { return yuanxiError(error) }
+      }
+      if ('prewindowMin' in body) patch.prewindowMin = Math.max(20, Math.min(120, Number(body.prewindowMin) || 58))
+      if ('settleDelayMin' in body) patch.settleDelayMin = Math.max(0, Math.min(1440, Number(body.settleDelayMin) || 0))
+      if ('requestTimeoutMs' in body) patch.requestTimeoutMs = Math.max(1000, Math.min(60000, Number(body.requestTimeoutMs) || 7000))
+      if ('minAbsSize' in body) patch.minAbsSize = Math.max(0, Math.min(0.6, Number(body.minAbsSize) || 0))
+      if ('allowLateResearch' in body) patch.allowLateResearch = body.allowLateResearch === true
+      if (typeof body.token === 'string') patch.token = body.token
+      if (!Object.keys(patch).length) return { ok: false, error: '没有可保存的 YUANSHI 配置' }
+      saveConfig({ yuanxi: patch })
+      logEvent({ kind: 'yuanxi', action: 'config', status: 'ok', note: `enabled=${Boolean(patch.enabled ?? loadConfig().yuanxi?.enabled)} mode=${patch.mode ?? loadConfig().yuanxi?.mode ?? 'primary'}` })
+      return { ok: true, config: publicConfig().yuanxi }
+    }, 'POST')
+
+    endpoint('yuanxi/refresh', async (_url, req) => {
+      const body = await readJson(req).catch(() => ({}))
+      const config = loadConfig()
+      try {
+        const result = await manualYuanxiRefresh({
+          config,
+          defs: yuanxiDefsNow(config),
+          now: Date.now(),
+          allowLate: body?.allowLate === true,
+          marketVenue: yuanxiMarketVenue(),
+        })
+        logEvent({
+          kind: 'yuanxi', action: 'refresh', status: result.ok ? 'ok' : 'warn',
+          note: `entry=${result.entryMs ?? '—'} saved=${result.saved ?? 0}/${result.expected ?? 0}${result.late ? ' late' : ''}${result.error ? ` · ${String(result.error).slice(0, 120)}` : ''}`,
+        })
+        return result
+      } catch (error) {
+        logEvent({ kind: 'yuanxi', action: 'refresh', status: 'error', note: String(error?.message ?? error).slice(0, 160) })
+        return yuanxiError(error)
+      }
+    }, 'POST')
+
+    endpoint('yuanxi/train', async (_url, req) => {
+      const body = await readJson(req).catch(() => ({}))
+      const source = body?.overrides && typeof body.overrides === 'object' ? body.overrides : body
+      const keys = ['min_samples', 'min_train_samples', 'min_val_samples', 'min_new', 'min_improve', 'direction_tolerance', 'steps', 'lr', 'weight_decay', 'batch_size', 'val_fraction', 'auto_promote', 'reason']
+      const overrides = {}
+      for (const key of keys) if (source && source[key] !== undefined) overrides[key] = source[key]
+      try {
+        const result = await startYuanxiTraining({ config: loadConfig(), overrides })
+        logEvent({ kind: 'yuanxi', action: 'train', status: 'ok', note: `job=${result.job?.id ?? '—'} status=${result.job?.status ?? '—'}` })
+        return { ok: true, job: result.job, raw: result.raw }
+      } catch (error) {
+        logEvent({ kind: 'yuanxi', action: 'train', status: 'error', note: String(error?.message ?? error).slice(0, 160) })
+        return yuanxiError(error)
+      }
+    }, 'POST')
+
+    endpoint('yuanxi/promote', async (_url, req) => {
+      const body = await readJson(req).catch(() => ({}))
+      if (!body?.version) return { ok: false, error: '缺少要晋升的模型版本 version' }
+      try {
+        const result = await promoteYuanxiVersion({ config: loadConfig(), version: String(body.version), reason: body.reason })
+        logEvent({ kind: 'yuanxi', action: 'promote', status: 'ok', note: `version=${body.version}` })
+        pushMessage({ category: 'system', title: 'YUANSHI 模型已晋升', body: `active → ${body.version}。旧版本已归档，可在模型列表回退。`, action: { type: 'open-panel', view: 'yuanxi' }, dedupeKey: `yuanxi:promote:${body.version}` })
+        return { ok: true, model: result.model, raw: result.raw }
+      } catch (error) {
+        logEvent({ kind: 'yuanxi', action: 'promote', status: 'error', note: String(error?.message ?? error).slice(0, 160) })
+        return yuanxiError(error)
+      }
+    }, 'POST')
+
+    endpoint('yuanxi/reject', async (_url, req) => {
+      const body = await readJson(req).catch(() => ({}))
+      if (!body?.version) return { ok: false, error: '缺少要拒绝的模型版本 version' }
+      try {
+        const result = await rejectYuanxiVersion({ config: loadConfig(), version: String(body.version), reason: body.reason })
+        logEvent({ kind: 'yuanxi', action: 'reject', status: 'ok', note: `version=${body.version}` })
+        return { ok: true, model: result.model, raw: result.raw }
+      } catch (error) {
+        logEvent({ kind: 'yuanxi', action: 'reject', status: 'error', note: String(error?.message ?? error).slice(0, 160) })
+        return yuanxiError(error)
+      }
+    }, 'POST')
+
+    endpoint('yuanxi/settle', async () => {
+      try {
+        const result = await performYuanxiMaintenance({ config: loadConfig(), now: Date.now(), force: true })
+        logEvent({ kind: 'yuanxi', action: 'settle', status: result.failed ? 'warn' : 'ok', note: `due=${result.due} settled=${result.settled} failed=${result.failed}` })
+        return { ok: true, ...result }
+      } catch (error) {
+        return yuanxiError(error)
+      }
     }, 'POST')
 
     return () => { for (const dispose of disposers) dispose() }
