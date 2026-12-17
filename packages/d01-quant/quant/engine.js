@@ -1213,6 +1213,9 @@ async function buildSnapshot({ tick = false } = {}) {
     ? {
       enabled: Boolean(yuanxi.enabled),
       mode: yuanxi.mode ?? 'primary',
+      engine: yuanxi.status?.engine ?? (yuanxi.status?.timeframe ? 'mtf' : 'ys'),
+      timeframe: yuanxi.status?.timeframe ?? null,
+      horizonBars: yuanxi.status?.horizonBars ?? null,
       venue: yuanxi.venue ?? null,
       covered: [...(yuanxi.covered ?? [])],
       staleKeys: Array.isArray(yuanxi.staleKeys) ? yuanxi.staleKeys : [],

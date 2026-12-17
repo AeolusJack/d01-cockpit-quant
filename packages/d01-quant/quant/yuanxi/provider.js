@@ -33,7 +33,16 @@ import {
   promoteModelVersion,
   rejectModelVersion,
   summarizeModelForStatus,
+  normalizeModel,
 } from './learning.js'
+import {
+  prepareMtf,
+  manualMtfRefresh,
+  mtfStatusView,
+  trainMtf,
+  activateMtf,
+} from './mtf.js'
+import { MTF_TIMEFRAMES } from './mtf-collector.js'
 
 const STATE_VERSION = 1
 const SERVICE_TTL_MS = 8_000
@@ -143,6 +152,14 @@ export function resolveYuanxiConfig(config) {
   return {
     enabled: Boolean(raw.enabled),
     mode: raw.mode === 'advisory' ? 'advisory' : 'primary',
+    // 'ys' keeps the frozen 1h-bar/8h-horizon 43-factor ensemble. 'mtf' selects
+    // the separately trained YUANSHI-MTF timeframe models (see mtf.js).
+    engine: raw.engine === 'mtf' ? 'mtf' : 'ys',
+    timeframe: MTF_TIMEFRAMES[raw.timeframe] ? raw.timeframe : '12h',
+    horizonBars: clamp(raw.horizonBars, 1, 24, 1),
+    delayMs: clamp(raw.delaySec, 0, 60, 5) * 1000,
+    graceMs: clamp(raw.graceSec, 0, 300, 30) * 1000,
+    historyBars: raw.historyBars == null || raw.historyBars === '' ? null : clamp(raw.historyBars, 120, 10000, null),
     baseUrl,
     token: process.env.D01_YUANXI_TOKEN || raw.token || null,
     venue: ['binance', 'okx'].includes(raw.venue) ? raw.venue : 'auto',
@@ -290,6 +307,12 @@ function publicConfigView(cfg) {
   return {
     enabled: cfg.enabled,
     mode: cfg.mode,
+    engine: cfg.engine,
+    timeframe: cfg.timeframe,
+    horizonBars: Math.round(cfg.horizonBars),
+    delaySec: Math.round(cfg.delayMs / 1000),
+    graceSec: Math.round(cfg.graceMs / 1000),
+    historyBars: cfg.historyBars,
     baseUrl: cfg.baseUrl,
     venue: cfg.venue,
     stalePolicy: cfg.stalePolicy,
@@ -537,10 +560,13 @@ async function settleOutcomes({ cfg, now, client, collector, force = false }) {
  * or unreachable model bridge degrades to "no valid forecast" and the engine's
  * primary-mode policy decides whether to hold or flatten covered symbols.
  */
-export async function prepareYuanxi({ defs = [], config, marketVenue = 'binance', now = Date.now(), awaitRefresh = false, client, collector } = {}) {
+export async function prepareYuanxi({ defs = [], config, marketVenue = 'binance', now = Date.now(), awaitRefresh = false, client, collector, http } = {}) {
   const cfg = resolveYuanxiConfig(config)
   if (!cfg.enabled) {
     return { enabled: false, mode: cfg.mode, venue: null, covered: new Set(), signals: new Map(), staleKeys: [], neverSeen: new Set(), status: { enabled: false, service: RUNTIME.service?.ok ?? null } }
+  }
+  if (cfg.engine === 'mtf') {
+    return prepareMtf({ cfg, defs, now, awaitRefresh, client: makeClient(cfg, client), http })
   }
   loadState(now)
   try {
@@ -614,9 +640,12 @@ export async function prepareYuanxi({ defs = [], config, marketVenue = 'binance'
  * can produce an on-time signal; `allowLate` explicitly asks for a replay-grade
  * forecast for the current slot (never auto-traded).
  */
-export async function manualYuanxiRefresh({ config, defs = [], now = Date.now(), allowLate = false, marketVenue = 'binance', client, collector } = {}) {
+export async function manualYuanxiRefresh({ config, defs = [], now = Date.now(), allowLate = false, marketVenue = 'binance', client, collector, http } = {}) {
   loadState(now)
   const cfg = resolveYuanxiConfig(config)
+  if (cfg.engine === 'mtf') {
+    return manualMtfRefresh({ cfg, defs, now, client: makeClient(cfg, client), http })
+  }
   const venue = resolveVenue(cfg, marketVenue)
   const targets = yuanxiTargets(defs, venue)
   if (!targets.length) {
@@ -702,6 +731,16 @@ export async function yuanxiStatus({ config, defs = [], now = Date.now(), market
   } catch (error) {
     snapshot = { ok: false, at: now, errors: [{ block: 'service', error: errorText(error) }], health: null, active: null, models: [], jobs: [], dataset: null }
   }
+  if (cfg.engine === 'mtf') {
+    return mtfStatusView({
+      cfg,
+      defs,
+      now,
+      snapshot,
+      client: makeClient(cfg, client),
+      configView: publicConfigView(cfg),
+    })
+  }
   const venue = resolveVenue(cfg, marketVenue)
   const targets = yuanxiTargets(defs, venue)
   const forecasts = targets.map(target => {
@@ -738,18 +777,56 @@ export async function yuanxiStatus({ config, defs = [], now = Date.now(), market
   }
 }
 
-export async function startYuanxiTraining({ config, overrides = {}, client } = {}) {
+export async function startYuanxiTraining({ config, overrides = {}, client, now = Date.now(), http } = {}) {
   const cfg = resolveYuanxiConfig(config)
+  if (cfg.engine === 'mtf' || overrides?.mtf === true) {
+    const result = await trainMtf({
+      cfg,
+      timeframe: overrides?.timeframe ?? null,
+      horizonBars: overrides?.horizonBars ?? overrides?.horizon_bars ?? null,
+      symbols: overrides?.symbols ?? null,
+      historyBars: overrides?.historyBars ?? overrides?.history_bars ?? null,
+      options: overrides?.options ?? null,
+      client: makeClient(cfg, client),
+      now,
+      http,
+    })
+    const model = result?.model ?? null
+    return {
+      raw: result,
+      job: model
+        ? {
+          id: model.version,
+          status: 'completed',
+          created_at: model.created_at ?? null,
+          finished_at: new Date().toISOString(),
+          modelVersion: model.version,
+          version: model.version,
+          gate: model.gate ?? null,
+          metrics: model.metrics ?? null,
+          timeframe: model.timeframe ?? cfg.timeframe,
+          horizonBars: model.horizon_bars ?? cfg.horizonBars,
+        }
+        : null,
+    }
+  }
   return startTrainingJob(makeClient(cfg, client), overrides)
 }
 
 export async function promoteYuanxiVersion({ config, version, reason, client } = {}) {
   const cfg = resolveYuanxiConfig(config)
+  if (String(version ?? '').startsWith('ys-mtf-')) {
+    const raw = await activateMtf({ cfg, version: String(version), client: makeClient(cfg, client), reason })
+    return { raw, model: normalizeModel(raw?.model ?? null) }
+  }
   return promoteModelVersion(makeClient(cfg, client), version, reason)
 }
 
 export async function rejectYuanxiVersion({ config, version, reason, client } = {}) {
   const cfg = resolveYuanxiConfig(config)
+  if (String(version ?? '').startsWith('ys-mtf-')) {
+    throw new Error('YUANSHI-MTF 版本通过重新训练或 activate 回退管理，不支持 reject')
+  }
   return rejectModelVersion(makeClient(cfg, client), version, reason)
 }
 

@@ -98,11 +98,13 @@ Declare four boundaries for the round first: take-profit %, stop-loss %, duratio
 
 ### Optional YUANSHI model bridge
 
-The platform can act as the model's data and execution tentacle: D-01 collects Binance / OKX perp candles, funding, positioning, macro and ETF-flow data into structured observations, sends them to a separately running **YUANSHI model service**, and routes validated forecasts through the existing risk kernel, paper ledger and venue adapters. Matured outcomes flow back as labels so the service can train challengers; candidates pass a chronological validation gate and stay in `shadow` until an operator promotes (or rolls back) them.
+D-01 uses two model families through a separately running YUANSHI model service: `engine=ys` (the 43-factor, 1h-bar, 8h-horizon three-seed perps ensemble; matured outcomes flow back to train challengers) and `engine=mtf` (multi-timeframe `3m`–`24h` price/volume models trained and activated per `(timeframe, horizonBars)`). The service only returns direction, expected return, upside/downside risk and relative size; accounts, risk, the paper ledger and execution stay in D-01.
 
-The bridge is **off by default** (`yuanxi.enabled=false`) and also supports an `advisory` mode. In `primary` mode the active model owns direction and risk-budget discount for covered crypto perps (BTC/ETH/SOL/BNB); D-01 keeps accounts, leverage caps, stops/targets, trailing, correlation/concentration limits, reconciliation and recovery. The AI brain keeps veto / freeze / trail powers and cannot flip the model. The separate Python service never receives exchange keys and never sends orders. See **[YUANSHI integration design](docs/YUANSHI-INTEGRATION.md)** (Chinese) for the contract, training gates, failure modes and validation plan.
+- **Off by default**: `yuanxi.enabled=false`; `advisory` only records and displays forecasts, while `primary` lets the active model own direction for covered crypto perps (BTC/ETH/SOL/BNB). The market brain keeps veto / freeze / trail only and cannot flip the model.
+- **Scripts**: `scripts/start-yuanshi.ps1` starts the service; `scripts/start-yuanshi-paper.ps1` starts the service and a headless paper runner (defaults: `mtf`, `12h`, 1-bar horizon) and never changes `trading.mode` to `live`. `stop` / `status` / `yuanshi-mtf-train` wrappers and their `.sh` counterparts are included; the runner refuses live mode and needs the runtime lock.
+- **Current status**: on the 2026-12-17 default data only `12h|1` passed the validation gate; the other seven timeframes are `rejected` and are not tradable. The `ys` perps research result for Nov–Dec 2026 was negative. Auto-promotion and live trading are off by default; the gate is a single hold-out screen, not a return promise.
 
-> Research disclosure: YUANSHI's perps model had negative out-of-sample results in Nov–Dec 2026. Auto-promotion and live trading are off by default; observe in advisory/paper mode first.
+Usage: [YUANSHI quick start](docs/YUANSHI-QUICKSTART.md) (Chinese) · [`ys` data flow and contract](docs/YUANSHI-INTEGRATION.md) · [multi-timeframe](docs/YUANSHI-MULTI-TIMEFRAME.md).
 
 ### AI takeover (MCP)
 
@@ -206,12 +208,13 @@ d01-suite/
 ├── host.js                    # bare row host: lets dsh.client enter the browser graph
 ├── client.js                  # generated browser bundle (do not edit)
 ├── scripts/bundle-client.mjs  # generator + --check
+├── scripts/yuanshi-*          # YUANSHI service / training / paper-runner wrappers + yuanshi-control.mjs
 ├── icon.svg  locale/{zh,en}.json
 ├── README.md / README.en.md / CHANGELOG.md / LICENSE
 ├── compatibility-matrix.json  # DSH/Node/upstream commit matrix
-├── docs/                      # CORE-DESIGN / ARCHITECTURE / DATA-SOURCES / STRATEGY-AUTHORING / PROGRESS / SPEC-GAPS
+├── docs/                      # CORE-DESIGN / ARCHITECTURE / DATA-SOURCES / STRATEGY-AUTHORING / PROGRESS / SPEC-GAPS / YUANSHI-*
 ├── apps/desktop/              # standalone macOS app (Electron, reuses host/UI)
-├── tests/                     # 245 regression tests
+    ├── tests/                     # 391 regression tests
 └── packages/
     ├── cockpit/               # cockpit client source (split screen, signal strip, research, agent, about)
     ├── market-radar/          # panel "D-01 Market"
@@ -225,6 +228,7 @@ d01-suite/
         ├── client.js          #   client source
         ├── mcp/               #   MCP stdio server (27 tools)
         └── quant/             #   engine modules
+            ├── yuanxi/        #   YUANSHI bridge: ys 8h / mtf multi-timeframe; collect / protocol / cache / learning (off by default)
             ├── engine.js / paper.js / risk.js / execution.js / archive.js
             ├── session.js / config.js / paths.js / runtime-lock.js
             ├── strategies.js / user.js / library.js / notes.js / export.js / importer.js
@@ -242,7 +246,7 @@ Runtime state lives in the user home directory at `~/.dsh/d01-quant/state/` (ove
 
 - Host side has no build: edit `packages/*/index.js`, reload the plugin row;
 - The browser side is one artifact: edit `packages/<pkg>/client.js` → `node scripts/bundle-client.mjs` → wait for Client HMR;
-- Checks: `npm run check` (bundle --check + node --check) + `npm test` (245 tests);
+- Checks: `npm run check` (bundle --check + node --check) + `npm test` (391 tests);
 - Debug endpoints (read-only, anonymous): `/market-radar/api/health|caps`, `/d01/api/health|snapshot|session|execution|catalog|archive|about|caps`;
 - Release: bump `package.json` `version`, update `CHANGELOG.md`, commit, `git tag vX.Y.Z && git push --tags`, write the GitHub release notes.
 

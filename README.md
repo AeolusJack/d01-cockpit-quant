@@ -114,21 +114,15 @@ node packages/d01-quant/mcp/server.js
 
 工具名为 `mcp__d01-quant__<tool>`。接管走 `native → 待批准 → 活跃 → 暂停` 的租约状态机，必须人工批准；决策提交要过确定性风险门，`live` 环境一律拒绝，模型自报的信心换不来风险额度。安全边界见 [`packages/d01-quant/mcp/README.md`](packages/d01-quant/mcp/README.md)。
 
-### YUANSHI 元始模型接入（可选）
+### YUANSHI 模型接入（可选）
 
-量化平台可以作为「触手」，把币安 / 欧易永续的行情、资金费、持仓、宏观与 ETF 流量整理成结构化观测，喂给独立运行的 **YUANSHI 模型服务**；模型输出方向、预期收益、上下行风险与相对仓位，再由 D-01 现有的风控内核、纸面账本 / 实盘适配器执行。交易结果与到期标签回流到模型服务，持续积累样本并自动训练挑战者；候选必须通过时间切分的验证门，默认只进入 `shadow`，由人一键晋升或回退。
+D-01 通过独立运行的 YUANSHI 模型服务使用两类模型：`engine=ys`（43 因子、1 小时 bar、8 小时持有的三 seed 永续模型，预测到期后回传标签并训练挑战者）与 `engine=mtf`（多周期 `3m`–`24h` 量价模型族，按 `(timeframe, horizonBars)` 独立训练与激活）。服务只输出方向、预期收益、上下行风险与相对仓位；账户、风控、纸面账本与执行仍由 D-01 负责。
 
-- **默认关闭**：`config.json → yuanxi.enabled=false`，未启用时旧策略与原账本行为完全不变；也支持 `advisory` 只观察。
-- **主决策边界**：`primary` 模式下模型负责被覆盖加密标的（BTC/ETH/SOL/BNB）的方向与风险预算折扣；平台仍掌握账户、杠杆上限、止损/目标、移动止损、相关性/集中度风控、对账与恢复暂停。AI 盘面大脑只保留 veto / freeze / trail 等风险权限，不能翻转模型方向。
-- **模型进程独立**：`Project-YUANSHI` 的 `yuanxi_service` 不接触交易所密钥、不发单；通过 `http://127.0.0.1:8787` 与 D-01 通信。启动方式、数据契约、训练门、故障降级与验证计划见 **[YUANSHI 融合设计](docs/YUANSHI-INTEGRATION.md)**。
+- **默认关闭**：`yuanxi.enabled=false`，未启用时旧策略与原账本行为不变；`advisory` 只记录与展示，`primary` 下被覆盖标的（BTC/ETH/SOL/BNB 永续）的方向由 active 模型决定。盘面大脑只保留 veto / freeze / trail，不能翻转方向或改变仓位。
+- **一键脚本**：`scripts/start-yuanshi.ps1` 启动服务；`scripts/start-yuanshi-paper.ps1` 启动模型服务与无头纸面 runner（默认 `mtf` / `12h` / 持有 1 根），不会把 `trading.mode` 改成 `live`。`stop` / `status` / `yuanshi-mtf-train` 及同名 `.sh` 配套；runner 需要独占 runtime lock，`live` 下拒绝启动。
+- **当前结果**：2026-12-17 默认数据下，多周期只有 `12h|1` 通过验证门，其余 7 个周期为 `rejected`，不是可交易模型；`ys` 永续模型 2026-11 至 12 的样本外研究为负。默认不自动晋升、不自动开通实盘；验证门只基于单次历史留出，不保证收益。
 
-```powershell
-# 1) 在 Project-YUANSHI 仓库（需先安装 numpy + torch；CPU 即可）
-python -m yuanxi_service serve --home <状态目录> --port 8787
-# 2) 在 D-01：用 scripts/start-yuanshi.ps1 启动，或在驾驶舱顶部「元始」页启用并刷新
-```
-
-> 研究披露：YUANSHI 永续模型在 2026-11 至 12 的样本外研究为负，默认不自动晋升、更不自动开通实盘。启用前请先用 `advisory` 纸面观察，并阅读设计文档中的失败模式与限制。
+用法见 [YUANSHI 快速开始](docs/YUANSHI-QUICKSTART.md)；`ys` 数据流与服务契约见 [YUANSHI 接入](docs/YUANSHI-INTEGRATION.md)；多周期训练、验证与调度见 [YUANSHI 多周期](docs/YUANSHI-MULTI-TIMEFRAME.md)。
 
 ---
 
@@ -199,12 +193,13 @@ d01-suite/
 ├── host.js                    # 裸行宿主：让 dsh.client 进入浏览器图谱
 ├── client.js                  # 浏览器包（生成物，不要手改）
 ├── scripts/bundle-client.mjs  # 生成器 + --check
+├── scripts/yuanshi-*          # YUANSHI 服务/训练/纸面 runner 一键脚本与 yuanshi-control.mjs
 ├── icon.svg  locale/{zh,en}.json
 ├── README.md / README.en.md / CHANGELOG.md / LICENSE
 ├── compatibility-matrix.json  # DSH/Node/上游 commit 兼容矩阵
-├── docs/                      # CORE-DESIGN / ARCHITECTURE / DATA-SOURCES / DESKTOP-APP / STRATEGY-AUTHORING / PROGRESS
+├── docs/                      # CORE-DESIGN / ARCHITECTURE / DATA-SOURCES / DESKTOP-APP / STRATEGY-AUTHORING / PROGRESS / YUANSHI-*
 ├── apps/desktop/              # macOS 独立应用（Electron + 复用 Host/Client）
-├── tests/                     # 245 项回归测试
+    ├── tests/                     # 391 项回归测试
 └── packages/
     ├── cockpit/               # 驾驶舱 Client 源（双屏 + 信号条 + 研究 + 智能体 + 关于）
     ├── market-radar/          # 面板「D-01 行情」
@@ -218,7 +213,7 @@ d01-suite/
         ├── client.js          #   Client 源
         ├── mcp/               #   MCP stdio 服务器（27 工具）
         └── quant/             #   引擎模块
-            ├── yuanxi/        #   YUANSHI 外部模型桥：采集/协议/缓存/学习（默认关闭）
+            ├── yuanxi/        #   YUANSHI 外部模型桥：ys 8h / mtf 多周期：采集/协议/缓存/学习（默认关闭）
             ├── engine.js / paper.js / risk.js / execution.js / archive.js
             ├── session.js / config.js / paths.js / runtime-lock.js
             ├── strategies.js / user.js / library.js / notes.js / export.js / importer.js
@@ -237,7 +232,7 @@ d01-suite/
 - Host 侧没有构建：改 `packages/*/index.js` 后重载插件行；
 - 浏览器侧共用一个产物：改 `packages/<pkg>/client.js` → `node scripts/bundle-client.mjs` → 等 Client HMR 更新；
 - 桌面应用：`cd apps/desktop && node build.mjs`，再 `npm run dmg`；
-- 自检：`npm run check`（bundle --check + node --check）+ `npm test`（307 项）；
+- 自检：`npm run check`（bundle --check + node --check）+ `npm test`（391 项）；
 - 调试接口（只读、匿名）：`/market-radar/api/health|caps`、`/d01/api/health|snapshot|session|execution|catalog|archive|about|caps`；
 - 发版：改 `package.json` 的 `version` + 写 `CHANGELOG.md` → 提交 → `git tag vX.Y.Z && git push --tags` → GitHub 按标签写发布说明。
 

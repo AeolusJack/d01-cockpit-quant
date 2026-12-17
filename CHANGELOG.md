@@ -1,10 +1,10 @@
 # YUANSHI 模型接入 · 2026-12-17（feat/yuanshi-integration）
 
-- 新增可选的外部模型桥 `quant/yuanxi/`：D-01 采集并结构化 Binance/OKX 永续 43 因子所需原始序列，调用独立 Python 模型服务获取 8 小时预测，再经原风控与执行层落地；默认关闭，支持 `advisory` / `primary`。
-- `primary` 模式下模型掌握覆盖标的（BTC/ETH/SOL/BNB）的方向与风险预算折扣；平台保留全部账户与风控边界。模型 `flat`/信号失效通过新增 `closeOnly` 平仓且不反手；AI 盘面大脑只保留 veto / freeze / trail，不能翻转或加仓模型信号。
-- 到期预测由平台按公开行情/资金费计算标签并回流；服务端按时间切分验证、自动训练挑战者，默认不自动晋升；支持人工晋升、拒绝与回退。所有预测、标签、版本、门禁与数据摘要留痕。
-- 新增「元始」驾驶舱视图：服务状态、活动模型、当前预测、版本列表、训练作业、启用/刷新/训练/晋升/回退操作。
-- 新增 `docs/YUANSHI-INTEGRATION.md` 设计与运行手册、`scripts/start-yuanshi.ps1|sh` 启动脚本、模型桥单测与跨进程冒烟脚本。
+- 新增可选外部模型桥 `quant/yuanxi/` 与独立 Python 服务 `yuanxi_service`。`engine=ys`：43 因子、1h bar、8h 持有、三 seed 永续模型；UTC 00/08/16 预窗口预测，`late=made_at>=entry`；到期标签回流、时间切分验证、自动训练挑战者（默认开）、不自动晋升（默认关）。`engine=mtf`：19 因子、24 根 K 线的多周期模型族（`3m/5m/15m/1h/4h/8h/12h/24h`，`horizonBars` 1–24），按 `(timeframe, horizonBars)` 独立训练、验证与激活；不写预测台账、不自动回流训练。
+- 多周期验证门：240/160/48 样本、方向准确率 ≥0.50、`val_net_mean>0`（16bps 往返成本）。2026-12-17 默认数据下仅 `12h|1` 通过（`direction_accuracy`≈0.5317、`val_net_mean`≈+4.1e-4），其余 7 个周期 `rejected`，不是可交易模型；`activate` 可回退 archived。
+- 新增「元始」驾驶舱视图：服务健康、当前预测、模型版本与 gate/指标，以及刷新、训练、晋升、拒绝、回退操作。`primary` 下模型掌握覆盖标的（BTC/ETH/SOL/BNB 永续）的方向与风险预算折扣；平台保留账户、杠杆、止损/目标、移动止损、相关性/组合风控与对账。盘面大脑只保留 veto / freeze / trail，不能翻转或加仓模型信号。
+- 新增一键脚本 `scripts/start-yuanshi`、`stop-yuanshi`、`status-yuanshi`、`start-yuanshi-paper`、`stop-yuanshi-paper`、`yuanshi-mtf-train`（`.ps1` / `.sh`）、`yuanshi-control.mjs` 与 `yuanshi-paper-runner.mjs`。runner 复用 D-01 的 engine/paper/risk 与同一纸面账本，占 runtime lock，`trading.mode=live` 时拒绝；脚本不会把模式改为 live。
+- 文档：新增 `docs/YUANSHI-QUICKSTART.md`，重写 `docs/YUANSHI-INTEGRATION.md`、`docs/YUANSHI-MULTI-TIMEFRAME.md`；Project-YUANSHI 侧重写 `docs/D01_INTEGRATION.md`、`yuanxi_service/README.md`，README / README.en 改为简短入口。研究披露保留：`ys` 永续模型 2026-11 至 12 的样本外结果为负，验证门不是实盘准入证明，不保证收益。
 
 # 开发分支 · 2026-12-09
 

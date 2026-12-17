@@ -129,5 +129,14 @@ export function createYuanxiClient({
       request(`/v1/models/${encodeURIComponent(version)}/promote`, { method: 'POST', body: { reason } }),
     reject: (version, reason = 'rejected from D-01') =>
       request(`/v1/models/${encodeURIComponent(version)}/reject`, { method: 'POST', body: { reason } }),
+    // Multi-timeframe model family (YUANSHI-MTF). Training is synchronous on
+    // the service and can take tens of seconds, so it gets a longer timeout.
+    mtfModels: () => request('/v1/mtf/models'),
+    mtfTrain: (body, { timeoutMs: trainTimeoutMs = 300000 } = {}) =>
+      request('/v1/mtf/train', { method: 'POST', body, timeoutMs: trainTimeoutMs }),
+    mtfForecast: (body, { timeoutMs: forecastTimeoutMs = 30000 } = {}) =>
+      request('/v1/mtf/forecast', { method: 'POST', body, timeoutMs: forecastTimeoutMs }),
+    mtfActivate: (version, reason = 'activated from D-01') =>
+      request(`/v1/mtf/models/${encodeURIComponent(version)}/activate`, { method: 'POST', body: { reason } }),
   }
 }

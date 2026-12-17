@@ -91,6 +91,7 @@ import {
   rejectYuanxiVersion,
 } from './quant/yuanxi/provider.js'
 import { normalizeBaseUrl } from './quant/yuanxi/client.js'
+import { MTF_TIMEFRAMES } from './quant/yuanxi/mtf-collector.js'
 
 const BASE = '/d01/api'
 const listPlanHistory = limit => listSizingPlans(limit)
@@ -2040,6 +2041,15 @@ export function apply(ctx) {
       const patch = {}
       if ('enabled' in body) patch.enabled = body.enabled === true
       if ('mode' in body) patch.mode = body.mode === 'advisory' ? 'advisory' : 'primary'
+      if ('engine' in body) patch.engine = body.engine === 'mtf' ? 'mtf' : 'ys'
+      if ('timeframe' in body) {
+        if (!MTF_TIMEFRAMES[body.timeframe]) return { ok: false, error: `不支持的周期 ${String(body.timeframe)}；可用：${Object.keys(MTF_TIMEFRAMES).join(' / ')}` }
+        patch.timeframe = body.timeframe
+      }
+      if ('horizonBars' in body) patch.horizonBars = Math.max(1, Math.min(24, Math.round(Number(body.horizonBars) || 1)))
+      if ('delaySec' in body) patch.delaySec = Math.max(0, Math.min(60, Number(body.delaySec) || 0))
+      if ('graceSec' in body) patch.graceSec = Math.max(0, Math.min(300, Number(body.graceSec) || 0))
+      if ('historyBars' in body) patch.historyBars = body.historyBars == null || body.historyBars === '' ? null : Math.max(120, Math.min(10000, Math.round(Number(body.historyBars) || 0)))
       if ('venue' in body) patch.venue = ['auto', 'binance', 'okx'].includes(body.venue) ? body.venue : 'auto'
       if ('stalePolicy' in body) patch.stalePolicy = body.stalePolicy === 'hold' ? 'hold' : 'flatten'
       if ('baseUrl' in body) {
@@ -2082,7 +2092,8 @@ export function apply(ctx) {
     endpoint('yuanxi/train', async (_url, req) => {
       const body = await readJson(req).catch(() => ({}))
       const source = body?.overrides && typeof body.overrides === 'object' ? body.overrides : body
-      const keys = ['min_samples', 'min_train_samples', 'min_val_samples', 'min_new', 'min_improve', 'direction_tolerance', 'steps', 'lr', 'weight_decay', 'batch_size', 'val_fraction', 'auto_promote', 'reason']
+      const keys = ['min_samples', 'min_train_samples', 'min_val_samples', 'min_new', 'min_improve', 'direction_tolerance', 'steps', 'lr', 'weight_decay', 'batch_size', 'val_fraction', 'auto_promote', 'reason',
+        'timeframe', 'horizonBars', 'historyBars', 'symbols', 'options', 'mtf']
       const overrides = {}
       for (const key of keys) if (source && source[key] !== undefined) overrides[key] = source[key]
       try {
@@ -2091,6 +2102,40 @@ export function apply(ctx) {
         return { ok: true, job: result.job, raw: result.raw }
       } catch (error) {
         logEvent({ kind: 'yuanxi', action: 'train', status: 'error', note: String(error?.message ?? error).slice(0, 160) })
+        return yuanxiError(error)
+      }
+    }, 'POST')
+
+    endpoint('yuanxi/mtf/train', async (_url, req) => {
+      const body = await readJson(req).catch(() => ({}))
+      const config = loadConfig()
+      const base = config.yuanxi ?? {}
+      const timeframe = body?.timeframe ?? base.timeframe ?? '15m'
+      const horizonBars = body?.horizonBars ?? base.horizonBars ?? 1
+      if (!MTF_TIMEFRAMES[timeframe]) return { ok: false, error: `不支持的周期 ${String(timeframe)}` }
+      const forced = {
+        ...config,
+        yuanxi: {
+          ...base,
+          engine: 'mtf',
+          timeframe,
+          horizonBars: Math.max(1, Math.min(24, Math.round(Number(horizonBars) || 1))),
+        },
+      }
+      const overrides = {
+        timeframe,
+        horizonBars: forced.yuanxi.horizonBars,
+        historyBars: body?.historyBars ?? body?.bars ?? null,
+        symbols: body?.symbols ?? null,
+        options: body?.options ?? null,
+      }
+      try {
+        const result = await startYuanxiTraining({ config: forced, overrides })
+        const model = result?.raw?.model ?? null
+        logEvent({ kind: 'yuanxi', action: 'mtf-train', status: model?.status === 'active' ? 'ok' : 'warn', note: `tf=${timeframe} H=${forced.yuanxi.horizonBars} version=${model?.version ?? '—'} gate=${model?.gate?.passed ?? false}` })
+        return { ok: true, model, raw: result?.raw ?? null, job: result?.job ?? null }
+      } catch (error) {
+        logEvent({ kind: 'yuanxi', action: 'mtf-train', status: 'error', note: String(error?.message ?? error).slice(0, 160) })
         return yuanxiError(error)
       }
     }, 'POST')

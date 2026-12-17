@@ -101,6 +101,14 @@ export const CONFIG_DEFAULTS = {
   // docs/YUANSHI-INTEGRATION.md for the data/forecast/outcome contract.
   yuanxi: {
     enabled: false,
+    // 'ys' = frozen 1h-bar/8h-horizon 43-factor ensemble; 'mtf' = separately
+    // trained multi-timeframe models (3m/5m/15m/1h/4h/8h/12h/24h).
+    engine: 'ys',
+    timeframe: '12h',
+    horizonBars: 1,
+    delaySec: 5,
+    graceSec: 30,
+    historyBars: null,
     // 'primary' lets the active YUANSHI model own direction/size for covered
     // crypto perps; 'advisory' only records and displays its forecasts.
     mode: 'primary',
