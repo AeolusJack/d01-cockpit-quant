@@ -403,6 +403,7 @@ function createCockpitHarness() {
   const fakeSetTimeout = (fn, ms) => { const entry = { fn, ms, cleared: false }; timeouts.push(entry); return entry }
   const fakeClearTimeout = (entry) => { if (entry) entry.cleared = true }
   let macroPayload = { ok: true, running: false, pid: null, macro: { progress: null, report: null, online: null, run: null, logTail: [], logLines: 0 } }
+  let macroFinetuneResponse = { ok: true, accepted: true, round: { accepted: true, reason: 'holdout improved' }, evolution: {} }
   const jsonResponse = (status, payload) => ({
     ok: status >= 200 && status < 300,
     status,
@@ -419,6 +420,7 @@ function createCockpitHarness() {
     if (route === '/d01/api/yuanxi/macro/status') return macroPayload ? jsonResponse(200, macroPayload) : jsonResponse(404, { ok: false, error: 'not found' })
     if (route === '/d01/api/yuanxi/macro/start' && method === 'POST') return jsonResponse(200, { ok: true, pid: 4321, startedAt: Date.now() })
     if (route === '/d01/api/yuanxi/macro/stop' && method === 'POST') return jsonResponse(200, { ok: true, stopped: true })
+    if (route === '/d01/api/yuanxi/macro/finetune' && method === 'POST') return jsonResponse(200, macroFinetuneResponse)
     if (route === '/d01/api/yuanxi/config' && method === 'POST') return jsonResponse(200, { ok: true, config: statusPayload.config })
     if (route === '/d01/api/config') return jsonResponse(200, { config: { ui: { mode: 'pro' } } })
     if (route === '/d01/api/snapshot') return jsonResponse(200, { session: { status: 'running' }, venue: { mode: 'paper' }, instruments: [] })
@@ -480,6 +482,7 @@ function createCockpitHarness() {
     rt, boot, refresh, settle, requests, timeouts, macroPoll, dispatchView,
     setStatus(payload) { statusPayload = payload },
     setMacroStatus(payload) { macroPayload = payload },
+    setMacroFinetuneResponse(payload) { macroFinetuneResponse = payload },
     pageText, textOf, elementsOf, buttons, rowByKey,
   }
 }
@@ -587,6 +590,40 @@ const uMacroReport = (over = {}) => ({
   limitations: ['非实盘反馈', '样本区间有限'],
   ...over,
 })
+
+// ── Deploy / 7-day paper loop / evolution / finetune fixtures ─────────────────
+const uMacroDeploy = (over = {}) => ({
+  active: true, version: 'ys-macro-20261218-001', modelPath: '/tmp/models/ys-macro-20261218-001.pt',
+  profiles: ['4h', '8h', '12h', '24h'], threshold: 0.383, thresholdTier: '20', initialCapital: 100000,
+  startedAt: U_T0, updatedAt: U_T0, days: 7, source: 'manual', ...over,
+})
+const uMacroLiveInfo = (over = {}) => ({
+  running: true, state: 'running', pid: 4321,
+  startedAt: Date.now() - 3600000,
+  endsAt: Date.now() + 6 * 86400000 + 5 * 3600000 + 30 * 60000,
+  days: 7, intervalSec: 60, lastTickAt: Date.now() - 30000, nextTickAt: Date.now() + 30000,
+  ticks: 42, modelVersion: 'ys-macro-20261218-001', deployed: true,
+  warmup: { forecasts: 120, outcomes: 80, trades: 30, from: U_T0 - 86400000, to: U_T0, done: true },
+  forecasts: 150, outcomes: 100, trades: 40, closedTrades: 28, openPositions: 2,
+  equity: 100250.5, initialCapital: 100000, returnPct: 0.25,
+  accuracy: 0.61, highConfAccuracy: 0.688, highConfCoverage: 0.18, highConfSamples: 2222,
+  experienceSamples: 80,
+  evolution: { rounds: 4, accepted: 2, rejected: 2, lastAt: U_T0, lastAcceptedAt: U_T0 - 3600000 },
+  lastFineTuneAt: U_T0, lastError: null, note: 'paper loop note', ...over,
+})
+const uMacroEvolution = (over = {}) => ({
+  rounds: [
+    { at: U_T0 - 4 * 3600000, versionBefore: 'ys-macro-001', versionAfter: 'ys-macro-002', samples: 80, holdoutSamples: 24, beforeAcc: 0.60, candidateAcc: 0.64, beforeNetMean: 0.0001, candidateNetMean: 0.0002, accepted: true, reason: 'holdout improved' },
+    { at: U_T0 - 3 * 3600000, versionBefore: 'ys-macro-002', versionAfter: 'ys-macro-002', samples: 60, holdoutSamples: 20, beforeAcc: 0.64, candidateAcc: 0.62, beforeNetMean: 0.0002, candidateNetMean: 0.0001, accepted: false, reason: 'candidate did not beat holdout baseline' },
+    { at: U_T0 - 2 * 3600000, versionBefore: 'ys-macro-002', versionAfter: 'ys-macro-003', samples: 90, holdoutSamples: 28, beforeAcc: 0.62, candidateAcc: 0.67, beforeNetMean: 0.0001, candidateNetMean: 0.0003, accepted: true, reason: 'holdout improved' },
+    { at: U_T0 - 3600000, versionBefore: 'ys-macro-003', versionAfter: 'ys-macro-003', samples: 20, holdoutSamples: 6, beforeAcc: 0.66, candidateAcc: 0.65, beforeNetMean: 0.0002, candidateNetMean: 0.0002, accepted: false, reason: 'holdout samples below minimum' },
+  ],
+  accepted: 2, rejected: 2, lastAt: U_T0 - 3600000, lastAcceptedAt: U_T0 - 2 * 3600000, updatedAt: U_T0, ...over,
+})
+const uMacroLiveStatus = (over = {}) => uMacroStatus({
+  report: uMacroReport(), deploy: uMacroDeploy(), live: uMacroLiveInfo(), evolution: uMacroEvolution(), liveRunning: true,
+  ...over,
+}, { running: false, pid: 4321 })
 
 test('统一模型效果（渲染）：旧 ys/mtf 状态不显示面板且不崩；engine=unified 无模型时显示明确空态', async () => {
   const app = createCockpitHarness()
@@ -1257,7 +1294,7 @@ test('元始训练室（渲染）：report 展示版本/整体/逐 profile 表/6
   await app.macroPoll()
   assertRenderClean(app.rt)
   const divs = app.elementsOf('div')
-  assert.ok(divs.some((el) => el.props['data-macro-live'] === 'true'), 'live section while running')
+  assert.ok(divs.some((el) => el.props['data-macro-train-live'] === 'true'), 'training live section while running')
   assert.ok(divs.some((el) => el.props['data-macro-report'] === 'true'), 'previous report kept while running')
   assert.ok(app.pageText().includes('训练结果'), 'previous report content stays visible')
   assert.ok(app.pageText().includes('live log line'), 'live log is shown')
@@ -1293,4 +1330,220 @@ test('元始训练室（渲染）：轮询失败保留旧数据并显示轻量�
   assert.ok(text.includes('404'), 'error detail shown')
   assert.ok(text.includes('训练结果'), 'previous report retained after a poll failure')
   assert.ok(app.timeouts.some((t) => !t.cleared && t.ms === 10000), 'failed poll retries at the idle 10s cadence')
+})
+
+test('上线与 7 天模拟盘（渲染）：旧 macro 无 deploy/live 字段兼容 + 未上线空态；上线按钮 POST deploy 并立即刷新', async () => {
+  const app = createCockpitHarness()
+  // Old macro shape: report only, no deploy/live/evolution fields -> must still render and show the "not deployed" state.
+  app.setMacroStatus(uMacroStatus({ report: uMacroReport() }))
+  await app.boot()
+  assertRenderClean(app.rt)
+  let text = app.pageText()
+  const has = (needle) => assert.ok(text.includes(needle), `missing ${JSON.stringify(needle)}\n--- page ---\n${text.slice(0, 5000)}`)
+  has('上线与 7 天模拟盘')
+  has('当前未上线：线上仍是统一模型 171257')
+  has('独立研究账户')
+  has('上线模型并启动 7 天模拟盘')
+  has('微调模型（经验回放 + 门控）')
+  has('尚无微调记录；模拟盘积累到 min-experience 后会在后台/手动触发')
+  has('宏观模拟盘是独立研究账户')
+  has('warmup 是历史回放（非实时）')
+  has('不保证盈利')
+  has('训练结果')
+  assert.ok(app.elementsOf('div').some((el) => el.props['data-macro-live'] === 'true' && el.props['data-macro-deploy'] === 'true'), 'data-macro-live section present on the old shape')
+  assert.ok(!app.buttons().some((b) => app.textOf(b) === '下线并停止模拟盘'), 'no undeploy button when not deployed')
+  assert.ok(!app.buttons().some((b) => app.textOf(b) === '启动 7 天模拟盘'), 'no live-start button when not deployed')
+  assert.ok(!app.buttons().some((b) => app.textOf(b) === '停止模拟盘'), 'no live-stop button when not deployed')
+
+  const before = app.requests.length
+  const depBtn = app.buttons().find((b) => app.textOf(b) === '上线模型并启动 7 天模拟盘')
+  assert.ok(depBtn, 'deploy & start button present')
+  await depBtn.props.onClick({ preventDefault() {}, stopPropagation() {} })
+  await app.settle()
+  assertRenderClean(app.rt)
+  const after = app.requests.slice(before)
+  const depPosts = after.filter((r) => r.method === 'POST' && r.route === '/d01/api/yuanxi/macro/deploy')
+  assert.equal(depPosts.length, 1, 'one macro deploy POST')
+  assert.deepEqual(depPosts[0].body, { active: true, days: 7, startLive: true }, 'deploy body')
+  assert.ok(after.some((r) => r.method === 'GET' && r.route === '/d01/api/yuanxi/macro/status'), 'status reloaded after deploy')
+  assert.ok(app.pageText().includes('已上线并启动 7 天模拟盘'), 'deploy notice')
+
+  // The mocked status now shows deploy.active/live running -> UI switches to live state and 3s polling.
+  app.setMacroStatus(uMacroLiveStatus())
+  await app.macroPoll()
+  assertRenderClean(app.rt)
+  text = app.pageText()
+  has('已上线：ys-macro-20261218-001')
+  assert.ok(app.timeouts.some((t) => !t.cleared && t.ms === 3000), 'deploy.active / liveRunning polls every 3s')
+})
+
+test('上线与 7 天模拟盘（渲染）：已上线+运行中展示版本/阈值/剩余/权益/准确率/高置信度/经验/evolution；停止与下线 POST', async () => {
+  const app = createCockpitHarness()
+  app.setMacroStatus(uMacroLiveStatus({ live: uMacroLiveInfo({ lastError: 'tick timeout (warn)' }) }))
+  await app.boot()
+  assertRenderClean(app.rt)
+  const text = app.pageText()
+  const has = (needle) => assert.ok(text.includes(needle), `missing ${JSON.stringify(needle)}\n--- page ---\n${text.slice(0, 7000)}`)
+  has('上线与 7 天模拟盘')
+  has('已上线：ys-macro-20261218-001')
+  has('阈值 |p-0.5| ≥ 0.383')
+  has('20% 高置信度档')
+  has('周期 4h / 8h / 12h / 24h')
+  has('上线时间 ')
+  has('模拟盘: 运行中')
+  has('运行窗口: ')
+  has('剩余 6 天 5 小时')
+  has('总时长: 7 天')
+  has('ticks 42')
+  has('预测 150')
+  has('结果 100')
+  has('模拟交易 40')
+  has('持仓 2')
+  has('权益（初始 100,000.00）')
+  has('100,250.50')
+  has('收益率')
+  has('+0.25%')
+  has('整体准确率')
+  has('61.0%')
+  has('高置信度 acc')
+  has('68.8% · 覆盖 18.0% · 2222 样本')
+  has('经验样本')
+  has('已接受 2 · 已拒绝 2')
+  has('已平仓')
+  has('28')
+  has('最近微调: ')
+  has('最近晋升: ')
+  has('最近错误: tick timeout (warn)')
+  has('预热（历史回放，非实时） · 已完成')
+  has('预测 120')
+  has('paper loop note')
+  has('自进化 rounds（经验回放 + 独立 holdout 门控）')
+  has('ys-macro-001 → ys-macro-002')
+  has('60.0% → 64.0%')
+  has('holdout 24')
+  has('80 样本')
+  has('holdout improved')
+  has('candidate did not beat holdout baseline')
+  has('holdout samples below minimum')
+  assert.equal(app.elementsOf('div').filter((el) => el.props['data-evo-round'] === 'accepted').length, 2, 'two accepted rounds')
+  assert.equal(app.elementsOf('div').filter((el) => el.props['data-evo-round'] === 'rejected').length, 2, 'two rejected rounds')
+  has('宏观模拟盘是独立研究账户')
+  has('不保证盈利')
+  assert.ok(app.buttons().some((b) => app.textOf(b) === '停止模拟盘'), 'stop paper loop button')
+  assert.ok(app.buttons().some((b) => app.textOf(b) === '下线并停止模拟盘'), 'undeploy button')
+  assert.ok(app.buttons().some((b) => app.textOf(b) === '微调模型（经验回放 + 门控）'), 'finetune button')
+  assert.ok(!app.buttons().some((b) => app.textOf(b) === '启动 7 天模拟盘'), 'no start button while running')
+  assert.ok(app.timeouts.some((t) => !t.cleared && t.ms === 3000), 'live running polls every 3s')
+
+  // Stop the paper loop only (model stays deployed): POST macro/live/stop {}.
+  const beforeStop = app.requests.length
+  const stopBtn = app.buttons().find((b) => app.textOf(b) === '停止模拟盘')
+  await stopBtn.props.onClick({ preventDefault() {}, stopPropagation() {} })
+  await app.settle()
+  assertRenderClean(app.rt)
+  const afterStop = app.requests.slice(beforeStop)
+  const stopPosts = afterStop.filter((r) => r.method === 'POST' && r.route === '/d01/api/yuanxi/macro/live/stop')
+  assert.equal(stopPosts.length, 1, 'one live/stop POST')
+  assert.deepEqual(stopPosts[0].body, {}, 'live/stop body is {}')
+  assert.ok(afterStop.some((r) => r.method === 'GET' && r.route === '/d01/api/yuanxi/macro/status'), 'status reloaded after live/stop')
+  assert.ok(app.pageText().includes('已停止模拟盘（保持上线状态）'), 'live-stopped notice')
+
+  // Undeploy & stop: POST macro/deploy {active:false}.
+  const beforeOff = app.requests.length
+  const offBtn = app.buttons().find((b) => app.textOf(b) === '下线并停止模拟盘')
+  assert.ok(offBtn, 'undeploy button still available')
+  await offBtn.props.onClick({ preventDefault() {}, stopPropagation() {} })
+  await app.settle()
+  assertRenderClean(app.rt)
+  const afterOff = app.requests.slice(beforeOff)
+  const offPosts = afterOff.filter((r) => r.method === 'POST' && r.route === '/d01/api/yuanxi/macro/deploy')
+  assert.equal(offPosts.length, 1, 'one undeploy POST')
+  assert.deepEqual(offPosts[0].body, { active: false }, 'undeploy body is {active:false}')
+  assert.ok(afterOff.some((r) => r.method === 'GET' && r.route === '/d01/api/yuanxi/macro/status'), 'status reloaded after undeploy')
+  assert.ok(app.pageText().includes('已下线并停止模拟盘'), 'undeploy notice')
+})
+
+test('上线与 7 天模拟盘（渲染）：已上线未运行显示「启动 7 天模拟盘」→ POST live/start {days:7}；deploy.active 也 3s 轮询', async () => {
+  const app = createCockpitHarness()
+  app.setMacroStatus(uMacroStatus({
+    report: uMacroReport(),
+    deploy: uMacroDeploy(),
+    live: uMacroLiveInfo({ running: false, state: 'stopped', ticks: 12, equity: 100100, lastError: null }),
+    evolution: uMacroEvolution(),
+    liveRunning: false,
+  }))
+  await app.boot()
+  assertRenderClean(app.rt)
+  const text = app.pageText()
+  const has = (needle) => assert.ok(text.includes(needle), `missing ${JSON.stringify(needle)}\n--- page ---\n${text.slice(0, 5000)}`)
+  has('已上线：ys-macro-20261218-001')
+  has('模拟盘: 已停止')
+  has('启动 7 天模拟盘')
+  has('下线并停止模拟盘')
+  assert.ok(!app.buttons().some((b) => app.textOf(b) === '停止模拟盘'), 'no live-stop button when stopped')
+  assert.ok(app.timeouts.some((t) => !t.cleared && t.ms === 3000), 'deploy.active alone uses the 3s cadence')
+
+  const before = app.requests.length
+  const startBtn = app.buttons().find((b) => app.textOf(b) === '启动 7 天模拟盘')
+  assert.ok(startBtn, 'live-start button present')
+  await startBtn.props.onClick({ preventDefault() {}, stopPropagation() {} })
+  await app.settle()
+  assertRenderClean(app.rt)
+  const after = app.requests.slice(before)
+  const startPosts = after.filter((r) => r.method === 'POST' && r.route === '/d01/api/yuanxi/macro/live/start')
+  assert.equal(startPosts.length, 1, 'one live/start POST')
+  assert.deepEqual(startPosts[0].body, { days: 7 }, 'live/start body is {days:7}')
+  assert.ok(after.some((r) => r.method === 'GET' && r.route === '/d01/api/yuanxi/macro/status'), 'status reloaded after live/start')
+  assert.ok(app.pageText().includes('已启动 7 天模拟盘'), 'live-started notice')
+})
+
+test('上线与 7 天模拟盘（渲染）：微调 POST finetune {}，显示 accepted / 被拒绝+原因并刷新；错误显示且保留旧数据', async () => {
+  const app = createCockpitHarness()
+  app.setMacroStatus(uMacroLiveStatus())
+  await app.boot()
+  assertRenderClean(app.rt)
+
+  // accepted
+  app.setMacroFinetuneResponse({ ok: true, accepted: true, round: { accepted: true, reason: 'holdout improved', versionBefore: 'ys-macro-001', versionAfter: 'ys-macro-004', beforeAcc: 0.61, candidateAcc: 0.66 }, evolution: { accepted: 3, rejected: 2 } })
+  let before = app.requests.length
+  let ftBtn = app.buttons().find((b) => app.textOf(b) === '微调模型（经验回放 + 门控）')
+  assert.ok(ftBtn, 'finetune button present')
+  await ftBtn.props.onClick({ preventDefault() {}, stopPropagation() {} })
+  await app.settle()
+  assertRenderClean(app.rt)
+  let after = app.requests.slice(before)
+  const ftPosts = after.filter((r) => r.method === 'POST' && r.route === '/d01/api/yuanxi/macro/finetune')
+  assert.equal(ftPosts.length, 1, 'one finetune POST')
+  assert.deepEqual(ftPosts[0].body, {}, 'finetune body is {}')
+  assert.ok(after.some((r) => r.method === 'GET' && r.route === '/d01/api/yuanxi/macro/status'), 'status reloaded after finetune')
+  let text = app.pageText()
+  assert.ok(text.includes('微调已接受（accepted）'), 'accepted verdict shown')
+  assert.ok(text.includes('holdout improved'), 'accepted reason shown')
+  assert.ok(text.includes('微调完成'), 'finetune done notice')
+  assert.ok(app.elementsOf('div').some((el) => el.props['data-macro-ft-result'] === 'accepted'), 'ft result attr accepted')
+
+  // rejected: current version kept, reason shown.
+  app.setMacroFinetuneResponse({ ok: true, accepted: false, round: { accepted: false, reason: 'candidate did not beat holdout baseline' }, evolution: {} })
+  before = app.requests.length
+  ftBtn = app.buttons().find((b) => app.textOf(b) === '微调模型（经验回放 + 门控）')
+  await ftBtn.props.onClick({ preventDefault() {}, stopPropagation() {} })
+  await app.settle()
+  assertRenderClean(app.rt)
+  after = app.requests.slice(before)
+  assert.equal(after.filter((r) => r.method === 'POST' && r.route === '/d01/api/yuanxi/macro/finetune').length, 1, 'one rejected finetune POST')
+  assert.ok(after.some((r) => r.method === 'GET' && r.route === '/d01/api/yuanxi/macro/status'), 'status reloaded after rejected finetune')
+  text = app.pageText()
+  assert.ok(text.includes('微调被拒绝，保留当前版本'), 'rejected verdict shown')
+  assert.ok(text.includes('candidate did not beat holdout baseline'), 'rejected reason shown')
+  assert.ok(app.elementsOf('div').some((el) => el.props['data-macro-ft-result'] === 'rejected'), 'ft result attr rejected')
+
+  // error: message shown, old status/report data retained, buttons usable again.
+  app.setMacroFinetuneResponse({ ok: false, error: 'finetune busy' })
+  ftBtn = app.buttons().find((b) => app.textOf(b) === '微调模型（经验回放 + 门控）')
+  await ftBtn.props.onClick({ preventDefault() {}, stopPropagation() {} })
+  await app.settle()
+  assertRenderClean(app.rt)
+  text = app.pageText()
+  assert.ok(text.includes('微调失败: finetune busy'), 'finetune error shown')
+  assert.ok(text.includes('训练结果'), 'old report/status data retained after finetune error')
 })

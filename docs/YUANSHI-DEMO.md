@@ -127,3 +127,5 @@ Invoke-WebRequest http://127.0.0.1:8787/health -UseBasicParsing
 - [RUNTIME-COMPATIBILITY.md](RUNTIME-COMPATIBILITY.md)：无 GPU/CPU/macOS、规则引擎、`autoFallback`/`fallbackEngine` 与提示。
 - [RELEASING.md](RELEASING.md)、[RELEASE-NOTES-v1.0.54.md](RELEASE-NOTES-v1.0.54.md)：安装版、更新通道与 1.0.54 改动。
 - [YUANSHI-MACRO.md](YUANSHI-MACRO.md)、[RELEASE-NOTES-v1.0.55.md](RELEASE-NOTES-v1.0.55.md)：1.0.55 的元始训练室（宏观增强研究模型；65% 未达到，不改变线上 171257、不参与 paper）与发版说明。
+- [YUANSHI-MACRO-LIVE.md](YUANSHI-MACRO-LIVE.md)、[RELEASE-NOTES-v1.0.56.md](RELEASE-NOTES-v1.0.56.md)：1.0.56 的「上线与 7 天模拟盘」（独立研究账户、门控微调；warmup 为历史回放、当前 −6.59%、7 天最终结果未知；不改变主 D-01 paper/171257）与发版说明。
+- 1.0.56 上线/模拟盘截图：docs/demo/19-macro-live-7days.png（已上线 t-20261217-191516、阈值 0.1928419、权益 93,410.26/−6.59%、acc 52.1%、hc 52.0%@31.1%/204、自进化 1 accepted、round 54.7%→69.5%、holdout 128；截图是 1.0.56 最终版前后真实 run 画面，非收盘/最终成绩）。

@@ -118,8 +118,8 @@ Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8787/d01/api/yuanxi/config 
 
 ## 5. macOS、Windows 与安装版
 
-- Windows 安装版只有 `win32-x64`：1.0.53、1.0.54、1.0.55 都是 `D-01-Cockpit-Setup-<version>.exe`；1.0.51 是旧便携 zip。安装版支持应用内更新（标题栏更新 pill），便携版不支持。
-- macOS 没有 1.0.53/1.0.54/1.0.55 的安装包。macOS 上用 DSH 插件（DSH 1.x），或者在仓库根目录用同名 `.sh` 脚本（`scripts/start-yuanshi.sh`、`scripts/start-yuanshi-paper.sh`、`scripts/yuanshi-unified-train.sh` 等）配合 CPU 版 torch 运行。`YUANSHI_DEVICE=auto` 在 Apple Silicon/Intel Mac 上会选 CPU（没有 CUDA）；训练/推理可用但慢；旧 `ys`/`mtf` 本来就是 CPU。
+- Windows 安装版只有 `win32-x64`：1.0.53、1.0.54、1.0.55、1.0.56 都是 `D-01-Cockpit-Setup-<version>.exe`；1.0.51 是旧便携 zip。安装版支持应用内更新（标题栏更新 pill），便携版不支持。
+- macOS 没有 1.0.53/1.0.54/1.0.55/1.0.56 的安装包。macOS 上用 DSH 插件（DSH 1.x），或者在仓库根目录用同名 `.sh` 脚本（`scripts/start-yuanshi.sh`、`scripts/start-yuanshi-paper.sh`、`scripts/yuanshi-unified-train.sh` 等）配合 CPU 版 torch 运行。`YUANSHI_DEVICE=auto` 在 Apple Silicon/Intel Mac 上会选 CPU（没有 CUDA）；训练/推理可用但慢；旧 `ys`/`mtf` 本来就是 CPU。
 - macOS 的安装包/DMG 不在本次 1.0.54 的 Windows 发布范围内；`apps/desktop` 的 `npm run dmg` 是旧的 macOS 开发构建线（1.0.6），不要和 Windows 1.0.54 的版本号、更新通道混在一起。macOS 上不要下载 `D-01-Cockpit-Setup-*.exe`。
 - Windows 上不装模型也能用：没有 Python/torch 时应用仍能打开，元始页显示服务未连接；`engine=rules` 或默认 `autoFallback`（`rules`）让经典规则继续工作。要跑统一模型，装 Python 3.12 + numpy + torch（CPU 版即可；有 NVIDIA 显卡时可用 CUDA 版 `torch 2.6.0+cu124`），或用 `YUANSHI_PYTHON` 指向已有环境。
 - 桌面应用的 Python 查找顺序、自动服务、状态根与只读锁见 [WINDOWS-APP.md](WINDOWS-APP.md) 第 4、6 节；安装与更新见第 11–14 节。发版操作见 [RELEASING.md](RELEASING.md)。

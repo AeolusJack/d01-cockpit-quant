@@ -33,7 +33,7 @@
 **真实结果摘要（研究模型，不是线上成绩）**
 
 - 模型：116 维输入（动态 102 + 静态 14；K 线技术 24 + 加密 11 + 宏观 19 资产×2 + 政策 12 + 时间/事件 17）、序列 32；1D CNN + MLP，**137,122 参数**；CUDA、RTX 4060 Ti、`torch 2.6.0+cu124`、峰值显存约 64MB。
-- 当前默认 report（LB，`ys-macro-20261217-185017`，长周期 4h/8h/12h/24h，3 seeds，早停 19/27/16 epoch，共 62 epoch，约 37.7 秒）：test overall acc **0.5172**、netMean **−0.002347**、hitRateAfterCost 0.4358；20% 高置信度档 **0.5478 @ 实际覆盖 21.4%（n=1,298）**、10% 档 0.5581 @10.2%（n=620）、30% 档 0.5335 @30.8%（n=1,865）。4h 0.5181（hc 0.5858@13.5%）、8h 0.5311（0.5448@29.1%）、12h 0.5034（0.5362@27.2%）、24h 0.4991（0.4860@33.5%）。train 0.7397 / val 0.5251。
+- 当前默认 report（LB 配置；1.0.56 前重训为 `ys-macro-20261217-191405`，同配置/同指标；长周期 4h/8h/12h/24h，3 seeds，早停 19/27/16 epoch，共 62 epoch，约 35–37.7 秒）：test overall acc **0.5172**、netMean **−0.002347**、hitRateAfterCost 0.4358；20% 高置信度档 **0.5478 @ 实际覆盖 21.4%（n=1,298）**、10% 档 0.5581 @10.2%（n=620）、30% 档 0.5335 @30.8%（n=1,865）。4h 0.5181（hc 0.5858@13.5%）、8h 0.5311（0.5448@29.1%）、12h 0.5034（0.5362@27.2%）、24h 0.4991（0.4860@33.5%）。train 0.7397 / val 0.5251。
 - 同批其他真实 run：全量 5 profile 24 epoch = 0.5127 / hc20 0.5282；正则版 = 0.5100 / 0.5254；quick = 0.4922 / 0.4854；长周期 3 seeds×80 epoch 无早停（LA，148.1 秒）= 0.5190 / hc20 0.5308；单 seed 长周期诊断 L24 = 0.5244 / hc20 0.5708 / hc10 0.5864（n=620，11.4%）。**所有 run 的 overall 为 0.492–0.524，20% 档为 0.485–0.571，10% 档最高 0.586；65% 未达到；netMean 全为负（约 −0.0016 到 −0.0023），低于 alwaysDown 基线（−0.00094）。**
 - 在线：LB 24 步 accepted 14 / rejected 10，before 0.5172 → after 0.5446（含适应步 in-sample），walkForward 0.5328（更新前样本外）。这是历史 walk-forward 回放与独立滚动 holdout 门控，不是实盘反馈；“越用越强”不保证。未接 forecast / paper / 实盘。
 - 详细数据、逐 profile、阈值与 coverage、在线表、数据源与因果对齐见 [YUANSHI-MACRO.md](YUANSHI-MACRO.md) 与 Project-YUANSHI 的 `data/yuanxi-macro/RESULTS.md`；复现命令在 [YUANSHI-MACRO.md](YUANSHI-MACRO.md) 第 7 节。
@@ -50,7 +50,7 @@
 
 **文档**
 
-- 新增 [YUANSHI-MACRO.md](YUANSHI-MACRO.md)（研究阶段说明、数据/因果、模型、真实结果、训练室、限制）；README/README.en、QUICKSTART、UNIFIED、DEMO、RELEASING 增加训练室/1.0.55 入口；CHANGELOG 顶部新增 `1.0.55` 条目。
+- 新增 [YUANSHI-MACRO.md](YUANSHI-MACRO.md)（研究阶段说明、数据/因果、模型、真实结果、训练室、限制）；README/README.en、QUICKSTART、UNIFIED、DEMO、RELEASING 增加训练室/1.0.55 入口；CHANGELOG 顶部新增 `1.0.55` 条目。1.0.56 的上线与 7 天模拟盘见 [YUANSHI-MACRO-LIVE.md](YUANSHI-MACRO-LIVE.md) 与 [RELEASE-NOTES-v1.0.56.md](RELEASE-NOTES-v1.0.56.md)。
 
 ## 验证
 

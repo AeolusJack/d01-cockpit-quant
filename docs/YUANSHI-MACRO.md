@@ -75,7 +75,7 @@
 - **净收益为负**：`netMean` 全部在 **−0.0016 到 −0.0023**，低于或接近 alwaysDown 基线（−0.00094）；`hitRateAfterCost` 约 0.36–0.44。没有扣费后正收益的证据。
 - **过拟合/信号弱**：train acc 约 0.62–0.74（LA 到约 0.91），val 0.51–0.53，test 0.49–0.52；训练更久没有提高 test，LA 与 LB 接近（0.5190 vs 0.5172）。
 - **1h 噪声大**：全 5 profile 中 1h 占约 56% 样本，test acc 约 0.50–0.52；去掉 1h 后长周期诊断的 overall 与高置信度更高（L24 0.5244 / hc20 0.5708）。**24h 的 test 仅 535 样本**，波动大；4h/8h/12h 约 0.50–0.53。
-- **LB（当前元始训练室显示的 `ys-macro-20261217-185017`）逐 profile test**：4h 0.5181（hc 0.5858 @13.5%）、8h 0.5311（hc 0.5448 @29.1%）、12h 0.5034（hc 0.5362 @27.2%）、24h 0.4991（hc 0.4860 @33.5%）；train 0.7397 / val 0.5251；`elapsed≈38s`。**L24 是独立状态 `d01-quant-diag` 的诊断 run，不是当前 report**；当前 report 是 LB。
+- **LB（当前元始训练室显示 `ys-macro-20261217-191405`，与 1.0.55 的 `185017` 同配置/同指标；旧 LB 存档保留）逐 profile test**：4h 0.5181（hc 0.5858 @13.5%）、8h 0.5311（hc 0.5448 @29.1%）、12h 0.5034（hc 0.5362 @27.2%）、24h 0.4991（hc 0.4860 @33.5%）；train 0.7397 / val 0.5251；`elapsed≈38s`。**L24 是独立状态 `d01-quant-diag` 的诊断 run，不是当前 report**；当前 report 是 LB 配置（`191405`；`185017` 为 1.0.55 发布时的同指标版本）。
 - 高置信度档的实际覆盖普遍偏离目标（20% 档实际约 13.7%–25.6%，per-profile 从 0% 到 55%），说明置信度校准在 train/val/test 间不稳定；必须连同覆盖率和样本一起引用。
 
 ### 6.1 在线阶段（历史 walk-forward 回放，不是实盘）
@@ -120,7 +120,7 @@ python tools/yuanshi_macro/train.py --device cuda --max-hours 4 --profiles 4h,8h
 - 1.0.55 的线上模型仍是 `ys-unified-20261217-171257`（171257 快照 active 4h/8h/12h；17:26Z 复跑 172623 仅 12h/24h 的说明见 [YUANSHI-UNIFIED.md](YUANSHI-UNIFIED.md) 6.2）。YUANSHI-Macro 不注册进 `/v1/unified/models`，不改变任何 active map、`/health` 的 `unified_active`、预测、纸面持仓或账本。
 - 训练室只写 `state/yuanxi/macro/`；停止/删除该目录不影响线上模型、缓存与纸面账本。它读取的 Binance/Yahoo 等数据只用于训练与快照。
 - 研究结论不进入“当前默认模型”的对外表述：线上通过验证门的结论仍来自统一模型 `ys-unified-*`；宏观模型是独立研究线，**65% 未达**，尚未接入推理，也没有纸面/实盘成绩。
-- 1.0.55 的发版与更新（1.0.54 → 1.0.55，同一 electron-updater 通道）见 [RELEASE-NOTES-v1.0.55.md](RELEASE-NOTES-v1.0.55.md) 与 [RELEASING.md](RELEASING.md)；运行环境与回退见 [RUNTIME-COMPATIBILITY.md](RUNTIME-COMPATIBILITY.md)。
+- 1.0.55 的发版与更新（1.0.54 → 1.0.55，同一 electron-updater 通道）见 [RELEASE-NOTES-v1.0.55.md](RELEASE-NOTES-v1.0.55.md) 与 [RELEASING.md](RELEASING.md)；1.0.56 的「上线与 7 天模拟盘」、门控微调与真实 run 见 [YUANSHI-MACRO-LIVE.md](YUANSHI-MACRO-LIVE.md) 与 [RELEASE-NOTES-v1.0.56.md](RELEASE-NOTES-v1.0.56.md)；运行环境与回退见 [RUNTIME-COMPATIBILITY.md](RUNTIME-COMPATIBILITY.md)。
 
 ## 9. 限制与下一步
 

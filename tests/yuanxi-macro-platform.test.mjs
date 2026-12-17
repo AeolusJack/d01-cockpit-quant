@@ -10,7 +10,7 @@
  */
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs'
 import { homedir, tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -19,7 +19,7 @@ import { spawnSync } from 'node:child_process'
 const ROOT = mkdtempSync(join(tmpdir(), 'd01-yuanxi-macro-'))
 const SCRIPT = fileURLToPath(new URL('../scripts/yuanshi-macro-train.mjs', import.meta.url))
 const macro = await import('../scripts/yuanshi-macro-train.mjs')
-const { macroPaths, readMacroStatus, isPidAlive, parseArgs, parsePid, startTraining, stopTraining, buildTrainerEnv, resolveStateRoot, findPython, resolveTrainer } = macro
+const { macroPaths, readMacroStatus, isPidAlive, parseArgs, parsePid, startTraining, stopTraining, buildTrainerEnv, resolveStateRoot, findPython, resolveTrainer, resolveLiveScript, deployMacro, undeployMacro, startLiveMacro, stopLiveMacro, finetuneMacro } = macro
 
 const trackedPids = []
 process.on('exit', () => {
@@ -99,7 +99,7 @@ test('macroPaths: state root -> <root>/state/yuanxi/macro with run/ + report/onl
 })
 
 test('parseArgs: start/status/stop options, defaults, clamping and unknown collection', () => {
-  assert.deepEqual(parseArgs(['status']), { command: 'status', stateDir: null, json: false, help: false, maxHours: 4, quick: false, online: false, epochs: null, fresh: false, device: null, profiles: null, symbols: null, seqLen: null, seeds: null, patience: null, minEpochs: null, noEarlyStop: false, log: 120, unknown: [] })
+  assert.deepEqual(parseArgs(['status']), { command: 'status', stateDir: null, json: false, help: false, maxHours: 4, quick: false, online: false, epochs: null, fresh: false, device: null, profiles: null, symbols: null, seqLen: null, seeds: null, patience: null, minEpochs: null, noEarlyStop: false, days: 7, threshold: null, noStart: false, log: 120, unknown: [] })
   const longRun = parseArgs(['start', '--seeds', '3', '--patience', '20', '--min-epochs', '20', '--no-early-stop'])
   assert.equal(longRun.seeds, 3)
   assert.equal(longRun.patience, 20)
@@ -124,6 +124,18 @@ test('parseArgs: start/status/stop options, defaults, clamping and unknown colle
   assert.equal(parseArgs(['start', '--max-hours', '0']).maxHours, 1)
   assert.equal(parseArgs(['start', '--max-hours', 'oops']).maxHours, 4)
   assert.equal(parseArgs(['start', '--epochs', '0']).epochs, null)
+  // deploy/live/finetune flags: --days clamped 1..30, --threshold 0..0.5, --no-start boolean
+  const deployArgs = parseArgs(['deploy', '--days', '99', '--threshold', '0.9', '--no-start', '--json'])
+  assert.equal(deployArgs.command, 'deploy')
+  assert.equal(deployArgs.days, 30)
+  assert.equal(deployArgs.threshold, 0.5)
+  assert.equal(deployArgs.noStart, true)
+  assert.equal(deployArgs.json, true)
+  assert.equal(parseArgs(['deploy', '--days', '0']).days, 1)
+  assert.equal(parseArgs(['deploy', '--threshold', '-1']).threshold, 0)
+  assert.equal(parseArgs(['deploy', '--threshold', 'oops']).threshold, null)
+  assert.equal(parseArgs(['live-start']).days, 7)
+  assert.equal(parseArgs(['finetune']).command, 'finetune')
   assert.equal(parseArgs(['status', '--log', '5000']).log, 2000)
   assert.equal(parseArgs(['status', '--log', '0']).log, 1)
   // unknown flags / extra positionals are collected, not executed
@@ -418,4 +430,386 @@ test('CLI: status --json reads the fake trainer state; stop --json is idempotent
   const fresh = readMacroStatus(stateRootOf('cli-empty'))
   assert.equal(fresh.running, false)
   assert.equal(fresh.macro.progress, null)
+})
+
+// ---------------------------------------------------------------------------
+// Model go-live / 7-day live loop / manual fine-tune (fake live.py in JS)
+// ---------------------------------------------------------------------------
+
+/** Fake `live.py` run by Node itself: run loop (stop.flag aware) or --finetune-once. */
+function fakeLive() {
+  const file = join(ROOT, 'fake-live.cjs')
+  writeFileSync(file, [
+    "const fs = require('fs'), path = require('path');",
+    'const argv = process.argv.slice(2);',
+    'const val = (name, d = null) => { const i = argv.indexOf("--" + name); return i >= 0 && i + 1 < argv.length ? argv[i + 1] : d };',
+    'const stateRoot = path.resolve(val("state-dir", process.cwd()));',
+    'const macro = path.join(stateRoot, "state", "yuanxi", "macro");',
+    'const live = path.join(macro, "live");',
+    'fs.mkdirSync(live, { recursive: true });',
+    'const now = () => new Date().toISOString();',
+    'if (argv.includes("--finetune-once")) {',
+    '  const evoFile = path.join(macro, "evolution.json");',
+    '  let evo = { rounds: [], accepted: 0, rejected: 0 };',
+    '  try { evo = JSON.parse(fs.readFileSync(evoFile, "utf8")); } catch {}',
+    '  if (!Array.isArray(evo.rounds)) evo.rounds = [];',
+    '  const round = { at: now(), versionBefore: "ys-macro-test", versionAfter: "ys-macro-ft-test", samples: 40, holdoutSamples: 10, beforeAcc: 0.55, candidateAcc: 0.57, beforeNetMean: 0.001, candidateNetMean: 0.0015, accepted: true, reason: "ok" };',
+    '  evo.rounds.push(round); evo.accepted = (evo.accepted || 0) + 1; evo.lastAt = now(); evo.lastAcceptedAt = now(); evo.updatedAt = now();',
+    '  fs.writeFileSync(evoFile, JSON.stringify(evo, null, 2));',
+    '  const depFile = path.join(macro, "deploy.json");',
+    '  try { const dep = JSON.parse(fs.readFileSync(depFile, "utf8")); dep.version = "ys-macro-ft-test"; dep.updatedAt = now(); fs.writeFileSync(depFile, JSON.stringify(dep, null, 2)); } catch {}',
+    '  console.log("finetune ok round=" + evo.rounds.length);',
+    '  process.exit(0);',
+    '}',
+    'const days = Number(val("days", 7)) || 7;',
+    'const startedAt = now();',
+    'const endsAt = new Date(Date.now() + days * 86400000).toISOString();',
+    'fs.writeFileSync(path.join(live, "run.json"), JSON.stringify({ pid: process.pid, startedAt, endsAt, args: argv }));',
+    'fs.writeFileSync(path.join(live, "argv.json"), JSON.stringify(argv));',
+    'const writeStatus = (over = {}) => fs.writeFileSync(path.join(live, "status.json"), JSON.stringify({ ok: true, running: true, pid: process.pid, state: "running", startedAt, endsAt, days, intervalSec: 30, lastTickAt: startedAt, nextTickAt: endsAt, ticks: 1, modelVersion: "ys-macro-test", deployed: true, warmup: { forecasts: 0, outcomes: 0, trades: 0, done: true }, forecasts: 2, outcomes: 1, trades: 1, closedTrades: 0, openPositions: 0, equity: 100000, initialCapital: 100000, returnPct: 0, accuracy: 0.55, highConfAccuracy: 0.6, highConfCoverage: 0.2, highConfSamples: 10, experienceSamples: 0, evolution: { rounds: 0, accepted: 0, rejected: 0, lastAt: null, lastAcceptedAt: null }, lastFineTuneAt: null, lastError: null, note: "fake live", ...over }));',
+    'writeStatus();',
+    'fs.writeFileSync(path.join(live, "ledger.json"), JSON.stringify({ initialCapital: 100000, equity: 100000, cash: 100000, positions: [], trades: [], updatedAt: startedAt }));',
+    'fs.appendFileSync(path.join(live, "log.jsonl"), JSON.stringify({ ts: Date.now(), level: "info", msg: "fake live started" }) + "\\n");',
+    'const stop = path.join(live, "stop.flag");',
+    'let stopped = false;',
+    'const timer = setInterval(() => { if (stopped) return; if (fs.existsSync(stop)) { stopped = true; writeStatus({ running: false, state: "stopped", note: "fake live stopped" }); fs.appendFileSync(path.join(live, "log.jsonl"), JSON.stringify({ ts: Date.now(), level: "info", msg: "fake live stopped" }) + "\\n"); try { fs.unlinkSync(stop); } catch {} clearInterval(timer); setTimeout(() => process.exit(0), 20); } }, 70);',
+    'setTimeout(() => { if (stopped) return; stopped = true; writeStatus({ running: false, state: "done" }); try { if (fs.existsSync(stop)) fs.unlinkSync(stop); } catch {} clearInterval(timer); process.exit(0); }, Number(process.env.FAKE_LIVE_LIFETIME_MS || 60000));',
+  ].join('\n'))
+  return file
+}
+
+function liveEnv(livePath) {
+  return {
+    ...process.env,
+    YUANSHI_MACRO_LIVE: livePath,
+    YUANSHI_MACRO_PYTHON: process.execPath,
+    YUANSHI_MACRO_STOP_WAIT_MS: '4000',
+    FAKE_LIVE_LIFETIME_MS: '60000',
+  }
+}
+
+const reportFixture = () => ({
+  version: 'ys-macro-test',
+  confidence: { threshold: 0.09, tiers: { 10: { threshold: 0.05 }, 20: { threshold: 0.0712 }, 30: { threshold: 0.03 } } },
+  data: { profiles: ['4h', '8h', '12h', '24h'], symbols: ['BTC', 'ETH'] },
+})
+
+test('readMacroStatus merges deploy/live/evolution/ledger: live pid alive vs dead, status-only fallback, missing & corrupt files', () => {
+  const root = stateRootOf('live-read')
+  const p = macroPaths(root)
+  // missing everything -> new fields are null/false, old shape intact
+  const empty = readMacroStatus(root)
+  assert.equal(empty.deploy, null)
+  assert.equal(empty.live, null)
+  assert.equal(empty.evolution, null)
+  assert.equal(empty.liveRunning, false)
+  assert.deepEqual(empty.liveLogTail, [])
+  assert.equal(empty.macro.deploy, null)
+  assert.equal(empty.macro.liveRunning, false)
+
+  writeJson(p.deploy, { active: true, version: 'ys-macro-test', modelPath: 'models/model.pt', profiles: ['4h', '8h', '12h', '24h'], threshold: 0.0712, thresholdTier: '20', initialCapital: 100000, startedAt: '2026-12-18T03:00:00.000Z', updatedAt: '2026-12-18T03:00:00.000Z', source: 'manual', days: 7 })
+  writeJson(p.evolution, { rounds: [{ at: '2026-12-18T03:10:00.000Z', accepted: true, versionAfter: 'ys-macro-ft-1' }], accepted: 1, rejected: 0, lastAt: '2026-12-18T03:10:00.000Z', lastAcceptedAt: '2026-12-18T03:10:00.000Z', updatedAt: '2026-12-18T03:10:00.000Z' })
+  writeJson(p.liveRun, { pid: process.pid, startedAt: '2026-12-18T03:00:00.000Z', endsAt: '2026-12-25T03:00:00.000Z', args: ['--days', '7'] })
+  writeJson(p.liveStatus, { ok: true, running: true, pid: process.pid, state: 'running', days: 7, ticks: 5, forecasts: 10, outcomes: 6, trades: 3, closedTrades: 1, openPositions: 1, equity: 100120.5, initialCapital: 100000, returnPct: 0.12, accuracy: 0.57, highConfAccuracy: 0.61, highConfCoverage: 0.21, highConfSamples: 12, experienceSamples: 24, evolution: { rounds: 1, accepted: 1, rejected: 0 }, lastFineTuneAt: '2026-12-18T03:10:00.000Z', lastError: null })
+  writeJson(p.liveLedger, { initialCapital: 100000, equity: 100120.5, cash: 90000, positions: [{ symbol: 'BTC' }], trades: [{ side: 'long' }], updatedAt: '2026-12-18T03:05:00.000Z' })
+  const liveLines = []
+  for (let i = 0; i < 40; i += 1) liveLines.push(JSON.stringify({ ts: i, level: 'info', msg: `live ${i}` }))
+  writeFileSync(p.liveLog, liveLines.join('\n') + '\n')
+
+  const s = readMacroStatus(root)
+  assert.equal(s.ok, true)
+  assert.equal(s.deploy.version, 'ys-macro-test')
+  assert.equal(s.deploy.active, true)
+  assert.equal(s.deploy.threshold, 0.0712)
+  assert.equal(s.evolution.accepted, 1)
+  assert.equal(s.evolution.rounds.length, 1)
+  assert.equal(s.liveRunning, true)
+  assert.equal(s.live.running, true)
+  assert.equal(s.live.pid, process.pid)
+  assert.equal(s.live.state, 'running')
+  assert.equal(s.live.ticks, 5)
+  assert.equal(s.live.equity, 100120.5)
+  assert.equal(s.live.returnPct, 0.12)
+  assert.equal(s.live.accuracy, 0.57)
+  assert.equal(s.live.highConfAccuracy, 0.61)
+  assert.equal(s.live.highConfCoverage, 0.21)
+  assert.equal(s.live.highConfSamples, 12)
+  assert.equal(s.live.experienceSamples, 24)
+  assert.equal(s.live.ledger.equity, 100120.5)
+  assert.equal(s.live.ledger.positions.length, 1)
+  assert.equal(s.live.logTail, undefined, 'live log is exposed as liveLogTail, not inside live')
+  assert.equal(s.liveLogTail.length, 30)
+  assert.match(s.liveLogTail.at(-1), /"msg":"live 39"/)
+  assert.equal(s.macro.liveLogLines, 40)
+  assert.deepEqual(s.macro.deploy, s.deploy)
+  assert.deepEqual(s.macro.live, s.live)
+  assert.deepEqual(s.macro.evolution, s.evolution)
+  assert.equal(s.macro.liveRunning, true)
+  assert.equal(s.macro.liveStopFlag, false)
+
+  // dead live pid -> liveRunning false even though status.json still says running:true
+  const dead = deadPid()
+  writeJson(p.liveRun, { pid: dead, startedAt: 'x', endsAt: 'y', args: [] })
+  writeJson(p.liveStatus, { ok: true, running: true, pid: dead, state: 'running', days: 7, ticks: 5 })
+  const gone = readMacroStatus(root)
+  assert.equal(gone.liveRunning, false)
+  assert.equal(gone.live.running, false)
+  assert.equal(gone.live.pid, dead)
+  assert.equal(gone.live.state, 'running', 'file content is reported as-is; running is derived')
+  assert.equal(gone.deploy.active, true, 'deploy state is independent of live running')
+
+  // no live/run.json but live/status.json pid is alive -> fallback still reads as running
+  unlinkSync(p.liveRun)
+  writeJson(p.liveStatus, { ok: true, running: true, pid: process.pid, state: 'running', days: 7 })
+  const statusOnly = readMacroStatus(root)
+  assert.equal(statusOnly.liveRunning, true)
+  assert.equal(statusOnly.live.pid, process.pid)
+  assert.equal(statusOnly.live.startedAt, null, 'no run/status startedAt in this fixture')
+
+  // corrupt deploy.json -> null + errors.deploy; live/evolution still readable
+  writeFileSync(p.deploy, '{"active":true,"version":')
+  const corrupt = readMacroStatus(root)
+  assert.equal(corrupt.deploy, null)
+  assert.match(corrupt.macro.errors.deploy, /bad JSON in deploy\.json/)
+  assert.equal(corrupt.evolution.accepted, 1)
+  assert.equal(corrupt.liveRunning, true)
+})
+
+test('deployMacro writes deploy.json from report and starts fake live; re-deploy keeps pid; stopLive keeps deploy; startLive/undeploy lifecycle', async () => {
+  const live = fakeLive()
+  const env = liveEnv(live)
+  const root = stateRootOf('deploy-flow')
+  const p = macroPaths(root)
+
+  // no report -> no_report, no deploy.json written
+  const noReport = await deployMacro({ stateRoot: root, env })
+  assert.equal(noReport.ok, false)
+  assert.equal(noReport.code, 'no_report')
+  assert.equal(existsSync(p.deploy), false)
+  // not deployed -> startLiveMacro refuses
+  const early = await startLiveMacro({ stateRoot: root, env })
+  assert.equal(early.ok, false)
+  assert.equal(early.code, 'not_deployed')
+
+  writeJson(p.report, reportFixture())
+  const dep = await deployMacro({ stateRoot: root, env, days: 7 })
+  assert.equal(dep.ok, true, dep.error)
+  assert.equal(dep.deploy.active, true)
+  assert.equal(dep.deploy.version, 'ys-macro-test')
+  assert.equal(dep.deploy.modelPath, 'models/model.pt')
+  assert.deepEqual(dep.deploy.profiles, ['4h', '8h', '12h', '24h'])
+  assert.equal(dep.deploy.threshold, 0.0712, 'threshold defaults to confidence.tiers["20"].threshold')
+  assert.equal(dep.deploy.thresholdTier, '20')
+  assert.equal(dep.deploy.initialCapital, 100000)
+  assert.equal(dep.deploy.source, 'manual')
+  assert.equal(dep.deploy.days, 7)
+  assert.ok(Date.parse(dep.deploy.startedAt) > 0)
+  assert.ok(dep.live && dep.live.pid > 0)
+  assert.equal(dep.live.running, true)
+  assert.equal(dep.live.days, 7)
+  assert.equal(dep.liveScript, live)
+  trackedPids.push(dep.live.pid)
+  await sleep(250)
+  assert.equal(isPidAlive(dep.live.pid), true)
+  // deploy.json on disk
+  const onDisk = readJson(p.deploy)
+  assert.equal(onDisk.active, true)
+  assert.equal(onDisk.version, 'ys-macro-test')
+  // live argv (documented live.py flags only)
+  const argv = readJson(join(p.liveDir, 'argv.json'))
+  assert.deepEqual(argv, ['--state-dir', root, '--days', '7', '--interval', '30', '--warmup-days', '14', '--evolve-every', '24', '--min-experience', '24', '--device', 'cuda'])
+  const liveRun = readJson(p.liveRun)
+  assert.equal(liveRun.pid, dep.live.pid)
+  assert.equal(liveRun.liveScript, live)
+  assert.ok(Array.isArray(liveRun.command))
+  // merged status
+  const st = readMacroStatus(root)
+  assert.equal(st.deploy.active, true)
+  assert.equal(st.liveRunning, true)
+  assert.equal(st.live.pid, dep.live.pid)
+  assert.equal(st.live.state, 'running')
+  assert.equal(st.live.ticks, 1)
+  assert.equal(st.live.ledger.equity, 100000)
+  assert.equal(st.liveLogTail.length >= 1, true)
+
+  // re-deploy while live is running: updates deploy, same pid, no respawn
+  const again = await deployMacro({ stateRoot: root, env, days: 3, threshold: 0.12 })
+  assert.equal(again.ok, true)
+  assert.equal(again.already_running, true)
+  assert.equal(again.pid, dep.live.pid)
+  assert.equal(again.deploy.threshold, 0.12)
+  assert.equal(again.deploy.days, 3)
+  await sleep(80)
+  assert.equal(readJson(join(p.liveDir, 'argv.json'))[3], '7', 'no respawn: the running loop keeps its original --days 7 argv')
+  assert.equal(readJson(p.liveRun).pid, dep.live.pid)
+
+  // live-start while running -> already_running
+  const runningStart = await startLiveMacro({ stateRoot: root, env, days: 2 })
+  assert.equal(runningStart.ok, true)
+  assert.equal(runningStart.already_running, true)
+  assert.equal(runningStart.pid, dep.live.pid)
+
+  // stopLive: stop.flag -> fake exits; deploy.active must remain true
+  const stopped = await stopLiveMacro({ stateRoot: root, env, waitMs: 4000 })
+  assert.equal(stopped.ok, true)
+  assert.equal(stopped.already_stopped, false)
+  assert.equal(stopped.stopped, true)
+  assert.equal(stopped.forced, false)
+  assert.equal(stopped.pid, dep.live.pid)
+  assert.equal(isPidAlive(dep.live.pid), false)
+  await sleep(120)
+  const afterStop = readMacroStatus(root)
+  assert.equal(afterStop.liveRunning, false)
+  assert.equal(afterStop.live.state, 'stopped')
+  assert.equal(afterStop.deploy.active, true, 'stopping the loop is not undeploying the model')
+  assert.equal(afterStop.macro.liveStopFlag, false)
+  const noopLiveStop = await stopLiveMacro({ stateRoot: root, env, waitMs: 300 })
+  assert.equal(noopLiveStop.already_stopped, true)
+
+  // live-start after stop: deploy still active -> new process with the requested days
+  const restarted = await startLiveMacro({ stateRoot: root, env, days: 2 })
+  assert.equal(restarted.ok, true, restarted.error)
+  assert.equal(restarted.already_running, undefined)
+  assert.ok(restarted.pid > 0 && restarted.pid !== dep.live.pid)
+  trackedPids.push(restarted.pid)
+  await sleep(250)
+  assert.equal(readJson(join(p.liveDir, 'argv.json'))[3], '2')
+  assert.equal(readMacroStatus(root).liveRunning, true)
+  assert.equal(readMacroStatus(root).deploy.days, 3, 'deploy metadata unchanged by live-start')
+
+  // undeploy: active=false and the loop is stopped (+kill path not needed: graceful)
+  const undep = await undeployMacro({ stateRoot: root, env })
+  assert.equal(undep.ok, true)
+  assert.equal(undep.deploy.active, false)
+  assert.equal(undep.stopped, true)
+  assert.equal(undep.pid, restarted.pid)
+  assert.equal(isPidAlive(restarted.pid), false)
+  assert.equal(readJson(p.deploy).active, false)
+  assert.equal(readMacroStatus(root).liveRunning, false)
+  const afterUndeploy = await startLiveMacro({ stateRoot: root, env })
+  assert.equal(afterUndeploy.ok, false)
+  assert.equal(afterUndeploy.code, 'not_deployed')
+
+  // deploy with startLive=false: writes deploy only; live is not started
+  const root2 = stateRootOf('deploy-nostart')
+  writeJson(macroPaths(root2).report, reportFixture())
+  const noStart = await deployMacro({ stateRoot: root2, env, startLive: false, threshold: 0.1 })
+  assert.equal(noStart.ok, true)
+  assert.equal(noStart.deploy.active, true)
+  assert.equal(noStart.deploy.threshold, 0.1)
+  assert.equal(noStart.live, null)
+  assert.equal(noStart.already_running, false)
+  const st2 = readMacroStatus(root2)
+  assert.equal(st2.deploy.active, true)
+  assert.equal(st2.liveRunning, false)
+})
+
+test('finetuneMacro runs fake live.py --finetune-once and returns the last evolution round; missing script is explicit', async () => {
+  const live = fakeLive()
+  const env = liveEnv(live)
+  const root = stateRootOf('finetune-case')
+  const p = macroPaths(root)
+  writeJson(p.report, reportFixture())
+  writeJson(p.deploy, { active: true, version: 'ys-macro-test', threshold: 0.0712, profiles: ['4h', '8h', '12h', '24h'], days: 7 })
+
+  const res = await finetuneMacro({ stateRoot: root, env, timeoutMs: 15000 })
+  assert.equal(res.ok, true, res.error)
+  assert.equal(res.accepted, true)
+  assert.equal(res.exitCode, 0)
+  assert.equal(res.round.versionAfter, 'ys-macro-ft-test')
+  assert.equal(res.round.accepted, true)
+  assert.equal(res.round.samples, 40)
+  assert.equal(res.round.holdoutSamples, 10)
+  assert.equal(res.evolution.rounds.length, 1)
+  assert.equal(res.evolution.accepted, 1)
+  assert.equal(res.evolution.rejected, 0)
+  assert.equal(res.outputTail.some(line => line.includes('finetune ok round=1')), true)
+  assert.equal(typeof res.elapsedMs, 'number')
+  assert.equal(res.liveScript, live)
+  // deploy.json is updated by the trainer's fine-tune (fake rewrites version)
+  assert.equal(readJson(p.deploy).version, 'ys-macro-ft-test')
+  const st = readMacroStatus(root)
+  assert.equal(st.evolution.rounds.length, 1)
+  assert.equal(st.evolution.accepted, 1)
+  assert.equal(st.deploy.version, 'ys-macro-ft-test')
+
+  // a second fine-tune appends a round; the last round is returned
+  const res2 = await finetuneMacro({ stateRoot: root, env, timeoutMs: 15000 })
+  assert.equal(res2.ok, true)
+  assert.equal(res2.evolution.rounds.length, 2)
+  assert.equal(res2.accepted, true)
+  assert.equal(res2.round.versionAfter, 'ys-macro-ft-test')
+  assert.equal(readMacroStatus(root).evolution.rounds.length, 2)
+
+  // missing live.py -> explicit error, nothing written
+  const root2 = stateRootOf('finetune-missing')
+  const missing = await finetuneMacro({ stateRoot: root2, env: { ...process.env, YUANSHI_MACRO_LIVE: join(ROOT, 'no-live.py'), YUANSHI_MACRO_PYTHON: process.execPath }, timeoutMs: 5000 })
+  assert.equal(missing.ok, false)
+  assert.equal(missing.code, 'live_script_missing')
+  assert.match(missing.error, /live\.py/)
+  assert.equal(existsSync(macroPaths(root2).evolution), false)
+  // resolveLiveScript: explicit override wins; otherwise default candidates are searched
+  assert.equal(resolveLiveScript({ env: { YUANSHI_MACRO_LIVE: join(ROOT, 'x-live.py') } }), join(ROOT, 'x-live.py'))
+  const autoLive = resolveLiveScript({ env: {} })
+  assert.equal(autoLive === null || autoLive.endsWith('live.py'), true, 'auto-discovery returns live.py or null (never throws)')
+})
+
+test('CLI: deploy/live-status/live-stop/undeploy round-trip with JSON output', async () => {
+  const live = fakeLive()
+  const env = { ...liveEnv(live), FAKE_LIVE_LIFETIME_MS: '60000' }
+  const root = stateRootOf('live-cli')
+  const p = macroPaths(root)
+  writeJson(p.report, reportFixture())
+  const run = args => spawnSync(process.execPath, [SCRIPT, ...args, '--state-dir', root], { encoding: 'utf8', env, timeout: 20000 })
+
+  const dep = run(['deploy', '--no-start', '--days', '3', '--threshold', '0.11', '--json'])
+  assert.equal(dep.status, 0, dep.stderr)
+  const depJson = JSON.parse(dep.stdout.trim())
+  assert.equal(depJson.ok, true)
+  assert.equal(depJson.deploy.active, true)
+  assert.equal(depJson.deploy.days, 3)
+  assert.equal(depJson.deploy.threshold, 0.11)
+  assert.equal(depJson.live, null)
+  assert.equal(readMacroStatus(root).liveRunning, false)
+
+  const start = run(['live-start', '--days', '7', '--json'])
+  assert.equal(start.status, 0, start.stderr)
+  const startJson = JSON.parse(start.stdout.trim())
+  assert.equal(startJson.ok, true)
+  assert.ok(startJson.pid > 0)
+  trackedPids.push(startJson.pid)
+  await sleep(260)
+
+  const status = run(['live-status', '--json'])
+  assert.equal(status.status, 0, status.stderr)
+  const statusJson = JSON.parse(status.stdout.trim())
+  assert.equal(statusJson.liveRunning, true)
+  assert.equal(statusJson.live.pid, startJson.pid)
+  assert.equal(statusJson.live.state, 'running')
+  assert.equal(statusJson.deploy.version, 'ys-macro-test')
+  assert.equal(statusJson.evolution, null)
+
+  const stop = run(['live-stop', '--json'])
+  assert.equal(stop.status, 0, stop.stderr)
+  const stopJson = JSON.parse(stop.stdout.trim())
+  assert.equal(stopJson.ok, true)
+  assert.equal(stopJson.stopped, true)
+  assert.equal(stopJson.pid, startJson.pid)
+  await sleep(100)
+  assert.equal(readMacroStatus(root).liveRunning, false)
+
+  const undep = run(['undeploy', '--json'])
+  assert.equal(undep.status, 0, undep.stderr)
+  const undepJson = JSON.parse(undep.stdout.trim())
+  assert.equal(undepJson.ok, true)
+  assert.equal(undepJson.deploy.active, false)
+  assert.equal(undepJson.already_stopped, true)
+  assert.equal(readJson(p.deploy).active, false)
+
+  const fin = run(['finetune', '--json'])
+  assert.equal(fin.status, 0, fin.stderr)
+  const finJson = JSON.parse(fin.stdout.trim())
+  assert.equal(finJson.ok, true)
+  assert.equal(finJson.accepted, true)
+  assert.equal(finJson.round.versionAfter, 'ys-macro-ft-test')
 })

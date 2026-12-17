@@ -96,6 +96,11 @@ import {
   readMacroStatus,
   startTraining as startMacroTraining,
   stopTraining as stopMacroTraining,
+  deployMacro,
+  undeployMacro,
+  startLiveMacro,
+  stopLiveMacro,
+  finetuneMacro,
 } from '../../scripts/yuanshi-macro-train.mjs'
 
 const BASE = '/d01/api'
@@ -2284,6 +2289,103 @@ export function apply(ctx) {
       } catch (error) {
         logEvent({ kind: 'yuanxi', action: 'macro-stop', status: 'error', note: String(error?.message ?? error).slice(0, 160) })
         return { ok: false, code: 'macro_stop_failed', error: String(error?.message ?? error) }
+      }
+    }, 'POST')
+
+    // Macro model go-live / take-offline, the 7-day paper-trading loop and the
+    // manual gated fine-tune. deploy.json / live/* / evolution.json are owned
+    // by the trainer's live.py; the Node control plane starts/stops it.
+    endpoint('yuanxi/macro/deploy', async (_url, req) => {
+      const body = await readJson(req).catch(() => ({}))
+      const payload = body && typeof body === 'object' && !Array.isArray(body) ? body : {}
+      const active = payload.active !== false
+      const rawDays = payload.days === undefined || payload.days === null || payload.days === '' ? 7 : Number(payload.days)
+      if (!Number.isFinite(rawDays) || rawDays < 1 || rawDays > 30) {
+        return { ok: false, code: 'bad_days', error: 'days 必须在 1..30 之间' }
+      }
+      const days = Math.round(rawDays)
+      let threshold
+      if (payload.threshold !== undefined && payload.threshold !== null && payload.threshold !== '') {
+        threshold = Number(payload.threshold)
+        if (!Number.isFinite(threshold) || threshold < 0 || threshold > 0.5) {
+          return { ok: false, code: 'bad_threshold', error: 'threshold 必须在 0..0.5 之间' }
+        }
+      }
+      const startLive = payload.startLive !== false
+      try {
+        const result = active
+          ? await deployMacro({ stateRoot: stateRoot(), env: process.env, days, threshold, startLive })
+          : await undeployMacro({ stateRoot: stateRoot(), env: process.env })
+        logEvent({
+          kind: 'yuanxi', action: 'macro-deploy',
+          status: result.ok === false ? 'warn' : 'ok',
+          note: active
+            ? (result.ok === false
+              ? `deploy failed: ${result.code ?? 'error'} ${String(result.error ?? '').slice(0, 100)}`
+              : `version=${result.deploy?.version ?? '—'} threshold=${result.deploy?.threshold ?? '—'} profiles=${(result.deploy?.profiles ?? []).join(',')} days=${result.deploy?.days ?? days}${result.already_running ? ` live already pid=${result.pid}` : (result.live?.pid ? ` live pid=${result.live.pid}` : ' live=not_started')}`)
+            : `undeploy active=false stopped=${Boolean(result.stopped)}${result.pid ? ` pid=${result.pid}` : ''}${result.forced ? ' forced' : ''}`,
+        })
+        return result
+      } catch (error) {
+        logEvent({ kind: 'yuanxi', action: 'macro-deploy', status: 'error', note: String(error?.message ?? error).slice(0, 160) })
+        return { ok: false, code: 'macro_deploy_failed', error: String(error?.message ?? error) }
+      }
+    }, 'POST')
+
+    endpoint('yuanxi/macro/live/start', async (_url, req) => {
+      const body = await readJson(req).catch(() => ({}))
+      const payload = body && typeof body === 'object' && !Array.isArray(body) ? body : {}
+      let days = 7
+      if (payload.days !== undefined && payload.days !== null && payload.days !== '') {
+        const n = Number(payload.days)
+        if (!Number.isFinite(n) || n < 1 || n > 30) return { ok: false, code: 'bad_days', error: 'days 必须在 1..30 之间' }
+        days = Math.round(n)
+      }
+      try {
+        const result = await startLiveMacro({ stateRoot: stateRoot(), env: process.env, days })
+        logEvent({
+          kind: 'yuanxi', action: 'macro-live-start',
+          status: result.ok === false ? 'warn' : 'ok',
+          note: result.ok
+            ? (result.already_running ? `already_running pid=${result.pid}` : `pid=${result.pid} days=${result.days} endsAt=${result.endsAt ?? '—'}`)
+            : `${result.code ?? 'error'} ${String(result.error ?? '').slice(0, 100)}`,
+        })
+        return result
+      } catch (error) {
+        logEvent({ kind: 'yuanxi', action: 'macro-live-start', status: 'error', note: String(error?.message ?? error).slice(0, 160) })
+        return { ok: false, code: 'macro_live_start_failed', error: String(error?.message ?? error) }
+      }
+    }, 'POST')
+
+    endpoint('yuanxi/macro/live/stop', async () => {
+      try {
+        const result = await stopLiveMacro({ stateRoot: stateRoot(), env: process.env })
+        logEvent({
+          kind: 'yuanxi', action: 'macro-live-stop',
+          status: result.stopped || result.already_stopped ? 'ok' : 'warn',
+          note: `pid=${result.pid ?? '—'} stopped=${Boolean(result.stopped)} already=${Boolean(result.already_stopped)}${result.forced ? ' forced' : ''}`,
+        })
+        return result
+      } catch (error) {
+        logEvent({ kind: 'yuanxi', action: 'macro-live-stop', status: 'error', note: String(error?.message ?? error).slice(0, 160) })
+        return { ok: false, code: 'macro_live_stop_failed', error: String(error?.message ?? error) }
+      }
+    }, 'POST')
+
+    endpoint('yuanxi/macro/finetune', async () => {
+      try {
+        const result = await finetuneMacro({ stateRoot: stateRoot(), env: process.env })
+        logEvent({
+          kind: 'yuanxi', action: 'macro-finetune',
+          status: result.ok === false ? 'warn' : (result.accepted ? 'ok' : 'warn'),
+          note: result.ok === false
+            ? `${result.code ?? 'error'} ${String(result.error ?? '').slice(0, 100)}`
+            : `accepted=${result.accepted} round=${result.round?.versionAfter ?? '—'} exit=${result.exitCode} elapsed=${result.elapsedMs ?? '—'}ms`,
+        })
+        return result
+      } catch (error) {
+        logEvent({ kind: 'yuanxi', action: 'macro-finetune', status: 'error', note: String(error?.message ?? error).slice(0, 160) })
+        return { ok: false, code: 'macro_finetune_failed', error: String(error?.message ?? error) }
       }
     }, 'POST')
 

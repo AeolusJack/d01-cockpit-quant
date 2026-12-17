@@ -81,6 +81,18 @@ export function macroPaths(stateRoot = resolveStateRoot()) {
     stderr: join(runDir, 'trainer-stderr.log'),
     modelsDir: join(macroDir, 'models'),
     cacheDir: join(macroDir, 'cache'),
+    // Deploy / 7-day macro paper-trading loop state (live.py).
+    deploy: join(macroDir, 'deploy.json'),
+    evolution: join(macroDir, 'evolution.json'),
+    liveDir: join(macroDir, 'live'),
+    liveStatus: join(macroDir, 'live', 'status.json'),
+    liveRun: join(macroDir, 'live', 'run.json'),
+    liveStopFlag: join(macroDir, 'live', 'stop.flag'),
+    liveLog: join(macroDir, 'live', 'log.jsonl'),
+    liveLedger: join(macroDir, 'live', 'ledger.json'),
+    liveStdout: join(macroDir, 'live', 'trainer-stdout.log'),
+    liveStderr: join(macroDir, 'live', 'trainer-stderr.log'),
+    liveStartLock: join(macroDir, 'live', 'start.lock'),
   }
 }
 
@@ -259,21 +271,53 @@ export function readMacroStatus(stateRoot = resolveStateRoot(), { log = 120 } = 
   if (onlineR.error) errors.online = onlineR.error
   const runR = readJsonTolerant(paths.run)
   if (runR.error) errors.run = runR.error
+  const deployR = readJsonTolerant(paths.deploy)
+  if (deployR.error) errors.deploy = deployR.error
+  const evolutionR = readJsonTolerant(paths.evolution)
+  if (evolutionR.error) errors.evolution = evolutionR.error
+  const liveStatusR = readJsonTolerant(paths.liveStatus)
+  if (liveStatusR.error) errors.liveStatus = liveStatusR.error
+  const liveRunR = readJsonTolerant(paths.liveRun)
+  if (liveRunR.error) errors.liveRun = liveRunR.error
+  const liveLedgerR = readJsonTolerant(paths.liveLedger)
+  if (liveLedgerR.error) errors.liveLedger = liveLedgerR.error
 
   const progress = progressR.value && typeof progressR.value === 'object' ? progressR.value : null
   const report = reportR.value && typeof reportR.value === 'object' ? reportR.value : null
   const online = onlineR.value && typeof onlineR.value === 'object' ? onlineR.value : null
   const run = runR.value && typeof runR.value === 'object' ? runR.value : null
+  const deploy = deployR.value && typeof deployR.value === 'object' ? deployR.value : null
+  const evolution = evolutionR.value && typeof evolutionR.value === 'object' ? evolutionR.value : null
+  const liveStatus = liveStatusR.value && typeof liveStatusR.value === 'object' ? liveStatusR.value : null
+  const liveRun = liveRunR.value && typeof liveRunR.value === 'object' ? liveRunR.value : null
+  const liveLedger = liveLedgerR.value && typeof liveLedgerR.value === 'object' ? liveLedgerR.value : null
 
   const pid = parsePid(run?.pid)
   const running = pid !== null && isPidAlive(pid)
+  // Live loop: live/run.json is authoritative for the pid; live/status.json's pid
+  // is a fallback so a status-only writer still reads as running while alive.
+  const livePid = parsePid(liveRun?.pid) ?? parsePid(liveStatus?.pid) ?? null
+  const liveRunning = livePid !== null && isPidAlive(livePid)
+  const live = (liveStatus || liveRun || liveLedger)
+    ? {
+      ...(liveStatus ?? {}),
+      running: liveRunning,
+      pid: livePid,
+      startedAt: liveStatus?.startedAt ?? liveRun?.startedAt ?? null,
+      endsAt: liveStatus?.endsAt ?? liveRun?.endsAt ?? null,
+      ...(liveLedger ? { ledger: liveLedger } : {}),
+    }
+    : null
 
   const limit = Math.min(2000, Math.max(1, Math.round(clampNumber(log, 1, 2000, 120))))
   const logRead = readLogTail(paths.log, limit)
   if (logRead.error) errors.log = logRead.error
+  const liveLogRead = readLogTail(paths.liveLog, 30)
+  if (liveLogRead.error) errors.liveLog = liveLogRead.error
 
   let mtime = null
-  for (const file of [paths.progress, paths.report, paths.online, paths.run, paths.log]) {
+  for (const file of [paths.progress, paths.report, paths.online, paths.run, paths.log,
+    paths.deploy, paths.evolution, paths.liveStatus, paths.liveRun, paths.liveLedger, paths.liveLog]) {
     try {
       const m = statSync(file).mtimeMs
       if (mtime === null || m > mtime) mtime = m
@@ -290,9 +334,16 @@ export function readMacroStatus(stateRoot = resolveStateRoot(), { log = 120 } = 
     dir: paths.macroDir,
     stateDir: paths.stateDir,
     stopFlag: existsSync(paths.stopFlag),
+    liveStopFlag: existsSync(paths.liveStopFlag),
+    liveLogTail: liveLogRead.lines,
+    liveLogLines: liveLogRead.total,
+    deploy,
+    live,
+    evolution,
+    liveRunning,
     errors,
   }
-  return { ok: true, running, pid, macro, mtime }
+  return { ok: true, running, pid, macro, mtime, deploy, live, evolution, liveRunning, liveLogTail: liveLogRead.lines }
 }
 
 // ---------------------------------------------------------------------------
@@ -300,11 +351,17 @@ export function readMacroStatus(stateRoot = resolveStateRoot(), { log = 120 } = 
 // ---------------------------------------------------------------------------
 
 const USAGE = [
-  'usage: node scripts/yuanshi-macro-train.mjs <start|status|stop> [options]',
+  'usage: node scripts/yuanshi-macro-train.mjs <command> [options]',
   '  start  [--max-hours 4] [--online] [--quick] [--epochs N] [--fresh] [--json]',
   '         [--device auto|cpu|cuda] [--profiles 3m,5m] [--symbols BTC,ETH] [--seq-len N]',
   '  status [--json] [--log 120]',
   '  stop   [--json]',
+  '  deploy [--days 7] [--threshold 0..0.5] [--no-start] [--json]   (write deploy.json; start 7-day live loop unless --no-start)',
+  '  undeploy [--json]                                              (deploy.active=false; stops the live loop)',
+  '  live-start [--days 7] [--json]                                 (requires deploy.active=true)',
+  '  live-stop [--json]                                             (stops the loop; deploy.active unchanged)',
+  '  live-status [--json] [--log 120]                               (status with deploy/live/evolution merged)',
+  '  finetune [--json]                                              (one-shot gated fine-tune via live.py --finetune-once)',
   '  common: [--state-dir DIR]   (default: $D01_STATE_DIR or ~/.dsh/d01-quant)',
 ].join('\n')
 
@@ -319,10 +376,11 @@ export function parseArgs(argv = []) {
     maxHours: DEFAULT_MAX_HOURS, quick: false, online: false, epochs: null, fresh: false,
     device: null, profiles: null, symbols: null, seqLen: null,
     seeds: null, patience: null, minEpochs: null, noEarlyStop: false,
+    days: 7, threshold: null, noStart: false,
     log: 120, unknown: [],
   }
-  const valueFlags = new Set(['--max-hours', '--epochs', '--state-dir', '--device', '--profiles', '--symbols', '--seq-len', '--log', '--seeds', '--patience', '--min-epochs'])
-  const boolFlags = new Set(['--online', '--quick', '--fresh', '--json', '--help', '-h', '--no-early-stop'])
+  const valueFlags = new Set(['--max-hours', '--epochs', '--state-dir', '--device', '--profiles', '--symbols', '--seq-len', '--log', '--seeds', '--patience', '--min-epochs', '--days', '--threshold'])
+  const boolFlags = new Set(['--online', '--quick', '--fresh', '--json', '--help', '-h', '--no-early-stop', '--no-start'])
   for (let i = 0; i < list.length; i += 1) {
     const arg = list[i]
     if (arg === '--help' || arg === '-h') { out.help = true; continue }
@@ -331,6 +389,7 @@ export function parseArgs(argv = []) {
       else if (arg === '--quick') out.quick = true
       else if (arg === '--fresh') out.fresh = true
       else if (arg === '--no-early-stop') out.noEarlyStop = true
+      else if (arg === '--no-start') out.noStart = true
       else if (arg === '--json') out.json = true
       continue
     }
@@ -348,6 +407,8 @@ export function parseArgs(argv = []) {
       else if (arg === '--seeds') { const n = Math.round(Number(next)); out.seeds = Number.isFinite(n) && n >= 1 ? Math.min(8, n) : null }
       else if (arg === '--patience') { const n = Math.round(Number(next)); out.patience = Number.isFinite(n) && n >= 1 ? Math.min(1000, n) : null }
       else if (arg === '--min-epochs') { const n = Math.round(Number(next)); out.minEpochs = Number.isFinite(n) && n >= 1 ? Math.min(10000, n) : null }
+      else if (arg === '--days') out.days = clampDays(next)
+      else if (arg === '--threshold') { const n = Number(next); out.threshold = Number.isFinite(n) ? Math.round(Math.min(0.5, Math.max(0, n)) * 1e8) / 1e8 : null }
       else if (arg === '--log') out.log = clampNumber(next, 1, 2000, 120)
       continue
     }
@@ -680,6 +741,396 @@ export async function stopTraining(options = {}) {
 }
 
 // ---------------------------------------------------------------------------
+// Model deploy / 7-day live paper-trading loop / manual fine-tune
+// ---------------------------------------------------------------------------
+
+function writeJsonAtomic(file, value) {
+  mkdirSync(dirname(file), { recursive: true })
+  const tmp = `${file}.tmp-${process.pid}-${Date.now()}`
+  writeFileSync(tmp, JSON.stringify(value, null, 2))
+  renameSync(tmp, file)
+  return value
+}
+
+function clampDays(value) {
+  const n = Number(value)
+  if (!Number.isFinite(n)) return 7
+  return Math.min(30, Math.max(1, Math.round(n)))
+}
+
+/**
+ * Resolve the macro live-loop script: YUANSHI_MACRO_LIVE override (explicit;
+ * may be missing -> caller errors), else live.py beside the trainer / in the
+ * sibling Project-YUANSHI tools dir / bundled desktop layout.
+ */
+export function resolveLiveScript({ env = process.env, repo = REPO_ROOT } = {}) {
+  const override = String(env?.YUANSHI_MACRO_LIVE ?? '').trim()
+  if (override) return resolve(override)
+  const trainer = resolveTrainer({ env, repo })
+  const candidates = []
+  if (trainer) candidates.push(join(dirname(trainer), 'live.py'))
+  if (env?.YUANSHI_REPO) candidates.push(join(env.YUANSHI_REPO, 'tools', 'yuanshi_macro', 'live.py'))
+  candidates.push(
+    join(repo, 'tools', 'yuanshi_macro', 'live.py'),
+    join(repo, '..', 'Project-YUANSHI', 'tools', 'yuanshi_macro', 'live.py'),
+    join(repo, '..', '..', 'Project-YUANSHI', 'tools', 'yuanshi_macro', 'live.py'),
+  )
+  for (const candidate of candidates) {
+    if (candidate && existsSync(candidate)) return resolve(candidate)
+  }
+  return null
+}
+
+/** live.py `run` argv (only documented flags). */
+export function liveRunArgs(stateRoot, { days = 7, interval = 30, warmupDays = 14, evolveEvery = 24, minExperience = 24, device = 'cuda' } = {}) {
+  return [
+    '--state-dir', stateRoot,
+    '--days', String(clampDays(days)),
+    '--interval', String(interval),
+    '--warmup-days', String(warmupDays),
+    '--evolve-every', String(evolveEvery),
+    '--min-experience', String(minExperience),
+    '--device', String(device || 'cuda'),
+  ]
+}
+
+function liveRuntime(paths) {
+  const run = readJsonTolerant(paths.liveRun, 0).value
+  const status = readJsonTolerant(paths.liveStatus, 0).value
+  const pid = parsePid(run?.pid) ?? parsePid(status?.pid) ?? null
+  return { run: run && typeof run === 'object' ? run : null, status: status && typeof status === 'object' ? status : null, pid, alive: pid !== null && isPidAlive(pid) }
+}
+
+function liveSnapshot(paths, rt) {
+  if (!rt.alive) return null
+  return {
+    running: true,
+    pid: rt.pid,
+    startedAt: rt.run?.startedAt ?? rt.status?.startedAt ?? null,
+    endsAt: rt.run?.endsAt ?? rt.status?.endsAt ?? null,
+    days: rt.status?.days ?? rt.run?.days ?? null,
+  }
+}
+
+function writeLiveRun(paths, data, { merge = true } = {}) {
+  let existing = null
+  if (merge) {
+    const read = readJsonTolerant(paths.liveRun, 0)
+    if (read.value && typeof read.value === 'object') existing = read.value
+  }
+  const merged = { ...(existing ?? {}), ...data }
+  if (merged.error === undefined || merged.error === null) delete merged.error
+  writeJsonAtomic(paths.liveRun, merged)
+  return merged
+}
+
+function reportThreshold(report) {
+  const tiers = report?.confidence?.tiers
+  let value = null
+  if (tiers && typeof tiers === 'object' && !Array.isArray(tiers) && tiers['20'] && typeof tiers['20'] === 'object') {
+    value = Number(tiers['20'].threshold)
+  }
+  if (!Number.isFinite(value)) value = Number(report?.confidence?.threshold ?? report?.threshold)
+  return Number.isFinite(value) ? value : null
+}
+
+function reportProfiles(report) {
+  const raw = report?.data?.profiles ?? report?.profiles
+  const list = Array.isArray(raw)
+    ? raw.map(item => (typeof item === 'string' ? item : String(item?.timeframe ?? item?.profile ?? item?.key ?? '')))
+      .map(s => s.split('|')[0].trim())
+      .filter(Boolean)
+    : []
+  const unique = [...new Set(list)]
+  return unique.length ? unique : ['4h', '8h', '12h', '24h']
+}
+
+/**
+ * Deploy the trained model (write deploy.json) and, unless startLive=false,
+ * start the 7-day macro paper-trading loop via live.py.
+ *
+ * @param {{stateRoot?: string, env?: object, days?: number, threshold?: number,
+ *          startLive?: boolean, initialCapital?: number}} [options]
+ * @returns {Promise<object>} `{ok:true, deploy, live, liveScript}` (or
+ *   already_running), `{ok:false, code:'no_report'|'live_script_missing'|'spawn_failed', ...}`
+ */
+export async function deployMacro(options = {}) {
+  const env = options.env ?? process.env
+  const stateRoot = resolve(String(options.stateRoot ?? resolveStateRoot(env)))
+  const paths = macroPaths(stateRoot)
+  const report = readJsonTolerant(paths.report, 0).value
+  if (!report || typeof report !== 'object' || !report.version) {
+    return { ok: false, code: 'no_report', error: '尚无训练报告 report.json（或缺少 version），无法上线；请先完成一次宏观训练', stateRoot, macroDir: paths.macroDir }
+  }
+  const days = clampDays(options.days ?? 7)
+  let threshold = null
+  if (options.threshold !== undefined && options.threshold !== null && options.threshold !== '') {
+    const n = Number(options.threshold)
+    if (Number.isFinite(n)) threshold = Math.round(Math.min(0.5, Math.max(0, n)) * 1e8) / 1e8
+  }
+  if (threshold === null) threshold = reportThreshold(report)
+  if (threshold === null) threshold = 0.05
+  const version = String(report.version)
+  const rawModelPath = options.modelPath ?? report.model_path ?? report.modelPath ?? 'models/model.pt'
+  const modelPath = typeof rawModelPath === 'string' && rawModelPath.trim() ? rawModelPath.trim() : 'models/model.pt'
+  const now = new Date().toISOString()
+  const deploy = {
+    active: true,
+    version,
+    modelPath,
+    profiles: reportProfiles(report),
+    threshold,
+    thresholdTier: '20',
+    initialCapital: Number.isFinite(Number(options.initialCapital)) ? Number(options.initialCapital) : 100000,
+    startedAt: now,
+    updatedAt: now,
+    source: 'manual',
+    days,
+  }
+  writeJsonAtomic(paths.deploy, deploy)
+  const liveScript = resolveLiveScript({ env })
+  const rt = liveRuntime(paths)
+  if (rt.alive) {
+    return { ok: true, deploy, already_running: true, pid: rt.pid, live: liveSnapshot(paths, rt), liveScript: liveScript ?? null }
+  }
+  if (options.startLive === false) {
+    return { ok: true, deploy, already_running: false, pid: null, live: null, liveScript: liveScript ?? null }
+  }
+  const live = await startLiveMacro({ stateRoot, env, days })
+  if (!live.ok) {
+    return {
+      ok: false, code: live.code ?? 'live_start_failed',
+      error: live.error ?? '模型已写入 deploy.json（active=true），但模拟盘启动失败；可稍后 live-start 重试或 undeploy',
+      deploy, live: null, liveScript: live.liveScript ?? liveScript ?? null,
+    }
+  }
+  if (live.already_running) {
+    return { ok: true, deploy, already_running: true, pid: live.pid, live: liveSnapshot(paths, liveRuntime(paths)), liveScript: live.liveScript ?? liveScript ?? null }
+  }
+  return {
+    ok: true, deploy,
+    live: { running: true, pid: live.pid, startedAt: live.startedAt, endsAt: live.endsAt, days: live.days, liveDir: live.liveDir },
+    liveScript: live.liveScript ?? liveScript ?? null,
+  }
+}
+
+/**
+ * Take the model offline: deploy.active=false, and stop the live loop if it is
+ * running (stop.flag -> wait -> kill). Safe when nothing is deployed/running.
+ */
+export async function undeployMacro(options = {}) {
+  const env = options.env ?? process.env
+  const stateRoot = resolve(String(options.stateRoot ?? resolveStateRoot(env)))
+  const paths = macroPaths(stateRoot)
+  const existing = readJsonTolerant(paths.deploy, 0).value
+  const now = new Date().toISOString()
+  const deploy = {
+    ...(existing && typeof existing === 'object' ? existing : {}),
+    active: false,
+    updatedAt: now,
+  }
+  writeJsonAtomic(paths.deploy, deploy)
+  const stop = await stopLiveMacro({ stateRoot, env, waitMs: options.waitMs })
+  return {
+    ok: true,
+    deploy,
+    stopped: stop.stopped === true || stop.already_stopped === true,
+    already_stopped: stop.already_stopped === true,
+    forced: stop.forced === true,
+    pid: stop.pid ?? null,
+    live: stop,
+    stateRoot,
+    macroDir: paths.macroDir,
+  }
+}
+
+/**
+ * Start the 7-day macro paper-trading loop (live.py run). Requires
+ * deploy.json.active===true. Does not change deploy.active.
+ */
+export async function startLiveMacro(options = {}) {
+  const env = options.env ?? process.env
+  const stateRoot = resolve(String(options.stateRoot ?? resolveStateRoot(env)))
+  const paths = macroPaths(stateRoot)
+  const deploy = readJsonTolerant(paths.deploy, 0).value
+  if (!deploy || typeof deploy !== 'object' || deploy.active !== true) {
+    return { ok: false, code: 'not_deployed', error: '模型尚未上线（deploy.json.active !== true）；请先上线模型', stateRoot, macroDir: paths.macroDir }
+  }
+  const days = clampDays(options.days ?? deploy.days ?? 7)
+  const rt = liveRuntime(paths)
+  if (rt.alive) {
+    return { ok: true, already_running: true, pid: rt.pid, live: liveSnapshot(paths, rt), liveScript: resolveLiveScript({ env }) ?? null, stateRoot, macroDir: paths.macroDir }
+  }
+  const liveScript = options.liveScript ? resolve(String(options.liveScript)) : resolveLiveScript({ env })
+  if (!liveScript || !existsSync(liveScript)) {
+    return {
+      ok: false, code: 'live_script_missing', pid: null, liveScript: liveScript ?? null, stateRoot, macroDir: paths.macroDir,
+      error: `未找到宏观模拟盘脚本 live.py（${liveScript ?? 'tools/yuanshi_macro/live.py'}）；service-dev 的 trainer 可能尚未就绪，可用 YUANSHI_MACRO_LIVE 指向它`,
+    }
+  }
+  const python = options.python ? String(options.python) : findPython(env)
+  const device = options.device ? String(options.device) : 'cuda'
+  const args = liveRunArgs(stateRoot, { days, device })
+  try { mkdirSync(paths.liveDir, { recursive: true }) } catch { /* ignore */ }
+  try { if (existsSync(paths.liveStopFlag)) unlinkSync(paths.liveStopFlag) } catch { /* ignore */ }
+  const proxyAvailable = await localProxyAvailable()
+  const liveEnv = buildTrainerEnv({ stateRoot, env, proxyAvailable })
+  const startedAt = new Date().toISOString()
+  const endsAt = new Date(Date.now() + days * 86400000).toISOString()
+  let outFd = null
+  let errFd = null
+  let child = null
+  try {
+    outFd = openSync(paths.liveStdout, 'a')
+    errFd = openSync(paths.liveStderr, 'a')
+    child = spawn(python, [liveScript, ...args], {
+      cwd: trainerCwd(liveScript),
+      env: liveEnv,
+      detached: true,
+      windowsHide: true,
+      stdio: ['ignore', outFd, errFd],
+    })
+  } catch (error) {
+    const message = `无法启动宏观模拟盘：${errorText(error)}`
+    try { writeLiveRun(paths, { pid: null, startedAt, endsAt, days, args, error: message }, { merge: false }) } catch { /* ignore */ }
+    return { ok: false, code: 'spawn_failed', pid: null, error: message, liveScript, stateRoot, macroDir: paths.macroDir }
+  } finally {
+    try { if (outFd !== null) closeSync(outFd) } catch { /* ignore */ }
+    try { if (errFd !== null) closeSync(errFd) } catch { /* ignore */ }
+  }
+  const pid = parsePid(child?.pid)
+  const runInfo = {
+    pid: pid ?? null, startedAt, endsAt, days, args,
+    command: [python, liveScript, ...args], python, liveScript, stateRoot,
+    macroDir: paths.macroDir, liveDir: paths.liveDir, stdout: paths.liveStdout, stderr: paths.liveStderr, log: paths.liveLog,
+  }
+  if (!pid) {
+    const message = `模拟盘进程未获得 pid（python=${python}）；请检查 YUANSHI_MACRO_PYTHON 与 live.py 路径`
+    try { writeLiveRun(paths, { ...runInfo, pid: null, error: message }, { merge: false }) } catch { /* ignore */ }
+    return { ok: false, code: 'spawn_failed', pid: null, error: message, liveScript, stateRoot, macroDir: paths.macroDir }
+  }
+  child.on('error', error => {
+    try {
+      const current = readJsonTolerant(paths.liveRun, 0).value
+      if (parsePid(current?.pid) === pid) writeLiveRun(paths, { ...current, pid: null, error: `live process error: ${errorText(error)}` })
+    } catch { /* ignore */ }
+  })
+  try { child.unref() } catch { /* ignore */ }
+  try {
+    writeLiveRun(paths, runInfo, { merge: true })
+    // live.py may write its own {pid,startedAt,endsAt,args} run.json right after launch.
+    await sleep(120)
+    const after = readJsonTolerant(paths.liveRun, 0).value
+    if (parsePid(after?.pid) === pid) writeLiveRun(paths, { ...after, ...runInfo, pid }, { merge: true })
+  } catch { /* informational */ }
+  return {
+    ok: true, pid, startedAt, endsAt, days, stateRoot, macroDir: paths.macroDir, liveDir: paths.liveDir,
+    liveScript, python, args, command: runInfo.command,
+    stdout: paths.liveStdout, stderr: paths.liveStderr, log: paths.liveLog,
+  }
+}
+
+/**
+ * Stop the live loop only (deploy.active is NOT changed): write live/stop.flag,
+ * wait up to `waitMs`/15s, then kill. Safe when nothing is running.
+ */
+export async function stopLiveMacro(options = {}) {
+  const env = options.env ?? process.env
+  const stateRoot = resolve(String(options.stateRoot ?? resolveStateRoot(env)))
+  const paths = macroPaths(stateRoot)
+  const envWait = Number(env?.YUANSHI_MACRO_STOP_WAIT_MS)
+  const waitMs = Number.isFinite(Number(options.waitMs))
+    ? Math.max(0, Number(options.waitMs))
+    : (Number.isFinite(envWait) && envWait >= 0 ? envWait : DEFAULT_STOP_WAIT_MS)
+  const rt = liveRuntime(paths)
+  const pid = rt.pid
+  if (!pid || !rt.alive) {
+    try { if (existsSync(paths.liveStopFlag)) unlinkSync(paths.liveStopFlag) } catch { /* ignore */ }
+    return { ok: true, already_stopped: true, stopped: false, forced: false, pid: pid ?? null, stateRoot, macroDir: paths.macroDir, liveDir: paths.liveDir }
+  }
+  mkdirSync(paths.liveDir, { recursive: true })
+  const started = Date.now()
+  writeFileSync(paths.liveStopFlag, `${new Date().toISOString()}\n`)
+  while (Date.now() - started < waitMs && isPidAlive(pid)) await sleep(100)
+  let forced = false
+  if (isPidAlive(pid)) {
+    forced = true
+    try {
+      if (process.platform === 'win32') {
+        spawnSync('taskkill', ['/PID', String(pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true, timeout: 6000 })
+      } else {
+        try { process.kill(pid, 'SIGTERM') } catch { /* ignore */ }
+      }
+    } catch { /* ignore */ }
+    const killDeadline = Date.now() + 3000
+    while (Date.now() < killDeadline && isPidAlive(pid)) await sleep(100)
+    if (isPidAlive(pid) && process.platform !== 'win32') {
+      try { process.kill(pid, 'SIGKILL') } catch { /* ignore */ }
+      await sleep(150)
+    }
+  }
+  const stillAlive = isPidAlive(pid)
+  if (!stillAlive) {
+    try { if (existsSync(paths.liveStopFlag)) unlinkSync(paths.liveStopFlag) } catch { /* ignore */ }
+  }
+  return {
+    ok: true, already_stopped: false, stopped: !stillAlive, forced, pid, stateRoot,
+    macroDir: paths.macroDir, liveDir: paths.liveDir, waitedMs: Math.max(0, Date.now() - started),
+  }
+}
+
+/**
+ * One-shot gated fine-tune: `python live.py --state-dir <root> --finetune-once
+ * --device cuda`. Reads evolution.json's last round. Blocks up to timeoutMs
+ * (default 180s; route awaits it, UI shows busy).
+ */
+export async function finetuneMacro(options = {}) {
+  const env = options.env ?? process.env
+  const stateRoot = resolve(String(options.stateRoot ?? resolveStateRoot(env)))
+  const paths = macroPaths(stateRoot)
+  const liveScript = options.liveScript ? resolve(String(options.liveScript)) : resolveLiveScript({ env })
+  if (!liveScript || !existsSync(liveScript)) {
+    return {
+      ok: false, code: 'live_script_missing', error: `未找到 live.py（${liveScript ?? 'tools/yuanshi_macro/live.py'}）；无法手动微调，可用 YUANSHI_MACRO_LIVE 指向它`,
+      liveScript: liveScript ?? null, stateRoot, macroDir: paths.macroDir,
+    }
+  }
+  const timeoutMs = Math.min(300000, Math.max(1000, Math.round(Number(options.timeoutMs ?? 180000) || 180000)))
+  const python = options.python ? String(options.python) : findPython(env)
+  const device = options.device ? String(options.device) : 'cuda'
+  const args = ['--state-dir', stateRoot, '--finetune-once', '--device', device]
+  const proxyAvailable = await localProxyAvailable()
+  const childEnv = buildTrainerEnv({ stateRoot, env, proxyAvailable })
+  const started = Date.now()
+  const result = spawnSync(python, [liveScript, ...args], {
+    cwd: trainerCwd(liveScript),
+    env: childEnv,
+    timeout: timeoutMs,
+    windowsHide: true,
+    encoding: 'utf8',
+    maxBuffer: 8 * 1024 * 1024,
+  })
+  const exitCode = Number.isInteger(result.status) ? result.status : null
+  const combined = `${result.stdout ?? ''}\n${result.stderr ?? ''}`.trim()
+  const outputTail = combined ? combined.split(/\r?\n/).map(line => line.trimEnd()).filter(Boolean).slice(-40) : []
+  const timedOut = Boolean(result.error && (result.error.code === 'ETIMEDOUT' || result.signal === 'SIGTERM'))
+  const base = { liveScript, stateRoot, macroDir: paths.macroDir, exitCode, outputTail, elapsedMs: Math.max(0, Date.now() - started) }
+  if (result.error && exitCode === null) {
+    return { ok: false, code: timedOut ? 'finetune_timeout' : 'finetune_failed', error: timedOut ? `微调超时（${timeoutMs}ms）` : `微调进程失败：${errorText(result.error)}`, timedOut, ...base }
+  }
+  if (exitCode !== 0) {
+    return { ok: false, code: 'finetune_failed', error: `微调失败（exit ${exitCode}）`, ...base }
+  }
+  const evolution = readJsonTolerant(paths.evolution, 0).value
+  const rounds = Array.isArray(evolution?.rounds) ? evolution.rounds : []
+  const round = rounds.length ? rounds[rounds.length - 1] : null
+  if (!evolution || !round) {
+    return { ok: false, code: 'no_evolution', error: '微调命令已完成但未找到 evolution.json / rounds（可能没有可微调样本或尚未满足门控）', evolution: evolution ?? null, round: null, accepted: false, ...base }
+  }
+  return { ok: true, accepted: round?.accepted === true, round, evolution, ...base }
+}
+
+// ---------------------------------------------------------------------------
 // CLI
 // ---------------------------------------------------------------------------
 
@@ -765,6 +1216,71 @@ export async function main(argv = process.argv.slice(2)) {
       console.log(JSON.stringify(result))
     }
     return result.ok ? 0 : 1
+  }
+  if (parsed.command === 'deploy') {
+    const result = await deployMacro({ stateRoot, env: process.env, days: parsed.days, threshold: parsed.threshold, startLive: parsed.noStart !== true })
+    if (parsed.json) console.log(JSON.stringify(result))
+    else {
+      console.log(result.ok
+        ? `[macro] deployed ${result.deploy.version} threshold=${result.deploy.threshold} profiles=${result.deploy.profiles.join(',')} days=${result.deploy.days} active=${result.deploy.active} live=${result.already_running ? `already_running pid=${result.pid}` : (result.live?.pid ? `pid=${result.live.pid} pid endsAt=${result.live.endsAt ?? '—'}` : 'not started')}`
+        : `[macro] deploy failed: ${result.code ?? 'error'} — ${result.error ?? ''}`)
+      console.log(JSON.stringify(result))
+    }
+    return result.ok === false ? 1 : 0
+  }
+  if (parsed.command === 'undeploy') {
+    const result = await undeployMacro({ stateRoot, env: process.env })
+    if (parsed.json) console.log(JSON.stringify(result))
+    else {
+      console.log(`[macro] undeployed active=${result.deploy.active} live_stopped=${result.stopped}${result.pid ? ` pid=${result.pid}` : ''}${result.forced ? ' (forced)' : ''}`)
+      console.log(JSON.stringify(result))
+    }
+    return result.ok === false ? 1 : 0
+  }
+  if (parsed.command === 'live-start') {
+    const result = await startLiveMacro({ stateRoot, env: process.env, days: parsed.days })
+    if (parsed.json) console.log(JSON.stringify(result))
+    else {
+      console.log(result.ok
+        ? `[macro] live ${result.already_running ? `already running pid=${result.pid}` : `started pid=${result.pid} days=${result.days} endsAt=${result.endsAt}`}`
+        : `[macro] live start failed: ${result.code ?? 'error'} — ${result.error ?? ''}`)
+      console.log(JSON.stringify(result))
+    }
+    return result.ok === false ? 1 : 0
+  }
+  if (parsed.command === 'live-stop') {
+    const result = await stopLiveMacro({ stateRoot, env: process.env })
+    if (parsed.json) console.log(JSON.stringify(result))
+    else {
+      console.log(result.already_stopped
+        ? `[macro] live already stopped${result.pid ? ` (stale pid ${result.pid})` : ''}`
+        : `[macro] live ${result.stopped ? 'stopped' : 'STOP REQUESTED (process still alive)'} pid=${result.pid}${result.forced ? ' (forced)' : ' (graceful)'} waited=${result.waitedMs ?? 0}ms`)
+      console.log(JSON.stringify(result))
+    }
+    return result.ok === false ? 1 : 0
+  }
+  if (parsed.command === 'live-status') {
+    const result = readMacroStatus(stateRoot, { log: parsed.log })
+    if (parsed.json) console.log(JSON.stringify(result))
+    else {
+      console.log(humanStatus(result))
+      const d = result.deploy ?? {}
+      const l = result.live ?? {}
+      console.log(`[macro] live ${result.liveRunning ? 'RUNNING' : 'not running'} pid=${l.pid ?? '—'} state=${l.state ?? '—'}${l.ticks != null ? ` ticks=${l.ticks}` : ''}${l.equity != null ? ` equity=${l.equity}` : ''}${l.returnPct != null ? ` returnPct=${Number(l.returnPct).toFixed(2)}` : ''}${l.modelVersion ? ` model=${l.modelVersion}` : ''}`)
+      console.log(`        deploy=${d.active === true ? `active version=${d.version ?? '—'} threshold=${d.threshold ?? '—'} profiles=${(d.profiles ?? []).join(',')} days=${d.days ?? '—'}` : 'not deployed'} evolution=${result.evolution ? `rounds=${(result.evolution.rounds ?? []).length} accepted=${result.evolution.accepted ?? 0} rejected=${result.evolution.rejected ?? 0}` : '—'}`)
+    }
+    return 0
+  }
+  if (parsed.command === 'finetune') {
+    const result = await finetuneMacro({ stateRoot, env: process.env })
+    if (parsed.json) console.log(JSON.stringify(result))
+    else {
+      console.log(result.ok
+        ? `[macro] finetune done accepted=${result.accepted} round=${result.round?.versionAfter ?? '—'} exit=${result.exitCode} elapsed=${result.elapsedMs}ms`
+        : `[macro] finetune failed: ${result.code ?? 'error'} — ${result.error ?? ''}`)
+      console.log(JSON.stringify(result))
+    }
+    return result.ok === false ? 1 : 0
   }
   console.log(JSON.stringify({ ok: false, code: 'bad_command', error: `未知命令 ${parsed.command}`, usage: USAGE }))
   return 1

@@ -123,11 +123,17 @@ legacy 入口（可选，用于对比/回退）：逐周期 MTF 用 `.\scripts\y
 
 **它只写 `<状态根>/state/yuanxi/macro/`，不改变线上 171257、不参与 paper；65% 是目标，未达到**：真实 test overall 0.492–0.524、20% 高置信档 0.485–0.571、10% 档最高 0.586、netMean 全负；`--online` 是历史 walk-forward 回放，不是实盘反馈。`model.pt` 未接 forecast/paper。完整数据源、因果、结果、限制见 [YUANSHI-MACRO.md](YUANSHI-MACRO.md)；1.0.55 改动见 [RELEASE-NOTES-v1.0.55.md](RELEASE-NOTES-v1.0.55.md)。
 
+## 上线与 7 天模拟盘（1.0.56，独立研究账户）
+
+元始训练室新增「上线与 7 天模拟盘」：`上线模型并启动 7 天模拟盘` / `下线并停止模拟盘` / `启动 7 天模拟盘` / `停止模拟盘` / `微调模型（经验回放 + 门控）`。它是**宏观家族自己的独立模拟账户**（`state/yuanxi/macro/live/ledger.json`），**不与主 D-01 `state/paper.json` 混用、不真实下单、不改变线上 171257/主纸面**；“上线”只让宏观模拟盘使用部署的 `MacroCNN`。
+
+真实 7 天 run（2026-12-17 19:14:52Z → 12-24 19:14:52Z）已启动并在运行：warmup 历史回放 656 预测/656 结果/149 笔模拟交易，权益 100,000→93,410.26（−6.59%），acc 52.13%，高置信 52.0%@31.1%（204）；首轮门控微调 ACCEPTED（holdout 128；0.5469→0.6953），部署切到 `ys-macro-ft-20261217-191516`。**warmup 是历史回放、当前为负收益；live 交易到 19:16Z 仍为 0；7 天最终结果未知。** 进程不保活，7 天后需重新上线/启动；新 run 重置本轮 live 账本并重新 warmup（evolution 保留）；`deploy.active=false` 是暂停（不新开仓、pending 仍结算）；`live/stop.flag` 优雅停止。命令：`node scripts/yuanshi-macro-train.mjs deploy --days 7|live-start|live-stop|finetune|status`；`python tools/yuanshi_macro/live.py run --days 7 --warmup-days 14 --evolve-every 24 --min-experience 24 --device cuda`。详见 [YUANSHI-MACRO-LIVE.md](YUANSHI-MACRO-LIVE.md) 与 [RELEASE-NOTES-v1.0.56.md](RELEASE-NOTES-v1.0.56.md)。
+
 ## Windows 桌面应用（可选）
 
-**安装版（推荐）**：`D-01-Cockpit-Setup-1.0.55.exe`（当前版本；115,465,922 字节，SHA-256 `7A1925608F9F0390BF94F46E43E62E7F3D9ED157EC2FC669CCEA70BC1A9932B7`；见 [v1.0.55 Release](https://github.com/AeolusJack/d01-cockpit-quant/releases/tag/v1.0.55) 与 [RELEASE-NOTES-v1.0.55.md](RELEASE-NOTES-v1.0.55.md)）。已装 1.0.54 可在标题栏更新（已实测）；新装用 Setup。按用户安装到 `%LOCALAPPDATA%\Programs\`，无需管理员，创建桌面/开始菜单快捷方式。上一版 [v1.0.54 Release](https://github.com/AeolusJack/d01-cockpit-quant/releases/tag/v1.0.54) 保留供手动重装。完整说明见 [WINDOWS-APP.md](WINDOWS-APP.md) 第 11–14 节与 [RELEASING.md](RELEASING.md)。
+**安装版（推荐）**：`D-01-Cockpit-Setup-1.0.56.exe`（当前版本；115,492,059 字节，SHA-256 `B202F376979DFDF485F178E6D4B370435E5E716035319F4DF93CFFEF6962C5DE`；见 [v1.0.56 Release](https://github.com/AeolusJack/d01-cockpit-quant/releases/tag/v1.0.56) 与 [RELEASE-NOTES-v1.0.56.md](RELEASE-NOTES-v1.0.55.md)）。已装 1.0.55 可在标题栏更新（已实测）；新装用 Setup。按用户安装到 `%LOCALAPPDATA%\Programs\`，无需管理员，创建桌面/开始菜单快捷方式。上一版 [v1.0.55 Release](https://github.com/AeolusJack/d01-cockpit-quant/releases/tag/v1.0.55)（以及 v1.0.54）保留供手动重装。完整说明见 [WINDOWS-APP.md](WINDOWS-APP.md) 第 11–14 节与 [RELEASING.md](RELEASING.md)。
 
-1. 运行 `D-01-Cockpit-Setup-1.0.55.exe`（静默安装可加 `/S`）；安装完成后双击桌面「D-01 Cockpit」或应用内自动启动。已装 1.0.54 则等标题栏更新 pill，点更新后自动下载并重启安装（1.0.54 → 1.0.55 已实测：18:52:31 新进程 `current=1.0.55`；见 [RELEASE-NOTES-v1.0.55.md](RELEASE-NOTES-v1.0.55.md)）。
+1. 运行 `D-01-Cockpit-Setup-1.0.56.exe`（静默安装可加 `/S`）；安装完成后双击桌面「D-01 Cockpit」或应用内自动启动。已装 1.0.55 则等标题栏更新 pill，点更新后自动下载并重启安装（1.0.55 → 1.0.56 已实测：19:16:51 下载 100% → 19:16:53 安装 → 重启 1.0.56，PID 9500 / 重启后 18656；`/health` cuda/171257 保留，7 天 live 继续；见 [RELEASE-NOTES-v1.0.56.md](RELEASE-NOTES-v1.0.56.md)）。
 2. 应用会自动探测/复用 `http://127.0.0.1:8787` 的 YUANSHI 服务；没有则用本机带 `torch`/`numpy` 的 Python 在后台启动（`--no-auto-train --no-auto-promote`，只启动服务，不改 D-01 配置）。找不到 Python 时窗口仍可打开，「元始」显示服务未连接。
 3. 顶部「元始」页查看服务健康、GPU/设备、预测、统一模型效果与训练入口；「量化」页看纸面会话。演示状态根已预置统一模型（171257：`4h/8h/12h` active、缓存、2 笔纸面持仓、4 条预测）；1.0.54 起元始页另有「运行与回退」控件与提示条。1.0.53 的演示截图可能仍显示旧的 `unified` 引擎标签，以 1.0.54 实机为准。
 4. **应用内更新**：标题栏右上角的更新按钮自动检查 GitHub Release。显示 `发现新版本 vX · 点击更新` 时点一下 → 下载（显示百分比）→ 自动重启安装；完成后按钮显示 `vX · 已是最新`。升级保留 `D01_STATE_DIR`/默认状态根里的模型、缓存、纸面账本与配置；不需要重新下载 zip/解压。更新失败会保留旧版本，按钮显示 `更新检查失败 · 重试`（刚发布时可重试或重启应用）。

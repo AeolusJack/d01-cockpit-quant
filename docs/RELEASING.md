@@ -1,6 +1,6 @@
 # 发版手册
 
-> 面向维护者。当前桌面安装版是 **1.0.55**（2026-12-18 发布，latest）；1.0.54、1.0.53 的安装包与更新说明保留作对照。1.0.55 的构建数字、实测与训练室说明见 `docs/RELEASE-NOTES-v1.0.55.md` 与 [GitHub Release v1.0.55](https://github.com/AeolusJack/d01-cockpit-quant/releases/tag/v1.0.55)；`1.0.54` 的发版记录见 [RELEASE-NOTES-v1.0.54.md](RELEASE-NOTES-v1.0.54.md)。
+> 面向维护者。当前桌面安装版是 **1.0.56**（2026-12-18 发布，latest）；1.0.55、1.0.54、1.0.53 的安装包与更新说明保留作对照。1.0.56 的构建数字、实测与上线/模拟盘说明见 `docs/RELEASE-NOTES-v1.0.56.md` 与 [GitHub Release v1.0.56](https://github.com/AeolusJack/d01-cockpit-quant/releases/tag/v1.0.56)；`1.0.55` 见 [RELEASE-NOTES-v1.0.55.md](RELEASE-NOTES-v1.0.55.md)，`1.0.54` 见 [RELEASE-NOTES-v1.0.54.md](RELEASE-NOTES-v1.0.54.md)。
 > 桌面安装、更新状态机、代理、Release 资产实测细节见 [WINDOWS-APP.md](WINDOWS-APP.md) 第 11–14 节；运行环境与回退说明见 [RUNTIME-COMPATIBILITY.md](RUNTIME-COMPATIBILITY.md)。
 
 ## 1. 版本和名字
@@ -118,7 +118,14 @@
 
 ## 7. 发布记录
 
-### 1.0.55（当前 latest）
+### 1.0.56（当前 latest）
+
+- 交付安装包：`D-01-Cockpit-Setup-1.0.56.exe`，**115,492,059 字节**，SHA-256 `B202F376979DFDF485F178E6D4B370435E5E716035319F4DF93CFFEF6962C5DE`；blockmap 121,381 字节 / `8D121AC2159CDDEFF752074134F1F5C326408F2441F4DCD214AF308A440DA80C`；`latest.yml` 356 字节 / `D649922873112624D58C3800F3E865F25CE44DC71EFBA8D204917C2DDA6AFDE8`、sha512 `vSdZ+bVvZNSshw1vyTdTzhDbUkeRwpKa8nqjgxxvRGqP3+hAkuvgso/QA46yWNmZUuHjv1herBVwUemjckpgyw==`、`size 115492059`、`releaseDate 2026-12-17T19:15:51.306Z`。Release `v1.0.56` 为 latest（非 draft、非 prerelease）；`v1.0.55` 保留。桌面/下载最终为 1.0.56（旧 1.0.55 移除）。
+- **1.0.55 → 1.0.56 应用内更新（已实测）**：19:16:51 下载 100% → 19:16:53 安装 → 重启为 1.0.56（PID 9500 / 重启后 18656）；`/health` 的 `device=cuda`、171257 保留；7 天 live 进程继续运行。
+- 1.0.56 内容：元始训练室「上线与 7 天模拟盘」与门控微调（独立宏观研究模拟账户，见 [YUANSHI-MACRO-LIVE.md](YUANSHI-MACRO-LIVE.md)）；7 天 run 已启动（19:14:52Z → 12-24 19:14:52Z，loop PID 35372，30s tick）；warmup 656/656/149、equity 93,410.26（−6.59%）、acc 52.13%、hc 51.96%@31.10%（204）；首轮微调 ACCEPTED（holdout 128；0.5469→0.6953；`ys-macro-ft-20261217-191516`）；live 交易到 19:16Z 为 0，7 天最终结果未知；进程不保活。**不改变主 D-01 paper/171257。**
+- 验证：全量 Node 444/443/1（Windows symlink 环境）；YUANSHI UI 24/24；macro platform 12/12；macro Python 20/20（macro 10 + live 10）；quant-toolbar 1/1；1.0.56 CI 以 lead 推送后为准。截图 `docs/demo/19-macro-live-7days.png`；Release 描述用 [RELEASE-NOTES-v1.0.56.md](RELEASE-NOTES-v1.0.56.md)。
+
+### 1.0.55（上一版）
 
 - 交付安装包：`D-01-Cockpit-Setup-1.0.55.exe`，**115,465,922 字节**，SHA-256 `7A1925608F9F0390BF94F46E43E62E7F3D9ED157EC2FC669CCEA70BC1A9932B7`；blockmap 121,407 字节、SHA-256 `C547F10CCFD120BB74724FBB0DA1A6AF46FFB43823CC0E186F53F25AF8468BC5`；`latest.yml` 356 字节、SHA-256 `D2F0724794FCCBD653D99DA2A82AF796C445A5E48950FD73BA1AC77E32AFE567`、sha512 `Z/WJy09eqWm/DGOSx5VLzKUalx+4sZ2GUfJyuzReSwCXB5AOU2W8KbTBTVmGnwqIZ1z1Gkgro/Pe1C20n6hb/g==`、`size 115465922`、`releaseDate 2026-12-17T18:54:09.088Z`。Release `v1.0.55` 为 latest（非 draft、非 prerelease），资产含 exe、blockmap、latest.yml（文档/截图由 lead 随后补）；`v1.0.54` 保留。
 - **1.0.54 → 1.0.55 应用内更新（已实测）**：约 02:52（本地时间；日志 UTC 18:52）点 pill「发现新版本 v1.0.55 · 点击更新」→ 18:52:18 下载 75% → 18:52:20 downloaded → 18:52:21 installing → `quitAndInstall` → 18:52:31 `updater ready: current=1.0.55`（新进程 PID 39844，安装版 FileVersion 1.0.55）；重启后 CUDA 服务与训练 state 保留（最终核对见 `WINDOWS-APP.md`/本机日志）。1.0.55 新增元始训练室（宏观增强研究模型，见 [YUANSHI-MACRO.md](YUANSHI-MACRO.md)）与量化页 `v3.8.4` 版本徽标清理；`engine=yuanshi`、运行回退与无 GPU 提示沿用 1.0.54。
