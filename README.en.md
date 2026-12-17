@@ -98,11 +98,11 @@ Declare four boundaries for the round first: take-profit %, stop-loss %, duratio
 
 ### Optional YUANSHI model bridge
 
-D-01 uses two model families through a separately running YUANSHI model service: `engine=ys` (the 43-factor, 1h-bar, 8h-horizon three-seed perps ensemble; matured outcomes flow back to train challengers) and `engine=mtf` (multi-timeframe `3m`–`24h` price/volume models trained and activated per `(timeframe, horizonBars)`). The service only returns direction, expected return, upside/downside risk and relative size; accounts, risk, the paper ledger and execution stay in D-01.
+D-01 uses two model families through a separately running YUANSHI model service: `engine=ys` (the 43-factor, 1h-bar, 8h-horizon three-seed perps ensemble; matured outcomes flow back to train challengers) and `engine=mtf` (multi-timeframe `3m`–`24h` price/volume models with optional multi-interval context inputs, trained and activated per `(timeframe, horizonBars)`). The service only returns direction, expected return, upside/downside risk and relative size; accounts, risk, the paper ledger and execution stay in D-01.
 
 - **Off by default**: `yuanxi.enabled=false`; `advisory` only records and displays forecasts, while `primary` lets the active model own direction for covered crypto perps (BTC/ETH/SOL/BNB). The market brain keeps veto / freeze / trail only and cannot flip the model.
 - **Scripts**: `scripts/start-yuanshi.ps1` starts the service; `scripts/start-yuanshi-paper.ps1` starts the service and a headless paper runner (defaults: `mtf`, `12h`, 1-bar horizon) and never changes `trading.mode` to `live`. `stop` / `status` / `yuanshi-mtf-train` wrappers and their `.sh` counterparts are included; the runner refuses live mode and needs the runtime lock.
-- **Current status**: on the 2026-12-17 default data only `12h|1` passed the validation gate; the other seven timeframes are `rejected` and are not tradable. The `ys` perps research result for Nov–Dec 2026 was negative. Auto-promotion and live trading are off by default; the gate is a single hold-out screen, not a return promise.
+- **Current status**: on the 2026-12-17 default data with the default multi-interval contexts, only `12h|1` passed the validation gate; the other seven timeframes are `rejected` and are not tradable. `15m`/`5m`/`8h` direction accuracy improved over the no-context baseline, but their after-cost mean return is still negative. The no-context baseline also passed only `12h|1`; the old paper record comes from that baseline. The `ys` perps research result for Nov–Dec 2026 was negative. Auto-promotion and live trading are off by default; the gate is a single hold-out screen, not a return promise.
 
 Usage: [YUANSHI quick start](docs/YUANSHI-QUICKSTART.md) (Chinese) · [`ys` data flow and contract](docs/YUANSHI-INTEGRATION.md) · [multi-timeframe](docs/YUANSHI-MULTI-TIMEFRAME.md).
 
@@ -214,7 +214,7 @@ d01-suite/
 ├── compatibility-matrix.json  # DSH/Node/upstream commit matrix
 ├── docs/                      # CORE-DESIGN / ARCHITECTURE / DATA-SOURCES / STRATEGY-AUTHORING / PROGRESS / SPEC-GAPS / YUANSHI-*
 ├── apps/desktop/              # standalone macOS app (Electron, reuses host/UI)
-    ├── tests/                     # 391 regression tests
+    ├── tests/                     # 396 regression tests
 └── packages/
     ├── cockpit/               # cockpit client source (split screen, signal strip, research, agent, about)
     ├── market-radar/          # panel "D-01 Market"
@@ -246,7 +246,7 @@ Runtime state lives in the user home directory at `~/.dsh/d01-quant/state/` (ove
 
 - Host side has no build: edit `packages/*/index.js`, reload the plugin row;
 - The browser side is one artifact: edit `packages/<pkg>/client.js` → `node scripts/bundle-client.mjs` → wait for Client HMR;
-- Checks: `npm run check` (bundle --check + node --check) + `npm test` (391 tests);
+- Checks: `npm run check` (bundle --check + node --check) + `npm test` (396 tests);
 - Debug endpoints (read-only, anonymous): `/market-radar/api/health|caps`, `/d01/api/health|snapshot|session|execution|catalog|archive|about|caps`;
 - Release: bump `package.json` `version`, update `CHANGELOG.md`, commit, `git tag vX.Y.Z && git push --tags`, write the GitHub release notes.
 

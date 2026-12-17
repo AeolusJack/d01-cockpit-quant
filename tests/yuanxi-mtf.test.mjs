@@ -16,7 +16,10 @@ process.on('exit', () => { try { rmSync(ROOT, { recursive: true, force: true }) 
 
 const { resolveYuanxiConfig } = await import('../packages/d01-quant/quant/yuanxi/provider.js')
 const mtf = await import('../packages/d01-quant/quant/yuanxi/mtf.js')
-const { mtfLatestEntryMs, MTF_TIMEFRAMES, mapBinanceRows, collectMtfLiveBars } = await import('../packages/d01-quant/quant/yuanxi/mtf-collector.js')
+const {
+  mtfLatestEntryMs, MTF_TIMEFRAMES, MTF_DEFAULT_CONTEXT, mtfContextsFor, normalizeMtfContexts,
+  mapBinanceRows, collectMtfLiveBars, collectMtfHistory,
+} = await import('../packages/d01-quant/quant/yuanxi/mtf-collector.js')
 
 const TF = 15 * 60_000
 const ENTRY = Date.UTC(2026, 0, 1, 8, 0, 0)
@@ -63,7 +66,9 @@ function makeKlines({ intervalMs = TF, count = 60, lastOpen = ENTRY - TF, base =
   return rows
 }
 
-function fakeHttp() {
+const BINANCE_MS = { '3m': 3 * 60_000, '5m': 5 * 60_000, '15m': 15 * 60_000, '1h': 60 * 60_000, '4h': 4 * 60 * 60_000, '8h': 8 * 60 * 60_000, '12h': 12 * 60 * 60_000, '1d': 24 * 60 * 60_000 }
+
+function fakeHttp({ nowMs = NOW } = {}) {
   const calls = []
   return {
     calls,
@@ -72,17 +77,26 @@ function fakeHttp() {
       const u = new URL(url)
       const symbol = u.searchParams.get('symbol')
       const base = symbol?.startsWith('ETH') ? 3000 : symbol?.startsWith('BTC') ? 60000 : 100
-      return makeKlines({ base, lastOpen: ENTRY - TF })
+      const interval = u.searchParams.get('interval') ?? '15m'
+      const tfMs = BINANCE_MS[interval]
+      assert.ok(tfMs, `unexpected interval ${interval}`)
+      const endTime = Number(u.searchParams.get('endTime') ?? nowMs)
+      const limit = Math.min(1500, Math.max(1, Number(u.searchParams.get('limit') ?? 500)))
+      const lastOpen = Math.floor(endTime / tfMs) * tfMs
+      // For live base requests (endTime = ENTRY - 1) this ends at ENTRY - tf.
+      // For history requests the collector filters bars closing after nowMs.
+      return makeKlines({ intervalMs: tfMs, count: limit, lastOpen, base })
     },
   }
 }
 
 function fakeClient() {
-  const calls = { forecast: 0, models: 0, activate: [] }
+  const calls = { forecast: 0, models: 0, train: 0, trainBodies: [], activate: [], forecastBodies: [] }
   return {
     calls,
     async mtfForecast(body) {
       calls.forecast += 1
+      calls.forecastBodies.push(body)
       const forecasts = {}
       for (const [symbol, bars] of Object.entries(body.bars)) {
         const last = bars.at(-1)
@@ -108,6 +122,11 @@ function fakeClient() {
         }
       }
       return { ok: true, model_version: 'ys-mtf-15m-1b-test', timeframe: body.timeframe, horizon_bars: body.horizon_bars, entry_ms: ENTRY, made_at: NOW, forecasts, skipped: {} }
+    },
+    async mtfTrain(body) {
+      calls.train += 1
+      calls.trainBodies.push(body)
+      return { ok: true, model: { version: 'ys-mtf-15m-1b-trained', status: 'active', gate: { passed: true }, metrics: { direction_accuracy: 0.55, val_net_mean: 0.001 } }, active: { '15m|1': 'ys-mtf-15m-1b-trained' }, active_version: 'ys-mtf-15m-1b-trained' }
     },
     async mtfModels() {
       calls.models += 1
@@ -239,4 +258,72 @@ test('mtfStatusView filters models to the configured profile and marks rollback 
   assert.equal(btc.direction, 'long')
   assert.equal(btc.valid, true)
   assert.equal(btc.reason, null)
+})
+
+test('default context maps every base period to faster and slower intervals', () => {
+  assert.deepEqual(mtfContextsFor('15m'), ['3m', '5m', '1h', '4h', '8h', '12h', '24h'])
+  assert.deepEqual(mtfContextsFor('12h'), ['1h', '4h', '8h', '24h'])
+  for (const tf of Object.keys(MTF_TIMEFRAMES)) {
+    const list = MTF_DEFAULT_CONTEXT[tf]
+    assert.ok(Array.isArray(list) && list.length > 0, `${tf} has no context`)
+    assert.equal(list.includes(tf), false, `${tf} context should not duplicate the base timeframe`)
+    for (const ctx of list) assert.ok(MTF_TIMEFRAMES[ctx], `${ctx} unknown`)
+    if (tf !== '24h') assert.ok(list.some(ctx => MTF_TIMEFRAMES[ctx] > MTF_TIMEFRAMES[tf]), `${tf} needs slower context`)
+    if (tf !== '3m') assert.ok(list.some(ctx => MTF_TIMEFRAMES[ctx] < MTF_TIMEFRAMES[tf]), `${tf} needs faster context`)
+  }
+  assert.deepEqual(normalizeMtfContexts(['3m', '3m', '15m'], '15m'), ['3m'])
+  assert.throws(() => normalizeMtfContexts(['7m'], '15m'), /不支持的上下文周期/)
+})
+
+test('live collection attaches closed context bars ending at or before the entry', async () => {
+  const http = fakeHttp()
+  const result = await collectMtfLiveBars({ symbols: ['BTC'], timeframe: '15m', horizonBars: 1, entryMs: ENTRY, nowMs: NOW, contexts: ['3m', '1h', '24h'], http })
+  assert.ok(result.contextBars['3m'].BTC.length >= 2)
+  assert.equal(result.contextBars['3m'].BTC.at(-1)[0], ENTRY - 3 * 60_000)
+  assert.equal(result.contextBars['1h'].BTC.at(-1)[0], ENTRY - 60 * 60_000)
+  assert.ok(result.contextBars['24h'].BTC.at(-1)[0] + 24 * 60 * 60_000 <= ENTRY)
+  for (const [tf, bySymbol] of Object.entries(result.contextBars)) {
+    for (const row of bySymbol.BTC) assert.ok(row[0] + MTF_TIMEFRAMES[tf] <= ENTRY, `${tf} context leaked a forming bar`)
+  }
+  assert.deepEqual(result.errors, {})
+})
+
+test('history collection fetches warmup-scaled context bars for training', async () => {
+  const http = fakeHttp()
+  const result = await collectMtfHistory({ symbols: ['BTC'], timeframe: '15m', horizonBars: 1, count: 120, nowMs: NOW, contexts: ['3m', '1h'], http })
+  assert.equal(result.bars.BTC.length, 120)
+  assert.ok(result.contextBars['3m'].BTC.length >= 600)
+  assert.ok(result.contextBars['1h'].BTC.length >= 60)
+  assert.ok(result.contextCounts['3m'].BTC >= 600)
+  assert.ok(result.contextCounts['1h'].BTC >= 60)
+  for (const row of result.bars.BTC) assert.ok(row[0] + TF <= NOW)
+})
+
+test('prepareMtf sends the multi-interval context bars with the base request', async () => {
+  mtf.resetMtfRuntimeForTests()
+  const cfg = resolveYuanxiConfig(config())
+  const http = fakeHttp()
+  const client = fakeClient()
+  await mtf.prepareMtf({ cfg, defs: DEFS, now: NOW, awaitRefresh: true, client, http })
+  const body = client.calls.forecastBodies[0]
+  assert.deepEqual(Object.keys(body.context_bars).sort(), [...MTF_DEFAULT_CONTEXT['15m']].sort())
+  assert.ok(body.context_bars['3m'].BTC.length >= 2)
+  assert.ok(body.context_bars['1h'].BTC.length >= 2)
+  assert.equal(body.context_bars['3m'].BTC.some(row => row[0] + 3 * 60_000 > ENTRY), false)
+})
+
+test('trainMtf collects context history and sends contexts/context_bars to the service', async () => {
+  mtf.resetMtfRuntimeForTests()
+  const cfg = resolveYuanxiConfig(config())
+  const http = fakeHttp()
+  const client = fakeClient()
+  const result = await mtf.trainMtf({ cfg, timeframe: '15m', horizonBars: 1, symbols: ['BTC'], historyBars: 120, client, http, now: NOW })
+  assert.equal(client.calls.train, 1)
+  const body = client.calls.trainBodies[0]
+  assert.deepEqual(body.contexts, MTF_DEFAULT_CONTEXT['15m'])
+  assert.deepEqual(Object.keys(body.context_bars).sort(), [...MTF_DEFAULT_CONTEXT['15m']].sort())
+  assert.ok(body.context_bars['3m'].BTC.length >= 2)
+  assert.deepEqual(result.contexts, MTF_DEFAULT_CONTEXT['15m'])
+  assert.ok(result.contextCounts['3m'].BTC >= 2)
+  assert.equal(result.model.status, 'active')
 })

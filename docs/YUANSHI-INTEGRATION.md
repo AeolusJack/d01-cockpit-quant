@@ -122,7 +122,7 @@ engine → 风控 → paper.step / 原有实盘适配器
 | `POST /d01/api/yuanxi/config` | 保存非密钥配置；`token` 走掩码保护 |
 | `POST /d01/api/yuanxi/refresh` | 手工刷新下一时点；`{allowLate:true}` 仅用于研究/回放 |
 | `POST /d01/api/yuanxi/train` | 转发训练；`engine=mtf` 时走 MTF 同步训练 |
-| `POST /d01/api/yuanxi/mtf/train` | 拉取 Binance 历史并训练 MTF；`timeframe` / `horizonBars` / `historyBars` / `symbols` / `options` 可覆盖 |
+| `POST /d01/api/yuanxi/mtf/train` | 拉取 Binance 历史并训练 MTF；`timeframe` / `horizonBars` / `historyBars` / `symbols` / `options` 可覆盖。多周期上下文按基础周期默认集合自动附带，该路由不接收 `contexts` 覆盖（见 [YUANSHI-MULTI-TIMEFRAME.md](YUANSHI-MULTI-TIMEFRAME.md) 3.3） |
 | `POST /d01/api/yuanxi/promote` | `ys-*` 走服务 promote；`ys-mtf-*` 走 MTF activate |
 | `POST /d01/api/yuanxi/reject` | 拒绝 shadow；MTF 版本不支持 reject，通过重训或 activate 回退管理 |
 | `POST /d01/api/yuanxi/settle` | 手工触发一次到期结算；自动流程不依赖它 |
@@ -165,14 +165,14 @@ engine → 风控 → paper.step / 原有实盘适配器
 
 | 检查 | 结果 |
 | --- | --- |
-| 平台模型桥单测 | `node --test "tests/yuanxi-*.test.mjs"` → 82 / 82 通过（含新增 `tests/yuanxi-mtf.test.mjs` 6 项与 `tests/yuanxi-scripts.test.mjs` 4 项） |
-| 服务单测 | `python -m unittest discover -s yuanxi_service/tests -p "test_*.py"` → 154 tests OK（原 121 + 新增 `tests/test_mtf.py` 33） |
+| 平台模型桥单测 | `node --test "tests/yuanxi-*.test.mjs"` → 87 / 87 通过（含 `tests/yuanxi-mtf.test.mjs` 11 项、`tests/yuanxi-scripts.test.mjs` 4 项；多周期上下文测试在内） |
+| 服务单测 | `python -m unittest discover -s yuanxi_service/tests -p "test_*.py"` → 166 tests OK（原 121 + `yuanxi_service/tests/test_mtf.py` 45：MTF 33 + 上下文 `MtfContext*` 12） |
 | 跨进程 E2E | `node scripts/yuanshi-e2e.mjs` → PASS：真实 Python 服务 + Node 客户端；预测 → 标签 → 训练 → 门禁 → `shadow` → promote → rollback，训练后与晋升前 active 未变 |
-| 全量回归 | `node --test "tests/*.test.mjs"` → 391 项：390 pass；1 fail 为本机未授予 Windows 符号链接权限的 `import-export` 用例（环境问题，不是本次改动） |
+| 全量回归 | `node --test "tests/*.test.mjs"` → 396 项：395 pass；1 fail 为本机未授予 Windows 符号链接权限的 `import-export` 用例（环境问题，不是本次改动） |
 | 真实公开数据预窗口 smoke（`engine=ys`） | `node scripts/yuanshi-live-smoke.mjs BTC`；entry 2026-12-17T16:00Z，`made_at` 15:02:20Z → `late=false`；direction=long、size=0.566996、net=0.7907%、up=1.4354%、down=0.5760%，有效至 2026-12-18T00:00Z；active `ys-perps-0.2.0` |
 | 历史研究 | 2026-11-01 至 12-16 共 3,973 条合约预测，扣费后组合为负（见 [PERPS.md](https://github.com/AeolusJack/Project-YUANSHI/blob/feat/yuanshi-integration/docs/PERPS.md)）。本轮只验证在线链路，不改变该结论 |
 
-`engine=ys` 的 16:00Z smoke 与 `engine=mtf` 的 12h 训练、纸面记录是两套模型的结果，不要互相引用。MTF 的验证记录见 [YUANSHI-MULTI-TIMEFRAME.md](YUANSHI-MULTI-TIMEFRAME.md)。
+`engine=ys` 的 16:00Z smoke 与 `engine=mtf` 的 12h 训练、纸面记录是两套模型的结果，不要互相引用；其中的 MTF 12h 纸面记录来自旧的无上下文 456 维基线，当前 registry 的 12h active 是带上下文新版（`ys-mtf-12h-1b-20261217-163941`，见另文 4.3）。MTF 的验证记录与上下文输入见 [YUANSHI-MULTI-TIMEFRAME.md](YUANSHI-MULTI-TIMEFRAME.md)。
 
 ## 10. 限制
 

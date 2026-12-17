@@ -47,9 +47,35 @@ export const MTF_DEFAULT_HISTORY = Object.freeze({
   '24h': 600,
 })
 
+/**
+ * Context intervals fed into the same MTF model alongside the base timeframe.
+ * The model sees fast changes (3m/5m/15m) and slow structure (1h..24h) at the
+ * same entry boundary; the base timeframe only sets the decision/entry cadence.
+ *
+ * Short intervals are omitted for slow base timeframes because their history
+ * would cover hundreds of thousands of bars; every profile still gets both
+ * faster and slower context. Keep this table in sync with the docs; the
+ * service itself takes the list from the request / model meta.
+ */
+export const MTF_DEFAULT_CONTEXT = Object.freeze({
+  '3m': Object.freeze(['5m', '15m', '1h', '4h', '8h', '12h', '24h']),
+  '5m': Object.freeze(['3m', '15m', '1h', '4h', '8h', '12h', '24h']),
+  '15m': Object.freeze(['3m', '5m', '1h', '4h', '8h', '12h', '24h']),
+  '1h': Object.freeze(['15m', '4h', '8h', '12h', '24h']),
+  '4h': Object.freeze(['1h', '8h', '12h', '24h']),
+  '8h': Object.freeze(['1h', '4h', '12h', '24h']),
+  '12h': Object.freeze(['1h', '4h', '8h', '24h']),
+  '24h': Object.freeze(['4h', '8h', '12h']),
+})
+
+/** Names of the eight context features per interval (must match mtf.py). */
+export const MTF_CONTEXT_FEATURES = Object.freeze(['r1', 'r4', 'r12', 'r24', 'vol24', 'range', 'trend', 'vol_ratio'])
+
 export const MTF_MAX_HORIZON_BARS = 24
 export const MTF_FAPI_KLINES = 'https://fapi.binance.com/fapi/v1/klines'
-const MAX_PAGE = 1500
+// Binance's kline weight is 10 for limit 1001-1500 but 5 for 501-1000, so
+// pages of 1000 are the cheapest way to fetch the multi-interval history.
+const MAX_PAGE = 1000
 
 export function mtfTimeframeMs(timeframe) {
   const ms = MTF_TIMEFRAMES[String(timeframe)]
@@ -79,6 +105,40 @@ export function normalizeMtfSymbols(input) {
     if (!out.includes(base)) out.push(base)
   }
   return out
+}
+
+export function mtfContextsFor(timeframe) {
+  const list = MTF_DEFAULT_CONTEXT[String(timeframe)]
+  if (!list) throw new Error(`不支持的周期 ${timeframe}`)
+  return [...list]
+}
+
+/** Validate an explicit context list; empty means the legacy base-only model. */
+export function normalizeMtfContexts(input, timeframe = null) {
+  const raw = Array.isArray(input) ? input : typeof input === 'string' ? input.split(',') : []
+  const out = []
+  for (const item of raw) {
+    const tf = String(item ?? '').trim()
+    if (!MTF_TIMEFRAMES[tf]) throw new Error(`不支持的上下文周期 ${item}；可用：${Object.keys(MTF_TIMEFRAMES).join(' / ')}`)
+    if (timeframe != null && tf === timeframe) continue
+    if (!out.includes(tf)) out.push(tf)
+  }
+  return out
+}
+
+async function mapLimit(items, limit, fn) {
+  const list = [...items]
+  const results = new Array(list.length)
+  let cursor = 0
+  async function worker() {
+    while (cursor < list.length) {
+      const index = cursor
+      cursor += 1
+      results[index] = await fn(list[index], index)
+    }
+  }
+  await Promise.all(Array.from({ length: Math.max(1, Math.min(limit, list.length)) }, () => worker()))
+  return results
 }
 
 function sleep(ms) {
@@ -157,6 +217,7 @@ export async function collectMtfLiveBars({
   nowMs = Date.now(),
   entryMs = null,
   limit = 96,
+  contexts = [],
   http,
 } = {}) {
   const tfMs = mtfTimeframeMs(timeframe)
@@ -185,12 +246,60 @@ export async function collectMtfLiveBars({
   if (!Object.keys(bars).length) {
     throw new Error(`无法采集 ${timeframe} 实时 K 线：${Object.values(errors)[0] ?? 'unknown'}`)
   }
-  return { entryMs: entry, bars, errors }
+  // Context bars: latest closed bars at or before the same entry boundary. A
+  // context interval may not close exactly at the base entry (e.g. 1h context
+  // for a 15m entry), so keep the last bar with ts + tf <= entry.
+  const ctxList = normalizeMtfContexts(contexts, timeframe)
+  const contextBars = {}
+  if (ctxList.length) {
+    const okBases = Object.keys(bars)
+    await mapLimit(ctxList, 2, async ctxTf => {
+      const ctxMs = mtfTimeframeMs(ctxTf)
+      const bySymbol = {}
+      await Promise.all(okBases.map(async base => {
+        try {
+          const rows = await fetchMtfKlines({ symbol: base, timeframe: ctxTf, limit: 60, endTime: entry - 1, http })
+          const closed = rows.filter(row => row[0] + ctxMs <= entry).slice(-60)
+          if (closed.length < 2) throw new Error(`上下文已收盘 K 线不足（${closed.length}）`)
+          bySymbol[base] = closed
+        } catch (error) {
+          errors[`ctx:${base}:${ctxTf}`] = String(error?.message ?? error).slice(0, 220)
+        }
+      }))
+      if (Object.keys(bySymbol).length) contextBars[ctxTf] = bySymbol
+    })
+  }
+  return { entryMs: entry, bars, contextBars, errors }
+}
+
+async function fetchHistoryRows({ base, timeframe, wanted, nowMs, http, minRows }) {
+  const tfMs = mtfTimeframeMs(timeframe)
+  const byTs = new Map()
+  let cursor = nowMs
+  let guard = 0
+  while (byTs.size < wanted && guard < 50) {
+    guard += 1
+    const page = await fetchMtfKlines({ symbol: base, timeframe, limit: Math.min(MAX_PAGE, wanted - byTs.size + 5), endTime: cursor, http })
+    if (!page.length) break
+    let added = 0
+    for (const row of page) {
+      if (row[0] + tfMs > nowMs) continue
+      if (!byTs.has(row[0])) { byTs.set(row[0], row); added += 1 }
+    }
+    const earliest = page[0][0]
+    if (!Number.isFinite(earliest) || earliest >= cursor || added === 0) break
+    cursor = earliest - 1
+  }
+  const rows = [...byTs.values()].sort((a, b) => a[0] - b[0]).slice(-wanted)
+  if (rows.length < minRows) throw new Error(`历史 K 线不足（${rows.length} 根）`)
+  return rows
 }
 
 /**
  * Paginate closed history backwards from now for training. Per-symbol failures
  * are reported; the service can still train on the symbols that succeeded.
+ * `contexts` additionally fetches each context interval for the same window
+ * plus warmup bars, for the multi-interval feature vector.
  */
 export async function collectMtfHistory({
   symbols = MTF_SYMBOLS,
@@ -198,6 +307,7 @@ export async function collectMtfHistory({
   horizonBars = 1,
   count = null,
   nowMs = Date.now(),
+  contexts = [],
   http,
 } = {}) {
   const tfMs = mtfTimeframeMs(timeframe)
@@ -208,25 +318,7 @@ export async function collectMtfHistory({
   const errors = {}
   await Promise.all(bases.map(async base => {
     try {
-      const byTs = new Map()
-      let cursor = nowMs
-      let guard = 0
-      while (byTs.size < wanted && guard < 20) {
-        guard += 1
-        const page = await fetchMtfKlines({ symbol: base, timeframe, limit: Math.min(MAX_PAGE, wanted - byTs.size + 5), endTime: cursor, http })
-        if (!page.length) break
-        let added = 0
-        for (const row of page) {
-          if (row[0] + tfMs > nowMs) continue
-          if (!byTs.has(row[0])) { byTs.set(row[0], row); added += 1 }
-        }
-        const earliest = page[0][0]
-        if (!Number.isFinite(earliest) || earliest >= cursor || added === 0) break
-        cursor = earliest - 1
-      }
-      const rows = [...byTs.values()].sort((a, b) => a[0] - b[0]).slice(-wanted)
-      if (rows.length < 80 + H) throw new Error(`历史 K 线不足（${rows.length} 根）`)
-      bars[base] = rows
+      bars[base] = await fetchHistoryRows({ base, timeframe, wanted, nowMs, http, minRows: 80 + H })
     } catch (error) {
       errors[base] = String(error?.message ?? error).slice(0, 220)
     }
@@ -234,5 +326,28 @@ export async function collectMtfHistory({
   if (!Object.keys(bars).length) {
     throw new Error(`无法采集 ${timeframe} 历史 K 线：${Object.values(errors)[0] ?? 'unknown'}`)
   }
-  return { bars, errors, counts: Object.fromEntries(Object.entries(bars).map(([key, rows]) => [key, rows.length])) }
+  const counts = Object.fromEntries(Object.entries(bars).map(([key, rows]) => [key, rows.length]))
+  const contextBars = {}
+  const contextCounts = {}
+  const ctxList = normalizeMtfContexts(contexts, timeframe)
+  if (ctxList.length) {
+    const okBases = Object.keys(bars)
+    await mapLimit(ctxList, 2, async ctxTf => {
+      const ctxMs = mtfTimeframeMs(ctxTf)
+      const ctxWanted = Math.max(40, Math.ceil(wanted * tfMs / ctxMs) + 40)
+      const bySymbol = {}
+      await Promise.all(okBases.map(async base => {
+        try {
+          bySymbol[base] = await fetchHistoryRows({ base, timeframe: ctxTf, wanted: ctxWanted, nowMs, http, minRows: 30 })
+        } catch (error) {
+          errors[`ctx:${base}:${ctxTf}`] = String(error?.message ?? error).slice(0, 220)
+        }
+      }))
+      if (Object.keys(bySymbol).length) {
+        contextBars[ctxTf] = bySymbol
+        contextCounts[ctxTf] = Object.fromEntries(Object.entries(bySymbol).map(([key, rows]) => [key, rows.length]))
+      }
+    })
+  }
+  return { bars, contextBars, errors, counts, contextCounts }
 }

@@ -1,10 +1,11 @@
 # YUANSHI 模型接入 · 2026-12-17（feat/yuanshi-integration）
 
-- 新增可选外部模型桥 `quant/yuanxi/` 与独立 Python 服务 `yuanxi_service`。`engine=ys`：43 因子、1h bar、8h 持有、三 seed 永续模型；UTC 00/08/16 预窗口预测，`late=made_at>=entry`；到期标签回流、时间切分验证、自动训练挑战者（默认开）、不自动晋升（默认关）。`engine=mtf`：19 因子、24 根 K 线的多周期模型族（`3m/5m/15m/1h/4h/8h/12h/24h`，`horizonBars` 1–24），按 `(timeframe, horizonBars)` 独立训练、验证与激活；不写预测台账、不自动回流训练。
-- 多周期验证门：240/160/48 样本、方向准确率 ≥0.50、`val_net_mean>0`（16bps 往返成本）。2026-12-17 默认数据下仅 `12h|1` 通过（`direction_accuracy`≈0.5317、`val_net_mean`≈+4.1e-4），其余 7 个周期 `rejected`，不是可交易模型；`activate` 可回退 archived。
+- 新增可选外部模型桥 `quant/yuanxi/` 与独立 Python 服务 `yuanxi_service`。`engine=ys`：43 因子、1h bar、8h 持有、三 seed 永续模型；UTC 00/08/16 预窗口预测，`late=made_at>=entry`；到期标签回流、时间切分验证、自动训练挑战者（默认开）、不自动晋升（默认关）。`engine=mtf`：19 因子、24 根 K 线的多周期模型族（`3m/5m/15m/1h/4h/8h/12h/24h`，`horizonBars` 1–24），可融合多周期上下文输入，按 `(timeframe, horizonBars)` 独立训练、验证与激活；不写预测台账、不自动回流训练。
+- 多周期验证门：240/160/48 样本、方向准确率 ≥0.50、`val_net_mean>0`（16bps 往返成本）。2026-12-17 默认数据（无上下文基线，加入前）下仅 `12h|1` 通过（`direction_accuracy`≈0.5317、`val_net_mean`≈+4.1e-4），其余 7 个周期 `rejected`，不是可交易模型；`activate` 可回退 archived。带上下文后的结果见下条。
+- MTF 多周期上下文：训练请求顶层新增 `contexts`（有序、去重、8 周期之一；缺省或空为旧 456 维模式）与 `context_bars`；每个上下文周期 8 个量价摘要特征（`r1/r4/r12/r24/vol24/range/trend/vol_ratio`），输入维度 `D=456+8C`；`C>0` 网络 `D→256→128→3`，`C=0` 仍 `456→192→96→3`；`ctx_mean/ctx_std` 只在训练集拟合。forecast 按 active 模型 meta 的 `context_timeframes` 取用，响应顶层增 `context_timeframes`；`GET /v1/mtf/models` 带上下文元数据。D-01 按基础周期默认表自动采集并发送上下文；旧模型、旧 registry/checkpoint 兼容；上下文缺失不零填（训练 400 `missing_context_bars`，预测跳过该品种 `missing_context`/`insufficient_context`）。2026-12-17 带上下文真实数据下仍只有 `12h|1` 通过（`direction_accuracy`≈0.5100、`val_net_mean`≈+7.02e-5，版本 `ys-mtf-12h-1b-20261217-163941`），其余 7 个周期 `rejected`；15m/5m/8h 方向准确率较基线提升但扣费后仍为负，不可交易。旧纸面记录来自无上下文 12h 基线。
 - 新增「元始」驾驶舱视图：服务健康、当前预测、模型版本与 gate/指标，以及刷新、训练、晋升、拒绝、回退操作。`primary` 下模型掌握覆盖标的（BTC/ETH/SOL/BNB 永续）的方向与风险预算折扣；平台保留账户、杠杆、止损/目标、移动止损、相关性/组合风控与对账。盘面大脑只保留 veto / freeze / trail，不能翻转或加仓模型信号。
 - 新增一键脚本 `scripts/start-yuanshi`、`stop-yuanshi`、`status-yuanshi`、`start-yuanshi-paper`、`stop-yuanshi-paper`、`yuanshi-mtf-train`（`.ps1` / `.sh`）、`yuanshi-control.mjs` 与 `yuanshi-paper-runner.mjs`。runner 复用 D-01 的 engine/paper/risk 与同一纸面账本，占 runtime lock，`trading.mode=live` 时拒绝；脚本不会把模式改为 live。
-- 文档：新增 `docs/YUANSHI-QUICKSTART.md`，重写 `docs/YUANSHI-INTEGRATION.md`、`docs/YUANSHI-MULTI-TIMEFRAME.md`；Project-YUANSHI 侧重写 `docs/D01_INTEGRATION.md`、`yuanxi_service/README.md`，README / README.en 改为简短入口。研究披露保留：`ys` 永续模型 2026-11 至 12 的样本外结果为负，验证门不是实盘准入证明，不保证收益。
+- 文档：新增 `docs/YUANSHI-QUICKSTART.md`，重写 `docs/YUANSHI-INTEGRATION.md`、`docs/YUANSHI-MULTI-TIMEFRAME.md`；Project-YUANSHI 侧重写 `docs/D01_INTEGRATION.md`、`yuanxi_service/README.md`，README / README.en 改为简短入口。多周期文档补充 3.3 上下文输入（默认表、8 项特征、`D=456+8C`、warm-up、错误码与元数据），4.3 列 2026-12-17 带上下文的真实数据结果，4.4 保留无上下文基线作对比。研究披露保留：`ys` 永续模型 2026-11 至 12 的样本外结果为负，验证门不是实盘准入证明，不保证收益。
 
 # 开发分支 · 2026-12-09
 

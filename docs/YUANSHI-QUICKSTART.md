@@ -47,7 +47,7 @@ node scripts\yuanshi-control.mjs status --json
 `engine=ys` 的 8 小时模型在服务首次启动时已就绪，不需要训练。多周期 `engine=mtf` 的每个 `(timeframe, horizonBars)` 都要单独训练出 active 模型；**默认推荐 `12h`、持有 1 根**。
 
 ```powershell
-# 训练 12h、持有 1 根、4 品种 × 800 根（默认值）；通过即成为 12h|1 的 active
+# 训练 12h、持有 1 根、4 品种 × 800 根（默认值；自动附带默认上下文）；通过即成为 12h|1 的 active
 .\scripts\yuanshi-mtf-train.ps1
 # 等价写法
 node scripts\yuanshi-control.mjs train-mtf --timeframe 12h --horizon 1
@@ -55,12 +55,14 @@ node scripts\yuanshi-control.mjs train-mtf --timeframe 12h --horizon 1
 .\scripts\yuanshi-mtf-train.ps1 -Timeframe 15m -HorizonBars 1 -Symbols BTC,ETH -HistoryBars 2000
 ```
 
-- 训练是同步的，服务一次只跑一个；脚本最后打印 JSON 摘要，重点看 `status`、`gate.checks`、`metrics` 与 `samples`。
+- 训练是同步的，服务一次只跑一个；脚本最后打印 JSON 摘要，重点看 `status`、`gate.checks`、`metrics`、`samples`，以及 `contexts`、`contextCounts`（本次附带的上下文周期与根数）。
 - 退出码 `0`：通过验证门，版本成为该 `(timeframe, horizonBars)` 的 active；脚本默认把 D-01 配置切到 `engine=mtf`、`timeframe`、`horizonBars`（`-NoConfigure` 可只训练不切换）。
 - 退出码 `3`：验证门未通过，版本保存为 `rejected`，不会用于交易，`active` 与 D-01 配置都不改。看 `gate.reasons` 与 `gate.checks`：`direction_accuracy` 要求 ≥ 0.50，`val_net_mean` 要求 > 0（逐样本、扣往返 16bps）。
 - 训练未过门或失败时，旧 active 继续有效。更换周期必须让目标周期有 active；只改配置指向没有 active 的周期，不会产生信号（服务返回 409 `no_active_mtf_model`）。
 
-`2026-12-17` 用默认数据训练的结果：**只有 `12h|1` 通过验证门**（`direction_accuracy≈0.5317`，`val_net_mean≈+4.1e-4`）；`3m/5m/15m/1h/4h/8h/24h` 均未过门（如 `15m` `direction_accuracy≈0.4942`、`val_net_mean≈-9.9e-5`；`3m` `direction_accuracy≈0.5093`、`val_net_mean≈-9.4e-6`），版本为 `rejected`，不是可交易周期。该结果来自单次留出段，重训和行情变化都会改变数值；不要把它当作盈利依据。
+`2026-12-17` 用默认数据、默认多周期上下文训练的结果：**只有 `12h|1` 通过验证门**（`direction_accuracy≈0.5100`，`val_net_mean≈+7.0e-5`，版本 `ys-mtf-12h-1b-20261217-163941`）；`3m/5m/15m/1h/4h/8h/24h` 均未过门，版本为 `rejected`，不是可交易周期。`15m`/`5m`/`8h` 的方向准确率比无上下文基线提升（约 0.5032、0.5046、0.5329），但扣费后 `val_net_mean` 仍为负（15m≈-8.6e-5、5m≈-2.9e-5、8h≈-3.7e-5）。该结果来自单次留出段；12h 的过门余量很小，重训和行情变化都会改变数值，不要把它当作盈利依据。
+
+平台训练/预测会自动附带默认多周期上下文（基础周期之外再取若干上下文周期，见 [YUANSHI-MULTI-TIMEFRAME.md](YUANSHI-MULTI-TIMEFRAME.md) 3.3、4.3）。**无上下文基线（加入前）同样只有 `12h|1` 过门**（`direction_accuracy≈0.5317`、`val_net_mean≈+4.1e-4`）；旧 12h active 已不在当前 registry，当前 active 是带上下文的新版 12h。旧的 12h 纸面 runner 记录来自无上下文基线；带上下文的新 12h 尚未重跑纸面 runner。连续重训多个周期可能触发 Binance 418 限流（本次 15m H=2/H=4、8h H=2 未完成），等几分钟再试。
 
 查看已有模型与门禁指标：
 
@@ -88,6 +90,7 @@ Invoke-RestMethod http://127.0.0.1:8787/v1/mtf/models | ConvertTo-Json -Depth 8
 - `-Symbols BTC,ETH`：训练与 `universe` 都只用这两个品种。`-Symbols`、`-HistoryBars`、`-ForceTrain` 只在 `-Engine mtf` 时生效。
 - 脚本会重写 `config.universe` 为所选加密永续；之后在面板跑普通会话前若需要原来的股票等标的，要在配置里改回。
 - `-TickSeconds`（可选，>0 时生效，runner 侧限制 5–300）：覆盖 runner 的默认 tick。默认按周期：`3m`/`5m` 15 秒、`15m` 20 秒、`1h` 45 秒、其余 60 秒。
+- 训练与实时刷新会自动附带默认上下文，无需额外参数。`-HistoryBars` 只控制基础周期根数，上下文根数按周期比例放大并多取 warm-up（见多周期文档 4.1）；训练请求比 456 维模式大，耗时略增。平台没有单独选择或关闭上下文的脚本/面板开关。
 
 - 目标只是本轮停止条件：任意一条触发即停会话并写复盘；不保证盈利。
 - `trading.mode=live` 时脚本直接拒绝，不会启动 runner，也不会把模式改成 live。
@@ -140,7 +143,7 @@ Invoke-RestMethod http://127.0.0.1:8787/v1/mtf/models | ConvertTo-Json -Depth 8
 **验证门失败（退出码 3）**
 
 - 看脚本输出的 `gate.reasons`、`gate.checks` 与 `metrics`；未过门版本是 `rejected`，不会用于交易。
-- 可加大 `-HistoryBars`（或 `--bars`）后重训，或调整周期/持有期；不保证能过。2026-12-17 默认数据下仅 `12h|1` 过门，加长历史重跑的 3m/5m/15m/1h 与 15m 的 H=2/H=4 也均未过。
+- 可加大 `-HistoryBars`（或 `--bars`）后重训，或调整周期/持有期；不保证能过。2026-12-17 默认上下文下仍只有 `12h|1` 过门；无上下文基线中加长历史重跑的 3m/5m/15m/1h 与 15m 的 H=2/H=4 也均未过。连续重训多个周期可能触发 Binance 418 限流，等几分钟再试。
 - 训练接口的 `options` 可改门槛与训练参数，属研究用途；正式比较仍以默认门槛为准。
 - 已有 active 时重训失败不会替换它；`start-yuanshi-paper.ps1 -ForceTrain` 在重训失败但有旧 active 时会继续用旧 active。
 
@@ -153,11 +156,13 @@ Invoke-RestMethod http://127.0.0.1:8787/v1/mtf/models | ConvertTo-Json -Depth 8
 - 看 `runner.log` 的首条 `fatal`：`trading.mode=live`、`yuanxi.enabled=false` 或 `状态目录已被另一个 D-01 实例持有`。
 - 锁冲突：先让 DSH 的 D-01 量化实例退出（卸载/停用插件或退出 DSH），或不用 runner 改走面板。
 - 没有信号：确认所选 `(timeframe, horizonBars)` 有 active 模型，且 `universe` 含 `BTCUSDT/ETHUSDT/SOLUSDT/BNBUSDT` 中被模型训练过的品种。`engine=ys` 只在 UTC 00/08/16 的预窗口刷新，启动后未到窗口时保持空仓。
+- 上下文缺失：训练时上下文历史没覆盖最早样本（warm-up 不足）会返回 400 `missing_context_bars`；预测时某品种的上下文缺失或 entry 前已收盘 bar 不足，只会跳过该品种（`missing_context` / `insufficient_context`），不会零填后出预测。平台会自动拉取并 warm-up；直接调用服务 API 时才需要自己保证。
 - 训练/刷新失败会写 `service.log` 与 `runner.log`，服务端错误也可从「元始」页的最近错误看到。
 
 **切换周期或重训**
 
 - `.\scripts\yuanshi-mtf-train.ps1 -Timeframe <tf> -HorizonBars <H>` 训练并切换；`-ForceTrain` 强制重训；`-NoConfigure` 只训练。
+- 平台训练/预测固定使用默认上下文集合；`contexts` 不是训练 `options` 的成员，也没有脚本/面板开关。要训练 456 维基础模型，直接调用 `POST /v1/mtf/train` 并在顶层传 `contexts: []`（不传 `context_bars`）。
 - 已归档且通过门的版本可在「元始」页模型列表点「回退」，或 `POST /v1/mtf/models/{version}/activate`（D-01 侧 `POST /d01/api/yuanxi/promote` 传入 `ys-mtf-*` 版本）。
 - MTF 不自动训练、不写预测台账、不回流训练；`ys` 的自动训练与样本回流不受影响。
 

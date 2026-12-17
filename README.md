@@ -116,11 +116,11 @@ node packages/d01-quant/mcp/server.js
 
 ### YUANSHI 模型接入（可选）
 
-D-01 通过独立运行的 YUANSHI 模型服务使用两类模型：`engine=ys`（43 因子、1 小时 bar、8 小时持有的三 seed 永续模型，预测到期后回传标签并训练挑战者）与 `engine=mtf`（多周期 `3m`–`24h` 量价模型族，按 `(timeframe, horizonBars)` 独立训练与激活）。服务只输出方向、预期收益、上下行风险与相对仓位；账户、风控、纸面账本与执行仍由 D-01 负责。
+D-01 通过独立运行的 YUANSHI 模型服务使用两类模型：`engine=ys`（43 因子、1 小时 bar、8 小时持有的三 seed 永续模型，预测到期后回传标签并训练挑战者）与 `engine=mtf`（多周期 `3m`–`24h` 量价模型族，可融合多周期上下文，按 `(timeframe, horizonBars)` 独立训练与激活）。服务只输出方向、预期收益、上下行风险与相对仓位；账户、风控、纸面账本与执行仍由 D-01 负责。
 
 - **默认关闭**：`yuanxi.enabled=false`，未启用时旧策略与原账本行为不变；`advisory` 只记录与展示，`primary` 下被覆盖标的（BTC/ETH/SOL/BNB 永续）的方向由 active 模型决定。盘面大脑只保留 veto / freeze / trail，不能翻转方向或改变仓位。
 - **一键脚本**：`scripts/start-yuanshi.ps1` 启动服务；`scripts/start-yuanshi-paper.ps1` 启动模型服务与无头纸面 runner（默认 `mtf` / `12h` / 持有 1 根），不会把 `trading.mode` 改成 `live`。`stop` / `status` / `yuanshi-mtf-train` 及同名 `.sh` 配套；runner 需要独占 runtime lock，`live` 下拒绝启动。
-- **当前结果**：2026-12-17 默认数据下，多周期只有 `12h|1` 通过验证门，其余 7 个周期为 `rejected`，不是可交易模型；`ys` 永续模型 2026-11 至 12 的样本外研究为负。默认不自动晋升、不自动开通实盘；验证门只基于单次历史留出，不保证收益。
+- **当前结果**：2026-12-17 默认数据（含默认多周期上下文）下只有 `12h|1` 通过验证门，其余 7 个周期为 `rejected`，不是可交易模型；`15m`/`5m`/`8h` 方向准确率较无上下文基线提升，但扣费后仍为负。无上下文基线同样只有 `12h|1` 过门，旧纸面记录来自该基线。`ys` 永续模型 2026-11 至 12 的样本外研究为负。默认不自动晋升、不自动开通实盘；验证门只基于单次历史留出，不保证收益。
 
 用法见 [YUANSHI 快速开始](docs/YUANSHI-QUICKSTART.md)；`ys` 数据流与服务契约见 [YUANSHI 接入](docs/YUANSHI-INTEGRATION.md)；多周期训练、验证与调度见 [YUANSHI 多周期](docs/YUANSHI-MULTI-TIMEFRAME.md)。
 
@@ -199,7 +199,7 @@ d01-suite/
 ├── compatibility-matrix.json  # DSH/Node/上游 commit 兼容矩阵
 ├── docs/                      # CORE-DESIGN / ARCHITECTURE / DATA-SOURCES / DESKTOP-APP / STRATEGY-AUTHORING / PROGRESS / YUANSHI-*
 ├── apps/desktop/              # macOS 独立应用（Electron + 复用 Host/Client）
-    ├── tests/                     # 391 项回归测试
+    ├── tests/                     # 396 项回归测试
 └── packages/
     ├── cockpit/               # 驾驶舱 Client 源（双屏 + 信号条 + 研究 + 智能体 + 关于）
     ├── market-radar/          # 面板「D-01 行情」
@@ -232,7 +232,7 @@ d01-suite/
 - Host 侧没有构建：改 `packages/*/index.js` 后重载插件行；
 - 浏览器侧共用一个产物：改 `packages/<pkg>/client.js` → `node scripts/bundle-client.mjs` → 等 Client HMR 更新；
 - 桌面应用：`cd apps/desktop && node build.mjs`，再 `npm run dmg`；
-- 自检：`npm run check`（bundle --check + node --check）+ `npm test`（391 项）；
+- 自检：`npm run check`（bundle --check + node --check）+ `npm test`（396 项）；
 - 调试接口（只读、匿名）：`/market-radar/api/health|caps`、`/d01/api/health|snapshot|session|execution|catalog|archive|about|caps`；
 - 发版：改 `package.json` 的 `version` + 写 `CHANGELOG.md` → 提交 → `git tag vX.Y.Z && git push --tags` → GitHub 按标签写发布说明。
 

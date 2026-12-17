@@ -292,6 +292,8 @@ async function trainMtfAction({ configure = !flag('no-configure'), quiet = false
     metrics: model.metrics,
     samples: model.sample_summary ?? null,
     counts: result.counts ?? null,
+    contexts: result.contexts ?? [],
+    contextCounts: result.contextCounts ?? null,
     dataErrors: result.dataErrors ?? {},
     configured: Boolean(passed && configure),
   }

@@ -22,6 +22,7 @@ import {
   normalizeMtfSymbols,
   MTF_DEFAULT_HISTORY,
   MTF_SYMBOLS,
+  mtfContextsFor,
 } from './mtf-collector.js'
 
 const STATE_VERSION = 1
@@ -193,10 +194,16 @@ async function runMtfRefresh({ targets, cfg, entryMs, now, client, http }) {
       horizonBars: cfg.horizonBars,
       entryMs,
       nowMs: now,
+      contexts: mtfContextsFor(cfg.timeframe),
       http,
     })
     Object.assign(errors, collected.errors ?? {})
-    const payload = await client.mtfForecast({ timeframe: cfg.timeframe, horizon_bars: cfg.horizonBars, bars: collected.bars })
+    const payload = await client.mtfForecast({
+      timeframe: cfg.timeframe,
+      horizon_bars: cfg.horizonBars,
+      bars: collected.bars,
+      context_bars: collected.contextBars ?? {},
+    })
     modelVersion = payload?.model_version ?? null
     const forecasts = payload?.forecasts ?? {}
     const skipped = payload?.skipped ?? {}
@@ -499,8 +506,9 @@ export async function trainMtf({
   const H = mtfHorizonBars(horizonBars == null ? cfg.horizonBars : horizonBars)
   const bases = normalizeMtfSymbols(symbols == null || symbols === '' ? MTF_SYMBOLS : symbols)
   const count = Math.max(120, Math.min(10000, Math.round(Number(historyBars) || MTF_DEFAULT_HISTORY[tf] || 1500)))
-  const history = await collectMtfHistory({ symbols: bases, timeframe: tf, horizonBars: H, count, nowMs: now, http })
-  const body = { timeframe: tf, horizon_bars: H, bars: history.bars }
+  const contexts = mtfContextsFor(tf)
+  const history = await collectMtfHistory({ symbols: bases, timeframe: tf, horizonBars: H, count, nowMs: now, contexts, http })
+  const body = { timeframe: tf, horizon_bars: H, bars: history.bars, contexts, context_bars: history.contextBars ?? {} }
   if (options && typeof options === 'object' && Object.keys(options).length) body.options = options
   const result = await client.mtfTrain(body)
   const model = result?.model ?? null
@@ -514,10 +522,12 @@ export async function trainMtf({
     gate: model.gate ?? null,
     metrics: model.metrics ?? null,
     counts: history.counts,
+    contextCounts: history.contextCounts ?? {},
+    contexts,
     errors: history.errors,
   }
   saveState()
-  return { ...result, dataErrors: history.errors, counts: history.counts, timeframe: tf, horizonBars: H }
+  return { ...result, dataErrors: history.errors, counts: history.counts, contextCounts: history.contextCounts ?? {}, contexts, timeframe: tf, horizonBars: H }
 }
 
 export async function activateMtf({ cfg, version, client, reason } = {}) {
