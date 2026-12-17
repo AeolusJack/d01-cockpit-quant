@@ -658,16 +658,16 @@ async function buildSnapshot({ tick = false } = {}) {
     const fastTraining = Boolean(loadConfig().training?.fast)
     const entryThreshold = Number(profile?.threshold ?? 0.24) - (fastTraining ? 0.02 : 0)
     coreSummary = { ...coreSummary, world: worldScore, worldScale, worldBlock, sessionRisk, sniperRisk, sniperScale, portfolio, profile: profile ? { mode: profile.mode, direction: profile.direction, threshold: profile.threshold, weights: profile.weights, reliability: profile.reliability } : null }
-    if (armed && (reconcileState.accountFingerprint !== venueInfo().accountFingerprint || recovery.blocked || Date.now() - (reconcileState.checkedAt ?? 0) > 60000)) {
+    if (venue.live && (reconcileState.accountFingerprint !== venueInfo().accountFingerprint || recovery.blocked || Date.now() - (reconcileState.checkedAt ?? 0) > 60000)) {
       try {
         const next = await reconcileLive(current.positions ?? {})
-        if (next.ok === false) {
+        if (armed && next.ok === false) {
           const sig = JSON.stringify({
             missing: (next.missing ?? []).map(row => row.key).sort(),
             extra: (next.extra ?? []).map(row => `${row.key}:${row.side}:${row.qty}`).sort(),
             flipped: (next.flipped ?? []).map(row => `${row.key}:${row.side}`).sort(),
           })
-          const canAutoRepair = reconcileState.autoRepairSig !== sig || Date.now() - (reconcileState.autoRepairAt ?? 0) > 300000
+          const canAutoRepair = armed && (reconcileState.autoRepairSig !== sig || Date.now() - (reconcileState.autoRepairAt ?? 0) > 300000)
           if (canAutoRepair) {
             const acted = await closeRemotePositions(next)
             const ts = Date.now()

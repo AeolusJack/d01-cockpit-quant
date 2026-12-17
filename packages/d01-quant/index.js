@@ -434,6 +434,25 @@ export function apply(ctx) {
 
     endpoint('capabilities', async () => CAPABILITIES)
 
+  endpoint('live/account', async () => {
+    const info = venueInfo()
+    if (!info.live) return { ok: true, paper: true, equity: 0, available: 0, positions: [] }
+    try {
+      const [wallet, rows] = info.venue === 'okx'
+        ? await Promise.all([okxBalance(), okxPositions()])
+        : await Promise.all([venueBalance(), venuePositions()])
+      return {
+        ok: true,
+        paper: false,
+        equity: Number.isFinite(wallet?.balance) ? wallet.balance : Number(wallet?.available ?? 0),
+        available: Number(wallet?.available ?? 0),
+        positions: Array.isArray(rows) ? rows.map(row => ({ key: row.key ?? row.symbol, side: row.side, qty: row.baseQty ?? Math.abs(row.amt ?? row.qty ?? 0), entry: row.entryPrice ?? row.entry ?? 0, price: row.markPrice ?? row.price ?? 0, unrealised: row.unrealised ?? 0 })) : [],
+      }
+    } catch (error) {
+      return { ok: false, error: String(error?.message ?? error).slice(0, 160) }
+    }
+  })
+
   endpoint('about', async () => ({
     ok: true,
     product: 'd01-suite',

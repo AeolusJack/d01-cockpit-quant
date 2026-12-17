@@ -81,3 +81,21 @@ DSH 插件和桌面应用共用 `~/.dsh/d01-quant/state`。D-01 有单写者锁�
 ## 云数据
 
 应用内 `设置 → 数据与云` 可把经验/笔记/训练/模拟账本导出到独立 private Git 仓库，按 `snapshots/YYYY-MM/` 月度归档；不包含 API Key。换机恢复见仓库根目录 `docs/CLOUD-DATA.md` 和 `scripts/restore-data.mjs`。
+
+## 数据目录与外接盘
+
+状态目录默认是 `~/.dsh/d01-quant/state`，也可以用环境变量改到外接盘：
+
+```bash
+export D01_STATE_DIR="/Volumes/你的U盘/d01-quant"
+```
+
+退出应用后，把整个 `~/.dsh/d01-quant` 目录移到外接盘，再设置上面的环境变量启动即可。应用启动时会以 `D01_STATE_DIR` 作为根目录，不会把大库复制回内置盘。
+
+大数据读取原则：
+
+- `memory.db` 使用 WAL、`synchronous=NORMAL`、20MB page cache；统计结果有 30 秒缓存；
+- 历史事件/审计按 SQL `LIMIT/OFFSET` 分页，不把 1GB+ 全表加载到页面；
+- 全局汇总只读索引/计数，首屏不会扫描全部决策；
+- 旧归档放在 `archive/`，迁移时整体移动，不参与实时查询；
+- 不建议把 SQLite 文件放在网络共享盘；U 盘/移动 SSD 建议直接接本机 USB。

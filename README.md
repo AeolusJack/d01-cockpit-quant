@@ -239,3 +239,8 @@ d01-suite/
 [MIT](LICENSE) © 2026 AeolusJack
 
 [![](https://img.shields.io/badge/powered_by-dsh-4D6BFE?style=flat-square&logo=deepseek&logoColor=white)](https://github.com/deepseek-ai/deepseek-harness)
+
+
+## 数据目录与外接盘
+
+默认状态目录是 `~/.dsh/d01-quant/state`。退出应用后可将整个 `~/.dsh/d01-quant` 移到外接盘，并用 `D01_STATE_DIR=/Volumes/…/d01-quant` 启动。数据库启用 WAL/缓存/分页读取，汇总不扫描全库；归档在 `archive/`，可随目录整体迁移。

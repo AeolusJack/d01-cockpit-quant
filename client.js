@@ -2852,9 +2852,9 @@ function createStore(initial) {
       const stopped = session.status === 'stopped'
       const live = venue.live === true
       const shadow = venue.shadow === true
-      const liveAccount = live && Array.isArray(snapshot.reconcile?.remotePositions)
-      const equity = liveAccount && Number.isFinite(snapshot.reconcile.equity) ? snapshot.reconcile.equity : (stats.equity ?? session.baselineEquity ?? 0)
-      const openPositions = liveAccount ? snapshot.reconcile.remotePositions : (stats.openPositions ?? [])
+      const liveAccount = live === true
+      const equity = liveAccount ? (Number.isFinite(snapshot.reconcile?.equity) ? snapshot.reconcile.equity : (Number.isFinite(snapshot.reconcile?.available) ? snapshot.reconcile.available : (stats.equity ?? session.baselineEquity ?? 0))) : (stats.equity ?? session.baselineEquity ?? 0)
+      const openPositions = liveAccount ? (Array.isArray(snapshot.reconcile?.remotePositions) ? snapshot.reconcile.remotePositions : []) : (stats.openPositions ?? [])
       const base = session.baselineEquity ?? equity
       const runPnl = equity - base
       const runPct = base ? (runPnl / base) * 100 : 0
@@ -3039,12 +3039,41 @@ function createStore(initial) {
 
     function AccountCard({ state, t }) {
       const snapshot = state.snapshot ?? {}
+      const [liveData, setLiveData] = React.useState(null)
+      React.useEffect(() => {
+        let stop = false
+        const load = () => readJson(`${API}/live/account`).then(next => { if (!stop) setLiveData(next) }).catch(() => {})
+        void load()
+        const timer = setInterval(load, 15000)
+        return () => { stop = true; clearInterval(timer) }
+      }, [])
+      const remoteData = liveData?.ok ? liveData : snapshot.reconcile
       const stats = snapshot.stats ?? {}
       const session = state.session ?? {}
       const curve = (stats.curve ?? []).map(point => ({ t: point.ts, v: point.equity }))
-      const liveAccount = snapshot.venue?.live && Array.isArray(snapshot.reconcile?.remotePositions)
-      const livePositions = liveAccount ? snapshot.reconcile.remotePositions : null
-      const equity = liveAccount && Number.isFinite(snapshot.reconcile.equity) ? snapshot.reconcile.equity : (stats.equity ?? 0)
+      const liveAccount = snapshot.venue?.live === true || liveData?.paper === false
+      const livePositions = liveAccount && Array.isArray(remoteData?.positions) ? remoteData.positions : (liveAccount && Array.isArray(remoteData?.remotePositions) ? remoteData.remotePositions : [])
+      const equity = liveAccount ? (Number.isFinite(remoteData?.equity) ? remoteData.equity : (Number.isFinite(remoteData?.available) ? remoteData.available : (stats.equity ?? 0))) : (stats.equity ?? 0)
+      if (liveAccount) {
+        const available = Number.isFinite(remoteData?.available) ? remoteData.available : equity
+        return h(Section, { title: '实盘账户与持仓', hint: '只显示 OKX 交易所实时权益与真实持仓，不再混用纸面账本' },
+          h('div', { style: { display: 'flex', alignItems: 'flex-end', gap: 14, flexWrap: 'wrap' } },
+            h('div', null, h('div', { style: { fontSize: 9.5, color: MUTED } }, '交易所权益'), h('div', { style: { fontSize: 22, fontWeight: 650, fontVariantNumeric: 'tabular-nums' } }, fmtMoney(equity))),
+            h('div', null, h('div', { style: { fontSize: 9.5, color: MUTED } }, '可用余额'), h('div', { style: { fontSize: 16, fontWeight: 600, fontVariantNumeric: 'tabular-nums' } }, fmtMoney(available))),
+            h('div', null, h('div', { style: { fontSize: 9.5, color: MUTED } }, '持仓'), h('div', { style: { fontSize: 16, fontWeight: 600 } }, `${livePositions.length} 笔`)),
+          ),
+          livePositions.length
+            ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 3, marginTop: 6 } },
+              h('div', { style: { display: 'grid', gridTemplateColumns: '1.2fr 40px 90px 90px 90px 90px', gap: 6, fontSize: 8.5, color: MUTED, padding: '0 4px' } },
+                ['标的', '方向', '数量', '开仓价', '现价', '浮动盈亏'].map(label => h('span', { key: label }, label))),
+              livePositions.map(row => h('div', { key: row.key, style: { display: 'grid', gridTemplateColumns: '1.2fr 40px 90px 90px 90px 90px', gap: 6, fontSize: 9.5, padding: '4px', borderTop: `1px solid ${LINE}` } },
+                h('b', null, row.key), h('span', { style: { color: row.side === 'long' ? UP : DOWN } }, row.side === 'long' ? '多' : '空'),
+                h('span', { style: { textAlign: 'right' } }, Number(row.qty ?? 0).toLocaleString('en-US', { maximumFractionDigits: 4 })),
+                h('span', { style: { textAlign: 'right' } }, fmtPrice(row.entry)), h('span', { style: { textAlign: 'right' } }, fmtPrice(row.price)),
+                h('span', { style: { textAlign: 'right', color: pctColor(row.unrealised) } }, fmtMoney(row.unrealised ?? 0)))))
+            : h('div', { style: { fontSize: 10, color: MUTED, padding: '8px 0 2px' } }, '交易所当前没有合约持仓。'),
+        )
+      }
       const base = session.baselineEquity ?? equity
       const runPnl = equity - base
       const open = livePositions ?? stats.book?.positions ?? stats.openPositions ?? []
@@ -7258,7 +7287,7 @@ function createStore(initial) {
             h(BrainCard, { state, t }),
             h('div', { style: { display: 'grid', gridTemplateColumns: 'minmax(0,1fr) minmax(0,1fr)', gap: 10, alignItems: 'start' } },
               h(AccountCard, { state, t }),
-              state.review ? h(ReviewCard, { review: state.review, t }) : h(SignalTable, { state, t })),
+              state.review && !state.venue?.live ? h(ReviewCard, { review: state.review, t }) : h(SignalTable, { state, t })),
             state.review ? h(SignalTable, { state, t }) : null,
             h('div', { style: { fontSize: 9.5, color: MUTED, border: `1px dashed ${LINE}`, borderRadius: 8, padding: '7px 9px' } }, '设置已移到右上角齿轮：菜单、专业/极简、AI 模型、交易所和交易参数都在那里。'),
             h(ExecutionTable, { state, t }),
@@ -7991,8 +8020,8 @@ function createStore(initial) {
       const session = state.session ?? {}
       if (session.status !== 'running') return null
       const stats = state.snapshot?.stats ?? {}
-      const liveAccount = state.venue?.live && Array.isArray(state.snapshot?.reconcile?.remotePositions)
-      const equity = liveAccount && Number.isFinite(state.snapshot.reconcile.equity) ? state.snapshot.reconcile.equity : (stats.equity ?? 0)
+      const liveAccount = state.venue?.live === true
+      const equity = liveAccount ? (Number.isFinite(state.snapshot?.reconcile?.equity) ? state.snapshot.reconcile.equity : (Number.isFinite(state.snapshot?.reconcile?.available) ? state.snapshot.reconcile.available : (stats.equity ?? 0))) : (stats.equity ?? 0)
       const base = session.baselineEquity ?? equity
       const pct = base ? ((equity - base) / base) * 100 : 0
       return h('span', {
