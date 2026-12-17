@@ -6259,7 +6259,6 @@ function createStore(initial) {
               onClick: () => store.patch({ settingsModal: true }),
               style: { display: 'inline-flex', alignItems: 'center', gap: 4, fontSize: 9, padding: '3px 8px', borderRadius: 7, border: `1px solid ${LINE}`, background: 'transparent', color: MUTED, cursor: 'pointer' },
             }, h(GearIcon), '设置'),
-            h(SuiteVersion, { t }),
             h(Chip, { onClick: () => { void loadAll({ tick: running }) } }, t('panel.refresh'))),
         ),
         state.view === 'world'

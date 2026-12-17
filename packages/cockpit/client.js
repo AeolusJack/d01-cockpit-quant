@@ -372,6 +372,104 @@ window.__ModuleLoader__.load({
       'cockpit.yuanxi.run.banner.fallbackOtherBody': '请检查下方「运行与回退」设置。',
       'cockpit.yuanxi.run.banner.autoOffTitle': '模型暂无可用信号，且自动回退已关闭（autoFallback=false）',
       'cockpit.yuanxi.run.banner.autoOffBody': '当前不会开新仓。可在下方「运行与回退」开启自动回退，或把「模型不可用时」设为 rules。',
+      'cockpit.yuanxi.macro.title': '元始训练室 · 宏观增强模型',
+      'cockpit.yuanxi.macro.tagResearch': '研究预览',
+      'cockpit.yuanxi.macro.tagArch': 'CNN + 多源宏观',
+      'cockpit.yuanxi.macro.desc': '用 K 线 / 时间 / 油 / 美元 / 美债 / VIX / 股指 / 半导体 / 能源 / 中国 / 现货 / 资金费率 / 稳定币 / 算力 / 政策文档等多源数据增强的宏观模型训练；真实覆盖以 report 为准。',
+      'cockpit.yuanxi.macro.disclaimer': '研究预览：训练只写 state/yuanxi/macro/，不改变线上 171257，不参与 paper 决策；65% 是目标，不是保证（未达到会如实显示）。',
+      'cockpit.yuanxi.macro.start4h': '开始 4 小时长训',
+      'cockpit.yuanxi.macro.retrain4h': '重新训练（4 小时）',
+      'cockpit.yuanxi.macro.quick': '快速验证',
+      'cockpit.yuanxi.macro.stop': '停止训练',
+      'cockpit.yuanxi.macro.starting': '启动中…',
+      'cockpit.yuanxi.macro.verifying': '验证中…',
+      'cockpit.yuanxi.macro.stopping': '停止中…',
+      'cockpit.yuanxi.macro.phase.fetching': '准备数据',
+      'cockpit.yuanxi.macro.phase.training': '训练中',
+      'cockpit.yuanxi.macro.phase.validating': '验证中',
+      'cockpit.yuanxi.macro.phase.online': '在线适应',
+      'cockpit.yuanxi.macro.phase.done': '已完成',
+      'cockpit.yuanxi.macro.phase.stopped': '已停止',
+      'cockpit.yuanxi.macro.phase.error': '失败',
+      'cockpit.yuanxi.macro.phase.idle': '待开始',
+      'cockpit.yuanxi.macro.phase.running': '运行中',
+      'cockpit.yuanxi.macro.epoch': 'epoch',
+      'cockpit.yuanxi.macro.elapsed': '耗时',
+      'cockpit.yuanxi.macro.progressUnknown': '进度待上报',
+      'cockpit.yuanxi.macro.seed': 'seed',
+      'cockpit.yuanxi.macro.seedsDone': '已完成 seed',
+      'cockpit.yuanxi.macro.metric.trainLoss': 'train loss',
+      'cockpit.yuanxi.macro.metric.valAcc': 'val acc',
+      'cockpit.yuanxi.macro.metric.highConf': 'val 高置信度 acc',
+      'cockpit.yuanxi.macro.metric.valNet': 'val_net_mean',
+      'cockpit.yuanxi.macro.metric.best': '最佳 epoch / val acc',
+      'cockpit.yuanxi.macro.metric.testAcc': 'test acc',
+      'cockpit.yuanxi.macro.metric.testNet': 'test net',
+      'cockpit.yuanxi.macro.metric.testHighConf': 'test 高置信度 acc',
+      'cockpit.yuanxi.macro.coverage': '覆盖',
+      'cockpit.yuanxi.macro.samples': '样本',
+      'cockpit.yuanxi.macro.curves.trainLoss': '训练损失（实时）',
+      'cockpit.yuanxi.macro.curves.acc': '验证准确率（实时）',
+      'cockpit.yuanxi.macro.curves.highConf': '高置信度准确率（实时）',
+      'cockpit.yuanxi.macro.points': '点',
+      'cockpit.yuanxi.macro.logs.title': '训练日志',
+      'cockpit.yuanxi.macro.logs.recent': '最后 10 行',
+      'cockpit.yuanxi.macro.logs.empty': '暂无日志',
+      'cockpit.yuanxi.macro.logs.lines': '行',
+      'cockpit.yuanxi.macro.data.title': '数据',
+      'cockpit.yuanxi.macro.data.samples': '样本',
+      'cockpit.yuanxi.macro.data.features': '特征',
+      'cockpit.yuanxi.macro.data.bars': 'K 线',
+      'cockpit.yuanxi.macro.data.range': '区间',
+      'cockpit.yuanxi.macro.data.profiles': '周期',
+      'cockpit.yuanxi.macro.report.title': '训练结果',
+      'cockpit.yuanxi.macro.report.version': '版本',
+      'cockpit.yuanxi.macro.report.device': '设备',
+      'cockpit.yuanxi.macro.report.duration': '耗时',
+      'cockpit.yuanxi.macro.report.architecture': '架构',
+      'cockpit.yuanxi.macro.report.inputDim': '输入维度',
+      'cockpit.yuanxi.macro.report.seqLen': 'seqLen',
+      'cockpit.yuanxi.macro.report.epochs': 'epochs',
+      'cockpit.yuanxi.macro.report.createdAt': '完成时间',
+      'cockpit.yuanxi.macro.overall.title': '整体效果',
+      'cockpit.yuanxi.macro.overall.acc': '整体方向准确率',
+      'cockpit.yuanxi.macro.overall.net': '整体 netMean',
+      'cockpit.yuanxi.macro.overall.highConf': '整体高置信度 acc',
+      'cockpit.yuanxi.macro.overall.samples': '整体样本',
+      'cockpit.yuanxi.macro.confidence.label': '高置信度口径',
+      'cockpit.yuanxi.macro.confidence.threshold': '阈值',
+      'cockpit.yuanxi.macro.confidence.accuracy': '准确率',
+      'cockpit.yuanxi.macro.confidence.samples': '样本',
+      'cockpit.yuanxi.macro.sources.unavailable': '不可用',
+      'cockpit.yuanxi.macro.goal.target': '目标 65%：整体 / 高置信度实测见报告；未达到会如实显示。',
+      'cockpit.yuanxi.macro.goal.reached': '达到 65% 目标（覆盖 {coverage}，{samples} 样本；高置信度准确率 {acc}）',
+      'cockpit.yuanxi.macro.goal.missed': '未达到 65% — 真实结果（高置信度准确率 {acc}，覆盖 {coverage}，{samples} 样本）',
+      'cockpit.yuanxi.macro.goal.unknown': '高置信度结果待报告；65% 是目标，不是保证。',
+      'cockpit.yuanxi.macro.profiles.title': '逐周期结果',
+      'cockpit.yuanxi.macro.profiles.empty': '报告未包含逐周期结果',
+      'cockpit.yuanxi.macro.col.profile': '周期 / profile',
+      'cockpit.yuanxi.macro.col.acc': '方向准确率',
+      'cockpit.yuanxi.macro.col.highConf': '高置信度（acc · 覆盖）',
+      'cockpit.yuanxi.macro.col.net': 'netMean',
+      'cockpit.yuanxi.macro.col.samples': '样本',
+      'cockpit.yuanxi.macro.sources.title': '数据来源',
+      'cockpit.yuanxi.macro.sources.empty': '报告未列出数据来源',
+      'cockpit.yuanxi.macro.notes.title': '说明',
+      'cockpit.yuanxi.macro.limitations.title': '限制',
+      'cockpit.yuanxi.macro.online.title': '在线适应（历史回放 + 门控，非实盘反馈）',
+      'cockpit.yuanxi.macro.online.none': '尚未运行在线适应',
+      'cockpit.yuanxi.macro.online.steps': 'steps',
+      'cockpit.yuanxi.macro.online.accepted': 'accepted',
+      'cockpit.yuanxi.macro.online.rejected': 'rejected',
+      'cockpit.yuanxi.macro.online.beforeAfter': 'before → after acc',
+      'cockpit.yuanxi.macro.online.streamRange': '回放区间',
+      'cockpit.yuanxi.macro.error.status': '训练室状态读取失败',
+      'cockpit.yuanxi.macro.error.start': '启动训练失败',
+      'cockpit.yuanxi.macro.error.quick': '启动快速验证失败',
+      'cockpit.yuanxi.macro.error.stop': '停止训练失败',
+      'cockpit.yuanxi.macro.notice.started': '已开始 4 小时长训（研究预览；不改线上模型 / 纸面）',
+      'cockpit.yuanxi.macro.notice.quickStarted': '已开始快速验证（quick）',
+      'cockpit.yuanxi.macro.notice.stopped': '已请求停止训练；等待运行结束',
       'about.title': 'D-01 Cockpit · 量化',
       'about.tagline': '一台装好：读懂今天、按纪律执行、让 AI 接管。',
       'about.version': '版本',
@@ -663,6 +761,104 @@ window.__ModuleLoader__.load({
       'cockpit.yuanxi.run.banner.fallbackOtherBody': 'Check the Runtime & fallback settings below.',
       'cockpit.yuanxi.run.banner.autoOffTitle': 'No usable model signal and auto-fallback is off (autoFallback=false)',
       'cockpit.yuanxi.run.banner.autoOffBody': 'No new positions will be opened. Enable auto-fallback in Runtime & fallback below, or set "When the model is unavailable" to rules.',
+      'cockpit.yuanxi.macro.title': 'YUANSHI Training Room · Macro-enhanced model',
+      'cockpit.yuanxi.macro.tagResearch': 'Research preview',
+      'cockpit.yuanxi.macro.tagArch': 'CNN + multi-source macro',
+      'cockpit.yuanxi.macro.desc': 'Macro-enhanced model training on K-lines / time / oil / USD / Treasuries / VIX / equities / semiconductors / energy / China / spot / funding / stablecoins / compute / policy documents and more; actual coverage is whatever the report lists.',
+      'cockpit.yuanxi.macro.disclaimer': 'Research preview: training only writes state/yuanxi/macro/; it does not change live 171257 or take part in paper decisions. 65% is a target, not a guarantee (a miss is shown as-is).',
+      'cockpit.yuanxi.macro.start4h': 'Start 4-hour training',
+      'cockpit.yuanxi.macro.retrain4h': 'Retrain (4 hours)',
+      'cockpit.yuanxi.macro.quick': 'Quick validation',
+      'cockpit.yuanxi.macro.stop': 'Stop training',
+      'cockpit.yuanxi.macro.starting': 'Starting…',
+      'cockpit.yuanxi.macro.verifying': 'Validating…',
+      'cockpit.yuanxi.macro.stopping': 'Stopping…',
+      'cockpit.yuanxi.macro.phase.fetching': 'Fetching data',
+      'cockpit.yuanxi.macro.phase.training': 'Training',
+      'cockpit.yuanxi.macro.phase.validating': 'Validating',
+      'cockpit.yuanxi.macro.phase.online': 'Online adaptation',
+      'cockpit.yuanxi.macro.phase.done': 'Done',
+      'cockpit.yuanxi.macro.phase.stopped': 'Stopped',
+      'cockpit.yuanxi.macro.phase.error': 'Failed',
+      'cockpit.yuanxi.macro.phase.idle': 'Idle',
+      'cockpit.yuanxi.macro.phase.running': 'Running',
+      'cockpit.yuanxi.macro.epoch': 'epoch',
+      'cockpit.yuanxi.macro.elapsed': 'Elapsed',
+      'cockpit.yuanxi.macro.progressUnknown': 'Progress not reported',
+      'cockpit.yuanxi.macro.seed': 'seed',
+      'cockpit.yuanxi.macro.seedsDone': 'seeds done',
+      'cockpit.yuanxi.macro.metric.trainLoss': 'train loss',
+      'cockpit.yuanxi.macro.metric.valAcc': 'val acc',
+      'cockpit.yuanxi.macro.metric.highConf': 'val high-confidence acc',
+      'cockpit.yuanxi.macro.metric.valNet': 'val_net_mean',
+      'cockpit.yuanxi.macro.metric.best': 'best epoch / val acc',
+      'cockpit.yuanxi.macro.metric.testAcc': 'test acc',
+      'cockpit.yuanxi.macro.metric.testNet': 'test net',
+      'cockpit.yuanxi.macro.metric.testHighConf': 'test high-confidence acc',
+      'cockpit.yuanxi.macro.coverage': 'coverage',
+      'cockpit.yuanxi.macro.samples': 'samples',
+      'cockpit.yuanxi.macro.curves.trainLoss': 'Training loss (live)',
+      'cockpit.yuanxi.macro.curves.acc': 'Validation accuracy (live)',
+      'cockpit.yuanxi.macro.curves.highConf': 'High-confidence accuracy (live)',
+      'cockpit.yuanxi.macro.points': 'pts',
+      'cockpit.yuanxi.macro.logs.title': 'Training log',
+      'cockpit.yuanxi.macro.logs.recent': 'last 10 lines',
+      'cockpit.yuanxi.macro.logs.empty': 'No log yet',
+      'cockpit.yuanxi.macro.logs.lines': 'lines',
+      'cockpit.yuanxi.macro.data.title': 'Data',
+      'cockpit.yuanxi.macro.data.samples': 'samples',
+      'cockpit.yuanxi.macro.data.features': 'features',
+      'cockpit.yuanxi.macro.data.bars': 'bars',
+      'cockpit.yuanxi.macro.data.range': 'range',
+      'cockpit.yuanxi.macro.data.profiles': 'profiles',
+      'cockpit.yuanxi.macro.report.title': 'Training result',
+      'cockpit.yuanxi.macro.report.version': 'version',
+      'cockpit.yuanxi.macro.report.device': 'device',
+      'cockpit.yuanxi.macro.report.duration': 'duration',
+      'cockpit.yuanxi.macro.report.architecture': 'architecture',
+      'cockpit.yuanxi.macro.report.inputDim': 'input dim',
+      'cockpit.yuanxi.macro.report.seqLen': 'seqLen',
+      'cockpit.yuanxi.macro.report.epochs': 'epochs',
+      'cockpit.yuanxi.macro.report.createdAt': 'finished',
+      'cockpit.yuanxi.macro.overall.title': 'Overall',
+      'cockpit.yuanxi.macro.overall.acc': 'Overall direction accuracy',
+      'cockpit.yuanxi.macro.overall.net': 'Overall netMean',
+      'cockpit.yuanxi.macro.overall.highConf': 'Overall high-confidence acc',
+      'cockpit.yuanxi.macro.overall.samples': 'Overall samples',
+      'cockpit.yuanxi.macro.confidence.label': 'High-confidence definition',
+      'cockpit.yuanxi.macro.confidence.threshold': 'threshold',
+      'cockpit.yuanxi.macro.confidence.accuracy': 'accuracy',
+      'cockpit.yuanxi.macro.confidence.samples': 'samples',
+      'cockpit.yuanxi.macro.sources.unavailable': 'unavailable',
+      'cockpit.yuanxi.macro.goal.target': 'Target 65%: see the measured overall / high-confidence results; a miss is shown as-is.',
+      'cockpit.yuanxi.macro.goal.reached': '65% target met (coverage {coverage}, {samples} samples; high-confidence accuracy {acc})',
+      'cockpit.yuanxi.macro.goal.missed': '65% target not met — actual result (high-confidence accuracy {acc}, coverage {coverage}, {samples} samples)',
+      'cockpit.yuanxi.macro.goal.unknown': 'High-confidence results pending; 65% is a target, not a guarantee.',
+      'cockpit.yuanxi.macro.profiles.title': 'Per-profile results',
+      'cockpit.yuanxi.macro.profiles.empty': 'The report has no per-profile results',
+      'cockpit.yuanxi.macro.col.profile': 'Timeframe / profile',
+      'cockpit.yuanxi.macro.col.acc': 'Direction accuracy',
+      'cockpit.yuanxi.macro.col.highConf': 'High confidence (acc · coverage)',
+      'cockpit.yuanxi.macro.col.net': 'netMean',
+      'cockpit.yuanxi.macro.col.samples': 'samples',
+      'cockpit.yuanxi.macro.sources.title': 'Data sources',
+      'cockpit.yuanxi.macro.sources.empty': 'No data sources listed in the report',
+      'cockpit.yuanxi.macro.notes.title': 'Notes',
+      'cockpit.yuanxi.macro.limitations.title': 'Limitations',
+      'cockpit.yuanxi.macro.online.title': 'Online adaptation (historical replay + gating, not live feedback)',
+      'cockpit.yuanxi.macro.online.none': 'Online adaptation has not run yet',
+      'cockpit.yuanxi.macro.online.steps': 'steps',
+      'cockpit.yuanxi.macro.online.accepted': 'accepted',
+      'cockpit.yuanxi.macro.online.rejected': 'rejected',
+      'cockpit.yuanxi.macro.online.beforeAfter': 'before → after acc',
+      'cockpit.yuanxi.macro.online.streamRange': 'replay range',
+      'cockpit.yuanxi.macro.error.status': 'Failed to read training-room status',
+      'cockpit.yuanxi.macro.error.start': 'Failed to start training',
+      'cockpit.yuanxi.macro.error.quick': 'Failed to start quick validation',
+      'cockpit.yuanxi.macro.error.stop': 'Failed to stop training',
+      'cockpit.yuanxi.macro.notice.started': '4-hour training started (research preview; live model / paper untouched)',
+      'cockpit.yuanxi.macro.notice.quickStarted': 'Quick validation started',
+      'cockpit.yuanxi.macro.notice.stopped': 'Stop requested; waiting for the run to end',
       'about.title': 'D-01 Cockpit',
       'about.tagline': 'One install: read the tape, trade the plan, let an AI take over.',
       'about.version': 'Version',
@@ -1622,12 +1818,19 @@ window.__ModuleLoader__.load({
       const [yxEngineDraft, setYxEngineDraft] = useState('yuanshi')
       const [yxFallbackDraft, setYxFallbackDraft] = useState('rules')
       const [yxAutoFallbackDraft, setYxAutoFallbackDraft] = useState(true)
+      // 元始训练室（宏观增强模型）：独立轮询状态、忙碌键、错误/提示与手动刷新计数。
+      const [macro, setMacro] = useState(null)
+      const [macroBusy, setMacroBusy] = useState(null)
+      const [macroError, setMacroError] = useState(null)
+      const [macroNotice, setMacroNotice] = useState(null)
+      const [macroReload, setMacroReload] = useState(0)
       const [dragging, setDragging] = useState(false)
       const [narrow, setNarrow] = useState(false)
       const [uiConfig, setUiConfig] = useState(null)
       const bodyRef = useRef(null)
       const shellRef = useRef(null)
       const yxDraftRef = useRef(null)
+      const macroBusyRef = useRef(false)
 
       const setView = (v) => { setViewState(v); writePref({ view: v }) }
 
@@ -1745,6 +1948,79 @@ window.__ModuleLoader__.load({
             loadYuanxi()
           })
       }
+
+      // 元始训练室（宏观增强模型）：start/stop 直接 POST /d01/api/yuanxi/macro/*（credentials same-origin, JSON）。
+      // 成功后递增 macroReload → 轮询 effect 清旧 timer 并立即 GET status；失败只显示轻量错误、不清旧数据。
+      const macroPost = async (suffix, body) => {
+        const response = await fetch(`${QUANT_API}/yuanxi/macro/${suffix}`, {
+          method: 'POST', credentials: 'same-origin',
+          headers: { accept: 'application/json', 'content-type': 'application/json' },
+          body: JSON.stringify(body ?? {}),
+        })
+        let payload = null
+        try { payload = await response.json() } catch { /* non-JSON response */ }
+        if (!response.ok) {
+          const error = new Error(`${response.status} ${response.statusText}`)
+          error.payload = payload
+          throw error
+        }
+        if (payload && payload.ok === false) {
+          const error = new Error(yxErrorText({ payload }, 'request failed'))
+          error.payload = payload
+          throw error
+        }
+        return payload ?? {}
+      }
+      const macroAction = (kind, suffix, body, noticeKey, errorKey) => {
+        if (macroBusyRef.current) return
+        macroBusyRef.current = true
+        setMacroBusy(kind)
+        setMacroError(null)
+        setMacroNotice(null)
+        void macroPost(suffix, body)
+          .then(() => { setMacroNotice(t(noticeKey)) })
+          .catch((error) => { setMacroError(`${t(errorKey)}: ${yxErrorText(error, t(errorKey))}`) })
+          .finally(() => {
+            macroBusyRef.current = false
+            setMacroBusy(null)
+            setMacroReload((n) => n + 1)
+          })
+      }
+      const macroStart = (quick) => {
+        if (macroBusyRef.current) return
+        const body = quick ? { maxHours: 4, quick: true, online: false } : { maxHours: 4, quick: false, online: true }
+        macroAction(quick ? 'quick' : 'start', 'start', body, quick ? 'cockpit.yuanxi.macro.notice.quickStarted' : 'cockpit.yuanxi.macro.notice.started', quick ? 'cockpit.yuanxi.macro.error.quick' : 'cockpit.yuanxi.macro.error.start')
+      }
+      const macroStop = () => macroAction('stop', 'stop', {}, 'cockpit.yuanxi.macro.notice.stopped', 'cockpit.yuanxi.macro.error.stop')
+      const macroPhaseIsRunning = (phase) => ['fetching', 'training', 'validating', 'online'].includes(String(phase ?? '').toLowerCase())
+      const macroPollIsRunning = (data) => {
+        if (!data || typeof data !== 'object') return false
+        return data.running === true || macroPhaseIsRunning(data?.macro?.progress?.phase)
+      }
+
+      // 训练室独立轮询：仅元始视图激活；运行中 3s、空闲 10s（不占用现有 15s 元始 status 轮询）。
+      // 切换视图/卸载时 cleanup 清掉 timeout；请求失败只记轻量错误、保留上一份 macro 数据。
+      useEffect(() => {
+        if (view !== 'yuanxi') return
+        let alive = true
+        let timer = null
+        const poll = () => {
+          void readJson(`${QUANT_API}/yuanxi/macro/status`).then((data) => {
+            if (!alive) return
+            if (!data || typeof data !== 'object') throw new Error('invalid macro status')
+            if (data.ok === false) throw new Error(yxErrorText({ payload: data }, 'macro status unavailable'))
+            setMacro(data)
+            setMacroError(null)
+            timer = setTimeout(poll, macroPollIsRunning(data) ? 3000 : 10000)
+          }).catch((error) => {
+            if (!alive) return
+            setMacroError(`${t('cockpit.yuanxi.macro.error.status')}: ${yxErrorText(error, 'macro status unavailable')}`)
+            timer = setTimeout(poll, 10000)
+          })
+        }
+        poll()
+        return () => { alive = false; if (timer) clearTimeout(timer) }
+      }, [view, macroReload])
 
       useEffect(() => {
         let alive = true
@@ -2861,6 +3137,373 @@ window.__ModuleLoader__.load({
               h('span', { title: runDeviceTitle, style: { fontWeight: 650, color: runDeviceColor } }, runDeviceLabel)),
             h('div', { style: { wordBreak: 'break-word' } }, t('cockpit.yuanxi.run.deviceNote'))))
 
+        // ── 元始训练室 · 宏观增强模型（实时训练 / 结果；研究预览）────────────────────────
+        // 独立轮询 /yuanxi/macro/status（运行中 3s / 空闲 10s）；字段全部可选、缺失时降级；
+        // 训练只写 state/yuanxi/macro/，不改线上 171257、不参与 paper 决策；65% 是目标不是保证。
+        const macroData = macro && typeof macro === 'object' ? macro : null
+        const mBlock = macroData?.macro && typeof macroData.macro === 'object' ? macroData.macro : {}
+        const mProgress = mBlock.progress && typeof mBlock.progress === 'object' ? mBlock.progress : null
+        const mReport = mBlock.report && typeof mBlock.report === 'object' ? mBlock.report : null
+        const mOnline = (mBlock.online && typeof mBlock.online === 'object' ? mBlock.online : null) ?? (mReport?.online && typeof mReport.online === 'object' ? mReport.online : null)
+        const mPhaseRaw = String(mProgress?.phase ?? '').toLowerCase()
+        const mRunning = macroData?.running === true || macroPhaseIsRunning(mPhaseRaw)
+        const mPhaseKey = mRunning ? (mPhaseRaw || 'running') : (mPhaseRaw || (mReport ? 'done' : 'idle'))
+        const mEmpty = !mRunning && !mProgress && !mReport
+        const mNum = (v) => { if (v == null || v === '' || typeof v === 'boolean') return null; const n = Number(v); return Number.isFinite(n) ? n : null }
+        const mAcc = (v) => { const n = mNum(v); if (n == null) return '—'; return `${(n <= 1 ? n * 100 : n).toFixed(1)}%` }
+        const mBp = (v) => {
+          const n = mNum(v)
+          if (n == null) return '—'
+          const bp = n * 10000
+          if (Math.abs(bp) < 0.005) return '0.0 bp'
+          return `${bp > 0 ? '+' : ''}${bp.toFixed(Math.abs(bp) < 1 ? 2 : 1)} bp`
+        }
+        const mFmt = (v, digits = 4) => { const n = mNum(v); return n == null ? '—' : n.toFixed(digits) }
+        const mInt = (v) => { const n = mNum(v); return n == null ? '—' : String(Math.round(n)) }
+        const mDur = (sec) => {
+          const n = mNum(sec)
+          if (n == null) return '—'
+  const ms = n * 1000
+  if (ms >= 3600000) return `${Math.floor(ms / 3600000)}h ${Math.round((ms % 3600000) / 60000)}m`
+  if (ms >= 60000) return `${Math.floor(ms / 60000)}m ${Math.round((ms % 60000) / 1000)}s`
+  // `ms` is already milliseconds; print seconds here (37.68s -> "37.7s").
+  const seconds = ms / 1000
+  return `${seconds.toFixed(seconds < 10 ? 1 : 0)}s`
+}
+        const mNetColor = (v) => { const n = mNum(v); return n == null ? MUTED : n < 0 ? UP : n > 0 ? DOWN : MUTED }
+        const mTpl = (template, vars) => String(template ?? '').replace(/\{(\w+)\}/g, (whole, name) => (vars && vars[name] != null ? String(vars[name]) : whole))
+        // 高置信度指标总是与覆盖率、样本数一起展示（accuracy 只在覆盖子集上有意义）。
+        const mHcText = (hc, cov, hcSamples) => `${mAcc(hc)}${cov != null ? ` · ${t('cockpit.yuanxi.macro.coverage')} ${mAcc(cov)}` : ''}${hcSamples != null ? ` · ${mInt(hcSamples)} ${t('cockpit.yuanxi.macro.samples')}` : ''}`
+        const mTile = (label, value, color, title) => h('div', { title, style: { display: 'flex', flexDirection: 'column', gap: 2, padding: '6px 9px', borderRadius: 7, border: `1px solid ${LINE}`, minWidth: 92, flex: '1 1 104px' } },
+          h('span', { style: { fontSize: 9.5, color: MUTED, lineHeight: 1.4 } }, label),
+          h('span', { style: { fontSize: 11.5, fontWeight: 650, color: color ?? INK, lineHeight: 1.45, fontVariantNumeric: 'tabular-nums', wordBreak: 'break-word' } }, value))
+        const mSpark = (seriesList, { zero = false, label = 'chart' } = {}) => {
+          const valid = (Array.isArray(seriesList) ? seriesList : []).filter((s) => s && Array.isArray(s.values) && s.values.length >= 2 && s.values.every((v) => Number.isFinite(v)))
+          if (!valid.length) return null
+          const all = valid.flatMap((s) => s.values)
+          let lo = Math.min(...all)
+          let hi = Math.max(...all)
+          if (zero) { lo = Math.min(lo, 0); hi = Math.max(hi, 0) }
+          if (!Number.isFinite(lo) || !Number.isFinite(hi)) return null
+          if (lo === hi) { const pad = Math.abs(lo || 1) * 0.1 || 1; lo -= pad; hi += pad }
+          const W = 240
+          const H = 56
+          const padX = 4
+          const padY = 5
+          const px = (i, len) => padX + (len <= 1 ? 0 : (i / (len - 1)) * (W - padX * 2))
+          const py = (v) => padY + ((hi - v) / (hi - lo)) * (H - padY * 2)
+          return h('svg', { viewBox: `0 0 ${W} ${H}`, preserveAspectRatio: 'none', role: 'img', 'aria-label': label, style: { width: '100%', height: 58, display: 'block' } },
+            zero && lo <= 0 && hi >= 0
+              ? h('line', { x1: padX, x2: W - padX, y1: py(0), y2: py(0), stroke: MUTED, strokeWidth: 1, strokeDasharray: '3 3', vectorEffect: 'non-scaling-stroke', opacity: 0.75 })
+              : null,
+            valid.map((s, si) => h('polyline', {
+              key: `ms-${si}`,
+              points: s.values.map((v, i) => `${px(i, s.values.length).toFixed(1)},${py(v).toFixed(1)}`).join(' '),
+              fill: 'none', stroke: s.color ?? BRAND, strokeWidth: 1.7, strokeLinejoin: 'round', strokeLinecap: 'round',
+              strokeDasharray: s.dash ? '4 3' : undefined, vectorEffect: 'non-scaling-stroke',
+            })))
+        }
+        const mChartCard = (title, right, svg) => h('div', { style: { flex: '1 1 200px', minWidth: 170, padding: '8px 9px', borderRadius: 8, border: `1px solid ${LINE}`, display: 'flex', flexDirection: 'column', gap: 3 } },
+          h('div', { style: { display: 'flex', alignItems: 'baseline', gap: 6, flexWrap: 'wrap' } },
+            h('span', { style: { fontSize: 10, fontWeight: 650, color: MUTED } }, title),
+            right != null ? h('span', { style: { marginLeft: 'auto', fontSize: 10.5, fontWeight: 650, fontVariantNumeric: 'tabular-nums', color: INK } }, right) : null),
+          svg)
+
+        // 进度：epoch/totalEpochs 优先，其次 elapsedSec/maxHours；都没有时运行中显示 indeterminate。
+        const mEpoch = mNum(mProgress?.epoch)
+        const mTotalEpochs = mNum(mProgress?.totalEpochs)
+        const mElapsedSec = mNum(mProgress?.elapsedSec)
+        const mMaxHours = mNum(mProgress?.maxHours)
+        let mPct = null
+        if (mEpoch != null && mTotalEpochs != null && mTotalEpochs > 0) mPct = Math.max(0, Math.min(1, mEpoch / mTotalEpochs))
+        else if (mElapsedSec != null && mMaxHours != null && mMaxHours > 0) mPct = Math.max(0, Math.min(1, mElapsedSec / (mMaxHours * 3600)))
+        const mIndeterminate = mPct == null && mRunning
+
+        // 实时曲线
+        const mCurves = mProgress?.curves && typeof mProgress.curves === 'object' ? mProgress.curves : {}
+        const mCurveVals = (v) => (Array.isArray(v) ? v.map((x) => mNum(x)).filter((x) => x != null) : [])
+        const mTrainCurve = mCurveVals(mCurves.trainLoss ?? mCurves.train_loss)
+        const mAccCurve = mCurveVals(mCurves.valAcc ?? mCurves.val_acc)
+        const mHcCurve = mCurveVals(mCurves.valHighConfAcc ?? mCurves.val_high_conf_acc ?? mCurves.highConfAcc)
+        const mCharts = []
+        if (mTrainCurve.length >= 2) mCharts.push(mChartCard(t('cockpit.yuanxi.macro.curves.trainLoss'), mFmt(mTrainCurve[mTrainCurve.length - 1], 4), mSpark([{ values: mTrainCurve, color: WARN }], { label: t('cockpit.yuanxi.macro.curves.trainLoss') })))
+        if (mAccCurve.length >= 2) mCharts.push(mChartCard(t('cockpit.yuanxi.macro.curves.acc'), mAcc(mAccCurve[mAccCurve.length - 1]), mSpark([{ values: mAccCurve, color: BRAND }], { label: t('cockpit.yuanxi.macro.curves.acc') })))
+        if (mHcCurve.length >= 2) mCharts.push(mChartCard(t('cockpit.yuanxi.macro.curves.highConf'), mAcc(mHcCurve[mHcCurve.length - 1]), mSpark([{ values: mHcCurve, color: DOWN }], { label: t('cockpit.yuanxi.macro.curves.highConf') })))
+
+        // 数据 chips（progress.data 优先，否则 report.data）
+        const mDataRaw = (mProgress?.data && typeof mProgress.data === 'object' ? mProgress.data : null) ?? (mReport?.data && typeof mReport.data === 'object' ? mReport.data : null)
+        const mRange = (() => {
+          if (!mDataRaw) return ''
+          const r = mDataRaw.dateRange ?? mDataRaw.date_range ?? mDataRaw.range ?? null
+          if (r == null) return (mDataRaw.start != null && mDataRaw.end != null) ? `${yxTime(mDataRaw.start)} → ${yxTime(mDataRaw.end)}` : ''
+          if (typeof r === 'string') return r
+          if (Array.isArray(r)) return r.length >= 2 ? `${yxTime(r[0])} → ${yxTime(r[1])}` : yxText(r)
+          if (typeof r === 'object') {
+            const a = r.start ?? r.from ?? r.begin ?? r[0]
+            const b = r.end ?? r.to ?? r[1]
+            return (a != null || b != null) ? `${yxTime(a)} → ${yxTime(b)}` : yxDetail(r)
+          }
+          return yxText(r)
+        })()
+        const mProfilesRawData = mDataRaw?.profiles ?? null
+        const mDataProfileCount = Array.isArray(mProfilesRawData) ? mProfilesRawData.length : (mProfilesRawData && typeof mProfilesRawData === 'object' ? Object.keys(mProfilesRawData).length : mNum(mProfilesRawData))
+        const mDataChips = []
+        if (mDataRaw) {
+          if (mNum(mDataRaw.samples) != null) mDataChips.push(`${t('cockpit.yuanxi.macro.data.samples')} ${mInt(mDataRaw.samples)}`)
+          if (mNum(mDataRaw.features) != null) mDataChips.push(`${t('cockpit.yuanxi.macro.data.features')} ${mInt(mDataRaw.features)}`)
+          if (mNum(mDataRaw.bars) != null) mDataChips.push(`${t('cockpit.yuanxi.macro.data.bars')} ${mInt(mDataRaw.bars)}`)
+          if (mRange) mDataChips.push(`${t('cockpit.yuanxi.macro.data.range')} ${mRange}`)
+          if (mDataProfileCount != null) mDataChips.push(`${t('cockpit.yuanxi.macro.data.profiles')} ${mInt(mDataProfileCount)}`)
+        }
+
+        // 日志尾：最后 10 行；纯文本或 JSON 行 {ts,level,msg} 都兼容。
+        const mLogRaw = Array.isArray(mBlock.logTail) ? mBlock.logTail : []
+        const mLogText = (line) => {
+          if (typeof line === 'string') {
+            const trimmed = line.trim()
+            if (trimmed.startsWith('{')) {
+              try {
+                const obj = JSON.parse(trimmed)
+                if (obj && typeof obj === 'object') return [obj.ts != null ? yxTime(obj.ts) : '', obj.level ? `[${obj.level}]` : '', yxDetail(obj.msg ?? obj.message ?? '')].filter(Boolean).join(' ')
+              } catch { /* plain text */ }
+            }
+            return line
+          }
+          if (line && typeof line === 'object') return [line.ts != null ? yxTime(line.ts) : '', line.level ? `[${line.level}]` : '', yxDetail(line.msg ?? line.message ?? line)].filter(Boolean).join(' ')
+          return yxDetail(line)
+        }
+        const mLogs = mLogRaw.map(mLogText).filter((s) => s !== '').slice(-10)
+        const mLogTotal = mNum(mBlock.logLines) ?? mLogRaw.length
+
+        // report：overall / confidence / 目标 65% / 逐 profile / sources / notes / limitations
+        const mOverall = mReport?.overall && typeof mReport.overall === 'object' ? mReport.overall : {}
+        const mConf = mReport?.confidence && typeof mReport.confidence === 'object' ? mReport.confidence : {}
+        const mOverAcc = mOverall.acc ?? mOverall.accuracy ?? mOverall.direction_accuracy ?? null
+        const mOverNet = mOverall.netMean ?? mOverall.net_mean ?? mOverall.val_net_mean ?? null
+        const mOverHc = mOverall.highConfAcc ?? mOverall.high_conf_acc ?? mOverall.highConfidenceAcc ?? mConf.accuracy ?? null
+        const mOverCov = mOverall.highConfCoverage ?? mOverall.high_conf_coverage ?? mOverall.highConfidenceCoverage ?? mConf.coverage ?? null
+        const mOverSamples = mOverall.samples ?? mOverall.val_samples ?? mConf.samples ?? mReport?.data?.samples ?? null
+        const mOverHcSamples = mOverall.highConfSamples ?? mOverall.high_conf_samples ?? mConf.samples ?? null
+        const mGoal = (() => {
+          if (!mReport) return null
+          const acc = mNum(mOverHc)
+          if (acc == null) return { reached: false, unknown: true, color: MUTED, text: t('cockpit.yuanxi.macro.goal.unknown') }
+          const reached = (acc <= 1 ? acc * 100 : acc) >= 65
+          // 65% 是高置信度子集指标：样本数优先用高置信度样本数（与覆盖口径一致），没有时退回总体样本。
+          const vars = { acc: mAcc(mOverHc), coverage: mAcc(mOverCov), samples: mInt(mOverHcSamples ?? mOverSamples) }
+          return { reached, unknown: false, color: reached ? DOWN : WARN, text: reached ? mTpl(t('cockpit.yuanxi.macro.goal.reached'), vars) : mTpl(t('cockpit.yuanxi.macro.goal.missed'), vars) }
+        })()
+        const M_TF_ORDER = ['3m', '5m', '15m', '1h', '4h', '8h', '12h', '24h']
+        const mProfileRows = (() => {
+          const raw = mReport?.profiles
+          let entries = []
+          if (Array.isArray(raw)) entries = raw.map((p, i) => (p && typeof p === 'object' ? { key: String(p.key ?? p.profile ?? p.name ?? p.timeframe ?? `#${i + 1}`), ...p } : null)).filter(Boolean)
+          else if (raw && typeof raw === 'object') entries = Object.entries(raw).map(([key, p]) => ({ key, ...(p && typeof p === 'object' ? p : {}) }))
+          return entries.map((p, i) => {
+            const parts = String(p.key).split('|')
+            const pm = p.metrics && typeof p.metrics === 'object' ? p.metrics : p
+            return {
+              key: String(p.key), i,
+              tf: String(p.timeframe ?? p.tf ?? parts[0] ?? p.key),
+              hold: p.horizon ?? p.horizonBars ?? p.horizon_bars ?? (parts[1] != null ? parts[1] : null),
+              acc: p.acc ?? p.accuracy ?? p.direction_accuracy ?? pm.acc ?? pm.accuracy ?? pm.direction_accuracy ?? null,
+              hc: p.highConfAcc ?? p.high_conf_acc ?? p.highConfidenceAcc ?? pm.highConfAcc ?? pm.high_conf_acc ?? null,
+              cov: p.highConfCoverage ?? p.high_conf_coverage ?? p.highConfidenceCoverage ?? p.coverage ?? pm.highConfCoverage ?? pm.high_conf_coverage ?? pm.coverage ?? null,
+              hcSamples: p.highConfSamples ?? p.high_conf_samples ?? pm.highConfSamples ?? pm.high_conf_samples ?? null,
+              net: p.netMean ?? p.net_mean ?? p.val_net_mean ?? pm.netMean ?? pm.net_mean ?? pm.val_net_mean ?? null,
+              samples: p.samples ?? p.val_samples ?? pm.samples ?? pm.val_samples ?? null,
+            }
+          }).sort((a, b) => {
+            const ia = M_TF_ORDER.indexOf(a.tf)
+            const ib = M_TF_ORDER.indexOf(b.tf)
+            return (ia < 0 ? 99 : ia) - (ib < 0 ? 99 : ib) || (Number(a.hold) || 0) - (Number(b.hold) || 0) || a.i - b.i
+          })
+        })()
+        const mReportMeta = []
+        if (mReport) {
+          const pushMeta = (label, value) => { if (value != null && value !== '') mReportMeta.push(`${label} ${yxText(value)}`) }
+          pushMeta(t('cockpit.yuanxi.macro.report.version'), mReport.version)
+          pushMeta(t('cockpit.yuanxi.macro.report.device'), mReport.device)
+          pushMeta(t('cockpit.yuanxi.macro.report.duration'), mDur(mReport.elapsedSec ?? mReport.elapsed_sec))
+          pushMeta(t('cockpit.yuanxi.macro.report.architecture'), mReport.architecture)
+          pushMeta(t('cockpit.yuanxi.macro.report.inputDim'), mReport.inputDim ?? mReport.input_dim)
+          pushMeta(t('cockpit.yuanxi.macro.report.seqLen'), mReport.seqLen ?? mReport.seq_len)
+          pushMeta(t('cockpit.yuanxi.macro.report.epochs'), mReport.epochs)
+          pushMeta(t('cockpit.yuanxi.macro.report.createdAt'), mReport.createdAt != null ? yxTime(mReport.createdAt) : null)
+        }
+        const mSources = (() => {
+          const raw = mReport?.sources
+          if (!raw) return []
+          if (Array.isArray(raw)) return raw.map((s) => {
+            if (typeof s === 'string') return s
+            if (!s || typeof s !== 'object') return yxText(s)
+            const name = s.name ?? s.key ?? s.id ?? s.label ?? '—'
+            const detail = s.ok === false || s.error ? t('cockpit.yuanxi.macro.sources.unavailable') : (s.rows ?? s.bars ?? s.samples ?? s.count ?? s.status ?? null)
+            return detail != null ? `${name} (${yxText(detail)})` : yxText(name)
+          }).filter(Boolean)
+          if (typeof raw === 'object') return Object.entries(raw).map(([key, v]) => {
+            if (v == null || v === false) return null
+            if (typeof v === 'string') return `${key} (${v})`
+            if (v === true) return key
+            if (typeof v === 'object') {
+              if (v.ok === false || v.error) return `${key} (${t('cockpit.yuanxi.macro.sources.unavailable')})`
+              const detail = v.rows ?? v.bars ?? v.samples ?? v.count ?? v.status ?? v.message ?? null
+              return detail != null ? `${key} (${yxText(detail)})` : key
+            }
+            return `${key} (${yxText(v)})`
+          }).filter(Boolean)
+          return []
+        })()
+        const mAsList = (v) => {
+          if (Array.isArray(v)) return v.map((x) => yxDetail(x)).filter(Boolean)
+          if (typeof v === 'string' && v) return [v]
+          if (v && typeof v === 'object') return Object.values(v).map((x) => yxDetail(x)).filter(Boolean)
+          return []
+        }
+        const mNotes = mAsList(mReport?.notes)
+        const mLimits = mAsList(mReport?.limitations ?? mReport?.limitation)
+
+        const mPhaseText = (() => {
+          const key = `cockpit.yuanxi.macro.phase.${mPhaseKey}`
+          const label = t(key)
+          return label && label !== key ? label : mPhaseKey
+        })()
+        const mStartLabel = macroBusy === 'start' ? t('cockpit.yuanxi.macro.starting') : (mReport ? t('cockpit.yuanxi.macro.retrain4h') : t('cockpit.yuanxi.macro.start4h'))
+        const mQuickLabel = macroBusy === 'quick' ? t('cockpit.yuanxi.macro.verifying') : t('cockpit.yuanxi.macro.quick')
+        const mStopLabel = macroBusy === 'stop' ? t('cockpit.yuanxi.macro.stopping') : t('cockpit.yuanxi.macro.stop')
+
+        const mLive = (mRunning || mProgress)
+          ? h('div', { 'data-macro-live': 'true', style: { display: 'flex', flexDirection: 'column', gap: 8, borderTop: `1px dashed ${LINE}`, paddingTop: 9 } },
+            h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 10.5, color: MUTED } },
+              h('span', { style: { fontWeight: 650, color: INK } }, mPhaseText),
+              (mEpoch != null || mTotalEpochs != null)
+                ? h('span', null, `${t('cockpit.yuanxi.macro.epoch')} ${mEpoch != null ? mInt(mEpoch) : '—'}${mTotalEpochs != null ? ` / ${mInt(mTotalEpochs)}` : ''}`)
+                : null,
+              mElapsedSec != null ? h('span', null, `${t('cockpit.yuanxi.macro.elapsed')} ${mDur(mElapsedSec)}${mMaxHours != null ? ` / ${yxText(mMaxHours)}h` : ''}`) : null,
+              mProgress?.seed != null ? h('span', null, `${t('cockpit.yuanxi.macro.seed')} ${yxText(mProgress.seed)}`) : null,
+              mProgress?.seedsDone != null ? h('span', null, `${t('cockpit.yuanxi.macro.seedsDone')} ${yxText(mProgress.seedsDone)}`) : null,
+              h('span', { style: { marginLeft: 'auto', fontVariantNumeric: 'tabular-nums' } }, mPct != null ? `${Math.round(mPct * 100)}%` : (mRunning ? t('cockpit.yuanxi.macro.progressUnknown') : ''))),
+            h('div', { role: 'progressbar', 'aria-valuemin': 0, 'aria-valuemax': 100, 'aria-valuenow': mPct != null ? Math.round(mPct * 100) : undefined, style: { height: 5, borderRadius: 999, background: 'rgba(127,127,127,0.20)', overflow: 'hidden' } },
+              h('div', { 'data-macro-progress': mPct != null ? 'determinate' : 'indeterminate', style: { height: '100%', width: mPct != null ? `${Math.max(2, Math.round(mPct * 100))}%` : '100%', background: mIndeterminate ? 'repeating-linear-gradient(45deg, rgba(59,130,246,0.55) 0 6px, rgba(59,130,246,0.18) 6px 12px)' : (mPhaseKey === 'error' ? UP : BRAND), borderRadius: 999 } })),
+            (mProgress?.message || mProgress?.error)
+              ? h('div', { style: { fontSize: 10.5, color: mProgress?.error ? UP : MUTED, lineHeight: 1.55, wordBreak: 'break-word' } },
+                mProgress?.error ? `${t('cockpit.yuanxi.macro.phase.error')}: ${yxDetail(mProgress.error)}${mProgress?.message ? ` · ${yxDetail(mProgress.message)}` : ''}` : yxDetail(mProgress.message))
+              : null,
+            h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 6 } },
+              mTile(t('cockpit.yuanxi.macro.metric.trainLoss'), mFmt(mProgress?.trainLoss, 4)),
+              mTile(t('cockpit.yuanxi.macro.metric.valAcc'), mAcc(mProgress?.valAcc)),
+              mTile(t('cockpit.yuanxi.macro.metric.highConf'), mHcText(mProgress?.valHighConfAcc, mProgress?.valHighConfCoverage)),
+              mTile(t('cockpit.yuanxi.macro.metric.valNet'), mBp(mProgress?.valNetMean), mNetColor(mProgress?.valNetMean)),
+              mTile(t('cockpit.yuanxi.macro.metric.best'), `${mProgress?.bestEpoch != null ? mInt(mProgress.bestEpoch) : '—'} · ${mAcc(mProgress?.bestValAcc)}`),
+              mProgress?.testAcc != null ? mTile(t('cockpit.yuanxi.macro.metric.testAcc'), mAcc(mProgress.testAcc)) : null,
+              mProgress?.testNetMean != null ? mTile(t('cockpit.yuanxi.macro.metric.testNet'), mBp(mProgress.testNetMean), mNetColor(mProgress.testNetMean)) : null,
+              mProgress?.testHighConfAcc != null ? mTile(t('cockpit.yuanxi.macro.metric.testHighConf'), mHcText(mProgress.testHighConfAcc, mProgress.testHighConfCoverage)) : null),
+            mCharts.length ? h('div', { 'data-macro-curves': 'true', style: { display: 'flex', gap: 8, flexWrap: 'wrap' } }, mCharts) : null)
+          : null
+
+        const mProfileTable = mProfileRows.length
+          ? h('div', { style: { overflowX: 'auto' } },
+            h('table', { style: { width: '100%', minWidth: 640, borderCollapse: 'collapse', fontVariantNumeric: 'tabular-nums' } },
+              h('thead', null, h('tr', null,
+                th(t('cockpit.yuanxi.macro.col.profile')), th(t('cockpit.yuanxi.macro.col.acc')), th(t('cockpit.yuanxi.macro.col.highConf')), th(t('cockpit.yuanxi.macro.col.net')), th(t('cockpit.yuanxi.macro.col.samples')))),
+              h('tbody', null, mProfileRows.map((p) => {
+                const hcNum = mNum(p.hc)
+                const hcPct = hcNum == null ? null : (hcNum <= 1 ? hcNum * 100 : hcNum)
+                const nameCell = h('div', { style: { display: 'flex', flexDirection: 'column', gap: 1 } },
+                  h('span', { style: { fontWeight: 600, color: INK, whiteSpace: 'nowrap' } }, `${p.tf}${p.hold != null ? ` · H${p.hold}` : ''}`),
+                  p.key !== `${p.tf}|${p.hold}` ? h('span', { style: { fontSize: 9, color: MUTED } }, p.key) : null)
+                return h('tr', { key: p.key, 'data-macro-profile': p.key },
+                  td(nameCell),
+                  td(mAcc(p.acc)),
+                  td(h('span', { style: { color: hcPct != null && hcPct >= 65 ? DOWN : INK, fontWeight: 650 } }, mHcText(p.hc, p.cov, p.hcSamples))),
+                  td(h('span', { style: { color: mNetColor(p.net), fontWeight: 600 } }, mBp(p.net))),
+                  td(mInt(p.samples)))
+              }))))
+          : h('div', { style: { fontSize: 10.5, color: MUTED } }, t('cockpit.yuanxi.macro.profiles.empty'))
+
+        const mReportSection = mReport
+          ? h('div', { 'data-macro-report': 'true', style: { display: 'flex', flexDirection: 'column', gap: 8, borderTop: `1px dashed ${LINE}`, paddingTop: 9 } },
+            h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' } },
+              h('span', { style: { fontSize: 11.5, fontWeight: 650, color: INK } }, t('cockpit.yuanxi.macro.report.title')),
+              mReportMeta.map((text) => chip(text, MUTED, true))),
+            h('div', { style: { fontSize: 10.5, color: MUTED, lineHeight: 1.6 } }, t('cockpit.yuanxi.macro.goal.target')),
+            mGoal ? h('div', { 'data-macro-goal': mGoal.reached ? 'reached' : (mGoal.unknown ? 'unknown' : 'missed'), style: { fontSize: 11, fontWeight: 650, color: mGoal.color, lineHeight: 1.55, wordBreak: 'break-word' } }, mGoal.text) : null,
+            h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 6 } },
+              mTile(t('cockpit.yuanxi.macro.overall.acc'), mAcc(mOverAcc)),
+              mTile(t('cockpit.yuanxi.macro.overall.net'), mBp(mOverNet), mNetColor(mOverNet)),
+              mTile(t('cockpit.yuanxi.macro.overall.highConf'), mHcText(mOverHc, mOverCov, mOverHcSamples)),
+              mTile(t('cockpit.yuanxi.macro.overall.samples'), mInt(mOverSamples))),
+            (mConf.threshold != null || mConf.coverage != null || mConf.accuracy != null || mConf.samples != null)
+              ? h('div', { style: { fontSize: 10.5, color: MUTED, lineHeight: 1.55, wordBreak: 'break-word' } },
+                `${t('cockpit.yuanxi.macro.confidence.label')}: ${t('cockpit.yuanxi.macro.confidence.threshold')} ${mAcc(mConf.threshold)} · ${t('cockpit.yuanxi.macro.coverage')} ${mAcc(mConf.coverage)} · ${t('cockpit.yuanxi.macro.confidence.accuracy')} ${mAcc(mConf.accuracy)} · ${t('cockpit.yuanxi.macro.confidence.samples')} ${mInt(mConf.samples)}`)
+              : null,
+            h('div', { style: { display: 'flex', flexDirection: 'column', gap: 5 } },
+              h('div', { style: { fontSize: 11, fontWeight: 650, color: INK } }, t('cockpit.yuanxi.macro.profiles.title')),
+              mProfileTable),
+            h('div', { style: { display: 'flex', flexDirection: 'column', gap: 3 } },
+              h('div', { style: { fontSize: 11, fontWeight: 650, color: INK } }, t('cockpit.yuanxi.macro.sources.title')),
+              mSources.length
+                ? h('div', { style: { display: 'flex', gap: 5, flexWrap: 'wrap' } }, mSources.map((s, i) => chip(s, MUTED, true)))
+                : h('div', { style: { fontSize: 10.5, color: MUTED } }, t('cockpit.yuanxi.macro.sources.empty'))),
+            (mNotes.length || mLimits.length)
+              ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 3, fontSize: 10.5, color: MUTED, lineHeight: 1.6 } },
+                mNotes.length ? h('div', { style: { wordBreak: 'break-word' } }, h('span', { style: { fontWeight: 650, color: INK } }, `${t('cockpit.yuanxi.macro.notes.title')}: `), mNotes.join(' · ')) : null,
+                mLimits.length ? h('div', { style: { wordBreak: 'break-word' } }, h('span', { style: { fontWeight: 650, color: INK } }, `${t('cockpit.yuanxi.macro.limitations.title')}: `), mLimits.join(' · ')) : null)
+              : null)
+          : null
+
+        const mOnlineSection = (mReport || mOnline)
+          ? h('div', { 'data-macro-online': 'true', style: { borderTop: `1px dashed ${LINE}`, paddingTop: 8, display: 'flex', flexDirection: 'column', gap: 4 } },
+            h('div', { style: { fontSize: 11, fontWeight: 650, color: INK } }, t('cockpit.yuanxi.macro.online.title')),
+            mOnline
+              ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 3, fontSize: 10.5, color: MUTED, lineHeight: 1.6 } },
+                h('div', { style: { display: 'flex', gap: 10, flexWrap: 'wrap' } },
+                  h('span', null, `${t('cockpit.yuanxi.macro.online.steps')} ${mInt(mOnline.steps)}`),
+                  h('span', null, `${t('cockpit.yuanxi.macro.online.accepted')} ${mInt(mOnline.accepted)}`),
+                  h('span', null, `${t('cockpit.yuanxi.macro.online.rejected')} ${mInt(mOnline.rejected)}`),
+                  h('span', { style: { color: INK, fontWeight: 600 } }, `${t('cockpit.yuanxi.macro.online.beforeAfter')} ${mAcc(mOnline.beforeAcc)} → ${mAcc(mOnline.afterAcc)}`)),
+                mOnline.streamRange != null
+                  ? h('div', { style: { wordBreak: 'break-word' } }, `${t('cockpit.yuanxi.macro.online.streamRange')}: ${mOnline.streamRange && typeof mOnline.streamRange === 'object' && !Array.isArray(mOnline.streamRange) ? `${yxTime(mOnline.streamRange.start ?? mOnline.streamRange.from)} → ${yxTime(mOnline.streamRange.end ?? mOnline.streamRange.to)}${mOnline.streamRange.samples != null ? ` · ${mInt(mOnline.streamRange.samples)} ${t('cockpit.yuanxi.macro.samples')}` : ''}` : yxDetail(mOnline.streamRange)}`)
+                  : null,
+                mOnline.notes != null ? h('div', { style: { wordBreak: 'break-word' } }, yxDetail(mOnline.notes)) : null)
+              : h('div', { style: { fontSize: 10.5, color: MUTED } }, t('cockpit.yuanxi.macro.online.none')))
+          : null
+
+        const mLogsSection = (mRunning || mLogs.length)
+          ? h('div', { 'data-macro-logs': 'true', style: { borderTop: `1px dashed ${LINE}`, paddingTop: 8, display: 'flex', flexDirection: 'column', gap: 4 } },
+            h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+              h('span', { style: { fontSize: 11, fontWeight: 650, color: INK } }, t('cockpit.yuanxi.macro.logs.title')),
+              h('span', { style: { fontSize: 9.5, color: MUTED } }, `${t('cockpit.yuanxi.macro.logs.recent')} · ${mLogs.length}/${mLogTotal} ${t('cockpit.yuanxi.macro.logs.lines')}`)),
+            mLogs.length
+              ? h('div', { style: { maxHeight: 150, overflowY: 'auto', padding: '7px 9px', borderRadius: 6, border: `1px solid ${LINE}`, background: 'rgba(127,127,127,0.08)', fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace', fontSize: 10, lineHeight: 1.55, color: INK, whiteSpace: 'pre-wrap', wordBreak: 'break-word' } },
+                mLogs.map((line, i) => h('div', { key: `mlog-${i}` }, line)))
+              : h('div', { style: { fontSize: 10.5, color: MUTED, lineHeight: 1.55, wordBreak: 'break-word' } }, mProgress?.message ? yxDetail(mProgress.message) : t('cockpit.yuanxi.macro.logs.empty')))
+          : null
+
+        const macroCard = h('div', { 'data-macro-card': 'true', style: { ...cardStyle, border: `1px solid ${WARN}`, gap: 9 } },
+          h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+            h('span', { style: { fontSize: 13, fontWeight: 700, color: INK, letterSpacing: '0.01em' } }, `◆ ${t('cockpit.yuanxi.macro.title')}`),
+            chip(t('cockpit.yuanxi.macro.tagResearch'), BRAND),
+            chip(t('cockpit.yuanxi.macro.tagArch'), BRAND),
+            chip(mPhaseText, mRunning ? WARN : mPhaseKey === 'error' ? UP : mReport ? DOWN : MUTED),
+            macroData?.pid != null ? h('span', { style: { fontSize: 10, color: MUTED } }, `pid ${yxText(macroData.pid)}`) : null,
+            h('div', { style: { marginLeft: 'auto', display: 'flex', gap: 6, flexWrap: 'wrap' } },
+              mRunning
+                ? actionBtn(mStopLabel, macroStop, { primary: true, disabled: !!macroBusy })
+                : [
+                  actionBtn(mStartLabel, () => macroStart(false), { primary: true, disabled: !!macroBusy }),
+                  actionBtn(mQuickLabel, () => macroStart(true), { disabled: !!macroBusy }),
+                ])),
+          h('div', { style: { fontSize: 10.5, color: MUTED, lineHeight: 1.6, wordBreak: 'break-word' } }, t('cockpit.yuanxi.macro.disclaimer')),
+          macroError ? h('div', { role: 'alert', style: { fontSize: 10.5, color: UP, lineHeight: 1.55, wordBreak: 'break-word' } }, macroError) : null,
+          macroNotice && !macroError ? h('div', { style: { fontSize: 10.5, color: DOWN, lineHeight: 1.55, wordBreak: 'break-word' } }, macroNotice) : null,
+          mEmpty ? h('div', { style: { fontSize: 11, color: INK, lineHeight: 1.65, wordBreak: 'break-word' } }, t('cockpit.yuanxi.macro.desc')) : null,
+          mDataChips.length ? h('div', { 'data-macro-data': 'true', style: { display: 'flex', gap: 5, flexWrap: 'wrap' } }, mDataChips.map((c, i) => chip(c, MUTED, true))) : null,
+          mLive,
+          mReportSection,
+          mOnlineSection,
+          mLogsSection)
+
         const forecastCard = h('div', { style: cardStyle },
           sectionTitle(t('cockpit.yuanxi.forecasts'), h('span', { style: { fontSize: 10, color: MUTED } }, String(forecasts.filter(rowHasData).length))),
           forecasts.length && hasForecastData
@@ -2966,7 +3609,7 @@ window.__ModuleLoader__.load({
             : h('div', { style: { fontSize: 11, color: MUTED, padding: '4px 0' } }, t('cockpit.yuanxi.jobs.empty')))
 
         body = h('div', { style: { flex: 1, minHeight: 0, overflow: 'auto', padding: 16, display: 'flex', flexDirection: 'column', gap: 14 } },
-          statusCard, runBanner, unifiedCard, runCard, configCard, forecastCard, modelCard, jobsCard)
+          statusCard, runBanner, unifiedCard, macroCard, runCard, configCard, forecastCard, modelCard, jobsCard)
       } else if (view === 'market') {
         body = h('div', { style: { flex: 1, minHeight: 0, height: '100%', overflow: 'hidden' } },
           h(marketPanel, { t: marketT, locale }))

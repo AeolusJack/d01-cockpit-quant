@@ -377,5 +377,11 @@ node scripts\yuanshi-control.mjs train-unified --timeframes 3m,15m,1h,12h --hori
 
 - 默认 `YUANSHI_DEVICE=auto`：有可用 CUDA（NVIDIA + CUDA 版 torch）用 GPU，否则用 CPU；`cpu` 强制 CPU，`cuda` 要求 GPU。**没有 GPU 不是切到 `rules` 的条件**：统一模型在 CPU 上仍可训练/推理，只是慢；想不用模型时显式 `engine=rules`。
 - 旧 `ys`/`mtf` 仍用 CPU（`legacy_device=cpu`），不因 `YUANSHI_DEVICE=cuda` 改用 GPU。
-- macOS 没有 1.0.53/1.0.54 Windows 安装版；用 DSH 插件或仓库 `.sh` 脚本 + CPU 版 torch，`auto` 会选 CPU。具体见 [RUNTIME-COMPATIBILITY.md](RUNTIME-COMPATIBILITY.md) 第 2、5 节与 [RELEASING.md](RELEASING.md)。
-- 发版/安装包/`latest.yml`/更新通道见 [RELEASING.md](RELEASING.md) 与 [WINDOWS-APP.md](WINDOWS-APP.md) 第 11–14 节；1.0.54 的改动见 [RELEASE-NOTES-v1.0.54.md](RELEASE-NOTES-v1.0.54.md)。
+- macOS 没有 1.0.53/1.0.54/1.0.55 Windows 安装版；用 DSH 插件或仓库 `.sh` 脚本 + CPU 版 torch，`auto` 会选 CPU。具体见 [RUNTIME-COMPATIBILITY.md](RUNTIME-COMPATIBILITY.md) 第 2、5 节与 [RELEASING.md](RELEASING.md)。
+- 发版/安装包/`latest.yml`/更新通道见 [RELEASING.md](RELEASING.md) 与 [WINDOWS-APP.md](WINDOWS-APP.md) 第 11–14 节；1.0.55 的改动见 [RELEASE-NOTES-v1.0.55.md](RELEASE-NOTES-v1.0.55.md)；1.0.54 见 [RELEASE-NOTES-v1.0.54.md](RELEASE-NOTES-v1.0.54.md)。
+
+## 16. 元始训练室（1.0.55，宏观增强研究模型）
+
+1.0.55 的元始页新增「元始训练室 · 宏观增强模型」，是独立研究线（Project-YUANSHI/tools/yuanshi_macro/）：116 维多源输入（K 线技术、跨资产宏观、加密/链上代理、Federal Register 政策计数、时间/事件）、1D CNN + MLP（137,122 参数）。它只写 <状态根>/state/yuanxi/macro/，**不注册进 /v1/unified/models、不改 active map、不参与 /v1/unified/forecast 或 paper**；线上仍是 171257。
+
+真实结果：**65% 未达到**——所有 run 的 test overall acc 0.492–0.524、20% 高置信档 0.485–0.571、10% 档最高 0.586；netMean 全负（约 −0.0016 到 −0.0023），低于 alwaysDown 基线；--online 是历史 walk-forward + 独立滚动 holdout 门控回放，不是实盘反馈，“越用越强”不保证；model.pt 尚未接入推理。数据源限制（无完整新闻/政治库；政策=Federal Register 关键词+事件日历+资产代理）、逐 profile/online 表、训练室命令与限制见 [YUANSHI-MACRO.md](YUANSHI-MACRO.md)；1.0.55 改动与安装包见 [RELEASE-NOTES-v1.0.55.md](RELEASE-NOTES-v1.0.55.md)。

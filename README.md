@@ -70,14 +70,14 @@ npm run dmg         # universal .app + DMG
 
 ## Windows 桌面应用
 
-**安装版（推荐）**：`D-01-Cockpit-Setup-1.0.54.exe`（当前版本；大小与 SHA-256 以 [v1.0.54 Release](https://github.com/AeolusJack/d01-cockpit-quant/releases/tag/v1.0.54) 资产与 [RELEASE-NOTES-v1.0.54.md](docs/RELEASE-NOTES-v1.0.54.md) 为准）。按用户安装到 `%LOCALAPPDATA%\Programs\`，无需管理员，创建桌面/开始菜单快捷方式。上一版 [v1.0.53 Release](https://github.com/AeolusJack/d01-cockpit-quant/releases/tag/v1.0.53) 保留，供手动重装/回滚。
+**安装版（推荐）**：`D-01-Cockpit-Setup-1.0.55.exe`（当前版本；115,465,922 字节，SHA-256 `7A1925608F9F0390BF94F46E43E62E7F3D9ED157EC2FC669CCEA70BC1A9932B7`；见 [v1.0.55 Release](https://github.com/AeolusJack/d01-cockpit-quant/releases/tag/v1.0.55) 与 [RELEASE-NOTES-v1.0.55.md](docs/RELEASE-NOTES-v1.0.55.md)）。按用户安装到 `%LOCALAPPDATA%\Programs\`，无需管理员，创建桌面/开始菜单快捷方式。上一版 [v1.0.54 Release](https://github.com/AeolusJack/d01-cockpit-quant/releases/tag/v1.0.54) 保留，供手动重装/回滚。
 
-- **应用内更新**：安装一次后，标题栏右上角的更新按钮会显示 `v1.0.53 · 已是最新` / `发现新版本 vX · 点击更新` / `正在下载 xx%` / `重启安装`；点击后自动下载并重启安装，不需要再下载 zip/解压。已装 1.0.53 可直接更新到 1.0.54（1.0.53 → 1.0.54 的实测时间线由 lead 在发布前补入 Release 说明）。升级保留状态目录里的模型、缓存、纸面账本与配置。
+- **应用内更新**：安装一次后，标题栏右上角的更新按钮会显示 `v1.0.55 · 已是最新` / `发现新版本 vX · 点击更新` / `正在下载 xx%` / `重启安装`；点击后自动下载并重启安装，不需要再下载 zip/解压。已装 1.0.54 可直接更新到 1.0.55（已实测：18:52:18 下载 75% → 18:52:20 完成 → 18:52:21 安装 → 18:52:31 新进程 `current=1.0.55`；详见 [RELEASE-NOTES-v1.0.55.md](docs/RELEASE-NOTES-v1.0.55.md)）；已装 1.0.53 也可经更新通道到 1.0.55。升级保留状态目录里的模型、缓存、纸面账本与配置。
 - 旧版 Windows x64 便携包仍在 `apps/desktop/dist/`（`D-01 Cockpit-win32-x64/`、`D-01 Cockpit-1.0.51-win32-x64.zip`，约 144 MiB）；便携包不参与应用内更新。
 - 应用自动探测/复用 `http://127.0.0.1:8787` 的 YUANSHI 服务；没有则用本机带 `torch`/`numpy` 的 Python 启动（随包 `runtime/yuanxi`，不内嵌 Python/torch，找不到时不阻塞开窗）。
 - 与 DSH 插件共用状态根与账本（`D01_STATE_DIR`，默认 `~/.dsh/d01-quant`）；`YUANSHI_PYTHON` 指定 Python，`YUANSHI_DEVICE=cpu` 强制 CPU；单写者锁与只读语义不变。
 - 应用只启动服务，不改 `yuanxi.engine`；统一模型训练/切换用仓库脚本或预置演示状态。1.0.54 起元始页有「运行与回退」控件与提示：默认优先 GPU + `engine=yuanshi`，无 CUDA 自动用 CPU（仍跑统一模型），模型无有效信号时按 `autoFallback`/`fallbackEngine` 回退经典规则（`rules`）或不开新仓（`flat`）；也可直接 `engine=rules`。矩阵、配置和提示见 [`docs/RUNTIME-COMPATIBILITY.md`](docs/RUNTIME-COMPATIBILITY.md)。
-- 完整说明、打包、验证与限制见 [`docs/WINDOWS-APP.md`](docs/WINDOWS-APP.md)；演示流程见 [`docs/YUANSHI-DEMO.md`](docs/YUANSHI-DEMO.md)；发版步骤见 [`docs/RELEASING.md`](docs/RELEASING.md)；1.0.54 改动见 [`docs/RELEASE-NOTES-v1.0.54.md`](docs/RELEASE-NOTES-v1.0.54.md)。
+- 完整说明、打包、验证与限制见 [`docs/WINDOWS-APP.md`](docs/WINDOWS-APP.md)；演示流程见 [`docs/YUANSHI-DEMO.md`](docs/YUANSHI-DEMO.md)；发版步骤见 [`docs/RELEASING.md`](docs/RELEASING.md)；1.0.55 改动见 [`docs/RELEASE-NOTES-v1.0.55.md`](docs/RELEASE-NOTES-v1.0.55.md)；1.0.54 改动见 [`docs/RELEASE-NOTES-v1.0.54.md`](docs/RELEASE-NOTES-v1.0.54.md)。
 
 发布新版本：改 `apps/desktop/package.json` 的 `version` → 在 `apps/desktop` 先 `node build.mjs`（更新 runtime/、runtime/yuanxi/；`make-installer` 不会自动跑）→ `node scripts/make-installer.mjs` → 把 `dist-installer/` 的 `D-01-Cockpit-Setup-<version>.exe`、`.exe.blockmap`、`latest.yml` 上传到新的非 draft、非 prerelease GitHub Release。完整步骤、检查清单与常见失败见 [`docs/RELEASING.md`](docs/RELEASING.md)，机制细节见 [WINDOWS-APP.md](docs/WINDOWS-APP.md) 第 11–14 节。
 
@@ -136,8 +136,9 @@ D-01 通过独立运行的 YUANSHI 模型服务使用三类模型：`engine=yuan
 - **命名与回退**：引擎名 `yuanshi` 与模型版本 `ys-unified-*` 是两个命名；模型版本前缀、`kind:"unified"`、`/v1/unified/*`、`train-unified` 命令名不变。引擎默认 `yuanshi`、`autoFallback=true`、`fallbackEngine=rules`；模型无有效信号时回退经典规则，`flat` 不开新仓，`autoFallback:false` 不回退；恢复后自动切回模型。配置走元始页「运行与回退」或 `POST /d01/api/yuanxi/config` 的 `{engine, autoFallback, fallbackEngine}`。机器矩阵与常见问题见 [运行环境与回退](docs/RUNTIME-COMPATIBILITY.md)。
 - **当前结果**：2026-12-17 17:13Z 演示快照下，统一模型 8 个 profile 中 **`4h`、`8h`、`12h` 通过验证门并 active**（`12h` acc≈0.5350、`val_net_mean`≈+2.85e−4；`4h`≈0.5174/+4.86e−5；`8h`≈0.5342/+8.14e−5），`3m/5m/15m/1h/24h` 为 `rejected`，不是可交易模型（24h 净收益转正但方向准确率 0.4932 < 0.50）。**过门集合不是固定的**：17:26Z 无 active 干净状态 + 旧缓存复跑得到 `ys-unified-20261217-172623`，仅 `12h`、`24h` 过门（4h/8h 本次未过），auto 选 12h。逐周期上下文版 MTF（legacy）只有 `12h` 过门；`ys` 永续模型 2026-11 至 12 的样本外研究为负。单次留出、15m/5m 仍需改进；默认不自动晋升、不自动开通实盘，不保证收益。
 - **效果界面**：驾驶舱「元始」页新增「统一模型效果」：GPU/CPU、版本、架构、输入维度、8 周期表（准确率、`val_net_mean`、`val_loss`、验证样本、交易数、gate），点击周期看验证累计收益曲线、训练损失与低/高波动分桶。
+- **元始训练室（1.0.55，研究预览）**：元始页新增「元始训练室 · 宏观增强模型」：多源宏观 + 1D CNN 研究模型，可开始 4 小时长训/快速验证/停止，实时看 epoch、loss、val acc、高置信度 acc+覆盖、逐 profile 与 online 回放。只写 `<状态根>/state/yuanxi/macro/`，**不改变线上 171257、不参与 paper**；**65% 目标未达到**（真实 test overall 0.492–0.524、20% 高置信档 0.485–0.571、10% 档最高 0.586、netMean 全负），详见 [YUANSHI-MACRO.md](docs/YUANSHI-MACRO.md)。
 
-用法见 [YUANSHI 快速开始](docs/YUANSHI-QUICKSTART.md)；统一模型架构、真实结果、GPU/缓存/接口/界面见 [YUANSHI 统一模型](docs/YUANSHI-UNIFIED.md)；无 GPU/Mac/规则引擎/回退见 [运行环境与回退](docs/RUNTIME-COMPATIBILITY.md)；发版与安装版见 [发版手册](docs/RELEASING.md)、[1.0.54 Release 说明](docs/RELEASE-NOTES-v1.0.54.md)；演示见 [YUANSHI 演示](docs/YUANSHI-DEMO.md)；legacy 见 [YUANSHI 接入（ys）](docs/YUANSHI-INTEGRATION.md) 与 [YUANSHI 多周期（mtf）](docs/YUANSHI-MULTI-TIMEFRAME.md)。
+用法见 [YUANSHI 快速开始](docs/YUANSHI-QUICKSTART.md)；统一模型架构、真实结果、GPU/缓存/接口/界面见 [YUANSHI 统一模型](docs/YUANSHI-UNIFIED.md)；宏观增强研究模型见 [YUANSHI-MACRO](docs/YUANSHI-MACRO.md)；无 GPU/Mac/规则引擎/回退见 [运行环境与回退](docs/RUNTIME-COMPATIBILITY.md)；发版与安装版见 [发版手册](docs/RELEASING.md)、[1.0.55 Release 说明](docs/RELEASE-NOTES-v1.0.55.md)；演示见 [YUANSHI 演示](docs/YUANSHI-DEMO.md)；legacy 见 [YUANSHI 接入（ys）](docs/YUANSHI-INTEGRATION.md) 与 [YUANSHI 多周期（mtf）](docs/YUANSHI-MULTI-TIMEFRAME.md)。
 
 ---
 

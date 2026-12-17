@@ -399,6 +399,10 @@ function createCockpitHarness() {
   class FakeCustomEvent { constructor(type, init) { this.type = type; this.detail = init?.detail } }
   const intervals = []
   const requests = []
+  const timeouts = []
+  const fakeSetTimeout = (fn, ms) => { const entry = { fn, ms, cleared: false }; timeouts.push(entry); return entry }
+  const fakeClearTimeout = (entry) => { if (entry) entry.cleared = true }
+  let macroPayload = { ok: true, running: false, pid: null, macro: { progress: null, report: null, online: null, run: null, logTail: [], logLines: 0 } }
   const jsonResponse = (status, payload) => ({
     ok: status >= 200 && status < 300,
     status,
@@ -412,6 +416,9 @@ function createCockpitHarness() {
     try { body = options.body ? JSON.parse(options.body) : null } catch { body = options.body }
     requests.push({ route, method, body })
     if (route === '/d01/api/yuanxi/status') return jsonResponse(200, statusPayload)
+    if (route === '/d01/api/yuanxi/macro/status') return macroPayload ? jsonResponse(200, macroPayload) : jsonResponse(404, { ok: false, error: 'not found' })
+    if (route === '/d01/api/yuanxi/macro/start' && method === 'POST') return jsonResponse(200, { ok: true, pid: 4321, startedAt: Date.now() })
+    if (route === '/d01/api/yuanxi/macro/stop' && method === 'POST') return jsonResponse(200, { ok: true, stopped: true })
     if (route === '/d01/api/yuanxi/config' && method === 'POST') return jsonResponse(200, { ok: true, config: statusPayload.config })
     if (route === '/d01/api/config') return jsonResponse(200, { config: { ui: { mode: 'pro' } } })
     if (route === '/d01/api/snapshot') return jsonResponse(200, { session: { status: 'running' }, venue: { mode: 'paper' }, instruments: [] })
@@ -425,7 +432,7 @@ function createCockpitHarness() {
   factory(
     windowObj, documentObj, localStorageObj, { language: 'zh-CN' }, fakeFetch,
     (fn, ms) => { intervals.push({ fn, ms }); return intervals.length }, () => {},
-    setTimeout, clearTimeout, FakeResizeObserver, FakeCustomEvent, console,
+    fakeSetTimeout, fakeClearTimeout, FakeResizeObserver, FakeCustomEvent, console,
     (name) => { if (name === 'react') return fakeReact; throw new Error(`unexpected require(${name})`) },
     { panel: () => null }, { panel: () => null },
   )
@@ -459,9 +466,20 @@ function createCockpitHarness() {
     timer.fn()
     await settle()
   }
+  async function macroPoll() {
+    const timer = [...timeouts].reverse().find((item) => !item.cleared && (item.ms === 3000 || item.ms === 10000))
+    assert.ok(timer, 'a macro poll timeout (3s running / 10s idle) should be scheduled')
+    timer.cleared = true
+    timer.fn()
+    await settle()
+  }
+  function dispatchView(target) {
+    windowObj.dispatchEvent({ type: 'd01:view', detail: { view: target } })
+  }
   return {
-    rt, boot, refresh, settle, requests,
+    rt, boot, refresh, settle, requests, timeouts, macroPoll, dispatchView,
     setStatus(payload) { statusPayload = payload },
+    setMacroStatus(payload) { macroPayload = payload },
     pageText, textOf, elementsOf, buttons, rowByKey,
   }
 }
@@ -530,6 +548,44 @@ const uBaseStatus = (overrides = {}) => ({
   lastError: null,
   fallback: null,
   ...overrides,
+})
+
+// ── Macro training-room fixtures (/d01/api/yuanxi/macro/status) ──────────────
+const uMacroIdle = () => ({ ok: true, running: false, pid: null, macro: { progress: null, report: null, online: null, run: null, logTail: [], logLines: 0 } })
+const uMacroStatus = (macro, extra = {}) => ({ ok: true, running: false, pid: null, macro: { progress: null, report: null, online: null, run: null, logTail: [], logLines: 0, ...macro }, ...extra })
+const uMacroRunning = () => ({
+  ok: true, running: true, pid: 4321,
+  macro: {
+    progress: {
+      ok: true, phase: 'training', message: 'epoch 3/10 训练中', pid: 4321, startedAt: U_T0, updatedAt: U_T0 + 90000, elapsedSec: 90, maxHours: 4,
+      epoch: 3, totalEpochs: 10, seed: 1, seedsDone: 0,
+      trainLoss: 0.4321, valAcc: 0.612, valNetMean: 0.0005, valHighConfAcc: 0.7, valHighConfCoverage: 0.25,
+      bestEpoch: 3, bestValAcc: 0.62,
+      testAcc: 0.605, testNetMean: 0.0004, testHighConfAcc: 0.69, testHighConfCoverage: 0.22,
+      curves: { trainLoss: [0.9, 0.7, 0.4321], valAcc: [0.55, 0.58, 0.612], valHighConfAcc: [0.6, 0.65, 0.7] },
+      data: { samples: 12345, features: 180, bars: 67890, dateRange: { start: '2026-01-01', end: '2026-12-01' }, profiles: 8 },
+    },
+    report: null, online: null, run: { id: 'run-1' },
+    logTail: ['[12:00:00] fetching data', '{"ts": 1797000000000, "level": "info", "msg": "epoch 1/10 loss=0.9"}', 'epoch 3/10 loss=0.4321', 'validation acc=0.612'],
+    logLines: 42,
+  },
+})
+const uMacroReport = (over = {}) => ({
+  ok: true, family: 'ys-macro', version: 'ys-macro-20261218-001', createdAt: U_T0, device: 'cuda', elapsedSec: 3600, epochs: 12,
+  architecture: 'CNN-1D · 3 blocks', inputDim: 180, seqLen: 1440,
+  data: { dateRange: { start: '2026-01-01', end: '2026-12-01' }, bars: 67890, samples: 12345, features: 180, symbols: ['BTCUSDT'], profiles: ['1h|1', '4h|1', '12h|1'] },
+  overall: { acc: 0.612, netMean: 0.0004, highConfAcc: 0.688, highConfCoverage: 0.18, highConfSamples: 2222, samples: 12345 },
+  confidence: { threshold: 0.7, coverage: 0.18, accuracy: 0.688, samples: 2222 },
+  profiles: {
+    '1h|1': { acc: 0.601, netMean: 0.0003, highConfAcc: 0.66, highConfCoverage: 0.15, highConfSamples: 600, samples: 4000 },
+    '4h|1': { acc: 0.62, netMean: 0.0005, highConfAcc: 0.71, highConfCoverage: 0.2, highConfSamples: 1000, samples: 5000 },
+    '12h|1': { acc: 0.63, netMean: -0.0001, highConfAcc: 0.58, highConfCoverage: 0.1, highConfSamples: 334, samples: 3345 },
+  },
+  online: { steps: 20, accepted: 12, rejected: 8, beforeAcc: 0.601, afterAcc: 0.628, streamRange: '2026-11-01 → 2026-12-01', notes: ['gated replay'] },
+  sources: { binance: { rows: 60000 }, fred: { rows: 240 }, farside: { rows: 90 }, policy_docs: 'ok', dead_source: { ok: false } },
+  notes: ['高置信度仅在覆盖样本上统计', '研究预览，不参与纸面决策'],
+  limitations: ['非实盘反馈', '样本区间有限'],
+  ...over,
 })
 
 test('统一模型效果（渲染）：旧 ys/mtf 状态不显示面板且不崩；engine=unified 无模型时显示明确空态', async () => {
@@ -962,4 +1018,279 @@ test('运行设置（渲染）：保存 engine/fallbackEngine/autoFallback → P
   assert.equal(fallbackSelect.props.value, 'flat', 'fallbackEngine draft synced from status.config')
   assert.equal(autoBox.props.checked, false, 'autoFallback draft synced from status.config')
   assert.ok(app.pageText().includes('当前为经典规则策略引擎（yuanxi.engine=rules）'), 'rules banner after server switches engine')
+})
+
+test('元始训练室接线：独立 3s/10s 轮询、start/stop body、研究预览/65% 免责声明与只读边界', () => {
+  const has = (pattern, message) => assert.ok(pattern.test(source), message)
+  has(/\/yuanxi\/macro\/status`/, 'macro status endpoint')
+  has(/`\$\{QUANT_API\}\/yuanxi\/macro\/\$\{suffix\}`/, 'macro start/stop endpoint')
+  has(/credentials: 'same-origin'/, 'same-origin credentials on macro POSTs')
+  has(/\{ maxHours: 4, quick: true, online: false \} : \{ maxHours: 4, quick: false, online: true \}/, 'start/quick bodies')
+  has(/macroPollIsRunning\(data\) \? 3000 : 10000/, '3s running / 10s idle polling')
+  has(/if \(view !== 'yuanxi'\) return/, 'macro poll only while on the yuanxi view')
+  has(/if \(timer\) clearTimeout\(timer\)/, 'macro timer cleanup')
+  has(/\[view, macroReload\]/, 'start/stop immediate reload')
+  has(/if \(macroBusyRef\.current\) return/, 'busy guard against concurrent clicks')
+  has(/'data-macro-card': 'true'/, 'data-macro-card attribute')
+  has(/'data-macro-report': 'true'/, 'data-macro-report attribute')
+  has(/'data-macro-live': 'true'/, 'data-macro-live attribute')
+  has(/'data-macro-online': 'true'/, 'data-macro-online attribute')
+  has(/'data-macro-logs': 'true'/, 'data-macro-logs attribute')
+  has(/'data-macro-curves': 'true'/, 'data-macro-curves attribute')
+  has(/'data-macro-goal': mGoal\.reached/, 'data-macro-goal attribute')
+  has(/cockpit\.yuanxi\.macro\.goal\.reached/, '65% target reached key')
+  has(/cockpit\.yuanxi\.macro\.goal\.missed/, '65% target missed key')
+  has(/65% 是目标，不是保证/, '65% is a target, not a guarantee')
+  has(/不改变线上 171257/, 'does not change live 171257')
+  has(/\(acc <= 1 \? acc \* 100 : acc\) >= 65/, '65% threshold is a measured comparison, not an assumption')
+  for (const phase of ['fetching', 'training', 'validating', 'online', 'done', 'stopped', 'error', 'idle', 'running']) {
+    assert.ok(zhKeys.has(`cockpit.yuanxi.macro.phase.${phase}`), `missing zh macro phase key: ${phase}`)
+    assert.ok(enKeys.has(`cockpit.yuanxi.macro.phase.${phase}`), `missing en macro phase key: ${phase}`)
+  }
+  // Macro actions use their own same-origin fetch, not postJson / yxAct; no new timer in the yuanxi 15s poll.
+  assert.ok(!/postJson\([^)]*macro/.test(source), 'macro actions must not use postJson')
+  assert.ok(!/yxAct\([^)]*macro/.test(source), 'macro actions must not reuse yxAct')
+})
+
+test('元始训练室（渲染）：空态含研究预览/65% 目标免责声明与开始按钮；长训/快速验证 POST body 正确并立即刷新', async () => {
+  const app = createCockpitHarness()
+  app.setMacroStatus(uMacroIdle())
+  await app.boot()
+  assertRenderClean(app.rt)
+  const text = app.pageText()
+  const has = (needle) => assert.ok(text.includes(needle), `missing ${JSON.stringify(needle)}\n--- page ---\n${text.slice(0, 4000)}`)
+  has('元始训练室 · 宏观增强模型')
+  has('研究预览')
+  has('CNN + 多源宏观')
+  has('开始 4 小时长训')
+  has('快速验证')
+  has('K 线 / 时间 / 油 / 美元')
+  has('训练只写 state/yuanxi/macro/')
+  has('不改变线上 171257')
+  has('65% 是目标，不是保证')
+  assert.ok(!text.includes('停止训练'), 'no stop button in empty state')
+  assert.ok(app.elementsOf('div').some((el) => el.props['data-macro-card'] === 'true'), 'data-macro-card present')
+  assert.ok(!app.elementsOf('div').some((el) => el.props['data-macro-report']), 'no report section in empty state')
+  assert.ok(app.timeouts.some((t) => !t.cleared && t.ms === 10000), 'idle macro poll scheduled every 10s')
+
+  // Start 4-hour training.
+  const startBtn = app.buttons().find((b) => app.textOf(b) === '开始 4 小时长训')
+  assert.ok(startBtn, 'start-4h button present')
+  const before = app.requests.length
+  await startBtn.props.onClick({ preventDefault() {}, stopPropagation() {} })
+  await app.settle()
+  assertRenderClean(app.rt)
+  const after = app.requests.slice(before)
+  const startPosts = after.filter((r) => r.method === 'POST' && r.route === '/d01/api/yuanxi/macro/start')
+  assert.equal(startPosts.length, 1, 'one macro start POST')
+  assert.deepEqual(startPosts[0].body, { maxHours: 4, quick: false, online: true }, '4h start body')
+  assert.ok(after.some((r) => r.method === 'GET' && r.route === '/d01/api/yuanxi/macro/status'), 'macro status reloaded after start')
+  assert.ok(app.pageText().includes('已开始 4 小时长训'), 'started notice')
+
+  // Quick validation.
+  const quickBtn = app.buttons().find((b) => app.textOf(b) === '快速验证')
+  assert.ok(quickBtn, 'quick button present')
+  const before2 = app.requests.length
+  await quickBtn.props.onClick({ preventDefault() {}, stopPropagation() {} })
+  await app.settle()
+  assertRenderClean(app.rt)
+  const quickPosts = app.requests.slice(before2).filter((r) => r.method === 'POST' && r.route === '/d01/api/yuanxi/macro/start')
+  assert.equal(quickPosts.length, 1, 'one macro quick POST')
+  assert.deepEqual(quickPosts[0].body, { maxHours: 4, quick: true, online: false }, 'quick validation body')
+  assert.ok(app.pageText().includes('已开始快速验证'), 'quick notice')
+
+  // The next macro poll picks up the running status and switches to the 3s cadence.
+  app.setMacroStatus(uMacroRunning())
+  await app.macroPoll()
+  assertRenderClean(app.rt)
+  assert.ok(app.pageText().includes('训练中'), 'poll updates to the running state')
+  assert.ok(app.timeouts.some((t) => !t.cleared && t.ms === 3000), 'running macro poll scheduled every 3s')
+})
+
+test('元始训练室（渲染）：运行中显示阶段/epoch/耗时/进度/指标/三张实时曲线/日志/数据；停止 POST', async () => {
+  const app = createCockpitHarness()
+  app.setMacroStatus(uMacroRunning())
+  await app.boot()
+  assertRenderClean(app.rt)
+  const text = app.pageText()
+  const has = (needle) => assert.ok(text.includes(needle), `missing ${JSON.stringify(needle)}\n--- page ---\n${text.slice(0, 5000)}`)
+  has('训练中')
+  has('epoch 3 / 10')
+  has('耗时 1m 30s / 4h')
+  has('seed 1')
+  has('已完成 seed 0')
+  has('30%')
+  assert.ok(app.elementsOf('div').some((el) => el.props['data-macro-progress'] === 'determinate' && String(el.props.style?.width) === '30%'), 'determinate progress bar at 30%')
+  has('train loss')
+  has('0.4321')
+  has('val acc')
+  has('61.2%')
+  has('val 高置信度 acc')
+  has('70.0% · 覆盖 25.0%')
+  has('val_net_mean')
+  has('+5.0 bp')
+  has('最佳 epoch / val acc')
+  has('3 · 62.0%')
+  has('test acc')
+  has('60.5%')
+  has('test net')
+  has('+4.0 bp')
+  has('test 高置信度 acc')
+  has('69.0% · 覆盖 22.0%')
+  has('训练损失（实时）')
+  has('验证准确率（实时）')
+  has('高置信度准确率（实时）')
+  assert.equal(app.elementsOf('polyline').length, 3, 'three live curve polylines (loss / acc / high-conf acc)')
+  assert.ok(app.elementsOf('div').some((el) => el.props['data-macro-curves'] === 'true'), 'data-macro-curves present')
+  has('训练日志')
+  has('epoch 3/10 loss=0.4321')
+  has('epoch 1/10 loss=0.9')
+  has('[info]')
+  has('最后 10 行 · 4/42 行')
+  has('样本 12345')
+  has('特征 180')
+  has('K 线 67890')
+  has('周期 8')
+  has('区间 01-01')
+  has('停止训练')
+  assert.ok(!text.includes('开始 4 小时长训'), 'no start button while running')
+  assert.ok(app.timeouts.some((t) => !t.cleared && t.ms === 3000), 'running state polls every 3s')
+
+  const before = app.requests.length
+  const stopBtn = app.buttons().find((b) => app.textOf(b) === '停止训练')
+  assert.ok(stopBtn, 'stop button present')
+  await stopBtn.props.onClick({ preventDefault() {}, stopPropagation() {} })
+  await app.settle()
+  assertRenderClean(app.rt)
+  const after = app.requests.slice(before)
+  const stops = after.filter((r) => r.method === 'POST' && r.route === '/d01/api/yuanxi/macro/stop')
+  assert.equal(stops.length, 1, 'one macro stop POST')
+  assert.deepEqual(stops[0].body, {}, 'stop body is {}')
+  assert.ok(after.some((r) => r.method === 'GET' && r.route === '/d01/api/yuanxi/macro/status'), 'macro status reloaded after stop')
+  assert.ok(app.pageText().includes('已请求停止训练'), 'stop notice')
+})
+
+test('元始训练室（渲染）：report 展示版本/整体/逐 profile 表/65% 真实标注/online/sources/notes；<65% 不写成达成', async () => {
+  const app = createCockpitHarness()
+  app.setMacroStatus(uMacroStatus({ report: uMacroReport() }))
+  await app.boot()
+  assertRenderClean(app.rt)
+  let text = app.pageText()
+  const has = (needle) => assert.ok(text.includes(needle), `missing ${JSON.stringify(needle)}\n--- page ---\n${text.slice(0, 6000)}`)
+  has('训练结果')
+  has('版本 ys-macro-20261218-001')
+  has('设备 cuda')
+  has('耗时 1h 0m')
+  has('架构 CNN-1D · 3 blocks')
+  has('输入维度 180')
+  has('seqLen 1440')
+  has('epochs 12')
+  has('目标 65%：整体 / 高置信度实测见报告；未达到会如实显示。')
+  has('达到 65% 目标（覆盖 18.0%，2222 样本；高置信度准确率 68.8%）')
+  assert.ok(app.elementsOf('div').some((el) => el.props['data-macro-goal'] === 'reached'), 'goal marked reached (68.8% >= 65%)')
+  has('整体方向准确率')
+  has('61.2%')
+  has('整体 netMean')
+  has('+4.0 bp')
+  has('整体高置信度 acc')
+  has('68.8% · 覆盖 18.0%')
+  has('整体样本')
+  has('12345')
+  has('高置信度口径: 阈值 70.0% · 覆盖 18.0% · 准确率 68.8% · 样本 2222')
+  const rows = app.elementsOf('tr').filter((tr) => tr.props['data-macro-profile'])
+  assert.deepEqual(rows.map((tr) => tr.props['data-macro-profile']), ['1h|1', '4h|1', '12h|1'], 'profile rows sorted by timeframe')
+  has('1h · H1')
+  has('66.0% · 覆盖 15.0% · 600 样本')
+  has('71.0% · 覆盖 20.0% · 1000 样本')
+  has('58.0% · 覆盖 10.0% · 334 样本')
+  has('+3.0 bp')
+  has('+5.0 bp')
+  has('-1.0 bp')
+  has('4000')
+  has('5000')
+  has('3345')
+  has('在线适应（历史回放 + 门控，非实盘反馈）')
+  has('steps 20')
+  has('accepted 12')
+  has('rejected 8')
+  has('before → after acc 60.1% → 62.8%')
+  has('2026-11-01 → 2026-12-01')
+  has('gated replay')
+  has('数据来源')
+  has('binance (60000)')
+  has('fred (240)')
+  has('farside (90)')
+  has('policy_docs (ok)')
+  has('dead_source (不可用)')
+  has('高置信度仅在覆盖样本上统计')
+  has('研究预览，不参与纸面决策')
+  has('非实盘反馈')
+  has('样本区间有限')
+  assert.ok(app.buttons().some((b) => app.textOf(b) === '重新训练（4 小时）'), 'retrain button after report')
+  assert.ok(app.buttons().some((b) => app.textOf(b) === '快速验证'), 'quick button after report')
+  assert.ok(!app.buttons().some((b) => app.textOf(b) === '停止训练'), 'no stop button when idle with a report')
+
+  // Below-65% report: honest miss, coverage/samples shown, no target-met claim; array profiles + online:null tolerated.
+  app.setMacroStatus(uMacroStatus({
+    report: uMacroReport({
+      overall: { acc: 0.58, netMean: -0.0001, highConfAcc: 0.612, highConfCoverage: 0.3, highConfSamples: 600, samples: 800 },
+      confidence: { threshold: 0.7, coverage: 0.3, accuracy: 0.612, samples: 600 },
+      profiles: [{ profile: '12h|1', acc: 0.6, netMean: 0.0002, highConfAcc: 0.55, highConfCoverage: 0.2, samples: 500 }],
+      online: null,
+    }),
+  }))
+  await app.macroPoll()
+  assertRenderClean(app.rt)
+  text = app.pageText()
+  assert.ok(text.includes('未达到 65% — 真实结果'), 'miss shown as the actual result')
+  assert.ok(text.includes('高置信度准确率 61.2%'), 'miss details include high-confidence accuracy')
+  assert.ok(text.includes('覆盖 30.0%'), 'miss details include coverage')
+  assert.ok(text.includes('600 样本'), 'miss details include high-confidence sample count')
+  assert.ok(!text.includes('达到 65% 目标'), 'below-65% report must not claim the target is met')
+  assert.ok(app.elementsOf('div').some((el) => el.props['data-macro-goal'] === 'missed'), 'goal marked missed')
+  assert.ok(text.includes('尚未运行在线适应'), 'no online adaptation shown as not run')
+  assert.ok(app.elementsOf('tr').some((tr) => tr.props['data-macro-profile'] === '12h|1'), 'array-shaped report.profiles tolerated')
+  assert.ok(!text.includes('gated replay'), 'previous online data is replaced')
+
+  // Running with a previous report: live progress and the last report are both kept visible.
+  app.setMacroStatus(uMacroStatus({ progress: uMacroRunning().macro.progress, report: uMacroReport(), logTail: ['live log line'] }, { running: true, pid: 4321 }))
+  await app.macroPoll()
+  assertRenderClean(app.rt)
+  const divs = app.elementsOf('div')
+  assert.ok(divs.some((el) => el.props['data-macro-live'] === 'true'), 'live section while running')
+  assert.ok(divs.some((el) => el.props['data-macro-report'] === 'true'), 'previous report kept while running')
+  assert.ok(app.pageText().includes('训练结果'), 'previous report content stays visible')
+  assert.ok(app.pageText().includes('live log line'), 'live log is shown')
+})
+
+test('元始训练室（渲染）：轮询失败保留旧数据并显示轻量错误；切走视图清理计时器、切回重新拉取', async () => {
+  const app = createCockpitHarness()
+  app.setMacroStatus(uMacroStatus({ report: uMacroReport() }))
+  await app.boot()
+  assertRenderClean(app.rt)
+  assert.ok(app.pageText().includes('训练结果'), 'report rendered')
+  assert.ok(app.timeouts.some((t) => !t.cleared && t.ms === 10000), 'idle macro timer armed')
+
+  // Leaving the yuanxi view clears macro timers and hides the card.
+  app.dispatchView('market')
+  await app.settle()
+  assert.ok(!app.pageText().includes('元始训练室'), 'macro card hidden outside the yuanxi view')
+  assert.ok(app.timeouts.every((t) => t.cleared), 'macro poll timers cleared when leaving the yuanxi view')
+
+  // Coming back arms a fresh poll and renders the card again.
+  app.dispatchView('yuanxi')
+  await app.settle()
+  assertRenderClean(app.rt)
+  assert.ok(app.pageText().includes('元始训练室'), 'macro card returns with the yuanxi view')
+  assert.ok(app.timeouts.some((t) => !t.cleared && (t.ms === 3000 || t.ms === 10000)), 'macro poll timer re-armed on return')
+
+  // A failed poll shows a light error but keeps the previous report; polling falls back to 10s.
+  app.setMacroStatus(null)
+  await app.macroPoll()
+  assertRenderClean(app.rt)
+  const text = app.pageText()
+  assert.ok(text.includes('训练室状态读取失败'), 'light status error shown')
+  assert.ok(text.includes('404'), 'error detail shown')
+  assert.ok(text.includes('训练结果'), 'previous report retained after a poll failure')
+  assert.ok(app.timeouts.some((t) => !t.cleared && t.ms === 10000), 'failed poll retries at the idle 10s cadence')
 })

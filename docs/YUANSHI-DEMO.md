@@ -3,7 +3,7 @@
 > 分支：`feat/yuanshi-integration` · 2026-12-18。
 > 相关：[统一模型](YUANSHI-UNIFIED.md) · [快速开始](YUANSHI-QUICKSTART.md) · [Windows 桌面应用](WINDOWS-APP.md)。
 
-本文给出统一模型演示的流程、演示状态的内容与讲解口径。全部产物在 `docs/demo/`：4 张截图 + 1 段 62 秒录屏（2560×1440，最大化窗口，ffmpeg gdigrab 录制）。**这些产物录制于桌面 1.0.53 时期**：界面里的引擎标签仍显示 `unified`，也没有 1.0.54 的「运行与回退」控件与提示条；1.0.54 起引擎名改为 `yuanshi`（旧 `unified` 仍读入归一化），回退与无 GPU 说明见 [RUNTIME-COMPATIBILITY.md](RUNTIME-COMPATIBILITY.md)，改动见 [RELEASE-NOTES-v1.0.54.md](RELEASE-NOTES-v1.0.54.md)。截图不重拍也成立，但不要把旧标签当作 1.0.54 的界面。
+本文给出统一模型演示的流程、演示状态的内容与讲解口径。全部产物在 `docs/demo/`：4 张截图 + 1 段 62 秒录屏（2560×1440，最大化窗口，ffmpeg gdigrab 录制）。**这些产物录制于桌面 1.0.53 时期**：界面里的引擎标签仍显示 `unified`，也没有 1.0.54 的「运行与回退」控件与提示条，也没有 1.0.55 的「元始训练室 · 宏观增强模型」；1.0.54 起引擎名改为 `yuanshi`（旧 `unified` 仍读入归一化），回退与无 GPU 说明见 [RUNTIME-COMPATIBILITY.md](RUNTIME-COMPATIBILITY.md)，改动见 [RELEASE-NOTES-v1.0.54.md](RELEASE-NOTES-v1.0.54.md) 与 [RELEASE-NOTES-v1.0.55.md](RELEASE-NOTES-v1.0.55.md)。截图不重拍也成立，但不要把旧标签当作 1.0.54/1.0.55 的界面。
 
 ## 1. 演示产物
 
@@ -126,3 +126,4 @@ Invoke-WebRequest http://127.0.0.1:8787/health -UseBasicParsing
 - [YUANSHI-INTEGRATION.md](YUANSHI-INTEGRATION.md)：legacy `engine=ys` 的 43 因子/8 小时模型与挑战者流程。
 - [RUNTIME-COMPATIBILITY.md](RUNTIME-COMPATIBILITY.md)：无 GPU/CPU/macOS、规则引擎、`autoFallback`/`fallbackEngine` 与提示。
 - [RELEASING.md](RELEASING.md)、[RELEASE-NOTES-v1.0.54.md](RELEASE-NOTES-v1.0.54.md)：安装版、更新通道与 1.0.54 改动。
+- [YUANSHI-MACRO.md](YUANSHI-MACRO.md)、[RELEASE-NOTES-v1.0.55.md](RELEASE-NOTES-v1.0.55.md)：1.0.55 的元始训练室（宏观增强研究模型；65% 未达到，不改变线上 171257、不参与 paper）与发版说明。

@@ -71,7 +71,7 @@ import { saveEvent, removeEvent, eventView, ingestNewsEvents, confirmEvents } fr
 import { recordScenarioOutcome } from './quant/world/scenarios.js'
 import { listScenarios as worldScenarios, saveScenario as saveWorldScenario, removeScenario as removeWorldScenario } from './quant/world/scenarios.js'
 import { cacheKeys, proxyInfo } from './net.js'
-import { stateDir } from './quant/paths.js'
+import { stateDir, stateRoot } from './quant/paths.js'
 import { sizeEntry, PERP_DEFAULTS } from './quant/portfolio.js'
 import { entryRoom, correlations } from './quant/risk.js'
 import { markedBook } from './quant/paper.js'
@@ -92,6 +92,11 @@ import {
 } from './quant/yuanxi/provider.js'
 import { normalizeBaseUrl } from './quant/yuanxi/client.js'
 import { MTF_TIMEFRAMES } from './quant/yuanxi/mtf-collector.js'
+import {
+  readMacroStatus,
+  startTraining as startMacroTraining,
+  stopTraining as stopMacroTraining,
+} from '../../scripts/yuanshi-macro-train.mjs'
 
 const BASE = '/d01/api'
 const listPlanHistory = limit => listSizingPlans(limit)
@@ -237,7 +242,8 @@ function buildBacktest(def, config, bars, step, transformMode) {
 }
 
 const readOnlyViews = new Set(['health', 'about', 'capabilities', 'session', 'capital', 'knowledge', 'config', 'defaults', 'catalog',
-  'snapshot', 'execution', 'archive', 'archive/session', 'archive/trades', 'messages', 'notes', 'memory/summary', 'autotrain/status', 'yuanxi/status'])
+  'snapshot', 'execution', 'archive', 'archive/session', 'archive/trades', 'messages', 'notes', 'memory/summary', 'autotrain/status', 'yuanxi/status',
+  'yuanxi/macro/status'])
 
 function readOnlyRoute(suffix, url) {
   if (suffix === 'config') return !url.search
@@ -2217,6 +2223,67 @@ export function apply(ctx) {
         return { ok: true, ...result }
       } catch (error) {
         return yuanxiError(error)
+      }
+    }, 'POST')
+
+    // YUANSHI macro training room (元始宏观训练室). Reads the Python trainer's
+    // state files under <stateRoot>/state/yuanxi/macro/ and starts/stops
+    // Project-YUANSHI/tools/yuanshi_macro/train.py through the Node control
+    // script (argv arrays only, no shell strings; state root is D-01's own).
+    endpoint('yuanxi/macro/status', async url => {
+      const rawLog = Number(url.searchParams.get('log'))
+      const log = Number.isFinite(rawLog) ? Math.max(1, Math.min(2000, Math.round(rawLog))) : 120
+      try {
+        return readMacroStatus(stateRoot(), { log })
+      } catch (error) {
+        return { ok: false, code: 'macro_status_failed', error: String(error?.message ?? error) }
+      }
+    })
+
+    endpoint('yuanxi/macro/start', async (_url, req) => {
+      const body = await readJson(req).catch(() => ({}))
+      const payload = body && typeof body === 'object' && !Array.isArray(body) ? body : {}
+      const maxHours = Number(payload.maxHours ?? 4)
+      if (!Number.isFinite(maxHours) || maxHours < 1 || maxHours > 24) {
+        return { ok: false, code: 'bad_max_hours', error: 'maxHours 必须在 1..24 之间' }
+      }
+      let epochs = null
+      if (payload.epochs !== undefined && payload.epochs !== null && payload.epochs !== '') {
+        const n = Number(payload.epochs)
+        if (!Number.isInteger(n) || n < 1 || n > 10000) {
+          return { ok: false, code: 'bad_epochs', error: 'epochs 必须是 1..10000 的整数' }
+        }
+        epochs = n
+      }
+      const quick = payload.quick === true
+      const online = payload.online === true
+      try {
+        const result = await startMacroTraining({ stateRoot: stateRoot(), maxHours, quick, online, epochs })
+        logEvent({
+          kind: 'yuanxi', action: 'macro-start', status: result.ok ? 'ok' : 'warn',
+          note: result.ok
+            ? `pid=${result.pid} maxHours=${maxHours}${quick ? ' quick' : ''}${online ? ' online' : ''}${epochs ? ` epochs=${epochs}` : ''}`
+            : `${result.code ?? 'error'}${result.pid ? ` pid=${result.pid}` : ''} ${String(result.error ?? '').slice(0, 100)}`,
+        })
+        return result
+      } catch (error) {
+        logEvent({ kind: 'yuanxi', action: 'macro-start', status: 'error', note: String(error?.message ?? error).slice(0, 160) })
+        return { ok: false, code: 'macro_start_failed', error: String(error?.message ?? error) }
+      }
+    }, 'POST')
+
+    endpoint('yuanxi/macro/stop', async () => {
+      try {
+        const result = await stopMacroTraining({ stateRoot: stateRoot() })
+        logEvent({
+          kind: 'yuanxi', action: 'macro-stop',
+          status: result.stopped || result.already_stopped ? 'ok' : 'warn',
+          note: `pid=${result.pid ?? '—'} stopped=${Boolean(result.stopped)} already=${Boolean(result.already_stopped)}${result.forced ? ' forced' : ''}`,
+        })
+        return result
+      } catch (error) {
+        logEvent({ kind: 'yuanxi', action: 'macro-stop', status: 'error', note: String(error?.message ?? error).slice(0, 160) })
+        return { ok: false, code: 'macro_stop_failed', error: String(error?.message ?? error) }
       }
     }, 'POST')
 

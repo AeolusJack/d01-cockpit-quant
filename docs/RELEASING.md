@@ -1,6 +1,6 @@
 # 发版手册
 
-> 面向维护者。当前桌面安装版是 **1.0.54**（2026-12-18 发布）；1.0.53 的安装包与更新说明保留作对照。本次的构建数字、实测与截图见 `docs/RELEASE-NOTES-v1.0.54.md` 与 [GitHub Release v1.0.54](https://github.com/AeolusJack/d01-cockpit-quant/releases/tag/v1.0.54)。
+> 面向维护者。当前桌面安装版是 **1.0.55**（2026-12-18 发布，latest）；1.0.54、1.0.53 的安装包与更新说明保留作对照。1.0.55 的构建数字、实测与训练室说明见 `docs/RELEASE-NOTES-v1.0.55.md` 与 [GitHub Release v1.0.55](https://github.com/AeolusJack/d01-cockpit-quant/releases/tag/v1.0.55)；`1.0.54` 的发版记录见 [RELEASE-NOTES-v1.0.54.md](RELEASE-NOTES-v1.0.54.md)。
 > 桌面安装、更新状态机、代理、Release 资产实测细节见 [WINDOWS-APP.md](WINDOWS-APP.md) 第 11–14 节；运行环境与回退说明见 [RUNTIME-COMPATIBILITY.md](RUNTIME-COMPATIBILITY.md)。
 
 ## 1. 版本和名字
@@ -43,7 +43,7 @@
    - 计算 exe 的 SHA-256、`sha512` 与 `latest.yml` 中的 `sha512` 对照；记下文件大小。
    - 看 `win-unpacked/resources/app/package.json` 的 `version`、`win-unpacked/resources/app-update.yml` 的 `owner/repo/provider/releaseType`、`win-unpacked/resources/app/runtime/yuanxi/yuanxi_service/` 是否是最新源码。
    - 在干净目录解压/安装新包，确认标题栏版本、元始页、`/health` 正常；无 GPU 机器按 [RUNTIME-COMPATIBILITY.md](RUNTIME-COMPATIBILITY.md) 检查回退提示。
-7. **先本地更新，再对外**：用上一版（当前是 1.0.53）安装包启动应用，等自动检查或点标题栏更新 pill，走完下载→重启→新版本；核对版本、`app-update.log`、`/health`（`device`、`unified_active` 等）和状态根里的模型/账本是否保留。把版本号、时间线、下载/安装耗时记下来；这些是要写进 Release 说明的实测，不要编。
+7. **先本地更新，再对外**：用上一版（当前是 1.0.54）安装包启动应用，等自动检查或点标题栏更新 pill，走完下载→重启→新版本；核对版本、`app-update.log`、`/health`（`device`、`unified_active` 等）和状态根里的模型/账本是否保留。把版本号、时间线、下载/安装耗时记下来；这些是要写进 Release 说明的实测，不要编。
 8. **建 GitHub Release**：tag `v<version>`（如 `v1.0.54`），**非 draft、非 prerelease**，上传且只上传三个资产：
    - `D-01-Cockpit-Setup-<version>.exe`
    - `D-01-Cockpit-Setup-<version>.exe.blockmap`
@@ -112,11 +112,21 @@
 - 兼容性要写清：旧 `engine=unified` 别名、旧配置（`engine=ys` 出厂值）和旧模型版本如何处理；状态根是否保留；哪些旧页面/脚本行为不变。
 - 已知限制照实写：未签名、不内嵌 Python/torch、macOS 没有 Windows 安装版、模型结果不保证盈利、15m/5m 仍未过门、GPU 只在已验证的显卡/驱动上测过。不要把“单次留出通过”写成“稳定有效”。
 - 验证写日期、版本、机器、实际结果；没有实测的项目写成“未验证”，不要补想象值。
-- CHANGELOG 顶部的条目按版本分开写（1.0.54 与 1.0.53 分开）；不要把新的改动塞进旧条目。Release 描述可以用 [RELEASE-NOTES-v1.0.54.md](RELEASE-NOTES-v1.0.54.md) 的结构，下个版本另建文件。
+- CHANGELOG 顶部的条目按版本分开写（1.0.55、1.0.54、1.0.53 分开）；不要把新的改动塞进旧条目。Release 描述可以用 [RELEASE-NOTES-v1.0.55.md](RELEASE-NOTES-v1.0.55.md) 的结构，下个版本另建文件。
 - 措辞尽量日常：不用“赋能”“闭环”“值得注意”“总而言之”等；少用感叹号和夸张形容词；不要每条都加粗。能直接说“修了什么、怎么配置”就不要绕。
 - 发版相关文档放在 `docs/`：本手册、运行兼容性、当次 Release 说明；Release 描述里链到它们即可，不需要把整篇复制进 Release。
 
-## 7. 本次（1.0.54）发布记录
+## 7. 发布记录
+
+### 1.0.55（当前 latest）
+
+- 交付安装包：`D-01-Cockpit-Setup-1.0.55.exe`，**115,465,922 字节**，SHA-256 `7A1925608F9F0390BF94F46E43E62E7F3D9ED157EC2FC669CCEA70BC1A9932B7`；blockmap 121,407 字节、SHA-256 `C547F10CCFD120BB74724FBB0DA1A6AF46FFB43823CC0E186F53F25AF8468BC5`；`latest.yml` 356 字节、SHA-256 `D2F0724794FCCBD653D99DA2A82AF796C445A5E48950FD73BA1AC77E32AFE567`、sha512 `Z/WJy09eqWm/DGOSx5VLzKUalx+4sZ2GUfJyuzReSwCXB5AOU2W8KbTBTVmGnwqIZ1z1Gkgro/Pe1C20n6hb/g==`、`size 115465922`、`releaseDate 2026-12-17T18:54:09.088Z`。Release `v1.0.55` 为 latest（非 draft、非 prerelease），资产含 exe、blockmap、latest.yml（文档/截图由 lead 随后补）；`v1.0.54` 保留。
+- **1.0.54 → 1.0.55 应用内更新（已实测）**：约 02:52（本地时间；日志 UTC 18:52）点 pill「发现新版本 v1.0.55 · 点击更新」→ 18:52:18 下载 75% → 18:52:20 downloaded → 18:52:21 installing → `quitAndInstall` → 18:52:31 `updater ready: current=1.0.55`（新进程 PID 39844，安装版 FileVersion 1.0.55）；重启后 CUDA 服务与训练 state 保留（最终核对见 `WINDOWS-APP.md`/本机日志）。1.0.55 新增元始训练室（宏观增强研究模型，见 [YUANSHI-MACRO.md](YUANSHI-MACRO.md)）与量化页 `v3.8.4` 版本徽标清理；`engine=yuanshi`、运行回退与无 GPU 提示沿用 1.0.54。
+- 1.0.55 的验证：量化页 `tests/quant-toolbar.test.mjs` 1/1；`tools/yuanshi_macro/tests/test_macro.py` 10 条；平台/UI 宏观测试；全量 Node 436 项 / 435 pass / 1 为本机 symlink 环境失败（以 lead 最终复核为准）。宏观结果 65% 未达到、netMean 全负、未接 forecast/paper；不要写成线上成绩。
+- 同版本重建说明：第一次 1.0.55 构建（115,465,865 字节 / SHA-256 `85E3C9ED…`）用于上面的 1.0.54→1.0.55 更新实测；之后修复训练室“耗时 37680s / 4h”显示 bug（秒/毫秒混用）并重建最终版（115,465,922 / `7A192560…`，blockmap 121,407 / `C547F10C…`，latest.yml 356 / `D2F07247…`，sha512 `Z/WJy09…`、releaseDate `2026-12-17T18:54:09.088Z`），替换 Release 三资产并本机静默重装最终版。同版本重建不会触发已装客户端更新；以后正常发版递增版本号。截图：`docs/demo/16-macro-training-room.png`、`17-macro-training-report.png`；`18-quant-no-version-badge.png` 随后补。
+- 本版 `make-installer` 前的 `build.mjs`、runtime 同步、latest.yml 校验、更新实测流程与 1.0.54 相同，按第 2 节执行。
+
+### 1.0.54（上一版）
 
 - 交付安装包：`D-01-Cockpit-Setup-1.0.54.exe`，**115,406,677 字节**，SHA-256 `BA730C949F4BE1FD5318A623E574FC7ADB203DA57B3F84475C6A2086A7DD9FDC`；blockmap 121,327 字节；`latest.yml` 356 字节，sha512 `wFafHLhtol2e6ty7g+VreaDNLZKIJ7R5uwVtHPxSoYVmWFyd2o6ez3SXoAM0wntp9jq7dCINmNO7b4JFTT26Fg==`，`releaseDate 2026-12-17T18:16:01.489Z`。Release v1.0.54 为 latest（非 draft、非 prerelease），资产含 exe、blockmap、latest.yml 以及 `RELEASING.md`、`RUNTIME-COMPATIBILITY.md`、`RELEASE-NOTES-v1.0.54.md`；桌面与「下载」已放同一安装包（旧 1.0.53 Setup 已从这两处移除，Release v1.0.53 保留）。
 - 1.0.53 → 1.0.54：02:12:33 点检查更新 → 02:12:35 发现 v1.0.54 → 02:12:38 点更新 → 02:12:53 下载完成（约 15 秒，含 blockmap 分段）→ 02:12:55 `quitAndInstall` → 02:13:04 重启为 1.0.54 → 02:13:09 CUDA 服务 healthy（1641ms）→ 02:13:10 up-to-date；`device=cuda`、`unified_active=3`、171257 模型/2 持仓/4 预测保留。

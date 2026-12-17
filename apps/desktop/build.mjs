@@ -27,6 +27,15 @@ await cp(join(repo, 'packages', 'd01-quant'), join(root, 'runtime', 'packages', 
 await cp(join(repo, 'packages', 'market-radar'), join(root, 'runtime', 'packages', 'market-radar'), { recursive: true })
 await cp(join(repo, 'package.json'), join(root, 'runtime', 'package.json'))
 await copyFile(join(repo, 'client.js'), join(root, 'runtime', 'client.js'))
+// Macro training room control script. Its default trainer lookup also looks in
+// runtime/tools/yuanshi_macro so an installed app can run the research trainer
+// without a checkout (bundled below); DSH/repo runs keep using the sibling repo.
+try {
+  await mkdir(join(root, 'runtime', 'scripts'), { recursive: true })
+  await copyFile(join(repo, 'scripts', 'yuanshi-macro-train.mjs'), join(root, 'runtime', 'scripts', 'yuanshi-macro-train.mjs'))
+} catch (error) {
+  console.warn(`macro control script not copied: ${error?.message ?? error}`)
+}
 
 // YUANSHI model service runtime: the desktop app can start the external model
 // service without a checkout. The service imports `perps.*`, `quant.models`
@@ -62,6 +71,15 @@ if (hasYuanxiRuntime) {
   }
   for (const name of ['requirements-gpu.txt', 'requirements-service.txt']) {
     try { await copyFile(join(yuanxiRepo, name), join(yuanxiRuntime, name)) } catch { /* optional reference file */ }
+  }
+  // Research trainer for the 元始 training room (Python/torch stay external).
+  const macroTrainerSrc = join(yuanxiRepo, 'tools', 'yuanshi_macro')
+  if (existsSync(macroTrainerSrc)) {
+    const macroTrainerTarget = join(root, 'runtime', 'tools', 'yuanshi_macro')
+    await mkdir(macroTrainerTarget, { recursive: true })
+    await cp(macroTrainerSrc, macroTrainerTarget, { recursive: true, filter: keepRuntimeFile })
+  } else {
+    console.warn('Project-YUANSHI/tools/yuanshi_macro not found; training room trainer not bundled')
   }
 } else {
   console.warn('Project-YUANSHI sibling not found; skipped runtime/yuanxi bundle (D-01-only build)')
