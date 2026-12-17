@@ -438,7 +438,7 @@ async function runRefresh({ targets, entryMs, cfg, now, allowLate, force, client
 
 function launchRefresh(args) {
   if (RUNTIME.inFlight) return RUNTIME.inFlight
-  RUNTIME.lastRefreshAttemptAt = Date.now()
+  RUNTIME.lastRefreshAttemptAt = Number.isFinite(Number(args.now)) ? Number(args.now) : Date.now()
   const run = runRefresh(args)
   RUNTIME.inFlight = run
   run.finally(() => {
@@ -550,7 +550,7 @@ export async function prepareYuanxi({ defs = [], config, marketVenue = 'binance'
     const entryMs = nextEntryMs(now)
     const prewindow = inPrewindow(now, entryMs, cfg.prewindowMs)
     const allStored = targets.length > 0 && targets.every(t => Boolean(RUNTIME.state.forecasts[forecastSlotKey(venue, t.key, entryMs)]))
-    if (prewindow && targets.length && !allStored && !RUNTIME.inFlight && Date.now() - RUNTIME.lastRefreshAttemptAt > 20_000) {
+    if (prewindow && targets.length && !allStored && !RUNTIME.inFlight && now - RUNTIME.lastRefreshAttemptAt > 20_000) {
       const args = { targets, entryMs, cfg, now, allowLate: false, client, collector }
       launchRefresh(args)
       if (awaitRefresh && RUNTIME.inFlight) {
