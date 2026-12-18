@@ -9,8 +9,10 @@
  *
  * Routes use the host session and same-origin JSON under /d01/api.
  */
-import { snapshot as quantSnapshot, setError as setQuantError, catalogOf, recoveryStatus, recoverExecution, closePaper, lastGood, runControlView as engineRunControlView, resumeIfNeeded, resetReconcile, UNIVERSE, defOf, libraryDefinitions } from './quant/engine.js'
+import { snapshot as quantSnapshot, setError as setQuantError, catalogOf, recoveryStatus, recoverExecution, closePaper, closePaperShadow, stopPaperShadow, lastGood, runControlView as engineRunControlView, resumeIfNeeded, resetReconcile, UNIVERSE, defOf, libraryDefinitions } from './quant/engine.js'
 import { normalizeUniverseKeys } from './quant/yuanxi/market.js'
+import { buildDualView, dualEnabled, migratePaperToShadow, shadowFiles, PAPER_SESSION_FILE } from './quant/dual.js'
+import { liveTradingReadiness } from './quant/models/contracts.mjs'
 import { resolveControlConfig, toStoredControlConfig } from './quant/yuanxi/arbitration.js'
 import { backtest as runBacktestSeries } from './quant/backtest.js'
 import { ashareBars, cryptoBars, flowWindows, perpBars } from './quant/bars.js'
@@ -20,6 +22,7 @@ import { historyDefaults } from './quant/defaults.js'
 import { logEvent, recentEvents, orderView, venueInfo, pendingOrders } from './quant/execution.js'
 import { getSession, start as startSession, stop as stopSession } from './quant/session.js'
 import { traceView } from './quant/yuanxi/trace.js'
+import { explainView } from './quant/yuanxi/explain.js'
 import { userStrategyInfo } from './quant/user.js'
 import { clearSecrets, isMasked, loadConfig, publicConfig, saveConfig, saveSizing, resetConfig, universeOf, secretsOf } from './quant/config.js'
 import { storageStatus, maintain, trainingInfo, exportTraining, hotBytes, queryCold } from './quant/data-lifecycle.js'
@@ -84,7 +87,7 @@ import { acquireLock, clearHandoff, forceReleaseLockFile, isLockHeld, lockStatus
 import { createControlPlane } from './quant/agent-control.js'
 import { openAgentDb, closeAgentDb } from './quant/agent-db.js'
 import { createRequire } from 'node:module'
-import { readFileSync } from 'node:fs'
+import { copyFileSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import {
   yuanxiStatus,
@@ -110,8 +113,12 @@ import {
 // All paths are stateRoot-scoped; importing/activating never happens at module
 // load, only on an explicit POST from the operator's confirm dialog.
 import { buildModelCatalog } from './quant/models/catalog.mjs'
+import { buildEvolutionView, readDecisionLog } from './quant/evolution-view.js'
 import { importModel, registerArtifact, appendModelAudit, readRegistry, saveLastActivation } from './quant/models/registry.mjs'
 import { activateModel, rollbackModel } from './quant/models/activation.mjs'
+// task-53: hide/load/detail lifecycle + training-room retrain / auto-gate.
+import { getModelDetail, hideModel, loadModel } from './quant/models/lifecycle.mjs'
+import { cancelRetrain, getAutoSettings, getRetrainStatus, runAutoTick, setAutoSettings, startRetrain } from './quant/models/training.mjs'
 import {
   readDeployRaw,
   writeDeployRaw,
@@ -124,6 +131,18 @@ import {
 import { waitFor as waitModelLoop } from './quant/models/util.mjs'
 
 const BASE = '/d01/api'
+
+/**
+ * Single source of truth for the activation `deployFullmarket` wrapper (the
+ * 1.0.65 bug dropped `entry` here and threw "Cannot read properties of
+ * undefined (reading 'version')"). Exported so the real wiring path can be
+ * exercised by tests with target=paper AND target=live, without touching the
+ * default state (callers pass stateRoot/env/roots through opts).
+ */
+export function deployFullmarketThroughIndex(entry, opts = {}, env = process.env) {
+  return deployFullmarketModel({ stateRoot: stateRoot(), env, entry, ...opts })
+}
+
 const listPlanHistory = limit => listSizingPlans(limit)
 const importPlanHistory = plans => importSizingPlans(plans)
 
@@ -213,6 +232,167 @@ function equityNow() {
  */
 function freshSessionView(now = Date.now()) {
   return engineRunControlView({ now })
+}
+
+// ---- task-54 dual-track (live primary + parallel paper shadow) helpers ------
+function dualGoalsFromUrl(url, fallback = {}) {
+  const g = fallback?.goals ?? fallback ?? {}
+  const num = (param, def, min = 0.01) => {
+    const raw = url.searchParams.get(param)
+    if (raw === null || raw === '') return def
+    const n = Number(raw)
+    return Number.isFinite(n) && n >= min ? n : def
+  }
+  return {
+    profitPct: num('profit', Number(g.profitPct) > 0 ? Number(g.profitPct) : 3),
+    lossPct: num('loss', Number(g.lossPct) > 0 ? Number(g.lossPct) : 2),
+    hours: num('hours', Number(g.hours) > 0 ? Number(g.hours) : 24),
+    maxTrades: num('trades', Number(g.maxTrades) > 0 ? Number(g.maxTrades) : 40),
+  }
+}
+
+async function livePositionsForDual() {
+  try {
+    const venue = venueInfo().venue === 'binance' ? 'binance' : 'okx'
+    const rows = venue === 'okx' ? await okxPositions() : await venuePositions()
+    const list = Array.isArray(rows) ? rows : []
+    return { ok: true, venue, positions: list.map(row => row.key ?? row.symbol ?? row.instId ?? '?').filter(Boolean) }
+  } catch (error) {
+    return { ok: false, error: String(error?.message ?? error).slice(0, 160), positions: [] }
+  }
+}
+
+/**
+ * POST /start?target=both — first explicit enable of both tracks.
+ * live primary + parallel paper shadow; same model/loop/forecasts (loop is NOT
+ * restarted). Requires confirm=1 + live readiness (keys/liveEnabled/non-sim).
+ * Refuses when the real account has positions or pending orders (never silently
+ * flattens/closes). Current paper session/ledger is copied to the shadow slots
+ * so paper history is preserved; the live primary starts a fresh session/ledger.
+ */
+async function startBothTrack(url) {
+  const confirm = ['1', 'true', 'yes'].includes(String(url.searchParams.get('confirm') ?? '').toLowerCase())
+  if (!confirm) {
+    return { ok: false, code: 'confirm_required', error: '开启双轨会启用真实实盘执行（live 主轨 + paper shadow）；请传 confirm=1 明确确认。' }
+  }
+  const config = loadConfig()
+  const probe = { ...config, trading: { ...(config.trading ?? {}), mode: 'live', liveEnabled: true } }
+  const readiness = liveTradingReadiness(probe, process.env)
+  if (!readiness.ok || !readiness.keysReady) {
+    return { ok: false, code: 'live_not_ready', error: `实盘条件未满足：${readiness.reasons.join('；')}`, reasons: readiness.reasons }
+  }
+  const plan = await capitalPlan({ force: false })
+  const mode = config.trading?.mode === 'live' ? 'live' : 'paper'
+  const alreadyDual = dualEnabled(config)
+  // The real-account flatness / pending checks guard a NEW enable only. If both
+  // is already on/running (idempotent /start?target=both), normal live positions
+  // or pending orders must not make the call look like a dangerous flatten.
+  if (!alreadyDual) {
+    const livePositions = await livePositionsForDual()
+    if (!livePositions.ok) {
+      return { ok: false, code: 'live_positions_unknown', error: `读不到真实账户持仓（${livePositions.error}）；无法确认安全，拒绝开启双轨。` }
+    }
+    if (livePositions.positions.length) {
+      return {
+        ok: false, code: 'live_positions_require_flatten',
+        error: `真实账户仍有 ${livePositions.positions.length} 个持仓（${livePositions.positions.slice(0, 6).join(', ')}）；双轨不会静默平仓。请先在实盘平仓或通过 models/activate 的 flatten 流程处理后再开启。`,
+        positions: livePositions.positions,
+      }
+    }
+    if (pendingOrders().length) {
+      return { ok: false, code: 'live_pending_orders', error: `仍有 ${pendingOrders().length} 笔待成交/待回放订单；先等结算或处理后再开启双轨。` }
+    }
+  }
+  const dir = stateDir()
+  const liveSessionBefore = getSession()
+  const paperSessionBefore = getSession('paper')
+  // Independent goals per track: first paper->both reuses the current paper
+  // goals for the live run and preserves the paper shadow's own goals; live-only
+  // -> both keeps live goals and starts the shadow from defaults/current shadow.
+  const liveGoals = dualGoalsFromUrl(url, liveSessionBefore)
+  const paperGoals = dualGoalsFromUrl(url, mode === 'paper' ? liveSessionBefore : (alreadyDual ? paperSessionBefore : liveGoals))
+  const backups = {
+    paper: existsSync(join(dir, 'paper.json')) ? readFileSync(join(dir, 'paper.json')) : null,
+    session: existsSync(join(dir, 'session.json')) ? readFileSync(join(dir, 'session.json')) : null,
+  }
+  let configTouched = false
+  try {
+    if (mode === 'paper') {
+      // Preserve the current paper run as the paper shadow BEFORE resetting the
+      // primary ledger for live. The current paper primary is authoritative on
+      // a paper-only -> both enable (overwrite a stale shadow left by an older
+      // both run); if the current paper files are absent, start the shadow fresh.
+      if (!existsSync(join(dir, 'paper.json'))) { try { rmSync(join(dir, 'paper-parallel.json'), { force: true }) } catch { /* best effort */ } }
+      if (!existsSync(join(dir, 'session.json'))) { try { rmSync(join(dir, 'session-paper.json'), { force: true }) } catch { /* best effort */ } }
+      migratePaperToShadow({ overwrite: true })
+      if (!existsSync(join(dir, 'paper-parallel.json'))) resetPaperState(plan.equity, 'paper')
+    } else if (!alreadyDual) {
+      // live-only -> both: brand-new paper shadow ledger/session; live untouched.
+      resetPaperState(plan.equity, 'paper')
+      try { rmSync(join(dir, 'session-paper.json'), { force: true }) } catch { /* best effort */ }
+    } else if (!existsSync(join(dir, 'paper-parallel.json'))) {
+      resetPaperState(plan.equity, 'paper')
+    }
+    // Paper shadow session: keep a migrated running paper run; otherwise start.
+    if (getSession('paper').status !== 'running') {
+      const ps = loadState('paper')
+      const startedPaper = startSession({ ...paperGoals, equity: Number(ps.equity ?? plan.equity) }, 'paper')
+      if (!startedPaper?.ok) throw new Error(`paper shadow 会话启动失败：${startedPaper?.error ?? 'unknown'}`)
+    }
+    // Live primary: fresh ledger/session when coming from paper-only; when
+    // already live, keep the existing live run if running, else start it.
+    if (mode === 'paper') {
+      resetPaperState(plan.equity)
+      // The legacy session.json still holds the paper run (already copied to
+      // session-paper.json above). Remove it so startSession() creates a clean
+      // live primary run instead of refusing "already running"; backups restore
+      // it if anything fails before the switch completes.
+      try { rmSync(join(dir, 'session.json'), { force: true }) } catch { /* best effort */ }
+      const startedLive = startSession({ ...liveGoals, equity: plan.equity })
+      if (!startedLive?.ok) throw new Error(`live 主轨会话启动失败：${startedLive?.error ?? 'unknown'}`)
+    } else if (getSession().status !== 'running') {
+      const lstate = loadState()
+      if (canInitializeCapital(lstate, plan)) resetPaperState(plan.equity)
+      const startedLive = startSession({ ...liveGoals, equity: plan.equity })
+      if (!startedLive?.ok) throw new Error(`live 主轨会话启动失败：${startedLive?.error ?? 'unknown'}`)
+    }
+    if (config.trading?.mode !== 'live' || config.trading?.liveEnabled !== true || config.trading?.parallelPaper !== true) {
+      saveConfig({ trading: { mode: 'live', liveEnabled: true, parallelPaper: true } })
+      configTouched = true
+    }
+    if (!alreadyDual && mode === 'paper') {
+      try { logEvent({ kind: 'session', action: 'dual-enable', status: 'ok', note: `双轨开启：live 主轨 + paper shadow；paper 历史已迁移保留；同一模型/loop 复用；confirm=1` }) } catch { /* best effort */ }
+    }
+    const fresh = freshSessionView()
+    return {
+      ok: true, target: 'both', primary: 'live', alreadyDual,
+      session: fresh.session, sessions: fresh.sessions, dual: fresh.dual, progress: fresh.progress, stats: fresh.stats,
+      goals: liveGoals, liveGoals, paperGoals, migratedPaperHistory: mode === 'paper', note: 'live 主轨 + paper shadow；同一 active 模型/loop/forecasts；不重启 loop；paper 不触真实资金。',
+    }
+  } catch (error) {
+    // Roll back the primary legacy files/config if we failed before returning.
+    try {
+      if (mode === 'paper' && backups.paper) writeFileSync(join(dir, 'paper.json'), backups.paper)
+      if (mode === 'paper' && backups.session) writeFileSync(join(dir, 'session.json'), backups.session)
+    } catch { /* best effort */ }
+    if (configTouched) {
+      try { saveConfig({ trading: { mode: config.trading?.mode === 'live' ? 'live' : 'paper', liveEnabled: config.trading?.liveEnabled === true, parallelPaper: config.trading?.parallelPaper === true } }) } catch { /* best effort */ }
+    }
+    return { ok: false, code: 'dual_enable_failed', error: `开启双轨失败，已尽力回滚主轨文件：${String(error?.message ?? error).slice(0, 200)}` }
+  }
+}
+
+/** POST /start?target=paper while both is active: start ONLY the paper shadow. */
+async function startPaperShadowTrack(url) {
+  if (getSession('paper').status === 'running') {
+    const fresh = freshSessionView()
+    return { ok: false, error: 'already running', target: 'paper', primary: 'live', session: fresh.sessions?.paper?.session ?? null, sessions: fresh.sessions, dual: fresh.dual, progress: fresh.progress }
+  }
+  const goals = dualGoalsFromUrl(url, getSession('paper'))
+  const ps = loadState('paper')
+  const result = startSession({ ...goals, equity: Number(ps.equity ?? PAPER_DEFAULTS.startEquity) }, 'paper')
+  const fresh = freshSessionView()
+  return { ...result, target: 'paper', primary: 'live', sessions: fresh.sessions, dual: fresh.dual, progress: fresh.progress }
 }
 
 /**
@@ -315,8 +495,8 @@ function buildBacktest(def, config, bars, step, transformMode) {
 }
 
 const readOnlyViews = new Set(['health', 'about', 'capabilities', 'session', 'capital', 'knowledge', 'config', 'defaults', 'catalog',
-  'snapshot', 'execution', 'archive', 'archive/session', 'archive/trades', 'messages', 'notes', 'memory/summary', 'autotrain/status', 'yuanxi/status',
-  'yuanxi/macro/status', 'yuanxi/models'])
+  'snapshot', 'execution', 'archive', 'archive/session', 'archive/trades', 'messages', 'notes', 'memory/summary', 'memory/concept', 'memory/evolution', 'memory/decision-log', 'autotrain/status', 'yuanxi/status',
+  'yuanxi/macro/status', 'yuanxi/models', 'yuanxi/models/detail'])
 
 function readOnlyRoute(suffix, url) {
   if (suffix === 'config') return !url.search
@@ -796,6 +976,8 @@ export function apply(ctx) {
           stats: { ...(cached.stats ?? {}), ...fresh.stats },
           session: fresh.session,
           progress: fresh.progress,
+          sessions: fresh.sessions,
+          dual: fresh.dual,
           serverNow: now,
           sessionAsOf: now,
           recovery: recoveryStatus(),
@@ -998,7 +1180,7 @@ export function apply(ctx) {
           fundingAware: params.has('fundingAware') ? params.get('fundingAware') === '1' : current.fundingAware,
         }
       }
-      if (params.has('uiMode') || params.has('uiTabs') || params.has('uiTop')) {
+      if (params.has('uiMode') || params.has('uiTabs') || params.has('uiTop') || params.has('uiMenuV2')) {
         const current = loadConfig().ui ?? {}
         const rawMode = params.get('uiMode')
         const mode = ['simple', 'pro', 'custom'].includes(rawMode) ? rawMode : (current.mode ?? 'pro')
@@ -1008,6 +1190,7 @@ export function apply(ctx) {
           mode,
           ...(params.has('uiTabs') ? { tabs: list('uiTabs') } : {}),
           ...(params.has('uiTop') ? { top: list('uiTop') } : {}),
+          ...(params.has('uiMenuV2') ? { menuV2: params.get('uiMenuV2') === '1' } : {}),
         }
       }
       if (params.has('universe')) {
@@ -1220,6 +1403,7 @@ export function apply(ctx) {
       return {
         session: fresh.session, equity: fresh.equity, stats: fresh.stats,
         progress: fresh.progress, serverNow: fresh.asOf,
+        sessions: fresh.sessions, dual: fresh.dual,
         venue: venueInfo(), config: publicConfig(), capital: await capitalPlan(),
       }
     })
@@ -1256,6 +1440,16 @@ export function apply(ctx) {
     }, 'POST')
 
     endpoint('start', async (url) => {
+      // Dual-track entry (task-54): both = live primary + parallel paper shadow.
+      // Explicit target only; paper-only/live-only legacy flow below is unchanged.
+      const targetRaw = String(url.searchParams.get('target') ?? '').trim().toLowerCase()
+      const target = ['paper', 'live', 'both'].includes(targetRaw) ? targetRaw : ''
+      const targetConfig = loadConfig()
+      if (target === 'both') return await startBothTrack(url)
+      if (target === 'paper' && dualEnabled(targetConfig)) return await startPaperShadowTrack(url)
+      if (target === 'live' && targetConfig.trading?.mode !== 'live') {
+        return { ok: false, code: 'live_mode_required', error: '当前是模拟盘模式；/start?target=live 不会自动从 paper 切到 live。请用 /start?target=both（confirm=1）或 models/activate target=live。' }
+      }
       // A new explicit run must not inherit a previous 50101/reconcile failure.
       resetReconcile()
       // Use the cached venue balance so the button responds immediately; the
@@ -1300,14 +1494,36 @@ export function apply(ctx) {
         status: 'running',
         note: `${extreme ? '极端模式 · ' : ''}止盈 ${result.session?.goals?.profitPct ?? '—'}% · 止损 ${result.session?.goals?.lossPct ?? '—'}% · 周期 ${result.session?.goals?.hours ?? '—'}h · 最多 ${result.session?.goals?.maxTrades ?? '—'} 笔`,
       })
-      return result
+      const fresh = freshSessionView()
+      return { ...result, primary: target === 'paper' && targetConfig.trading?.mode === 'paper' ? 'paper' : (targetConfig.trading?.mode === 'live' ? 'live' : targetConfig.trading?.mode === 'paper' ? 'paper' : 'paper'), sessions: fresh.sessions, dual: fresh.dual }
     })
 
     endpoint('stop', async (url) => {
       const reason = url.searchParams.get('reason') ?? 'manual'
       const config = loadConfig()
+      const targetRaw = String(url.searchParams.get('target') ?? '').trim().toLowerCase()
+      const target = ['paper', 'live', 'both'].includes(targetRaw) ? targetRaw : ''
+      const dual = dualEnabled(config)
+      const modeLive = config.trading?.mode === 'live'
+      // Stop ONLY the paper shadow (dual) — live primary untouched.
+      if (target === 'paper' && dual) {
+        const paperResult = await stopPaperShadow(reason)
+        const fresh = freshSessionView()
+        return {
+          ...paperResult, closed: (paperResult.closed ?? []).length,
+          target: 'paper', primary: 'live', paperStopped: paperResult.stopped === true, paperClosed: (paperResult.closed ?? []).length,
+          sessions: fresh.sessions, dual: fresh.dual, progress: fresh.progress,
+        }
+      }
+      // target=paper on a live-only setup: there is no paper track to stop.
+      if (target === 'paper' && modeLive) {
+        const fresh = freshSessionView()
+        return { stopped: false, stoppedAny: false, idempotent: true, target: 'paper', primary: 'live', error: 'paper shadow 未启用（parallelPaper=false）', sessions: fresh.sessions, dual: fresh.dual, progress: fresh.progress }
+      }
+      // Primary stop (paper-only or live primary; default/live/both).
       const { equity, state } = equityNow()
       const result = stopSession(reason, equity)
+      let primaryOut
       // Idempotent: if the run was already stopped (e.g. a goal boundary fired,
       // then a stale panel poll asked to stop again), do not close positions a
       // second time and do not log a spurious session event.
@@ -1318,21 +1534,79 @@ export function apply(ctx) {
         }
         logEvent({ kind: 'session', action: 'stop', status: reason, note: `权益 ${Math.round(equity)} U${closed.length ? ` · 平掉 ${closed.length} 个仓位` : ''}` })
         try { captureSession('stop', result.session, { reason, equity }) } catch { /* never block */ }
-        const snap = await quantSnapshot({ tick: false })
-        return { ...result, closed: closed.length, review: snap.review ?? null }
+        primaryOut = { ...result, closed: closed.length }
+      } else {
+        // Already stopped: surface the existing review without mutating anything.
+        primaryOut = { ...result, closed: 0, idempotent: true }
       }
-      // Already stopped: surface the existing review without mutating anything.
-      const snap = await quantSnapshot({ tick: false })
-      return { ...result, closed: 0, review: snap.review ?? null, idempotent: true }
+      let paperStopped = false
+      let paperClosed = 0
+      if (target === 'both') {
+        // Stop the paper shadow independently too (its own exitPolicy flatten only).
+        if (dual && getSession('paper').status === 'running') {
+          const paperResult = await stopPaperShadow(reason)
+          paperStopped = paperResult.stopped === true
+          paperClosed = (paperResult.closed ?? []).length
+        }
+      }
+      // `target=both` in paper-only is just the primary paper stop (no live track).
+      try {
+        const snap = await quantSnapshot({ tick: false })
+        const fresh = freshSessionView()
+        return {
+          ...primaryOut, review: snap.review ?? null, target: target || (modeLive ? 'live' : 'paper'),
+          primary: modeLive ? 'live' : 'paper', paperStopped, paperClosed,
+          sessions: fresh.sessions, dual: fresh.dual, progress: fresh.progress,
+        }
+      } catch {
+        return { ...primaryOut, target: target || (modeLive ? 'live' : 'paper'), paperStopped, paperClosed }
+      }
     })
 
     endpoint('close', async (url) => {
       const key = url.searchParams.get('key')
+      const targetRaw = String(url.searchParams.get('target') ?? '').trim().toLowerCase()
+      const target = ['paper', 'live', 'both'].includes(targetRaw) ? targetRaw : ''
+      const config = loadConfig()
+      const dual = dualEnabled(config)
+      const modeLive = config.trading?.mode === 'live'
+      // target=paper: close ONLY the paper shadow (never the live ledger/venue).
+      if (target === 'paper') {
+        if (dual) {
+          const paperTrades = await closePaperShadow(key ? [key] : ['all'], 'manual-close')
+          const fresh = freshSessionView()
+          return {
+            ok: true, target: 'paper', primary: 'live', trades: paperTrades, paperTrades,
+            stats: fresh.sessions?.paper?.stats ?? fresh.stats, session: fresh.sessions?.paper?.session ?? null,
+            progress: fresh.sessions?.paper?.progress ?? null, sessions: fresh.sessions, dual: fresh.dual, serverNow: fresh.asOf,
+          }
+        }
+        if (modeLive) {
+          const fresh = freshSessionView()
+          return { ok: false, code: 'paper_track_inactive', error: 'paper shadow 未启用（parallelPaper=false）；未平任何仓位', target: 'paper', sessions: fresh.sessions, dual: fresh.dual }
+        }
+        // paper-only: target=paper is the primary paper ledger → legacy closePaper below.
+      }
+      if (target === 'live' && !modeLive) {
+        const fresh = freshSessionView()
+        return { ok: false, code: 'live_track_inactive', error: '当前是模拟盘模式；target=live 不会平 paper 账本，也不存在 live 轨', target: 'live', sessions: fresh.sessions, dual: fresh.dual }
+      }
+      if (target === 'both') {
+        // Paper shadow first (isolated, no real orders), then live primary via closePaper.
+        const paperTrades = dual ? await closePaperShadow(key ? [key] : ['all'], 'manual-close') : []
+        const trades = await closePaper(key ? [key] : ['all'], 'manual-close')
+        const fresh = freshSessionView()
+        return {
+          ok: true, target: 'both', primary: modeLive ? 'live' : 'paper', trades, paperTrades,
+          stats: fresh.stats, session: fresh.session, progress: fresh.progress, serverNow: fresh.asOf,
+          sessions: fresh.sessions, dual: fresh.dual,
+        }
+      }
       const trades = await closePaper(key ? [key] : ['all'], 'manual-close')
       // Return the fresh run-control projection immediately (manual close
       // increments session.trades for a running session; stop-flatten does not).
       const fresh = freshSessionView()
-      return { ok: true, trades, stats: fresh.stats, session: fresh.session, progress: fresh.progress, serverNow: fresh.asOf }
+      return { ok: true, target: target || (modeLive ? 'live' : 'paper'), primary: modeLive ? 'live' : 'paper', trades, stats: fresh.stats, session: fresh.session, progress: fresh.progress, sessions: fresh.sessions, dual: fresh.dual, serverNow: fresh.asOf }
     })
 
     endpoint('execution', async (url) => {
@@ -1999,8 +2273,18 @@ export function apply(ctx) {
     endpoint('memory/concept', async (url) => {
       const from = Number(url.searchParams.get('from') ?? 0) || 0
       const to = Number(url.searchParams.get('to') ?? 0) || Date.now()
-      return { ok: true, ...conceptGraph(mem(), { from, to }) }
+      return buildEvolutionView({ stateRoot: stateRoot(), db: mem(), config: loadConfig(), from, to })
     })
+    endpoint('memory/evolution', async (url) => {
+      const from = Number(url.searchParams.get('from') ?? 0) || 0
+      const to = Number(url.searchParams.get('to') ?? 0) || Date.now()
+      return buildEvolutionView({ stateRoot: stateRoot(), db: mem(), config: loadConfig(), from, to })
+    })
+    endpoint('memory/decision-log', async (url) => readDecisionLog({
+      stateRoot: stateRoot(),
+      limit: bounded(url.searchParams.get('limit'), 100, 500),
+      format: url.searchParams.get('format') === 'jsonl' ? 'jsonl' : 'json',
+    }))
     endpoint('memory/concept/rebuild', async () => ({ ok: true, ...conceptGraph(mem(), { force: true }) }), 'POST')
 
     endpoint('memory/growth', async () => ({ ok: true, ...growthOf(mem()) }))
@@ -2190,6 +2474,9 @@ export function apply(ctx) {
           symbol: url.searchParams.get('symbol') ?? url.searchParams.get('key') ?? '',
           limit: url.searchParams.get('limit') ?? undefined,
           now,
+          // task-56: plain-language explanation layer (additive; explain=0 disables).
+          locale: url.searchParams.get('locale') ?? 'zh',
+          explain: url.searchParams.get('explain') ?? 'all',
         })
       } catch (error) {
         return {
@@ -2200,6 +2487,39 @@ export function apply(ctx) {
           selected: null, current: null, symbols: [], recent: [],
           limits: { ringMax: 300, maxLimit: 200, limit: 50, returned: 0, symbols: 0, current: 0, ringStored: 0 },
           retention: null, errors: [String(error?.message ?? error).slice(0, 140)],
+        }
+      }
+    })
+
+    // task-56: plain-language decision explanation (human-readable layer over the
+    // same traceView; no duplicate rules, no LLM call, no attention/CoT fabrication).
+    // GET /d01/api/yuanxi/decision-explain?symbol=&limit=10&locale=zh|en
+    // Returns {ok, schema:'d01.yuanxi.decision-explain.v1', locale, selected,
+    //          current:{id,key,label,action,reasonCode,ts,headline,explain},
+    //          recent:[same, ...], control, model, snapshot, limits, errors}
+    endpoint('yuanxi/decision-explain', async url => {
+      const now = Date.now()
+      try {
+        const locale = url.searchParams.get('locale') ?? 'zh'
+        const rawLimit = Number(url.searchParams.get('limit') ?? 10)
+        const limit = Math.max(1, Math.min(50, Number.isFinite(rawLimit) ? Math.floor(rawLimit) : 10))
+        const view = traceView({
+          snapshot: lastGood(),
+          symbol: url.searchParams.get('symbol') ?? url.searchParams.get('key') ?? '',
+          limit,
+          now,
+          locale,
+          explain: 'all',
+        })
+        const out = explainView(view, { locale, limit, now })
+        return { ...out, ok: view?.ok !== false, errors: [...(out.errors ?? []), ...(view?.errors ?? [])].slice(0, 8) }
+      } catch (error) {
+        return {
+          ok: false, schema: 'd01.yuanxi.decision-explain.v1', code: 'explain_unavailable',
+          error: `decision explain 不可用：${String(error?.message ?? error).slice(0, 180)}`,
+          generatedAt: now, serverNow: now, locale: 'zh', selected: null, current: null, recent: [],
+          control: null, model: null, snapshot: null, limits: { limit: 10, returned: 0, recentAvailable: 0 },
+          errors: [String(error?.message ?? error).slice(0, 140)],
         }
       }
     })
@@ -2578,13 +2898,18 @@ export function apply(ctx) {
     // events, and roll back previous state on failure. Nothing here runs at
     // plugin load; the live default state is only touched if the operator
     // explicitly calls activate (we never do that in development/tests).
-    const modelCatalogNow = () => buildModelCatalog({
+    const modelCatalogNow = (opts = {}) => buildModelCatalog({
       stateRoot: stateRoot(),
       env: process.env,
       config: loadConfig(),
       deploy: readDeployRaw(stateRoot()),
       session: getSession(),
       loop: readLoopState(stateRoot()),
+      includeHidden: opts.includeHidden === true || opts.includeHidden === '1' || opts.includeHidden === 'true',
+      q: opts.q ?? '',
+      family: opts.family ?? null,
+      sourceClass: opts.sourceClass ?? null,
+      hiddenOnly: opts.hiddenOnly === true || opts.hiddenOnly === '1' || opts.hiddenOnly === 'true',
     })
 
     // Real dependencies for the activation orchestrator (all closures over the
@@ -2704,11 +3029,41 @@ export function apply(ctx) {
       verifyIntervalMs: 150,
     })
 
-    endpoint('yuanxi/models', async () => {
+    // task-53: training-room deps = activation deps + the activation function
+    // itself (used only for gate-passed paper auto-promotion; never live).
+    const modelTrainingDeps = () => ({
+      ...modelActivationDeps(),
+      activateModel: args => activateModel(args),
+    })
+
+    endpoint('yuanxi/models', async url => {
       try {
-        return { ok: true, ...modelCatalogNow() }
+        const p = url?.searchParams
+        return {
+          ok: true,
+          ...modelCatalogNow({
+            includeHidden: p?.get('includeHidden') === '1' || p?.get('includeHidden') === 'true',
+            q: p?.get('q') ?? '',
+            family: p?.get('family') ?? null,
+            sourceClass: p?.get('sourceClass') ?? null,
+            hiddenOnly: p?.get('hiddenOnly') === '1',
+          }),
+        }
       } catch (error) {
         return { ok: false, code: 'models_failed', error: String(error?.message ?? error) }
+      }
+    })
+
+    endpoint('yuanxi/models/detail', async url => {
+      try {
+        const version = url?.searchParams?.get('version') ?? ''
+        return getModelDetail({
+          stateRoot: stateRoot(), env: process.env, version,
+          includeHidden: url?.searchParams?.get('includeHidden') !== '0',
+          config: loadConfig(),
+        })
+      } catch (error) {
+        return { ok: false, code: 'model_detail_failed', error: String(error?.message ?? error) }
       }
     })
 
@@ -2781,6 +3136,147 @@ export function apply(ctx) {
         return { ok: false, code: 'model_rollback_failed', error: String(error?.message ?? error) }
       }
     }, 'POST')
+
+    // ── 模型生命周期 + 训练室继续训练 + 自动再训练/门控（task-53）──────────────
+    // hide/remove: soft-hide only (hidden.json; no file deletion, no loop/session
+    // stop; active model + retrain base are refused). load/restore: un-hide or
+    // validated external import. detail: description + lineage/children/jobs.
+    const modelHideHandler = async (_url, req) => {
+      const body = await readJson(req).catch(() => ({}))
+      const payload = body && typeof body === 'object' && !Array.isArray(body) ? body : {}
+      try {
+        return hideModel({ stateRoot: stateRoot(), env: process.env, body: payload, deps: { logEvent, getConfig: loadConfig } })
+      } catch (error) {
+        logEvent({ kind: 'yuanxi', action: 'model-hide', status: 'error', note: String(error?.message ?? error).slice(0, 160) })
+        return { ok: false, code: 'model_hide_failed', error: String(error?.message ?? error) }
+      }
+    }
+    endpoint('yuanxi/models/hide', modelHideHandler, 'POST')
+    endpoint('yuanxi/models/remove', modelHideHandler, 'POST')
+
+    const modelLoadHandler = async (_url, req) => {
+      const body = await readJson(req).catch(() => ({}))
+      const payload = body && typeof body === 'object' && !Array.isArray(body) ? body : {}
+      try {
+        return loadModel({ stateRoot: stateRoot(), env: process.env, body: payload, deps: { logEvent, getConfig: loadConfig } })
+      } catch (error) {
+        logEvent({ kind: 'yuanxi', action: 'model-load', status: 'error', note: String(error?.message ?? error).slice(0, 160) })
+        return { ok: false, code: 'model_load_failed', error: String(error?.message ?? error) }
+      }
+    }
+    endpoint('yuanxi/models/load', modelLoadHandler, 'POST')
+    endpoint('yuanxi/models/restore', modelLoadHandler, 'POST')
+
+    endpoint('yuanxi/models/retrain', async (_url, req) => {
+      const body = await readJson(req).catch(() => ({}))
+      const payload = body && typeof body === 'object' && !Array.isArray(body) ? body : {}
+      try {
+        return startRetrain({ stateRoot: stateRoot(), env: process.env, body: payload, deps: modelTrainingDeps(), trigger: 'manual' })
+      } catch (error) {
+        logEvent({ kind: 'yuanxi', action: 'model-retrain', status: 'error', note: String(error?.message ?? error).slice(0, 160) })
+        return { ok: false, code: 'model_retrain_failed', error: String(error?.message ?? error) }
+      }
+    }, 'POST')
+
+    endpoint('yuanxi/models/retrain/status', async url => {
+      try {
+        return getRetrainStatus({
+          stateRoot: stateRoot(), env: process.env,
+          jobId: url?.searchParams?.get('jobId') ?? null,
+          deps: modelTrainingDeps(),
+        })
+      } catch (error) {
+        return { ok: false, code: 'retrain_status_failed', error: String(error?.message ?? error) }
+      }
+    })
+
+    endpoint('yuanxi/models/retrain/cancel', async (_url, req) => {
+      const body = await readJson(req).catch(() => ({}))
+      const payload = body && typeof body === 'object' && !Array.isArray(body) ? body : {}
+      try {
+        return await cancelRetrain({ stateRoot: stateRoot(), env: process.env, body: payload, deps: modelTrainingDeps() })
+      } catch (error) {
+        logEvent({ kind: 'yuanxi', action: 'model-retrain-cancel', status: 'error', note: String(error?.message ?? error).slice(0, 160) })
+        return { ok: false, code: 'model_retrain_cancel_failed', error: String(error?.message ?? error) }
+      }
+    }, 'POST')
+
+    endpoint('yuanxi/models/auto/tick', async (_url, req) => {
+      const body = await readJson(req).catch(() => ({}))
+      const payload = body && typeof body === 'object' && !Array.isArray(body) ? body : {}
+      try {
+        return await runAutoTick({
+          stateRoot: stateRoot(), env: process.env, body: payload, deps: modelTrainingDeps(),
+          trigger: payload.force === true ? 'manual' : 'auto',
+        })
+      } catch (error) {
+        logEvent({ kind: 'yuanxi', action: 'auto-train-tick', status: 'error', note: String(error?.message ?? error).slice(0, 160) })
+        return { ok: false, code: 'auto_train_tick_failed', error: String(error?.message ?? error) }
+      }
+    }, 'POST')
+
+    // GET + POST share /yuanxi/models/auto (endpoint() is single-method), so this
+    // one route is registered directly with the same origin/method/lock checks.
+    disposers.push(ctx.webServer.register({
+      kind: 'exact',
+      path: `${BASE}/yuanxi/models/auto`,
+      handler: async (req, res) => {
+        try {
+          const method = String(req.method ?? 'GET').toUpperCase()
+          if (method === 'OPTIONS') { res.statusCode = 204; res.end(); return }
+          const headers = req.headers ?? {}
+          if (['cross-site', 'same-site'].includes(headers['sec-fetch-site']) || (headers.origin && headers.origin !== 'http://' + headers.host && headers.origin !== 'https://' + headers.host)) {
+            res.writeHead(403).end()
+            return
+          }
+          if (!['GET', 'POST'].includes(method)) {
+            res.statusCode = 405
+            res.end(JSON.stringify({ ok: false, error: 'method not allowed' }))
+            return
+          }
+          if (method === 'POST' && !isLockHeld()) {
+            res.statusCode = 423
+            res.setHeader('content-type', 'application/json; charset=utf-8')
+            res.end(JSON.stringify({ ok: false, error: '另一实例持有写入锁' }))
+            return
+          }
+          let payload
+          if (method === 'GET') {
+            payload = { ok: true, ...getAutoSettings({ stateRoot: stateRoot(), deps: modelTrainingDeps() }) }
+          } else {
+            const body = await readJson(req).catch(() => ({}))
+            payload = setAutoSettings({ stateRoot: stateRoot(), env: process.env, body: body && typeof body === 'object' && !Array.isArray(body) ? body : {}, deps: modelTrainingDeps() })
+          }
+          res.statusCode = 200
+          res.setHeader('content-type', 'application/json; charset=utf-8')
+          res.setHeader('cache-control', 'no-store')
+          res.end(JSON.stringify(payload))
+        } catch (error) {
+          res.statusCode = 500
+          res.setHeader('content-type', 'application/json; charset=utf-8')
+          res.end(JSON.stringify({ ok: false, code: 'auto_train_failed', error: String(error?.message ?? error) }))
+        }
+      },
+    }))
+
+    // Background auto-retrain tick: every 5min (D01_AUTO_TRAIN_TICK_MS override),
+    // only while holding the write lock AND yuanxi.autoTrain.enabled===true
+    // (default disabled -> zero side effects). Never promotes live.
+    const autoTickMs = Math.max(60000, Number(process.env.D01_AUTO_TRAIN_TICK_MS || 300000) || 300000)
+    let autoTickRunning = false
+    const autoTickTimer = setInterval(() => {
+      try {
+        if (!isLockHeld() || autoTickRunning) return
+        const autoCfg = loadConfig()?.yuanxi?.autoTrain
+        if (!autoCfg || autoCfg.enabled !== true) return
+        autoTickRunning = true
+        void runAutoTick({ stateRoot: stateRoot(), env: process.env, body: {}, deps: modelTrainingDeps(), trigger: 'auto' })
+          .catch(() => null)
+          .finally(() => { autoTickRunning = false })
+      } catch { /* never break the plugin */ }
+    }, autoTickMs)
+    autoTickTimer.unref?.()
+    disposers.push(() => clearInterval(autoTickTimer))
 
     return () => { for (const dispose of disposers) dispose() }
   }, 'd01-quant: routes')

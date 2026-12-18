@@ -109,6 +109,10 @@ export function statePaths(stateRoot) {
     registryFile: join(yuanxiDir, 'model-registry', 'registry.json'),
     registryImports: join(yuanxiDir, 'model-registry', 'imports'),
     registryTraining: join(yuanxiDir, 'model-registry', 'training'),
+    registryHidden: join(yuanxiDir, 'model-registry', 'hidden.json'),
+    registryLineage: join(yuanxiDir, 'model-registry', 'lineage.json'),
+    registryRetrain: join(yuanxiDir, 'model-registry', 'retrain'),
+    registryAutoState: join(yuanxiDir, 'model-registry', 'auto-train-state.json'),
     registryAudit: join(yuanxiDir, 'model-registry', 'audit.jsonl'),
     registryLastActivation: join(yuanxiDir, 'model-registry', 'last-activation.json'),
   }
@@ -234,4 +238,54 @@ export function listFiles(dir, predicate = () => true) {
   } catch {
     return []
   }
+}
+
+/** Soft-hide store: { [version]: {version, hiddenAt, hiddenReason, by} }. Never deletes artifacts. */
+export function readHiddenMap(stateRoot) {
+  const raw = readJsonSafe(statePaths(stateRoot).registryHidden, null).value
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
+  const models = raw.models && typeof raw.models === 'object' ? raw.models : raw
+  const out = {}
+  for (const [version, record] of Object.entries(models)) {
+    if (!version || !record || typeof record !== 'object') continue
+    out[version] = {
+      version,
+      hiddenAt: record.hiddenAt ?? record.at ?? null,
+      hiddenReason: record.hiddenReason ?? record.reason ?? null,
+      by: record.by ?? null,
+    }
+  }
+  return out
+}
+
+export function writeHiddenMap(stateRoot, map) {
+  const models = {}
+  for (const [version, record] of Object.entries(map ?? {})) {
+    if (!version || !record) continue
+    models[version] = {
+      version,
+      hiddenAt: record.hiddenAt ?? record.at ?? isoOf(),
+      hiddenReason: record.hiddenReason ?? record.reason ?? null,
+      by: record.by ?? 'operator',
+    }
+  }
+  const file = statePaths(stateRoot).registryHidden
+  writeJsonAtomic(file, { schemaVersion: 1, updatedAt: isoOf(), models })
+  return models
+}
+
+/** Retrain lineage: { [childVersion]: {parent, baseVersion, jobId, trigger, gate, promotedAt?, ...} }. */
+export function readLineageMap(stateRoot) {
+  const raw = readJsonSafe(statePaths(stateRoot).registryLineage, null).value
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
+  const models = raw.models && typeof raw.models === 'object' ? raw.models : raw
+  return { ...models }
+}
+
+export function mergeLineage(stateRoot, version, record) {
+  if (!version || !record) return null
+  const map = readLineageMap(stateRoot)
+  map[version] = { ...(map[version] ?? {}), ...record, version, updatedAt: isoOf() }
+  writeJsonAtomic(statePaths(stateRoot).registryLineage, { schemaVersion: 1, updatedAt: isoOf(), models: map })
+  return map[version]
 }

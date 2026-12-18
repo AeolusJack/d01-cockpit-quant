@@ -345,6 +345,9 @@ export function importModel({ stateRoot, env = process.env, roots = {}, body = {
   let createdAt = null
   let parent = null
   let metrics = { test: null, val: null, raw: null }
+  let attentionInfo = null
+  let trainingInfo = null
+  let evidenceInfo = null
   let targets = null
   let limitations = []
   let smoke = false
@@ -383,6 +386,24 @@ export function importModel({ stateRoot, env = process.env, roots = {}, body = {
     universeHash = report.universeHash ?? null
     createdAt = report.createdAt ?? null
     metrics = fullmarketMetrics(report)
+    attentionInfo = {
+      enabled: contract?.attention === true || report?.crossAssetAttention === true || report?.attention?.implemented === true,
+      type: contract?.attentionType ?? report?.attention?.type ?? null,
+      note: report?.attentionNote ?? report?.attention?.not ?? null,
+    }
+    trainingInfo = {
+      dataDir: report?.data?.dataDir ?? null,
+      nAssets: finiteOrNull(report?.data?.nAssets),
+      nBars1h: finiteOrNull(report?.data?.nBars1h),
+      gridRange: report?.data?.gridRange ?? null,
+      splits: report?.data?.splits ?? null,
+    }
+    evidenceInfo = {
+      dim: finiteOrNull(contract?.evidenceDim ?? report?.evidence?.dim),
+      available: report?.evidence?.available ?? report?.data?.evidenceAvailable ?? null,
+      manifestHash: contract?.evidenceManifestHash ?? null,
+      coverage: report?.evidence?.coverage ?? report?.data?.evidenceCoverage ?? null,
+    }
     targets = report.targets ?? null
     limitations = Array.isArray(report.limitations) ? report.limitations.slice(0, 8).map(String) : []
     smoke = /smoke/i.test(version) || /smoke/i.test(basename(reportPath ?? '')) || (Number.isFinite(nAssets) && nAssets > 0 && nAssets < 172)
@@ -448,7 +469,7 @@ export function importModel({ stateRoot, env = process.env, roots = {}, body = {
     modelKind,
     label,
     origin: copy ? 'copy' : 'reference',
-    sourceKind: input.sourceKind === 'register' ? 'register' : 'import',
+    sourceKind: ['register', 'load'].includes(input.sourceKind) ? input.sourceKind : 'import',
     ckptPath: finalCkptPath,
     reportPath: finalReportPath ?? null,
     sidecarPath: finalSidecarPath ?? null,
@@ -476,6 +497,9 @@ export function importModel({ stateRoot, env = process.env, roots = {}, body = {
     parent,
     createdAt,
     metrics,
+    attentionInfo,
+    trainingInfo,
+    evidenceInfo,
     targets,
     limitations,
     smoke,

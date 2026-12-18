@@ -16,6 +16,13 @@ import { stateDir } from './paths.js'
 
 const STATE_DIR = stateDir()
 const FILE = join(STATE_DIR, 'session.json')
+// Parallel paper-shadow session (task-54). The legacy/primary slot keeps
+// `session.json`; only the paper shadow uses this second file. Default calls
+// (no account argument) are untouched.
+const FILE_PAPER = join(STATE_DIR, 'session-paper.json')
+function fileFor(account = '') {
+  return account === 'paper' ? FILE_PAPER : FILE
+}
 
 export const DEFAULT_GOALS = { profitPct: 3, lossPct: 2, hours: 24, maxTrades: 40 }
 
@@ -48,9 +55,9 @@ function ensureDir() {
   if (!existsSync(STATE_DIR)) mkdirSync(STATE_DIR, { recursive: true })
 }
 
-function read() {
+function read(account = '') {
   try {
-    const parsed = JSON.parse(readFileSync(FILE, 'utf8'))
+    const parsed = JSON.parse(readFileSync(fileFor(account), 'utf8'))
     const merged = { ...BLANK, ...parsed, goals: { ...DEFAULT_GOALS, ...(parsed.goals ?? {}) } }
     // Files written before `desired` existed only carry status. Infer the
     // intent from it once, so an upgrade does not mistake a live run for a
@@ -62,20 +69,21 @@ function read() {
   }
 }
 
-function write(state) {
+function write(state, account = '') {
   ensureDir()
-  const tmp = `${FILE}.tmp`
+  const file = fileFor(account)
+  const tmp = `${file}.tmp`
   writeFileSync(tmp, JSON.stringify(state))
-  renameSync(tmp, FILE)
+  renameSync(tmp, file)
   return state
 }
 
-export function getSession() {
-  return read()
+export function getSession(account = '') {
+  return read(account)
 }
 
-export function start({ profitPct, lossPct, hours, maxTrades, equity, extreme }) {
-  const state = read()
+export function start({ profitPct, lossPct, hours, maxTrades, equity, extreme }, account = '') {
+  const state = read(account)
   if (state.status === 'running') return { ok: false, error: 'already running', session: state }
   const goals = {
     profitPct: numberOr(profitPct, DEFAULT_GOALS.profitPct),
@@ -100,7 +108,7 @@ export function start({ profitPct, lossPct, hours, maxTrades, equity, extreme })
     opens: 0,
     review: null,
   }
-  write(next)
+  write(next, account)
   return { ok: true, session: next }
 }
 
@@ -113,8 +121,8 @@ function numberOr(value, fallback) {
  * Called after every tick with the current equity.
  * Returns { stopped, reason } when a goal boundary is crossed.
  */
-export function markEquity(equity) {
-  const state = read()
+export function markEquity(equity, account = '') {
+  const state = read(account)
   if (state.status !== 'running') return { stopped: false, session: state }
   const base = state.baselineEquity ?? equity
   const peak = Math.max(state.peakEquity ?? equity, equity)
@@ -130,8 +138,8 @@ export function markEquity(equity) {
   else if (changePct >= state.goals.profitPct) reason = 'profit'
   else if (changePct <= -state.goals.lossPct) reason = 'loss'
   else if (state.trades >= state.goals.maxTrades) reason = 'trades'
-  const next = write({ ...state, peakEquity: peak, troughEquity: trough })
-  if (reason) return stop(reason, equity)
+  const next = write({ ...state, peakEquity: peak, troughEquity: trough }, account)
+  if (reason) return stop(reason, equity, account)
   return { stopped: false, session: next, changePct }
 }
 
@@ -147,8 +155,8 @@ export function markEquity(equity) {
  * file, and the time goal keeps counting from the original start so a restart
  * cannot buy extra hours.
  */
-export function resume(reason = 'runtime-restart', equity = null) {
-  const state = read()
+export function resume(reason = 'runtime-restart', equity = null, account = '') {
+  const state = read(account)
   if (state.status === 'running') return { ok: false, error: 'already running', session: state }
   if (state.desired !== 'running') return { ok: false, error: 'not-requested', session: state }
   const at = Date.now()
@@ -164,12 +172,12 @@ export function resume(reason = 'runtime-restart', equity = null) {
     resumeCount: (state.resumeCount ?? 0) + 1,
     history: [...(state.history ?? []), { kind: 'resume', at, reason, equity: equity ?? null }].slice(-20),
   }
-  write(next)
+  write(next, account)
   return { ok: true, reason, session: next }
 }
 
-export function stop(reason, equity) {
-  const state = read()
+export function stop(reason, equity, account = '') {
+  const state = read(account)
   if (state.status !== 'running') return { stopped: false, session: state }
   const stoppedAt = Date.now()
   // One atomic write: the previous double-write left a window where the file
@@ -196,14 +204,14 @@ export function stop(reason, equity) {
       },
     ].slice(-20),
   }
-  write(next)
+  write(next, account)
   return { stopped: true, reason: next.stopReason, runId: next.runId, session: next }
 }
 
-export function noteTrade() {
-  const state = read()
+export function noteTrade(account = '') {
+  const state = read(account)
   if (state.status !== 'running') return state
-  return write({ ...state, trades: (state.trades ?? 0) + 1 })
+  return write({ ...state, trades: (state.trades ?? 0) + 1 }, account)
 }
 
 /**
@@ -212,12 +220,12 @@ export function noteTrade() {
  * already stopped must not inflate the finished run. Returns the session state
  * (unchanged when not running).
  */
-export function noteTrades(count = 1) {
-  const state = read()
+export function noteTrades(count = 1, account = '') {
+  const state = read(account)
   if (state.status !== 'running') return state
   const n = Math.max(0, Math.floor(Number(count) || 0))
   if (!n) return state
-  return write({ ...state, trades: (state.trades ?? 0) + n })
+  return write({ ...state, trades: (state.trades ?? 0) + n }, account)
 }
 
 /**
@@ -225,19 +233,19 @@ export function noteTrades(count = 1) {
  * shows entries separately — otherwise a run that just opened positions looks
  * frozen at "0 / 40".
  */
-export function noteOpen() {
-  const state = read()
+export function noteOpen(account = '') {
+  const state = read(account)
   if (state.status !== 'running') return state
-  return write({ ...state, opens: (state.opens ?? 0) + 1 })
+  return write({ ...state, opens: (state.opens ?? 0) + 1 }, account)
 }
 
 /** Count several entries at once (e.g. pending live entries filled on replay). */
-export function noteOpens(count = 1) {
-  const state = read()
+export function noteOpens(count = 1, account = '') {
+  const state = read(account)
   if (state.status !== 'running') return state
   const n = Math.max(0, Math.floor(Number(count) || 0))
   if (!n) return state
-  return write({ ...state, opens: (state.opens ?? 0) + n })
+  return write({ ...state, opens: (state.opens ?? 0) + n }, account)
 }
 
 /**
@@ -246,12 +254,12 @@ export function noteOpens(count = 1) {
  * paper.step mutated the book in place) can be recovered from `openedAt`,
  * but a counter that is already higher is left alone.
  */
-export function syncOpens(count) {
-  const state = read()
+export function syncOpens(count, account = '') {
+  const state = read(account)
   if (state.status !== 'running') return state
   const target = Math.max(0, Number(count) || 0)
   if ((state.opens ?? 0) >= target) return state
-  return write({ ...state, opens: target })
+  return write({ ...state, opens: target }, account)
 }
 
 /**
@@ -263,12 +271,12 @@ export function syncOpens(count) {
  * a counter that is already equal/higher is left alone (no double count with
  * the live noteTrades/events counters).
  */
-export function syncTrades(count) {
-  const state = read()
+export function syncTrades(count, account = '') {
+  const state = read(account)
   if (state.status !== 'running') return state
   const target = Math.max(0, Math.floor(Number(count) || 0))
   if ((state.trades ?? 0) >= target) return state
-  return write({ ...state, trades: target })
+  return write({ ...state, trades: target }, account)
 }
 
 /**
@@ -441,7 +449,7 @@ export function buildReview({ session, summary, events, instruments }) {
   }
 }
 
-export function saveReview(review) {
-  const state = read()
-  return write({ ...state, review })
+export function saveReview(review, account = '') {
+  const state = read(account)
+  return write({ ...state, review }, account)
 }

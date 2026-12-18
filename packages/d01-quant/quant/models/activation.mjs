@@ -109,6 +109,9 @@ function extractConfigSnapshot(config) {
     trading: {
       mode: config?.trading?.mode === 'live' ? 'live' : 'paper',
       liveEnabled: config?.trading?.liveEnabled === true,
+      // task-54 dual-track: preserve the paper-shadow flag across activation /
+      // failure rollback / rollback; a previous paper-only config restores false.
+      parallelPaper: config?.trading?.parallelPaper === true,
     },
     hadControlMode: Object.prototype.hasOwnProperty.call(y, 'controlMode'),
     controlMode: y.controlMode ?? null,
@@ -136,7 +139,7 @@ function restoreConfigPatch(snapshot) {
   }
 }
 
-function buildActivationPatch({ config, entry, target, controlMode, restore = null }) {
+function buildActivationPatch({ config, entry, target, controlMode, restore = null, leaveParallel = false }) {
   // `restore` is the config snapshot captured before the last successful
   // activation. A /rollback re-activation passes it so rolling back to the old
   // 4-coin macro model also restores its autoFallback/fallbackEngine/timeframe/
@@ -211,6 +214,10 @@ function buildActivationPatch({ config, entry, target, controlMode, restore = nu
       liveEnabled: target === 'live',
     },
   }
+  // task-54: `parallelPaper` is owned by the dual-track feature. Activation never
+  // clears it (so switching models while both tracks run keeps both); only an
+  // explicit `leaveParallel:true` on target=paper writes it false.
+  if (target === 'paper' && leaveParallel === true) patch.trading.parallelPaper = false
   if (isMacro) {
     // Keep the user's stale policy for the legacy 4-coin model.
     if (y.stalePolicy === 'hold') patch.yuanxi.stalePolicy = 'hold'
@@ -391,7 +398,7 @@ export async function activateModel(options = {}) {
   const catalog = deps.buildCatalog
     ? await deps.buildCatalog()
     : buildModelCatalog({
-      stateRoot, env, roots, config,
+      stateRoot, env, roots, config, includeHidden: true,
       deploy: deps.readDeploy ? deps.readDeploy() : undefined,
       session: deps.getSession ? deps.getSession() : undefined,
       loop: deps.readLoop ? deps.readLoop() : undefined,
@@ -399,6 +406,12 @@ export async function activateModel(options = {}) {
   const entry = (catalog.models ?? []).find(item => item.version === version) ?? null
   if (!entry) {
     return reject('unknown_model', `模型 ${version} 不在注册表中；可用版本：${(catalog.models ?? []).map(m => m.version).join(', ') || '无'}`, { available: (catalog.models ?? []).map(m => m.version) })
+  }
+  // task-53: hidden models are omitted from the default catalog. A direct
+  // activation of a hidden version must load it first; rollback (allowHidden)
+  // may still return to a hidden previous version.
+  if (entry.hidden === true && options.allowHidden !== true && !isRollback) {
+    return reject('model_hidden', `模型 ${version} 已被隐藏（软移除）；请先 POST /d01/api/yuanxi/models/load {version} 加载后再用于实盘/模拟盘`, { hidden: true, hiddenAt: entry.hiddenAt ?? null })
   }
   const paperGate = entry.canActivate?.paper ?? { ok: false, reasons: ['模型目录未给出可接入性'] }
   const liveGate = entry.canActivate?.live ?? { ok: false, reasons: ['模型目录未给出可接入性'] }
@@ -449,6 +462,16 @@ export async function activateModel(options = {}) {
   const deploy = deps.readDeploy ? deps.readDeploy() : readDeployRaw(stateRoot)
   const currentLive = liveTradingReadiness(config, env)
   const currentArmedLive = currentLive.armed === true
+  // task-54: both tracks = mode live + liveEnabled + parallelPaper. Switching to
+  // pure paper from both would stop the live main track; require an explicit
+  // leaveParallel:true instead of silently downgrading.
+  const currentBoth = config?.trading?.parallelPaper === true && config?.trading?.mode === 'live' && config?.trading?.liveEnabled === true
+  const leaveParallel = options.leaveParallel === true
+  if (target === 'paper' && currentBoth && !leaveParallel) {
+    return reject('parallel_active', '当前为「实盘 + 模拟盘」双轨（parallelPaper=true）：切到纯模拟盘会停止实盘主轨。确需退出双轨请显式传 leaveParallel:true（或先关闭双轨），未执行任何变更。', {
+      reasons: ['parallel_active'], requiresLeaveParallel: true,
+    })
+  }
   const currentRunning = String(session?.status ?? '') === 'running'
   const positionKeys = positions.map(p => p.key)
 
@@ -579,7 +602,7 @@ export async function activateModel(options = {}) {
     }
 
     // (5) config: engine/controlMode/universe/mode/liveEnabled (+ timeframe, fallback).
-    const { patch, chosenTf: tf } = buildActivationPatch({ config, entry, target, controlMode, restore: options.restoreConfig ?? null })
+    const { patch, chosenTf: tf } = buildActivationPatch({ config, entry, target, controlMode, restore: options.restoreConfig ?? null, leaveParallel })
     chosenTf = tf
     if (typeof deps.saveConfig !== 'function') throw new ActivationFailure('config_unavailable', '当前环境未提供 saveConfig，拒绝切换')
     deps.saveConfig(patch)
@@ -906,6 +929,7 @@ export async function rollbackModel(options = {}) {
     target,
     rollback: true,
     rollbackOf: last?.version ?? currentVersion,
+    allowHidden: true,
     days: options.days ?? last?.days ?? 7,
     // Restore the old model's autoFallback/fallbackEngine/timeframe/stalePolicy
     // when rolling back the exact activation that replaced it.

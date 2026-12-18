@@ -51,7 +51,7 @@ function featuresFor(evidenceDim) {
   const base = {
     assetFeatureDim: 50,
     marketFeatureDim: 311,
-    inputFeatureDim: 361,
+    inputFeatureDim: 361 + (Number.isFinite(Number(evidenceDim)) ? Number(evidenceDim) : 0),
     assetFeatures: Array.from({ length: 50 }, (_, i) => `asset_${i}`),
     marketFeatures: Array.from({ length: 311 }, (_, i) => `market_${i}`),
     featureGroups: { asset: 50, market: 311 },
@@ -73,9 +73,16 @@ function fullmarketReport({ version, model = 'fullmarket', featureContract, cont
     paramCount: model === 'fullmarket_v3' ? 747060 : 516484,
     data: {
       nAssets: symbols.length,
-      inputFeatureDim: 361,
+      inputFeatureDim: 361 + (Number.isFinite(Number(evidenceDim)) ? Number(evidenceDim) : 0),
       profiles: ['4h|1', '8h|1', '12h|1', '24h|1'],
       universeHash: 'u-fixture',
+      nBars1h: 1673224,
+      gridRange: ['2025-01-04T08:00:00Z', '2026-12-18T09:00:00Z'],
+      splits: {
+        train: { n: 669854, assets: 167, dateRange: ['2025-01-04T08:00:00Z', '2026-09-30T20:00:00Z'] },
+        val: { n: 62379, assets: 170, dateRange: ['2026-10-01T00:00:00Z', '2026-10-31T20:00:00Z'] },
+        test: { n: 96848, assets: 172, dateRange: ['2026-11-01T00:00:00Z', '2026-12-18T04:00:00Z'] },
+      },
     },
     features: featuresFor(evidenceDim),
     overall: {
@@ -110,6 +117,14 @@ function fullmarketReport({ version, model = 'fullmarket', featureContract, cont
     report.featureContract = featureContract
     report.contractVersion = 'v3'
     report.contractHash = contractHash
+    if (Number(evidenceDim) > 0) {
+      report.evidenceManifestHash = 'eee54b1c00e548848a9d923308a896225587362d'
+      report.data.evidenceManifestHash = 'eee54b1c00e548848a9d923308a896225587362d'
+      report.data.evidenceAvailable = true
+      report.data.evidenceCoverage = { note: 'train/val sparse (fixture)' }
+      report.attention = { implemented: model === 'fullmarket_v3', type: 'same-entry block cross-asset self-attention (fixture)' }
+      report.evidence = { available: true, dim: Number(evidenceDim), coverage: { train: 0, val: 0, test: 0 } }
+    }
   }
   return report
 }
@@ -237,6 +252,10 @@ export function makeModelFixture({ withRefresh = true, withLive = true, withSeed
       registryFile: join(stateRoot, 'state', 'yuanxi', 'model-registry', 'registry.json'),
       registryImports: join(stateRoot, 'state', 'yuanxi', 'model-registry', 'imports'),
       registryTraining: join(stateRoot, 'state', 'yuanxi', 'model-registry', 'training'),
+      registryHidden: join(stateRoot, 'state', 'yuanxi', 'model-registry', 'hidden.json'),
+      registryLineage: join(stateRoot, 'state', 'yuanxi', 'model-registry', 'lineage.json'),
+      registryRetrain: join(stateRoot, 'state', 'yuanxi', 'model-registry', 'retrain'),
+      registryAutoState: join(stateRoot, 'state', 'yuanxi', 'model-registry', 'auto-train-state.json'),
       audit: join(stateRoot, 'state', 'yuanxi', 'model-registry', 'audit.jsonl'),
       paper: join(stateRoot, 'state', 'paper.json'),
       session: join(stateRoot, 'state', 'session.json'),

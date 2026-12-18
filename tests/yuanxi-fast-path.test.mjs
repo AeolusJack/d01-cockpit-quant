@@ -216,21 +216,33 @@ test('concurrency helpers: limiter caps in-flight work; mapSettledLimit preserve
 
 test('bars/engine wiring: every outbound bars fetch is limited; 1d TTL is separate from 1h; eval concurrency is capped; test hook never used by production path', () => {
   const barsSource = readFileSync(new URL('../packages/d01-quant/quant/bars.js', import.meta.url), 'utf8')
+  const barsOkxSource = readFileSync(new URL('../packages/d01-quant/quant/bars-okx.js', import.meta.url), 'utf8')
   const engineSource = readFileSync(new URL('../packages/d01-quant/quant/engine.js', import.meta.url), 'utf8')
   assert.match(barsSource, /import \{ createLimiter, envInt, retryTransient \} from '\.\/yuanxi\/concurrency\.js'/)
   assert.match(barsSource, /barLimit = createLimiter\(envInt\('D01_BARS_CONCURRENCY', 6, \{ min: 1, max: 32 \}\)\)/)
   assert.match(barsSource, /function ttlFor\(interval\) \{[\s\S]{0,220}envInt\('D01_BARS_1D_TTL_SEC', 300, \{ min: 60, max: 3600 \}\) \* 1000[\s\S]{0,80}: 60_000/)
   assert.match(barsSource, /retryTransient\(\(\) => limit\(\)\(fn\), \{ retries, delayMs: 350 \}\)/)
   // Network calls must go through limited()/ttlFor() — no raw un-limited json() in the hot loaders.
-  assert.ok(barsSource.includes('await limited(() => json(url, { timeout: 12000, useProxy: true, proxyOnly: true }))'), 'OKX candles request is limited')
+  // task-55: OKX SWAP candles moved to bars-okx.js with their own token bucket
+  // (D01_OKX_RPS=8/s burst 4) + 429/50011 retries instead of the old un-paced
+  // concurrency-6 burst; bars.js still wires every other outbound fetch via limited().
+  assert.ok(barsOkxSource.includes('await takeToken({ now, sleep })'), 'OKX candles request is token-bucket paced')
+  assert.ok(barsOkxSource.includes('useProxy: true'), 'OKX candles request prefers the proxy when known')
+  assert.ok(barsOkxSource.includes("first ? 'candles' : 'history-candles'"), 'OKX candles + history-candles pagination kept')
+  assert.ok(barsOkxSource.includes("RETRYABLE_CODE = new Set(['50011'"), 'OKX rate-limit codes retried')
+  assert.ok(barsSource.includes('okxSwapBars(symbol, interval, limit, { endTime })'), 'perpBars uses the paced OKX swap loader')
   assert.ok(barsSource.includes('await limited(() => json(url, { timeout: 15000, useProxy }))'), 'Binance page request is limited')
   assert.ok(barsSource.includes('await limited(() => json(`${TENCENT_US}?param='), 'Tencent request is limited')
   assert.ok(barsSource.includes('const ttl = ttlFor(interval)'), 'perpBars uses the interval-specific TTL')
   // Fullmarket-only names go OKX-first even in paper mode; legacy curated bases keep FAPI-first.
   assert.ok(barsSource.includes('const LEGACY_PAPER_BASES = new Set(['), 'legacy paper bases list present')
   assert.ok(barsSource.includes("const okxLive = venueInfo().venue === 'okx' && venueInfo().live"), 'live OKX path preserved')
-  assert.ok(barsSource.includes('const okxFirstFullmarket = !LEGACY_PAPER_BASES.has(baseAsset(symbol)) && isFullmarketSymbol(symbol)'), 'fullmarket paper mode prefers OKX for non-legacy symbols')
-  assert.ok(barsSource.includes('if (/USDT$/.test(symbol) && (okxLive || okxFirstFullmarket)) {'), 'OKX-first condition wired')
+  assert.ok(barsSource.includes('const isPaperFullmarket = isFullmarket && venueInfo().live !== true'), 'paper fullmarket detection wired')
+  assert.ok(barsSource.includes('const okxFirst = okxLive || isPaperFullmarket'), 'OKX-first includes paper fullmarket')
+  assert.ok(barsSource.includes('if (/USDT$/.test(symbol) && okxFirst) {'), 'OKX-first condition wired')
+  assert.ok(barsSource.includes('readFullmarketSnapshot(symbol, { limit, now: Date.now() })'), 'paper fullmarket reads fresh collector snapshot first')
+  assert.ok(barsSource.includes("if (isPaperFullmarket && endTime == null && interval === '1h') {"), 'collector snapshot is paper-only and 1h-only')
+  assert.ok(barsSource.includes('if (rowsFresh(rows)) clearQuality(symbol)'), 'fresh OKX/FAPI tape clears stale/degraded markers')
   assert.ok(!/cached\([^)]*, 60000, \(\) => withLastGood\(okxStoreKey/.test(barsSource), 'OKX cache must not stay hard-coded at 60s')
   assert.ok(!barsSource.includes('cached(okxCachedKey, 60000'), 'OKX cache must not stay hard-coded at 60s')
   assert.ok(barsSource.includes('return cached(key, ttl, () => withLastGood(key, async () => {'), 'perp cache uses ttlFor(interval) (1h 60s / 1d 300s)')

@@ -26,7 +26,7 @@ import { loadConfig, publicConfig, universeOf } from './config.js'
 import { assess as assessRisk, reaction as riskReaction, correlations, portfolioRisk } from './risk.js'
 import { brainDue, brainReady, consult as brainConsult } from './llm.js'
 import { join } from 'node:path'
-import { readFileSync, writeFileSync } from 'node:fs'
+import { existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { stateDir } from './paths.js'
 import { kindOf as notifyKind, notify } from './notify.js'
 import { submitProposal, replayOrders } from './order-settlement.js'
@@ -50,6 +50,7 @@ import { classifyBase, fullmarketDefs, FULLMARKET_SAMPLE } from './yuanxi/market
 import { envInt, mapSettledLimit } from './yuanxi/concurrency.js'
 import { controlEntryThreshold, controlModelExecutes, controlNeedsClassic } from './yuanxi/arbitration.js'
 import { recordDecisionTraces } from './yuanxi/trace.js'
+import { buildDualView, dualEnabled } from './dual.js'
 
 export function recoveryStatus() {
   const pending = pendingOrders()
@@ -515,6 +516,7 @@ export async function evaluate(def, deriv, extra = [], overlay = null, tuning = 
 }
 
 let lastSnapshot = null
+let lastPaperShadowAt = 0
 const coreLogged = new Map()
 const opportunityLogged = new Set()
 // /snapshot 以 tick=false 重建视图时不会重新跑核心闸门；保留最近一次结果，
@@ -617,6 +619,235 @@ async function closeEverything(state, marks, config, reason, ts, keys) {
   return closed
 }
 
+// ---------------------------------------------------------------------------
+// task-54 dual-track: live primary + parallel paper shadow.
+//
+// The live track keeps the legacy session.json/paper.json and the existing
+// venue/order/reconcile/cooldown path. The paper shadow is executed from the
+// SAME evaluated instruments (same active model / one loop / same forecasts)
+// against its own ledger (paper-parallel.json), session (session-paper.json),
+// audit log (execution-paper.json), sizing/portfolio/risk budget and counters.
+// It never writes orders.json / reject-cooldowns.json / the live ledger and it
+// never calls submitProposal/closeSelected (so it cannot place a real order).
+// ---------------------------------------------------------------------------
+const PAPER_SHADOW_LOG = () => join(stateDir(), 'execution-paper.json')
+function paperLogEvent(event) {
+  try {
+    const file = PAPER_SHADOW_LOG()
+    let log = { events: [] }
+    try { log = JSON.parse(readFileSync(file, 'utf8')) } catch { log = { events: [] } }
+    const entry = {
+      id: `pp_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
+      ts: Date.now(), account: 'paper', venue: 'paper-parallel', ...event,
+    }
+    log.events = [entry, ...(Array.isArray(log.events) ? log.events : [])].slice(0, 400)
+    writeFileSync(file, JSON.stringify({ events: log.events, updatedAt: Date.now() }))
+    return entry
+  } catch { return null }
+}
+export function recentPaperShadowEvents(limit = 40) {
+  try {
+    const log = JSON.parse(readFileSync(PAPER_SHADOW_LOG(), 'utf8'))
+    return { events: (log.events ?? []).slice(0, Math.max(1, limit)), total: (log.events ?? []).length }
+  } catch { return { events: [], total: 0 } }
+}
+
+/** Close paper-shadow positions only (never the live ledger / venue). */
+export async function closePaperShadow(keys = ['all'], reason = 'manual-close', { marks: marksArg = null } = {}) {
+  const state = paper.loadState('paper')
+  let marks = marksArg
+  if (!marks) {
+    const venue = venueInfo()
+    marks = Object.fromEntries((lastGood()?.instruments ?? []).filter(item => usableMark(item, venue)).map(item => [item.key, item.price]))
+  }
+  const closed = []
+  for (const [key, pos] of Object.entries(state.positions ?? {})) {
+    if (keys && !keys.includes('all') && !keys.includes(key)) continue
+    const price = Number(marks[key] ?? pos.lastPrice ?? pos.entry)
+    if (!(price > 0)) continue
+    const trade = paper.closeInstrument(state, key, price, reason, { fees: loadConfig().fees, ts: Date.now() })
+    if (!trade) continue
+    closed.push(trade)
+    paperLogEvent({
+      kind: 'trade', action: 'close', key, label: trade.label, side: trade.side, qty: trade.qty,
+      price: trade.exit, pnl: trade.pnl, fee: trade.fee, funding: trade.funding, status: 'filled',
+      reason, note: `paper shadow · ${reason}`,
+    })
+  }
+  if (closed.length) {
+    paper.saveState(state, 'paper')
+    noteTrades(closed.length, 'paper')
+  }
+  return closed
+}
+
+/** Stop the paper shadow session (optionally flatten per exitPolicy) — live untouched. */
+export async function stopPaperShadow(reason = 'manual') {
+  const marks = {}
+  const venue = venueInfo()
+  for (const item of lastGood()?.instruments ?? []) if (usableMark(item, venue)) marks[item.key] = item.price
+  const before = paper.loadState('paper')
+  const equity = paper.summarise(before, marks).equity
+  const result = stopSession(reason, equity, 'paper')
+  let closed = []
+  if (result.stopped && loadConfig().exitPolicy?.onStop === 'close' && Object.keys(before.positions ?? {}).length) {
+    closed = await closePaperShadow(['all'], reason, { marks })
+  }
+  if (result.stopped) {
+    paperLogEvent({ kind: 'session', action: 'stop', status: result.reason ?? reason, note: `paper shadow stop · ${reason}` })
+    try {
+      const after = paper.loadState('paper')
+      const summary = paper.summarise(after, marks)
+      const review = buildReview({ session: getSession('paper'), summary, events: closed, instruments: [] })
+      saveReview(review, 'paper')
+    } catch { /* review is best effort */ }
+  }
+  return { ...result, closed }
+}
+
+/**
+ * One tick of the parallel paper shadow. Exported for tests / diagnostics.
+ * It is independent from the live track: same `instruments` (signals/plans),
+ * but paper-only ledger/session/sizing/portfolio/counters/gates. Data quality,
+ * frozen/world/model gates are shared (a global kill-switch stops both), while
+ * live-only recovery/reconcile/reject-cooldown never blocks paper.
+ */
+export async function runPaperShadowTick({ instruments = [], config = loadConfig(), marks = {}, now = Date.now(), yuanxi = null, paperRunId = null, overlay = null } = {}) {
+  if (!dualEnabled(config)) return { ran: false, skipped: 'not_dual' }
+  const ps = getSession('paper')
+  if (ps.status !== 'running') return { ran: false, skipped: 'paper_not_running' }
+  if (paperRunId && ps.runId !== paperRunId) return { ran: false, skipped: 'paper_run_changed' }
+  if (JSON.stringify(config) !== JSON.stringify(loadConfig())) return { ran: false, skipped: 'config_changed' }
+  // Never invent a 100k default ledger for a half-configured both mode.
+  if (!existsSync(paper.ledgerFile('paper'))) return { ran: false, skipped: 'no_shadow_ledger' }
+  const state = paper.loadState('paper')
+  const yxCfg = resolveYuanxiConfig(config)
+  const control = yxCfg.control ?? null
+  const controlMode = control?.mode ?? null
+  const yxPrimaryActive = Boolean(yuanxi?.enabled && (controlMode ? controlModelExecutes(control) : yuanxi?.mode === 'primary'))
+  const transformMode = config.strategy_runtime?.transform_mode ?? 'normal'
+  const frozen = Date.now() < frozenUntil || Date.now() < brainFrozenUntil
+  const venueNow = venueInfo()
+  const updates = instruments
+    .filter(item => item.kind !== 'index' && item.market !== 'cn')
+    .map(item => {
+      const raw = item.signal.direction
+      const direction = entryDirection(raw, transformMode)
+      const position = state.positions?.[item.key] ?? null
+      const policy = modelUpdatePolicy({
+        info: item.yuanxi,
+        signal: item.signal,
+        direction,
+        hasPosition: Boolean(position),
+        neverSeen: Boolean(yuanxi?.neverSeen?.has?.(item.key)),
+        stalePolicy: yxCfg.stalePolicy,
+        frozen,
+      })
+      return {
+        key: item.key, label: item.label, market: item.market, price: item.price,
+        high: item.lastBar?.high ?? item.price, low: item.lastBar?.low ?? item.price,
+        atr: item.features.atr, regime: item.regime.id, conviction: item.signal.conviction,
+        strategyIds: item.signal.engine === 'yuanxi' ? ['yuanshi'] : (item.signal.contributions ?? []).map(row => row.id).filter(Boolean),
+        planId: item.tradePlan.planId, decisionId: item.tradePlan.decisionId,
+        signalDirection: direction ?? (raw === 'flat' ? null : raw),
+        direction: policy.direction, closeOnly: policy.closeOnly, closeReason: policy.closeReason,
+        signalAt: item.yuanxi?.entryMs ?? null, modelVersion: item.yuanxi?.modelVersion ?? null,
+        modelSize: item.control?.effectiveSize ?? item.yuanxi?.size ?? null,
+        dataQuality: usableMark(item, venueNow) ? 'live' : 'degraded',
+        ...exitPlanFor(item.plan, item.price, raw, direction),
+        fundingApr: item.extras?.fundingApr ?? null,
+      }
+    })
+  const coreGate = gateFor(instruments, { config })
+  const sizing = {
+    limits: config.risk ?? {}, correlations: correlations(instruments),
+    perp: { ...PERP_DEFAULTS, ...(config.sizing ?? {}), leverage: Number(config.margin?.leverage ?? 1) },
+    riskPerTrade: Number(config.sizing?.riskPerTrade ?? paper.PAPER_DEFAULTS.riskPerTrade),
+    overrides: config.sizing?.overrides ?? null,
+    bias: { ...(config.sizing?.bias ?? {}), ...coreGate.bias },
+  }
+  const worldScore = currentWorldScore()
+  const profile = currentWorldProfile() ?? strategyProfileFromState()
+  const worldScale = profile?.riskScale ?? strategicScale(worldScore).scale
+  const training = autotrainRisk(state.equity)
+  const trainingScale = training.enabled ? Number(training.riskScale ?? 1) : 1
+  const sessionRisk = sessionInfo('us').riskMult
+  const sniperRisk = lastGood()?.market?.flow?.sniperRisk ?? null
+  const sniperScale = sniperRisk === '高' ? 0.7 : 1
+  const portfolio = portfolioRisk({ ...paper.markedBook(state, marks), config })
+  sizing.riskPerTrade = Number((sizing.riskPerTrade * worldScale * trainingScale * sessionRisk * sniperScale * portfolio.scale).toFixed(6))
+  for (const [key, value] of Object.entries(profile?.symbolBias ?? {})) sizing.bias[key] = Number(((sizing.bias[key] ?? 1) * value).toFixed(6))
+  if (yxPrimaryActive) {
+    for (const item of instruments) {
+      if (item.signal.engine !== 'yuanxi' || !item.yuanxi?.valid || item.yuanxi.direction === 'flat') continue
+      const bias = modelRiskBias(item.yuanxi.size)
+      if (bias > 0) sizing.bias[item.key] = Number(((sizing.bias[item.key] ?? 1) * bias).toFixed(6))
+    }
+  }
+  for (const item of instruments) {
+    const mult = Number(item.control?.riskMultiplier)
+    if (!Number.isFinite(mult) || mult <= 0 || mult === 1) continue
+    sizing.bias[item.key] = Number(((sizing.bias[item.key] ?? 1) * Math.max(0.05, Math.min(1.5, mult))).toFixed(6))
+  }
+  const worldBlock = Boolean(profile?.blockOpen) || strategicScale(worldScore).block
+  const fastTraining = Boolean(config.training?.fast)
+  const classicEntryThreshold = Number(profile?.threshold ?? 0.24) - (fastTraining ? 0.02 : 0)
+  const entryThreshold = controlMode
+    ? controlEntryThreshold(control, classicEntryThreshold)
+    : (yxPrimaryActive ? 0.24 : classicEntryThreshold)
+  const beforeKeys = new Set(Object.keys(state.positions ?? {}))
+  const blockAll = worldBlock || portfolio.block
+  const result = paper.step(state, updates, {
+    threshold: entryThreshold, fees: config.fees,
+    trail: scaleTrail(config.exitPolicy?.trail ?? null, overlay?.trailBias),
+    sizing, blockOpen: coreGate.blockOpen, blockAll, proposals: null,
+  })
+  const current = result.state
+  paper.saveState(current, 'paper')
+  const events = result.events ?? []
+  const opened = Object.keys(current.positions ?? {}).filter(key => !beforeKeys.has(key))
+  for (const key of opened) {
+    const pos = current.positions[key]
+    noteOpen('paper')
+    paperLogEvent({
+      kind: 'trade', action: 'open', key, label: pos.label, side: pos.side, qty: Number(Number(pos.qty).toFixed(6)),
+      price: pos.entry, stop: pos.stop, target: pos.target1, fee: pos.entryFee, status: 'filled',
+      reason: pos.regime ? `regime:${pos.regime}` : null, note: 'paper shadow · 独立账本/会话',
+    })
+  }
+  for (const event of events) {
+    if (!event?.key) continue
+    paperLogEvent({
+      kind: 'trade', action: 'close', key: event.key, label: event.label, side: event.side,
+      qty: Number((event.qty ?? 0).toFixed(6)), price: event.exit, pnl: event.pnl, fee: event.fee,
+      funding: event.funding, status: 'filled', reason: event.reason, note: `paper shadow · ${event.reason ?? 'close'}`,
+    })
+  }
+  if (events.length) noteTrades(events.length, 'paper')
+  // Repair historical paper-shadow under-counts from its own ledger (monotonic, running only).
+  const paperSession = getSession('paper')
+  if (paperSession.status === 'running' && paperSession.startedAt) {
+    const closedThisRun = (current.trades ?? []).filter(trade => Number(trade?.closedAt ?? 0) >= Number(paperSession.startedAt)).length
+    if (closedThisRun > (paperSession.trades ?? 0)) syncTrades(closedThisRun, 'paper')
+  }
+  let summary = paper.summarise(current, marks)
+  const markOutcome = markEquity(summary.equity, 'paper')
+  let stopped = false
+  if (markOutcome.stopped) {
+    stopped = true
+    if (config.exitPolicy?.onStop === 'close' && Object.keys(current.positions ?? {}).length) {
+      await closePaperShadow(['all'], `session-stop:${markOutcome.reason}`, { marks })
+      summary = paper.summarise(paper.loadState('paper'), marks)
+    }
+    paperLogEvent({ kind: 'session', action: 'stop', status: markOutcome.reason ?? 'goal', note: `paper shadow · ${markOutcome.reason ?? 'goal'}` })
+    try {
+      const review = buildReview({ session: getSession('paper'), summary, events, instruments })
+      saveReview(review, 'paper')
+    } catch { /* best effort */ }
+  }
+  return { ran: true, key: 'paper', opened, closed: events.length, positionCount: Object.keys(current.positions ?? {}).length, equity: summary.equity, stopped, blockAll, entryThreshold }
+}
+
 /**
  * Tick serialisation.
  *
@@ -699,6 +930,10 @@ async function buildSnapshot({ tick = false } = {}) {
   const startedAt = globalThis.performance?.now?.() ?? Date.now()
   const config = loadConfig()
   const initialRun = getSession().runId
+  // Parallel paper shadow run epoch (task-54): captured before evaluation so a
+  // paper session restart/stop during evaluation cannot get a late shadow step.
+  const paperRunIdAtStart = getSession('paper').runId
+  const dualCfg = dualEnabled(config)
   const validRun = () => {
     const session = getSession()
     return session.status === 'running' && session.runId === initialRun && JSON.stringify(config) === JSON.stringify(loadConfig())
@@ -834,7 +1069,7 @@ async function buildSnapshot({ tick = false } = {}) {
   // exits, holds and risk guards authored into the strategy still apply.
   const transformMode = config.strategy_runtime?.transform_mode ?? 'normal'
 
-  if (tick && live && instruments.length) {
+  if (tick && live && instruments.length && !(dualCfg && !venue.live)) {
     const frozen = Date.now() < frozenUntil || Date.now() < brainFrozenUntil
     // Control modes override the legacy primary/advisory switch: a mode lets
     // the model execute only when it is one of MODEL_EXECUTION_MODES.
@@ -1184,6 +1419,22 @@ async function buildSnapshot({ tick = false } = {}) {
     }
   }
 
+  // ---- parallel paper shadow (task-54) -------------------------------------
+  // Runs off the same evaluated `instruments` (same model/loop/forecasts) even
+  // when the live primary session is stopped or the venue is not armed. Its
+  // failures never touch the live tick; it has its own ledger/session/log/counters.
+  if (tick && dualCfg) {
+    try {
+      const shadow = await runPaperShadowTick({
+        instruments, config, marks, now: Date.now(), yuanxi, overlay,
+        paperRunId: paperRunIdAtStart,
+      })
+      if (shadow?.ran) lastPaperShadowAt = Date.now()
+    } catch (error) {
+      try { paperLogEvent({ kind: 'session', action: 'paper-shadow-error', status: 'error', note: String(error?.message ?? error).slice(0, 180) }) } catch { /* best effort */ }
+    }
+  }
+
   // ---- holding policy (spec 21.3): hard deadline + pre-deadline warning ------
   // A position that outlives its configured max hold is force-closed on the
   // next live tick. Shortly before the deadline the operator gets one
@@ -1486,6 +1737,12 @@ async function buildSnapshot({ tick = false } = {}) {
       })),
     }
     : null
+  // Dual-track views: legacy `session`/`progress`/`stats` above stay PRIMARY
+  // (live when both; paper when paper-only). `sessions.paper/live` are separate.
+  const dualView = buildDualView({
+    config, now: Date.now(), marks,
+    loop: { running: Boolean(yuanxi?.status?.loopRunning), liveState: yuanxi?.status?.liveState ?? null },
+  })
   lastSnapshot = {
     ts: Date.now(),
     instruments,
@@ -1566,6 +1823,8 @@ async function buildSnapshot({ tick = false } = {}) {
     session: sessionOut,
     progress,
     serverNow: Date.now(),
+    sessions: dualView.sessions,
+    dual: dualView.dual,
     review,
     debug: {
       sessionStatus: getSession().status,
@@ -1625,6 +1884,13 @@ export function runControlView({ now = Date.now() } = {}) {
     : 0
   const progress = progressOf(session, summary.equity, { positionsCount, inheritedPositions, now })
   const sessionOut = sessionView(session, { positionsCount, inheritedPositions, now })
+  const config = loadConfig()
+  const dualMarks = Object.fromEntries((snapshot?.instruments ?? []).filter(item => Number.isFinite(Number(item.price)) && Number(item.price) > 0).map(item => [item.key, Number(item.price)]))
+  const status = snapshot?.yuanxi?.status ?? null
+  const dualView = buildDualView({
+    config, now, marks: dualMarks,
+    loop: { running: Boolean(status?.loopRunning), liveState: status?.liveState ?? null },
+  })
   return {
     session: sessionOut,
     progress,
@@ -1632,6 +1898,9 @@ export function runControlView({ now = Date.now() } = {}) {
     equity: summary.equity,
     positionsCount,
     inheritedPositions,
+    sessions: dualView.sessions,
+    dual: dualView.dual,
+    primary: dualView.primary,
     asOf: now,
     serverNow: now,
     snapshotTs: snapshot?.ts ?? null,

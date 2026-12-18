@@ -31,6 +31,8 @@ import {
   buildFullmarketDeploy,
   fullmarketCapabilities,
   fullmarketRuntime,
+  isV3Entry,
+  v3Capabilities,
 } from './fullmarket.mjs'
 
 /** Where the legacy macro live.py lives (env override, then sibling repo). */
@@ -79,14 +81,17 @@ export function readLoopState(stateRoot) {
   const pid = Number.isInteger(runPid) && runPid > 0 ? runPid : (Number.isInteger(statusPid) && statusPid > 0 ? statusPid : null)
   const alive = pid !== null && isPidAlive(pid)
   const rawKind = String(run?.loopKind || run?.kind || run?.modelFamily || '').toLowerCase()
-  const kind = rawKind.includes('fullmarket') || rawKind === 'market'
-    ? 'fullmarket'
-    : (rawKind ? 'macro' : (alive ? 'macro' : null))
+  const kind = rawKind.includes('fullmarket_v3') || String(run?.modelKind ?? '').toLowerCase() === 'fullmarket_v3'
+    ? 'fullmarket_v3'
+    : (rawKind.includes('fullmarket') || rawKind === 'market'
+      ? 'fullmarket'
+      : (rawKind ? 'macro' : (alive ? 'macro' : null)))
   return {
     alive,
     pid,
     kind,
     loopKind: run?.loopKind ?? null,
+    modelKind: run?.modelKind ?? null,
     modelVersion: run?.modelVersion ?? run?.version ?? status?.modelVersion ?? null,
     target: run?.target ?? null,
     startedAt: run?.startedAt ?? status?.startedAt ?? null,
@@ -105,9 +110,10 @@ export function readLoopState(stateRoot) {
 /** Write the full-market deploy record (deploy.active=true, version/symbols/threshold). */
 export function deployFullmarketModel({ stateRoot, entry, target = 'paper', days = 7, env = process.env, roots = {}, now = Date.now() } = {}) {
   const runtime = fullmarketRuntime(env, roots)
-  const caps = fullmarketCapabilities(runtime)
+  const v3 = isV3Entry(entry)
+  const caps = v3 ? v3Capabilities(runtime) : fullmarketCapabilities(runtime)
   if (!caps.ok) {
-    return { ok: false, code: 'fullmarket_unavailable', error: `全市场模型当前不可接入：${caps.reasons.join('；')}`, reasons: caps.reasons, capabilities: caps }
+    return { ok: false, code: v3 ? 'v3_unavailable' : 'fullmarket_unavailable', error: `${v3 ? 'v3 全证据模型' : '全市场模型'}当前不可接入：${caps.reasons.join('；')}`, reasons: caps.reasons, capabilities: caps }
   }
   const deploy = buildFullmarketDeploy({ entry, runtime, target, days, now })
   writeDeployRaw(stateRoot, deploy)
@@ -136,9 +142,10 @@ function removeQuietly(file) {
  */
 export async function startFullmarketLoop({ stateRoot, entry, target = 'paper', days = 7, env = process.env, roots = {}, waitMs = 1600 } = {}) {
   const runtime = fullmarketRuntime(env, roots)
-  const caps = fullmarketCapabilities(runtime)
+  const v3 = isV3Entry(entry)
+  const caps = v3 ? v3Capabilities(runtime) : fullmarketCapabilities(runtime)
   if (!caps.ok) {
-    return { ok: false, code: 'fullmarket_unavailable', error: `全市场模型当前不可接入：${caps.reasons.join('；')}`, reasons: caps.reasons, capabilities: caps }
+    return { ok: false, code: v3 ? 'v3_unavailable' : 'fullmarket_unavailable', error: `${v3 ? 'v3 全证据模型' : '全市场模型'}当前不可接入：${caps.reasons.join('；')}`, reasons: caps.reasons, capabilities: caps }
   }
   if (!entry || !entry.version || !entry.ckptPath || !existsSync(entry.ckptPath)) {
     return { ok: false, code: 'ckpt_missing', error: `模型 checkpoint 不可读：${entry?.ckptPath ?? '（空）'}` }
@@ -148,9 +155,17 @@ export async function startFullmarketLoop({ stateRoot, entry, target = 'paper', 
   removeQuietly(paths.liveStopFlag)
   const stdout = join(paths.liveDir, 'fullmarket-stdout.log')
   const stderr = join(paths.liveDir, 'fullmarket-stderr.log')
+  const liveScript = v3 ? runtime.v3LivePy : runtime.livePy
   const args = [
     '--loop',
     '--state-dir', stateRoot,
+  ]
+  // task-52: live_v3.py requires the fullmarket state dir (NOT ...\cache) and the
+  // D-01 state dir for Evidence Fabric; never pass --macro-state-dir to v2 live.py
+  // (its default fullmarket-state is required; ...\cache would look for cache\cache
+  // and drop the macro cache -> highConf=0, collector-dev实测).
+  if (v3) args.push('--macro-state-dir', runtime.stateDir, '--evidence-state-dir', join(String(stateRoot), 'state'))
+  args.push(
     '--ckpt', String(entry.ckptPath),
     '--data-dir', runtime.liveDataDir,
     '--refresh-cmd', runtime.refreshCmd,
@@ -158,14 +173,15 @@ export async function startFullmarketLoop({ stateRoot, entry, target = 'paper', 
     '--interval', String(runtime.intervalSec),
     '--grace', String(runtime.graceSec),
     '--device', runtime.device,
-  ]
+  )
   if (Number.isFinite(Number(entry.threshold))) args.push('--threshold', String(Number(entry.threshold)))
   const startedAt = isoOf()
   const endsAt = isoOf(Date.now() + Number(days || 0) * 86400000)
   const runInfo = {
     pid: null,
-    loopKind: 'fullmarket',
-    modelFamily: 'fullmarket',
+    loopKind: v3 ? 'fullmarket_v3' : 'fullmarket',
+    modelKind: v3 ? 'fullmarket_v3' : 'fullmarket',
+    modelFamily: v3 ? 'market' : 'fullmarket',
     modelVersion: entry.version,
     version: entry.version,
     target,
@@ -173,9 +189,9 @@ export async function startFullmarketLoop({ stateRoot, entry, target = 'paper', 
     endsAt,
     days,
     args,
-    command: [runtime.python, runtime.livePy, ...args],
+    command: [runtime.python, liveScript, ...args],
     python: runtime.python,
-    liveScript: runtime.livePy,
+    liveScript,
     stateRoot,
     macroDir: paths.macroDir,
     liveDir: paths.liveDir,
@@ -183,6 +199,7 @@ export async function startFullmarketLoop({ stateRoot, entry, target = 'paper', 
     stderr,
     refreshCmd: runtime.refreshCmd,
     dataDir: runtime.liveDataDir,
+    ...(v3 ? { evidenceStateDir: join(String(stateRoot), 'state'), macroStateDir: runtime.stateDir, featureContract: entry.featureContract?.name ?? 'all', evidenceDim: entry.featureContract?.evidenceDim ?? null, evidenceManifestHash: entry.featureContract?.evidenceManifestHash ?? null } : {}),
   }
   let outFd = null
   let errFd = null
@@ -190,8 +207,8 @@ export async function startFullmarketLoop({ stateRoot, entry, target = 'paper', 
   try {
     outFd = openSync(stdout, 'a')
     errFd = openSync(stderr, 'a')
-    child = spawn(runtime.python, [runtime.livePy, ...args], {
-      cwd: dirname(runtime.livePy),
+    child = spawn(runtime.python, [liveScript, ...args], {
+      cwd: dirname(liveScript),
       env: { ...process.env, ...env, D01_STATE_DIR: String(stateRoot) },
       detached: true,
       windowsHide: true,
@@ -227,7 +244,7 @@ export async function startFullmarketLoop({ stateRoot, entry, target = 'paper', 
     writeJsonAtomic(paths.liveRun, { ...runInfo, pid: null, error: message })
     return { ok: false, code: 'fullmarket_loop_exited', error: message, pid, logTail: tail }
   }
-  return { ok: true, pid, kind: 'fullmarket', startedAt, endsAt, days, args, refreshCmd: runtime.refreshCmd, dataDir: runtime.liveDataDir, stdout, stderr }
+  return { ok: true, pid, kind: v3 ? 'fullmarket_v3' : 'fullmarket', loopKind: v3 ? 'fullmarket_v3' : 'fullmarket', startedAt, endsAt, days, args, refreshCmd: runtime.refreshCmd, dataDir: runtime.liveDataDir, stdout, stderr }
 }
 
 /** Start the loop matching the model family (macro live.py or fullmarket live.py). */

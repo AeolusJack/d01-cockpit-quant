@@ -161,6 +161,43 @@ L0 原始数据        行情/宏观/链上/事件/场景/记忆DB/archive/notes
 - **实时**：elapsed 用 `session.startedAt` + 客户端 now 每秒/5s 更新（服务端偏差用 snapshot.ts/now 校准）；运行中 5s 刷新 snapshot；切页/visibility 恢复刷新；session start/stop/mode/universe/control 变化后立即刷新；显示“更新于 HH:mm:ss”；不能停留在旧 session 的 100000/1.46h；权益/盈亏/opens/trades/持仓用最新；**`trades` 口径：本轮已平仓（含手动平仓，不含开仓中）**；后端修 manual close 计数（task-50）；`maxTrades` 显示 `x / N`。
 - **同类扫修**：元始/模型接入/经验云/演化/历史库/策略库/轨迹等 `?` 混排、undefined/NaN/—、raw placeholder、全量高频列表→最近/分页/摘要（与 retention 对齐）；`docs/UI-REVIEW.md` 记录问题/根因/修复/截图/未做。
 
+## 2.10 模型生命周期、训练室再训练与自动升级（task-52/53/58）
+
+**模型列表不是一次性目录，而是可管理资产**：
+
+- **移除（hide）**：从默认列表隐藏，不删除 ckpt/report/lineage/文件；不可隐藏 active/loop 使用中/被训练选为基座的模型（或提示先停用）；可恢复；audit。
+- **加载（load）**：模型列表「加载模型」支持搜索 **被隐藏/被移除、单独训练、外部/独立模型**（report+ckpt 路径或注册产物）；恢复后回到列表并可被训练室选为基座；`GET models?includeHidden=1&q=`；来源徽标 active/loaded/hidden/external/standalone；文件只读引用/复制，不删原文件。
+- **模型说明**：每个模型给人话 `description`：一句话定位、支持标的/资产类别（172 OKX 全市场 vs 4 币）、周期、特征契约（fullmarket+macro+chinese133+time+evidence73）、attention 有无、参数量、训练窗口/样本、阈值、evidence 覆盖、paper/live 可用性、适用控制模式、限制/风险与建议（先 paper；不保证）。**不营销、不把 v3 可用说成 v3 有效。**
+- **选基座继续训练**：训练室选择已加载模型（macro/fullmarket v3/外部）为 base，`POST models/retrain` → 隔离新版本；macro 走既有 finetune/train；v3 走 `v3_train.py --init-from <base ckpt>`（warm-start；新 version 写 `parentVersion/initFrom`，不覆盖 base）；训练中/完成/失败/日志可查；完成后回模型列表，由门控决定是否晋升。训练数据来自最新全市场快照/D-01 经验证据；**当前 v3 evidence train/val=0 的诚实限制要在模型说明/训练报告显示**；手动策略权重/控制配置写入 run manifest，不假冒成“直接改 v3 权重”。
+- **自动再训练/门控升级**：`yuanxi.autoTrain` 可配（默认关闭/建议只开 paper 门控）：触发（间隔/新数据/新成交/新笔记/经验/手动权重变更/手动按钮）→ 隔离 retrain → 与 incumbent 在未见 holdout/6 指标/样本安全下限门控 → accepted 才晋升（写 lineage/previous 可回滚），rejected 保留 incumbent；`autoPromote: off|paper|live`，**默认 off；建议 paper；live 必须显式确认，不静默平仓/切实盘**；失败/门控拒绝不影响当前模型/loop。**“越来越准/稳”不保证**：当前自进化 3 窗口全 reject；先跑通机制与记录，不能宣称已自动变强。
+- **v3 接入**：实现 `fullmarket/live_v3.py`（434 维/evidence 实时或 zero-mask 如实/契约校验/输出同 D-01 forecast）后，`v3_all` 等可进入 paper/live 候选（仍先 paper；v3 无 edge/65% 未达）；`v3_noev`（evidenceDim 0 且 ALL）仍拒绝，smoke 拒绝；缺 live_v3 的旧版不再阻断已支持 v3 的安装。
+
+## 2.11 模拟盘与实盘同时开启并复用（task-54/58）
+
+**用户诉求**：paper 与 live 应能同时开着，复用同一模型/loop/forecast，而不是一切 target 就停掉另一边/平掉另一边。
+
+- **复用**：同一 active 模型、**同一个推理 loop 与 forecasts** 同时服务 paper 与 live；不启动第二个 loop、不重复 LLM/模型推理、不重复 refresh；engine tick 对同一批 signals 做两套账户执行（paper ledger + live venue）。
+- **隔离**：两套 session/ledger/positions/equity/trades/opens/risk/stop/target/冷却/复盘/基线；paper 成交绝不写进 live orders/positions/venue；live 失败/拒单/冷却不影响 paper（除非全局数据/模型不可用/kill switch）；live 手动仓位/对账只对 live；paper 不动真实资金。
+- **配置/会话**：paper、live 独立会话槽（建议 `sessions:{paper,live}` + 旧顶层 `session` 兼容；迁移旧 `session.json` 不丢历史）；`target` 支持 `paper|live|both`（或 live+parallelPaper）；默认不自动开 live；`both` 需显式确认，live 仍需 liveEnabled+keys+simulated=false；停/切/回滚/移除模型不误停另一轨；有持仓时 flatten 语义按账户分别确认。
+- **UI**：运行控制/模型区显示 paper 与 live 两会话卡片（权益、盈亏、已运行、已平仓、已开仓、持仓、loop 状态、当前模型/controlMode）；「同时开启模拟盘」开关；单 paper / 单 live / 双轨 / idle 清晰；不假装双轨已实现（若后端只完成 live+parallel paper 要标真实差距）。
+- **测试**：隔离 state+mock venue：单 paper/单 live 旧行为兼容；both 同 tick 两套订单/持仓隔离；拒单/冷却互不影响；liveEnabled=false → 仅 paper；停 paper 不影响 live；切模型/rollback 保留两轨；paper 不写 live orders。
+
+## 2.12 决策链自然语言化（task-56/58）
+
+**问题**：原 trace 五段（概率/阈值/net/ATR/basis…）对普通人太数学。**解决**：维护可扩展翻译规则 + 人话解释层；默认展示人话，技术五段/JSON 折叠可核查。
+
+- **规则表**（`explain.js` / `TRACE-LANGUAGE.md`）：actions/reasonCodes/controlModes/factorReasons/riskBlocks/evidenceGroups/modelFamilies/glossary；未知 code 按模板 humanize，不硬造因果；规则带版本/维护说明（新增 reason 时补映射+测试）。
+- **人话输出**：`headline/summary`（这只标的现在怎样、为什么开/不开/持有/被拒）+ `steps`（看到了什么/模型怎么想/仲裁/风控/计划/执行）+ `verdict` + `whyNot` + `warnings` + `evidenceNote` + `glossaryTerms`；中英双语；面向普通用户，先结论后原因；**重要警告单独突出**（如 `data_degraded` = 行情数据不合格/风控暂停，不是模型看空；拒单/最小手数/冷却；v3 evidence zero；模型未覆盖；legacy）。
+- **数学→人话**：概率→“看涨/看跌/看不清 %”；confidence/threshold→“把握 4.3 分 vs 高置信门槛 14.3 分”；net/conviction→“经典策略偏空/分歧（净分）”；因子 top3→“趋势跟随说空（最强）、突破说空、事件冲击平静（中性）”；riskBudget/ATR/stop/leverage→“最多愿亏 0.3U，名义 8.96U，10x，止损距入场约 0.5%”；`model.present=false`→“这只不在模型覆盖（旧 4 币）；当前由经典/未参与”；`legacy`→“旧行为：4 币用模型，其余经典”；`model_primary`→“模型为主；模型没把握/数据不合格→空仓”。
+- **诚实边界**：无 attention 权重就说明“模型只输出概率/方向，没有注意力权重；不是 LLM 内心独白”；二分类不造三分类；evidence coverage 0/zero-mask 明确“这次证据层未生效，不能说事件/笔记在起作用”；所有数字可回指 raw trace；不把概率写成确定、不保证盈利。
+- **保留技术视图**：默认人话；可展开五段技术链/只读 JSON；API 增 `explain`（或独立 `/decision-explain`），不替代真实 trace。
+
+## 2.13 演化第三视角/概念图 v2 与决策轨迹治理（task-57/58）
+
+- **概念图 v2**：在旧六阶段（市场输入→决策→执行→复盘→经验→核心）上增加真实模块 lanes：模型与接入（active/家族/注册/隐藏/加载/再训练/门控）、控制模式（legacy+8 模式）、Evidence Fabric（8 组 73 维/覆盖/稀疏）、数据生命周期（hot/warm/cold、retention、rollup/gz/备份）、决策链（trace ring 计数/最近/explain）、双轨（paper/live 会话）；节点 `count/quality/updatedAt/empty`，边表示真实关系（based_on/produced/evaluated_by/retained_by/traced_by…），**无数据为 0/未启用，不造假边/假数**。
+- **第三视角**：从真实 D-01 state/config/catalog/retention/trace 读 `layers`（数据→模型→控制→evidence→memory/evolution→execution/双轨→retention→trace→训练室）+ `currentState`（mode/active/loop/dataDegraded/equity）+ `whatToWatch`；**不硬编码旧 4 币/100000 纸面**；如实显示当前 paper 被 data_degraded 阻断、evidence 稀疏、自进化全 reject、v3 未验证。
+- **决策轨迹**：普通页面不再铺原始事件流；`决策轨迹` 改为「训练与审计日志」入口：计数/最近 ≤20 摘要/导出（受权限与脱敏限制）/说明“原始轨迹默认只写日志，用于训练/审计；当前 trace 不直接进入 v3 训练特征，模型训练主要用成交/经验/证据/评估；不要把它冒充为训练已用”；存储走 retention hot/warm/cold（高频可 gz/rollup）；平台仍保留日志供排查与未来训练用。`EVOLUTION-VIEW.md` 写清阶段/边/来源/维护方式/诚实限制。
+
 ## 4. 落地路线（task 编号）
 
 | 阶段 | 内容 | 状态 |

@@ -315,7 +315,8 @@ test('runControlView re-projects current session/progress/stats even when last s
   const engineSrc = readFileSync(new URL('../packages/d01-quant/quant/engine.js', import.meta.url), 'utf8')
   assert.match(index, /const fresh = freshSessionView\(now\)[\s\S]{0,1100}session: fresh\.session[\s\S]{0,120}progress: fresh\.progress/)
   assert.match(index, /if \(cached\) \{[\s\S]{0,700}stats: \{ \.\.\.\(cached\.stats \?\? \{\}\), \.\.\.fresh\.stats \}/)
-  assert.match(index, /endpoint\('close', async \(url\) => \{[\s\S]{0,600}freshSessionView\(\)[\s\S]{0,200}session: fresh\.session, progress: fresh\.progress/)
+  assert.match(index, /endpoint\('close', async \(url\) => \{[\s\S]{0,4000}freshSessionView\(\)/)
+  assert.match(index, /freshSessionView\(\)\n\s+return \{ ok: true, target: target \|\| \(modeLive \? 'live' : 'paper'\), primary:/)
   assert.match(index, /endpoint\('session', async \(\) => \{[\s\S]{0,300}freshSessionView\(\)[\s\S]{0,200}progress: fresh\.progress/)
   // Manual close counting in engine: closeEverything counts closed trades;
   // tick auto-close is counted only in the events loop; stop-flatten no-ops.
@@ -325,5 +326,5 @@ test('runControlView re-projects current session/progress/stats even when last s
   assert.match(engineSrc, /if \(touched\) \{[\s\S]{0,120}noteTrades\(touched\)/)
   assert.match(engineSrc, /export function runControlView/)
   // session.noteTrades only counts while running
-  assert.match(readFileSync(new URL('../packages/d01-quant/quant/session.js', import.meta.url), 'utf8'), /export function noteTrades\(count = 1\) \{[\s\S]{0,220}if \(state\.status !== 'running'\) return state/)
+  assert.match(readFileSync(new URL('../packages/d01-quant/quant/session.js', import.meta.url), 'utf8'), /export function noteTrades\(count = 1, account = ''\) \{[\s\S]{0,240}if \(state\.status !== 'running'\) return state/)
 })

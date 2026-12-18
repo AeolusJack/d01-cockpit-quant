@@ -15,14 +15,16 @@
  *
  * Training NEVER auto-activates or edits deploy; this module only reads.
  */
-import { existsSync, statSync } from 'node:fs'
+import { existsSync, readdirSync, statSync } from 'node:fs'
 import { basename, join } from 'node:path'
 import {
   isPidAlive,
   isSafeVersion,
   isoOf,
   listFiles,
+  readHiddenMap,
   readJsonSafe,
+  readLineageMap,
   sha256FileCached,
   sha256Text,
   statePaths,
@@ -34,9 +36,11 @@ import {
 import {
   fullmarketCapabilities,
   fullmarketRuntime,
+  isV3Entry,
   v3Capabilities,
 } from './fullmarket.mjs'
 import { macroLiveScript, readDeployRaw, readLoopState } from './loops.mjs'
+import { buildModelDescription } from './description.mjs'
 
 const TF_ORDER = ['3m', '5m', '15m', '1h', '4h', '8h', '12h', '24h']
 const LEGACY_MACRO_SYMBOLS = ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT']
@@ -46,7 +50,7 @@ const KNOWN_FEATURE_CONTRACTS = new Set(['market', 'all', 'full', 'base', 'full-
 export const CATALOG_LIMITATIONS = Object.freeze([
   '训练中的模型不会自动激活、不会改 deploy 或交易模式；只有你在模型列表里点「用于实盘 / 用于模拟盘」并确认后才会切换。',
   '全市场模型依赖 live.py + refresh.py + 种子数据 + checkpoint；缺任一项时 canActivate=false 并给出原因，接口不会假切。',
-  'v3 全证据模型（featureContract=all）需要 v3-capable 的 live 推理循环；当前 fullmarket/live.py 仅支持 v2，因此 v3 目前只登记/展示、不接入。',
+  'v3 全证据模型（featureContract=all）由 fullmarket/live_v3.py 支持（434 维 + evidence 实时/zero-mask，需契约与 live_v3 就绪）；1.0.66 起 v3_all 等可切（先用于模拟盘）。v3 当前无稳定 edge（65% 未达、无 run 净收益超过 alwaysDown），不建议重仓实盘。',
   'service-dev / 研究训练不在 D-01 作业系统里：训练中状态可用 POST /d01/api/yuanxi/models/register 手动登记，训练产物用 POST /d01/api/yuanxi/models/import 导入。',
   '实盘切换只检查 D-01 自己记录的持仓（state/paper.json 的 positions）；你在交易所手动开的仓位不在检查范围内。',
 ])
@@ -162,6 +166,14 @@ export function featureContractFor({ family, featureSet, featureContract, contra
   const evidenceDim = finiteOrNull(f?.evidenceFeatureDim)
   const featureGroups = f?.featureGroups ?? report?.data?.featureGroups ?? null
   const dim = finiteOrNull(inputDim ?? f?.inputFeatureDim ?? report?.data?.inputFeatureDim ?? sidecar?.inputDim)
+  const evidenceManifestHash = report
+    ? (report.evidenceManifestHash ?? report?.data?.evidenceManifestHash ?? report?.contract?.evidenceManifestHash ?? report?.evidence?.manifestHash ?? null)
+    : null
+  const attention = report
+    ? (report.crossAssetAttention === true || report?.attention?.implemented === true
+      ? true
+      : ((report.crossAssetAttention === false || report?.attention?.implemented === false) ? false : null))
+    : null
   return {
     schemaVersion: 'd01.model.feature-contract.v1',
     name: KNOWN_FEATURE_CONTRACTS.has(name) ? name : String(name),
@@ -173,6 +185,10 @@ export function featureContractFor({ family, featureSet, featureContract, contra
     version: contractVersion ?? report?.contractVersion ?? null,
     inputDim: dim,
     evidenceDim,
+    evidenceManifestHash,
+    evidenceAvailable: report?.evidence?.available ?? report?.data?.evidenceAvailable ?? null,
+    attention,
+    attentionType: report?.attention?.type ?? null,
     featureGroups,
     allEvidence: name === 'all' && (evidenceDim ?? 0) > 0,
   }
@@ -194,7 +210,8 @@ function metricSummaryFromMacro(raw) {
     tier10Coverage: finiteOrNull(raw.tier10_coverage),
     tier20Accuracy: finiteOrNull(raw.tier20_acc),
     tier20Coverage: finiteOrNull(raw.tier20_coverage),
-    samples: null,
+    samples: finiteOrNull(raw.samples ?? raw.overall_samples ?? raw.holdout_samples ?? raw.test_samples),
+    evaluation: raw.evaluation ?? null,
   }
   return { test, val: null, raw }
 }
@@ -319,6 +336,9 @@ export function scanMacroEntries({ stateRoot, deploy = null, report = null, prev
       createdAt: sidecar?.createdAt ?? sidecar?.created_at ?? (reportVersion === version ? report?.createdAt : null) ?? null,
       metrics: metricSummaryFromMacro(sidecar?.metrics ?? (reportVersion === version ? report?.metrics : null)),
       smoke: false,
+      evidenceInfo: null,
+      training: null,
+      attention: null,
       targets: null,
       limitations: [],
       notes: ['旧 macro 模型：D-01 engine=macro 读取 live/forecasts；覆盖标的由 deploy.symbols 或旧 4 币回退决定'],
@@ -478,10 +498,28 @@ export function scanFullmarketEntries({ runtime, deploy = null, previousVersion 
       parent: null,
       createdAt: report.createdAt ?? null,
       metrics: { test: testSummary, val: valSummary, byKind: families, fourCryptoSubset: report.fourCryptoSubset ?? null, raw: null },
+      evidenceInfo: {
+        dim: finiteOrNull(contract.evidenceDim ?? report?.evidence?.dim),
+        available: report?.evidence?.available ?? report?.data?.evidenceAvailable ?? null,
+        manifestHash: contract.evidenceManifestHash ?? null,
+        coverage: report?.evidence?.coverage ?? report?.data?.evidenceCoverage ?? null,
+      },
+      training: {
+        dataDir: report?.data?.dataDir ?? null,
+        nAssets,
+        nBars1h: finiteOrNull(report?.data?.nBars1h),
+        gridRange: report?.data?.gridRange ?? null,
+        splits: report?.data?.splits ?? null,
+      },
+      attention: {
+        enabled: contract.attention === true,
+        type: contract.attentionType ?? null,
+        note: report?.attentionNote ?? report?.attention?.not ?? null,
+      },
       targets: report.targets ?? null,
       smoke,
       limitations: Array.isArray(report.limitations) ? report.limitations.slice(0, 8).map(String) : [],
-      notes: [isV3 ? 'v3 全证据模型：featureContract=all；需要 v3-capable live 循环才能接入' : '全市场 v2 统一模型：172 OKX 标的；live 由 fullmarket/live.py 提供'],
+  notes: [isV3 ? 'v3 全证据模型：featureContract=all；由 live_v3.py 提供 434 维推理（evidence 缺失=zero+mask，如实标注）；可切 paper，先 paper' : '全市场 v2 统一模型：172 OKX 标的；live 由 fullmarket/live.py 提供'],
       deployment: { state: active ? 'active' : previous ? 'previous' : 'standby' },
       imported: false,
     })
@@ -527,7 +565,7 @@ function entryFromRegistryRecord(record, { stateRoot, registryDir, deploy, previ
     sidecarPath: record.sidecarPath ?? null,
     reportPath: record.reportPath ?? scanned?.reportPath ?? null,
     source: {
-      kind: record.sourceKind === 'register' ? 'registry-register' : 'registry-import',
+      kind: record.sourceKind === 'register' ? 'registry-register' : (record.sourceKind === 'load' ? 'registry-load' : 'registry-import'),
       isolated: true,
       imported: true,
       origin: record.origin ?? 'reference',
@@ -567,6 +605,9 @@ function entryFromRegistryRecord(record, { stateRoot, registryDir, deploy, previ
     parent: record.parent ?? null,
     createdAt: record.createdAt ?? scanned?.createdAt ?? null,
     metrics: record.metrics ?? scanned?.metrics ?? { test: null, val: null, raw: null },
+    evidenceInfo: record.evidenceInfo ?? scanned?.evidenceInfo ?? null,
+    training: record.training ?? record.trainingInfo ?? scanned?.training ?? null,
+    attention: record.attention ?? record.attentionInfo ?? scanned?.attention ?? null,
     targets: scanned?.targets ?? null,
     smoke: record.smoke ?? smoke,
     limitations: scanned?.limitations ?? (Array.isArray(record.limitations) ? record.limitations : []),
@@ -686,6 +727,53 @@ export function externalTrainingJobs(stateRoot) {
   return jobs
 }
 
+/**
+ * Running retrain jobs (task-53) shown in catalog.training. Completed jobs are
+ * reported by GET /yuanxi/models/retrain/status and appear as new models; only
+ * running (alive pid) or failed jobs are listed here.
+ */
+export function retrainTrainingJobs(paths, now = Date.now()) {
+  const jobs = []
+  let names = []
+  try {
+    names = readdirSync(paths.registryRetrain, { withFileTypes: true }).filter(item => item.isDirectory()).map(item => item.name).sort()
+  } catch { names = [] }
+  for (const name of names) {
+    const job = readJsonSafe(join(paths.registryRetrain, name, 'job.json'), null).value
+    if (!job || typeof job !== 'object' || Array.isArray(job)) continue
+    const pid = Number(job.pid)
+    const running = job.status === 'running' && Number.isInteger(pid) && pid > 0 && isPidAlive(pid)
+    const state = running ? 'training' : String(job.state ?? (job.status === 'failed' ? 'failed' : 'completed'))
+    if (state !== 'training' && state !== 'failed') continue
+    jobs.push({
+      id: String(job.id ?? name),
+      kind: 'retrain',
+      jobKind: 'retrain',
+      family: job.family ?? null,
+      label: `继续训练 · ${job.baseVersion ?? '—'} → ${job.childVersion ?? '—'}`,
+      version: job.childVersion ?? null,
+      baseVersion: job.baseVersion ?? null,
+      childVersion: job.childVersion ?? null,
+      state,
+      status: state === 'training' ? 'training' : 'failed',
+      running,
+      pid: Number.isInteger(pid) ? pid : null,
+      progress: job.progress && typeof job.progress === 'object' ? job.progress : {},
+      startedAt: job.startedAt ?? null,
+      updatedAt: job.updatedAt ?? null,
+      error: job.error ?? null,
+      trigger: job.trigger ?? 'manual',
+      switchable: false,
+      canActivate: false,
+      note: running
+        ? `训练中（隔离产物，不覆盖基座 ${job.baseVersion ?? '—'}；不会自动激活；完成后经 gate 判定，autoPromote 默认 off）`
+        : '继续训练任务失败；基座与当前模型不受影响',
+      source: 'POST yuanxi/models/retrain',
+    })
+  }
+  return jobs
+}
+
 // ---------------------------------------------------------------------------
 // Catalog
 // ---------------------------------------------------------------------------
@@ -714,10 +802,17 @@ function finalizeEntry(entry, ctx) {
       reasonsPaper.push(`试跑模型（smoke）不用于接入：symbols=${entry.symbolsCount}${entry.symbolsCount < FULLMARKET_EXPECTED_SYMBOLS ? `，全市场需要 ${FULLMARKET_EXPECTED_SYMBOLS} 个标的` : ''}`)
     }
     if (isV3) {
+      if (entry.modelKind !== 'fullmarket_v3') reasonsPaper.push('v3 模型缺少 model=fullmarket_v3 标记（live_v3.py 需要）')
       if (entry.featureContract?.name !== 'all') reasonsPaper.push('v3 模型应声明 featureContract=all')
-      if ((entry.featureContract?.evidenceDim ?? 0) <= 0) reasonsPaper.push('ALL 契约的证据特征维度为 0（evidenceFeatureDim=0），未满足全证据模型接入条件')
+      const evDim = entry.featureContract?.evidenceDim ?? 0
+      if (evDim <= 0) {
+        reasonsPaper.push('ALL 契约的证据特征维度为 0（evidenceFeatureDim=0），未满足全证据模型接入条件')
+      } else {
+        if (entry.inputDim != null && Number(entry.inputDim) < 434) reasonsPaper.push(`ALL 契约输入维度 ${entry.inputDim} 不足 434（361+73）`)
+        if (!entry.featureContract?.hash) reasonsPaper.push('缺少 contractHash（ALL 契约校验失败）')
+        if (!entry.featureContract?.evidenceManifestHash) reasonsPaper.push('缺少 evidenceManifestHash（evidence 契约校验失败）')
+      }
       reasonsPaper.push(...v3caps.reasons)
-      reasonsPaper.push(...fcaps.reasons)
     } else {
       if (entry.symbolsCount < FULLMARKET_EXPECTED_SYMBOLS) reasonsPaper.push(`全市场模型需要 ${FULLMARKET_EXPECTED_SYMBOLS} 个 symbols（当前 ${entry.symbolsCount}）`)
       reasonsPaper.push(...fcaps.reasons)
@@ -740,6 +835,7 @@ function publicConfigSummary(config) {
     trading: {
       mode: config?.trading?.mode === 'live' ? 'live' : 'paper',
       liveEnabled: config?.trading?.liveEnabled === true,
+      parallelPaper: config?.trading?.parallelPaper === true,
       venue: config?.trading?.venue === 'binance' ? 'binance' : 'okx',
     },
     yuanxi: {
@@ -773,6 +869,11 @@ export function buildModelCatalog({
   loop,
   registry,
   now = Date.now(),
+  includeHidden = false,
+  q = '',
+  family = null,
+  sourceClass = null,
+  hiddenOnly = false,
 } = {}) {
   const paths = statePaths(stateRoot)
   const runtime = fullmarketRuntime(env, roots)
@@ -820,16 +921,79 @@ export function buildModelCatalog({
     byVersion.set(entry.version, entry)
   }
 
+  const hiddenMap = readHiddenMap(stateRoot)
+  const lineageMap = readLineageMap(stateRoot)
   const ctx = { runtime, fcaps, v3caps, liveReady, config, macroLiveExists, macroLivePy }
-  const models = [...byVersion.values()].map(entry => finalizeEntry(entry, ctx))
-  const rank = entry => (entry.active ? 0 : entry.previous ? 1 : entry.state === 'ready' ? 2 : entry.state === 'archived' ? 3 : 4)
-  models.sort((a, b) => rank(a) - rank(b) || String(b.createdAt ?? '').localeCompare(String(a.createdAt ?? '')) || a.version.localeCompare(b.version))
+  const allModels = [...byVersion.values()].map(entry => {
+    finalizeEntry(entry, ctx)
+    // task-53 lifecycle: soft-hide (does not delete artifacts) + retrain lineage.
+    const hid = hiddenMap[entry.version] ?? null
+    entry.hidden = Boolean(hid)
+    entry.removed = entry.hidden
+    entry.hiddenAt = hid?.hiddenAt ?? null
+    entry.hiddenReason = hid?.hiddenReason ?? null
+    entry.loaded = !entry.hidden
+    const lin = lineageMap[entry.version] ?? null
+    if (lin) {
+      entry.lineage = { ...lin }
+      entry.parent = entry.parent ?? lin.baseVersion ?? lin.parent ?? null
+      entry.gate = lin.gate ?? entry.gate ?? null
+      entry.autoPromoted = Boolean(lin.promotedAt)
+    }
+    entry.external = entry.imported === true
+    entry.standalone = entry.imported === true && entry.source?.origin === 'reference'
+    entry.sourceClass = entry.hidden ? 'hidden' : entry.active ? 'active' : entry.standalone ? 'standalone' : entry.external ? 'external' : 'loaded'
+    entry.description = buildModelDescription(entry)
+    return entry
+  })
+  const rank = entry => (entry.hidden ? 5 : entry.active ? 0 : entry.previous ? 1 : entry.state === 'ready' ? 2 : entry.state === 'archived' ? 3 : 4)
+  allModels.sort((a, b) => rank(a) - rank(b) || String(b.createdAt ?? '').localeCompare(String(a.createdAt ?? '')) || a.version.localeCompare(b.version))
 
-  const training = [...macroTrainingJobs(stateRoot, now), ...externalTrainingJobs(stateRoot)]
+  // ---- search / filters (task-53) ------------------------------------------
+  const tokens = String(q ?? '').trim().toLowerCase().split(/\s+/).filter(Boolean)
+  const familyFilter = family ? String(family).trim().toLowerCase() : null
+  const classFilter = sourceClass ? String(sourceClass).trim().toLowerCase() : null
+  const wantHidden = includeHidden === true || hiddenOnly === true || classFilter === 'hidden'
+  const haystackOf = entry => [
+    entry.version, entry.label, entry.family, entry.familyLabel, entry.modelKind, entry.featureSet,
+    entry.featureContract?.name, entry.parent, entry.architecture, entry.source?.kind, entry.source?.dir,
+    entry.source?.reportPath, entry.description?.summary, entry.description?.summaryEn,
+    (entry.description?.tags ?? []).join(' '),
+  ].filter(Boolean).join(' ').toLowerCase()
+  const matchesFamily = entry => {
+    if (!familyFilter) return true
+    if (familyFilter === 'fullmarket') return entry.family === 'fullmarket'
+    if (familyFilter === 'fullmarket_v3' || familyFilter === 'v3') return entry.modelKind === 'fullmarket_v3'
+    return entry.family === familyFilter
+  }
+  const models = allModels.filter(entry => {
+    if (!wantHidden && entry.hidden) return false
+    if (hiddenOnly && !entry.hidden) return false
+    if (!matchesFamily(entry)) return false
+    if (classFilter && entry.sourceClass !== classFilter) return false
+    if (tokens.length) {
+      const hay = haystackOf(entry)
+      if (!tokens.every(token => hay.includes(token))) return false
+    }
+    return true
+  })
+  const counts = {
+    total: allModels.length,
+    visible: allModels.filter(entry => !entry.hidden).length,
+    hidden: allModels.filter(entry => entry.hidden).length,
+    training: 0,
+    active: allModels.filter(entry => entry.active).length,
+    external: allModels.filter(entry => entry.external).length,
+    standalone: allModels.filter(entry => entry.standalone).length,
+    loaded: allModels.filter(entry => !entry.hidden).length,
+  }
+
+  const training = [...macroTrainingJobs(stateRoot, now), ...externalTrainingJobs(stateRoot), ...retrainTrainingJobs(paths, now)]
+  counts.training = training.length
   training.sort((a, b) => (a.state === 'training' ? 0 : 1) - (b.state === 'training' ? 0 : 1))
 
-  const activeEntry = models.find(entry => entry.active) ?? null
-  const previousEntry = previousVersion ? models.find(entry => entry.version === previousVersion) ?? null : null
+  const activeEntry = allModels.find(entry => entry.active) ?? null
+  const previousEntry = previousVersion ? allModels.find(entry => entry.version === previousVersion) ?? null : null
   // Tracked positions from the paper book (D-01 records both paper and live
   // positions there). Used only for the confirmation UI / summary; activation
   // re-reads positions through its injected deps before flattening.
@@ -889,6 +1053,7 @@ export function buildModelCatalog({
     trading: {
       mode: config?.trading?.mode === 'live' ? 'live' : 'paper',
       liveEnabled: config?.trading?.liveEnabled === true,
+      parallelPaper: config?.trading?.parallelPaper === true,
       venue: liveReady.venue,
       liveReady: liveReady.ok,
       armed: liveReady.armed,
@@ -913,12 +1078,23 @@ export function buildModelCatalog({
     current,
     models,
     catalog: models,
+    counts,
+    query: {
+      q: String(q ?? ''), includeHidden: wantHidden, hiddenOnly: hiddenOnly === true,
+      family: familyFilter, sourceClass: classFilter,
+      matched: models.length, total: allModels.length,
+    },
     training,
     registry: {
       dir: paths.registryDir,
       importsDir: paths.registryImports,
       trainingDir: paths.registryTraining,
+      retrainDir: paths.registryRetrain,
+      hiddenFile: paths.registryHidden,
+      lineageFile: paths.registryLineage,
       importedCount: Object.keys(registryModels).length,
+      hiddenCount: counts.hidden,
+      lineageCount: Object.keys(lineageMap).length,
       lastActivation: registryRaw?.lastActivation ?? null,
     },
     sources: {
@@ -928,6 +1104,14 @@ export function buildModelCatalog({
         liveDataDir: runtime.liveDataDir, livePy: runtime.livePy, refreshPy: runtime.refreshPy,
       },
       registry: paths.registryDir,
+      classes: {
+        active: allModels.filter(entry => entry.active).map(entry => entry.version),
+        loaded: allModels.filter(entry => !entry.hidden).map(entry => entry.version),
+        hidden: allModels.filter(entry => entry.hidden).map(entry => entry.version),
+        removed: allModels.filter(entry => entry.hidden).map(entry => entry.version),
+        external: allModels.filter(entry => entry.external).map(entry => entry.version),
+        standalone: allModels.filter(entry => entry.standalone).map(entry => entry.version),
+      },
     },
     capabilities: {
       macro: { ok: macroLiveExists, livePy: macroLivePy, livePyExists: macroLiveExists },

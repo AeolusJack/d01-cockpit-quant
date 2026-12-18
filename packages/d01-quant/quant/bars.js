@@ -22,6 +22,7 @@ import { stateDir } from './paths.js'
 import { venueInfo } from './execution.js'
 import { isFullmarketSymbol } from './yuanxi/market.js'
 import { createLimiter, envInt, retryTransient } from './yuanxi/concurrency.js'
+import { okxSwapBars, readFullmarketSnapshot } from './bars-okx.js'
 
 /**
  * Last-good bar cache.
@@ -256,32 +257,17 @@ export async function cryptoBars(symbol, interval = '1h', limit = 500) {
 }
 
 
-/** OKX SWAP bars, used when the selected live venue is OKX. */
-async function okxPerpBars(symbol, interval, limit, endTime = null) {
-  const base = /^([A-Z0-9]+)USDT$/.exec(symbol)?.[1]
-  if (!base) throw new Error('not an OKX swap symbol')
-  const instId = `${base}-USDT-SWAP`
-  const bar = String(interval).toUpperCase() === '1H' ? '1H' : String(interval).toUpperCase()
-  const out = []
-  let after = endTime ?? null
-  let first = endTime == null
-  while (out.length < limit) {
-    const path = first ? 'candles' : 'history-candles'
-    const url = `https://www.okx.com/api/v5/market/${path}?instId=${instId}&bar=${bar}&limit=300`
-      + (after ? `&after=${after}` : '')
-    const raw = await limited(() => json(url, { timeout: 12000, useProxy: true, proxyOnly: true }))
-    if (raw?.code && raw.code !== '0') throw new Error(`okx klines: ${raw.msg ?? raw.code}`)
-    const rows = (raw?.data ?? []).map(row => {
-      const n = row.map(Number)
-      return [n[0], n[1], n[2], n[3], n[4], n[5], { source: 'okx-swap' }]
-    }).filter(row => Number.isFinite(row[0]) && Number.isFinite(row[4])).sort((a, b) => a[0] - b[0])
-    if (!rows.length) break
-    out.push(...rows)
-    first = false
-    if (rows.length < 200) break
-    after = rows[0][0]
-  }
-  return out.sort((a, b) => a[0] - b[0]).slice(-limit)
+/** Freshness check for a tape row (same 2h bar-start window as usableMark). */
+function rowsFresh(rows, now = Date.now()) {
+  const last = rows?.[rows.length - 1]
+  return Array.isArray(last) && Number.isFinite(last[0]) && last[0] <= now + 5 * 60_000 && now - last[0] < 2 * 3600000
+}
+
+/** Drop stale/degraded markers for a symbol once a real, fresh OKX/FAPI tape arrives. */
+function clearQuality(symbol) {
+  const prefixes = [`q.bars.perp.${symbol}.`, `q.bars.okx.v3.${symbol}.`]
+  for (const key of [...degraded.keys()]) if (prefixes.some(prefix => key.startsWith(prefix))) degraded.delete(key)
+  for (const key of [...stale.keys()]) if (prefixes.some(prefix => key.startsWith(prefix))) stale.delete(key)
 }
 
 /** USDⓈ-M perpetual (crypto or TradFi equity): needs the proxy in restricted regions. */
@@ -290,23 +276,40 @@ export async function perpBars(symbol, interval = '1h', limit = 400, { endTime =
   const okxCachedKey = `q.bars.okx.v3.${symbol}.${interval}.${limit}.${endTime ?? 'latest'}`
   const okxStoreKey = `q.bars.okx.v3.${symbol}.${interval}.${limit}`
   const ttl = ttlFor(interval)
-  // OKX SWAP candles: the primary source when the live venue is OKX and, for
-  // the fullmarket pool (stocks/ETFs/commodities/new alts), also the fallback
-  // for OKX-only contracts that Binance/the US-equity mirror do not carry.
+  // OKX SWAP 1h (task-55): the fullmarket paper pool uses the same OKX tape the
+  // macro model is served on. Sources, in order:
+  //   1. collector authoritative snapshot `fullmarket-live-data/bars/<SYM>.npz`
+  //      — PAPER ONLY, real OKX SWAP 1h, used only while fresh (< 2h);
+  //   2. direct OKX SWAP candles — shared token bucket 8 req/s + burst 4 with
+  //      429/50011 retries (the old concurrency-6 burst got the IP throttled,
+  //      which is why most symbols silently fell back to spot/Tencent daily);
+  //   3. legacy Binance FAPI -> spot mirror -> Tencent daily (degraded, honest).
+  // Live execution NEVER uses the collector snapshot; it goes to OKX directly.
+  const isFullmarket = /USDT$/.test(symbol) && isFullmarketSymbol(symbol)
+  const isPaperFullmarket = isFullmarket && venueInfo().live !== true
+  const okxLive = venueInfo().venue === 'okx' && venueInfo().live
+  const okxFirst = okxLive || isPaperFullmarket
   const okxRows = async () => {
-    const rows = await cached(okxCachedKey, ttl, () => withLastGood(okxStoreKey, () => okxPerpBars(symbol, interval, limit, endTime)))
+    const rows = await cached(okxCachedKey, ttl, () => withLastGood(okxStoreKey, async () => {
+      if (isPaperFullmarket && endTime == null && interval === '1h') {
+        const snapshot = readFullmarketSnapshot(symbol, { limit, now: Date.now() })
+        if (snapshot?.rows?.length) return snapshot.rows
+      }
+      return okxSwapBars(symbol, interval, limit, { endTime })
+    }))
     if (rows?.length) return rows
     throw new Error('empty okx bars')
   }
-  // OKX first when the live venue is OKX, or in paper mode for fullmarket-only
-  // symbols (not in the legacy curated set). Legacy 4-coin/20-symbol symbols
-  // keep the old FAPI-first order; if OKX misses, the fallback chain is unchanged.
-  const okxLive = venueInfo().venue === 'okx' && venueInfo().live
-  const okxFirstFullmarket = !LEGACY_PAPER_BASES.has(baseAsset(symbol)) && isFullmarketSymbol(symbol)
-  if (/USDT$/.test(symbol) && (okxLive || okxFirstFullmarket)) {
+  // Fullmarket symbols (incl. legacy BTC/ETH/US names once the fullmarket catalog
+  // is present) go OKX-first in paper; legacy 4-coin without a fullmarket catalog
+  // keeps the old FAPI-first order. Live OKX always goes OKX-first/direct.
+  if (/USDT$/.test(symbol) && okxFirst) {
     try {
       const rows = await okxRows()
-      if (rows?.length) return rows
+      if (rows?.length) {
+        if (rowsFresh(rows)) clearQuality(symbol)
+        return rows
+      }
     } catch { /* OKX may not list this contract; fall back to the read-only Binance tape. */ }
   }
   return cached(key, ttl, () => withLastGood(key, async () => {
@@ -329,16 +332,20 @@ export async function perpBars(symbol, interval = '1h', limit = 400, { endTime =
     try {
       const rows = await page(FAPI, true, 1500)
       degraded.delete(key)
+      if (rowsFresh(rows)) clearQuality(symbol)
       return rows
     } catch (error) {
       // Fullmarket (OKX USDT perps: RKLB/ORCL/SOXL/XAU/new alts) contracts are
       // often not listed on Binance, or fapi is geo-blocked. Try the OKX SWAP
       // tape before the spot mirror / Tencent daily fallback so the pool gets
       // real hourly bars instead of a missing symbol or a daily proxy.
-      if (/USDT$/.test(symbol) && isFullmarketSymbol(symbol)) {
+      if (/USDT$/.test(symbol) && !okxFirst && isFullmarketSymbol(symbol)) {
         try {
           const rows = await okxRows()
-          if (rows?.length) return rows
+          if (rows?.length) {
+            if (rowsFresh(rows)) clearQuality(symbol)
+            return rows
+          }
         } catch { /* OKX also unavailable; keep the old fallback chain */ }
       }
       // A geo block on fapi is the common failure; the spot mirror of the same

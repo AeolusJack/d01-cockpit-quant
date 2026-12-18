@@ -42,9 +42,10 @@ test('index.js registers GET yuanxi/models + POST import/register/activate/rollb
   // Read-only instances may still GET the catalog; writes still require the lock.
   const readOnly = blockBetween(index, 'const readOnlyViews = new Set([', '])')
   assert.ok(readOnly.includes("'yuanxi/models'"), 'yuanxi/models is in readOnlyViews')
+  assert.ok(readOnly.includes("'yuanxi/models/detail'"), 'yuanxi/models/detail is read-only')
   assert.ok(readOnly.includes("'yuanxi/macro/status'"), 'existing macro status read-only view preserved')
   // Exact routes + methods.
-  assert.match(index, /endpoint\('yuanxi\/models', async \(\) => \{[\s\S]*?return \{ ok: true, \.\.\.modelCatalogNow\(\) \}/)
+  assert.match(index, /endpoint\('yuanxi\/models', async url => \{[\s\S]*?\.\.\.modelCatalogNow\(\{/)
   assert.match(index, /endpoint\('yuanxi\/models\/import', async \(_url, req\) => \{[\s\S]*?\}, 'POST'\)/)
   assert.match(index, /endpoint\('yuanxi\/models\/register', async \(_url, req\) => \{[\s\S]*?\}, 'POST'\)/)
   assert.match(index, /endpoint\('yuanxi\/models\/activate', async \(_url, req\) => \{[\s\S]*?\}, 'POST'\)/)
@@ -55,6 +56,13 @@ test('index.js registers GET yuanxi/models + POST import/register/activate/rollb
   assert.ok(index.includes('deployMacro,'))
   assert.ok(index.includes('startLiveMacro,'))
   assert.ok(index.includes('stopLiveMacro,'))
+  // task-53 routes
+  for (const route of ['yuanxi/models/detail', 'yuanxi/models/hide', 'yuanxi/models/remove', 'yuanxi/models/load', 'yuanxi/models/restore', 'yuanxi/models/retrain', 'yuanxi/models/retrain/status', 'yuanxi/models/retrain/cancel', 'yuanxi/models/auto/tick']) {
+    assert.ok(index.includes(`endpoint('${route}'`), `route ${route} registered`)
+  }
+  assert.ok(index.includes('path: `${BASE}/yuanxi/models/auto`'), 'GET+POST /yuanxi/models/auto shared raw route registered')
+  assert.ok(index.includes("endpoint('yuanxi/models/hide', modelHideHandler, 'POST')"))
+  assert.ok(index.includes("endpoint('yuanxi/models/load', modelLoadHandler, 'POST')"))
 })
 
 test('activate/rollback routes parse the body defensively and enforce confirm/flatten strictly', () => {
@@ -83,7 +91,7 @@ test('activate/rollback routes parse the body defensively and enforce confirm/fl
 })
 
 test('activation deps reuse existing D-01 primitives and never invent a second order/close path', () => {
-  const depsBlock = blockBetween(index, 'const modelActivationDeps = () => ({', "endpoint('yuanxi/models', async () => {")
+  const depsBlock = blockBetween(index, 'const modelActivationDeps = () => ({', 'const modelTrainingDeps = () => ({')
   for (const needle of [
     'getConfig: () => loadConfig()',
     'saveConfig: patch => saveConfig(patch)',

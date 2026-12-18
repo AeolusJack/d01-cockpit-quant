@@ -186,13 +186,40 @@ export function fullmarketCapabilities(runtime) {
   }
 }
 
-/** v3 (ALL evidence/cross-asset) full-market models need a v3-capable serving loop. */
+/** True when an entry is a v3 all-evidence model (fullmarket_v3 or contract all). */
+export function isV3Entry(entry) {
+  return entry?.modelKind === 'fullmarket_v3' || entry?.familyLabel === 'fullmarket_v3' || entry?.featureContract?.name === 'all'
+}
+
+/**
+ * v3 (ALL evidence/cross-asset) full-market models need the v3 serving loop
+ * (`fullmarket/live_v3.py`, task-52). It does NOT need the v2 `live.py`; its
+ * other dependencies are the same refresh.py + seed dataset as v2.
+ * Per-model contract checks (evidenceDim>0, evidenceManifestHash, smoke) are
+ * enforced in catalog/activation from the report metadata.
+ */
 export function v3Capabilities(runtime) {
   const reasons = []
   if (!runtime.v3LivePyExists) {
-    reasons.push(`v3 全证据模型的 live 推理循环未就绪：缺少 ${runtime.v3LivePy}（当前 fullmarket/live.py 仅支持 v2 全市场 ckpt，不能把 v3 ckpt 假切到实盘）`)
+    reasons.push(`v3 全证据模型的 live 推理循环未就绪：缺少 ${runtime.v3LivePy}（v3 需要 live_v3.py；不会回退到仅支持 v2 的 live.py 假切）`)
   }
-  return { ok: reasons.length === 0, reasons, v3LivePy: runtime.v3LivePy, v3LivePyExists: runtime.v3LivePyExists }
+  if (!runtime.refreshCmdOverride && !runtime.refreshPyExists) {
+    reasons.push(`全市场 live 数据刷新脚本缺失（task-48）：${runtime.refreshPy}`)
+  }
+  if (!runtime.seed.ok) {
+    reasons.push(`全市场种子数据不完整（${runtime.seedDataDir} 缺少 ${runtime.seed.missing.join(' / ')}）`)
+  }
+  return {
+    ok: reasons.length === 0,
+    reasons,
+    v3LivePy: runtime.v3LivePy,
+    v3LivePyExists: runtime.v3LivePyExists,
+    refreshPy: runtime.refreshPy,
+    refreshPyExists: runtime.refreshPyExists,
+    refreshCmd: runtime.refreshCmd,
+    liveDataDir: runtime.liveDataDir,
+    seedReady: runtime.seed.ok,
+  }
 }
 
 /**
@@ -203,6 +230,9 @@ export function v3Capabilities(runtime) {
  */
 export function buildFullmarketDeploy({ entry, runtime, target = 'paper', days = 7, now = Date.now() } = {}) {
   const iso = new Date(now).toISOString()
+  const v3 = isV3Entry(entry)
+  const contract = entry.featureContract ?? null
+  const evidenceManifestHash = contract?.evidenceManifestHash ?? entry.evidenceInfo?.manifestHash ?? null
   return {
     active: true,
     version: entry.version,
@@ -210,11 +240,14 @@ export function buildFullmarketDeploy({ entry, runtime, target = 'paper', days =
     modelPath: entry.ckptPath,
     ckptPath: entry.ckptPath,
     modelFamily: 'fullmarket',
-    modelKind: entry.modelKind ?? 'fullmarket',
+    modelKind: v3 ? 'fullmarket_v3' : (entry.modelKind ?? 'fullmarket'),
     family: 'ys-macro',
-    featureSet: entry.featureSet ?? entry.featureContract?.featureSet ?? 'market',
+    featureSet: v3 ? 'market+evidence' : (entry.featureSet ?? entry.featureContract?.featureSet ?? 'market'),
     featureContract: entry.featureContract ?? null,
     contractHash: entry.featureContract?.hash ?? entry.contractHash ?? null,
+    evidenceManifestHash: v3 ? evidenceManifestHash : undefined,
+    evidenceDim: v3 ? (contract?.evidenceDim ?? null) : undefined,
+    evidenceMode: v3 ? 'zero-mask' : undefined,
     architecture: entry.architecture ?? null,
     paramCount: entry.paramCount ?? null,
     threshold: entry.threshold,
@@ -231,7 +264,9 @@ export function buildFullmarketDeploy({ entry, runtime, target = 'paper', days =
     source: 'model-activation',
     days,
     target,
-    liveLoop: 'fullmarket',
+    liveLoop: v3 ? 'fullmarket_v3' : 'fullmarket',
+    loopKind: v3 ? 'fullmarket_v3' : 'fullmarket',
+    liveScript: v3 ? runtime.v3LivePy : runtime.livePy,
     dataDir: runtime.liveDataDir,
     refreshCmd: runtime.refreshCmd,
     lastDeployAt: iso,

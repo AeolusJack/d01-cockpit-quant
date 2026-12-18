@@ -27,6 +27,7 @@
  * 20s/60s ticks only re-read when the collector actually updated the file.
  */
 import { existsSync, readFileSync, statSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { stateDir } from '../paths.js'
@@ -193,6 +194,15 @@ export function fullmarketUniverseCandidates() {
     out.push(join(stateDir(), 'yuanxi', 'fullmarket', 'universe.json'))
   } catch { /* paths.js unavailable in some pure tests */ }
   out.push(SIBLING_FULLMARKET)
+  // Installed desktop app resolves REPO_ROOT under resources/app/runtime, so the
+  // dev sibling above is not C:\deepseek-harness. Without this fallback the
+  // universe.json is missing → only the embedded sample classifies as fullmarket
+  // (166/172 instruments, OKX-first/snapshot skipped, binance/spot/Tencent
+  // degraded fallbacks). Read the real collector universe when present.
+  for (const root of ['C:\\deepseek-harness', join(homedir(), 'deepseek-harness')]) {
+    out.push(join(root, 'fullmarket-live-data', 'universe.json'))
+    out.push(join(root, 'fullmarket-data', 'universe.json'))
+  }
   return [...new Set(out)]
 }
 

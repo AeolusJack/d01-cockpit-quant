@@ -707,7 +707,18 @@ export async function prepareYuanxi({ defs = [], config, marketVenue = 'binance'
     // only, high-confidence only). No service call, no manual refresh. The
     // auto-fallback policy still applies: with autoFallback=false a no-signal
     // tick stays enabled + covered and D-01's stalePolicy handles it.
-    return applySignalFallback(prepareMacro({ cfg, defs, now }), cfg)
+    const prepared = applySignalFallback(prepareMacro({ cfg, defs, now }), cfg)
+    // task-55: attach the per-target status rows so trace/decision explanation
+    // can distinguish low_confidence / no_forecast / expired / version_mismatch
+    // (macroStatusView already computes `reason` + best lowConf row values).
+    // Display-only: signals are unchanged; never throws into the trading path.
+    if (prepared && !Array.isArray(prepared.status?.forecasts)) {
+      try {
+        const view = macroStatusView({ cfg, defs, now })
+        if (Array.isArray(view?.forecasts)) prepared.status = { ...(prepared.status ?? {}), forecasts: view.forecasts }
+      } catch { /* status detail is optional; the signal path must not fail */ }
+    }
+    return prepared
   }
   loadState(now)
   try {

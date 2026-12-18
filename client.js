@@ -1941,6 +1941,9 @@ function createStore(initial) {
         tab: 'overview',
         environment: 'all',
         concept: null,
+        conceptV2: null,
+        thirdPerson: null,
+        rawLog: null,
         conceptNode: null,
         growth: null,
         core: null,
@@ -2441,7 +2444,7 @@ function createStore(initial) {
       }
     }
 
-    async function startRun() {
+    async function startRun(target) {
       if (store.get().actionBusy) return
       store.patch({ actionBusy: 'start', error: null })
       const form = store.get().form
@@ -2452,6 +2455,10 @@ function createStore(initial) {
         trades: String(form.trades),
       })
       if (store.get().extreme) query.set('extreme', '1')
+      if (target) {
+        query.set('target', String(target))
+        if (target === 'both') query.set('confirm', '1')
+      }
       try {
         const result = await readJson(`${API}/start?${query.toString()}`, 90000)
         if (result.session) sessionChanged(result.session)
@@ -3105,6 +3112,16 @@ function createStore(initial) {
             }, t('run.start')),
           ),
         ),
+      !running && state.snapshot?.dual && state.snapshot.dual.liveReady === true && state.snapshot.dual.enabled !== true
+        ? h('div', { 'data-start-both-row': 'true', style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', fontSize: 9.5, color: WARN } },
+            h('button', {
+              type: 'button', 'data-start-both': 'true',
+              onClick: () => { void startRun('both') },
+              disabled: Boolean(state.actionBusy),
+              style: { fontSize: 10.5, fontWeight: 650, padding: '5px 10px', borderRadius: 7, border: `1px solid ${WARN}`, background: 'transparent', color: WARN, cursor: state.actionBusy ? 'not-allowed' : 'pointer' },
+            }, state.actionBusy === 'start' ? '…' : t('dual.startBoth')),
+            h('span', null, t('dual.startBothHint')))
+        : null,
       stopped && state.review
         ? h('div', { style: { fontSize: 10, color: MUTED } }, `${t('run.lastStop')} ${state.review.reasonText} · ${fmtPct(state.review.pnlPct)}`)
         : null,
@@ -4096,6 +4113,9 @@ function createStore(initial) {
       // (no search box, no expand/select controls).
       const [poolQuery, setPoolQuery] = useState('')
       const [poolExpanded, setPoolExpanded] = useState(false)
+      const [liveConfirm, setLiveConfirm] = useState(false)
+      const liveEnabled = config.trading?.liveEnabled === true
+      const tradingMode = config.trading?.mode === 'live' ? 'live' : 'paper'
       const updateDraft = (patch) => setDraft(previous => ({ ...previous, ...patch }))
       const saveDraftKeys = async (venueName) => {
         const payload = venueName === 'okx'
@@ -4245,6 +4265,31 @@ function createStore(initial) {
       },
       header,
       h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: 12 } },
+        // ---- liveEnabled: 实盘开关（用户反馈设置里找不到；后端 config/save 支持）
+        // 它只是“允许实盘”的硬闸门：不会自动切 mode、不会下单；实盘仍需
+        // OKX 实盘 key、simulated=false，以及模型接入里显式确认/flatten。
+        h('div', { 'data-live-enabled-card': 'true', style: { gridColumn: '1 / -1', border: `1px solid ${liveEnabled ? UP : WARN}`, borderRadius: 10, padding: '9px 11px', background: liveEnabled ? 'rgba(48,164,108,.06)' : 'rgba(226,164,74,.06)', display: 'flex', flexDirection: 'column', gap: 6 } },
+          h('div', { style: { display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' } },
+            h('span', { style: { fontSize: 11.5, fontWeight: 750, color: INK } }, '实盘开关（liveEnabled）'),
+            h('span', { style: { fontSize: 9.5, fontWeight: 700, color: liveEnabled ? UP : WARN, border: `1px solid ${liveEnabled ? UP : WARN}`, borderRadius: 999, padding: '1px 7px' } }, liveEnabled ? '已开启' : '未开启'),
+            h('span', { style: { fontSize: 9.5, color: MUTED } }, `当前交易模式：${tradingMode === 'live' ? '实盘 live' : '模拟盘 paper'}`)),
+          h('div', { style: { fontSize: 9.5, color: MUTED, lineHeight: 1.65 } },
+            '这是“允许真实下单”的总开关：只在这里打开它不会立刻下单、不会自动把 paper 改成 live，也不会绕过风控/确认。要把模型用于实盘，还需要：① OKX 实盘 API Key / Secret / Passphrase 已保存；② OKX simulated=false；③ 在「元始 → 模型与接入」点「用于实盘」并确认（有持仓需 flatten）。纸面模拟盘不需要打开它。'),
+          h('div', { style: { display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' } },
+            !liveEnabled
+              ? (liveConfirm
+                ? [
+                  h(Chip, { 'data-live-enabled-confirm': 'true', onClick: () => { setLiveConfirm(false); void saveSettings({ liveEnabled: true }) } }, '确认开启（仍不会立即下单）'),
+                  h(Chip, { onClick: () => setLiveConfirm(false) }, '取消'),
+                ]
+                : h(Chip, { 'data-live-enabled-toggle': 'true', onClick: () => setLiveConfirm(true) }, '开启实盘开关…'))
+              : h(Chip, { 'data-live-enabled-toggle': 'true', onClick: () => { setLiveConfirm(false); void saveSettings({ liveEnabled: false }) } }, '关闭实盘开关'),
+            h('span', { style: { fontSize: 9, color: MUTED } },
+              `API key：${okx.hasKeys ? '已配置' : '未配置'} · OKX simulated：${okx.simulated === false ? 'false（实盘）' : okx.simulated === true ? 'true（模拟）' : '未确认'} · 模型接入的“实盘可用”还取决于持仓/确认`)),
+          (!liveEnabled && okx.hasKeys !== true)
+            ? h('div', { style: { fontSize: 9, color: WARN, lineHeight: 1.55 } }, '还没配置 API key；现在可以只打开开关，但实盘仍不可用。要实盘：先填好下方 OKX 实盘密钥并保存/测试，再打开此开关，最后在「模型与接入」确认切换到实盘。')
+            : null,
+        ),
         // ---- capital: 本金从哪来，决定 1% 到底是多少钱
         h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6 } },
           h('span', { style: { fontSize: 10, fontWeight: 600, color: INK, display: 'flex', alignItems: 'center', gap: 4 } },
@@ -5289,7 +5334,7 @@ function createStore(initial) {
     const EV_TABS = [
       ['overview', '总览'],
       ['graph', '概念图'],
-      ['trace', '决策轨迹'],
+      ['trace', '训练与审计日志'],
       ['river', '时间长河'],
       ['insights', '规律与验证'],
       ['audit', '数据审计'],
@@ -5303,12 +5348,12 @@ function createStore(initial) {
         how: '先看成长度与核心质量，再看下方四个入口；红色待办优先处理，灰色是样本不足而不是 0。',
       },
       graph: {
-        what: '概念图不是流程图装饰，而是把真实事件按六个阶段折叠后的证据地图：市场输入→决策→执行→复盘→经验→核心。',
-        how: '从左往右读；节点里的数字是样本数，不是收益。点节点看它对应的真实样本与轨迹；聚合不会替代原始证据。',
+        what: '概念图 v2 把最新系统纳入一张证据地图：模型与接入 / 控制模式 / Evidence / 数据生命周期 / 决策链 / 双轨 + 原六阶段；再往下保留旧六阶段证据图。',
+        how: '新图只显示真实计数与真实关系（空节点=0、不造装饰边）；计数不是收益。旧六阶段图可继续点节点看样本与轨迹。',
       },
       trace: {
-        what: '某一轮运行当时真实看到、想到、做了什么；用于回答“这笔单为什么开/为什么没开”。',
-        how: '先选运行或按类型筛选；每行是一句人话摘要。点一行看结构化字段与原始载荷；决策可生成反事实镜像。',
+        what: '「训练与审计日志」：原始决策轨迹默认只写日志，用于训练/审计与可核查；当前 trace 尚未进入 v3 训练特征（v3 用 Evidence Fabric 的聚合 evidence/fills 等，trace 仅辅助）。',
+        how: '默认折叠，不铺开原始长流；展开只显示最近 ≤20 条脱敏摘要 + 计数/大小；导出 JSONL/JSON 走 /memory/decision-log；完整历史在保留策略/导出里。',
       },
       river: {
         what: '按时间流动看每一天：浮球大小是当天事件量，颜色是当天已实现盈亏，位置就是日期。',
@@ -5331,8 +5376,8 @@ function createStore(initial) {
         how: '每级要求全部满足才晋级；卡片列出还差多少。任何一级都不会因为单次盈利跳级。',
       },
       system: {
-        what: '第三视角：把行情、采集、记忆、审计、核心、决策、复盘、验证放在同一张系统图里。',
-        how: '顺着箭头看数据流；红色是人工闸门，虚线是只读研究通道。你可以在审计与经验晋级两处介入。',
+        what: '第三视角 v2：按最新系统层（数据/模型/控制/Evidence/记忆/演化/执行/保留/决策链/训练室）读当前真实状态；下方保留旧系统连线图。',
+        how: '先看 currentState 与 whatToWatch（数据降级、证据未用、v3 ready 未激活、evolution rejected、训练空闲等）；再看每层状态与指标。状态来自真实 state，空/未启用不伪造。',
       },
     }
     const EV_SEVERITY = {
@@ -5475,7 +5520,15 @@ function createStore(initial) {
         await Promise.allSettled(slowRequests.map(async ([key, url]) => {
           try {
             const value = await readJson(url)
-            if (request === evolutionRequest) evPatch({ [key]: value })
+            if (request === evolutionRequest) {
+              const patch = { [key]: value }
+              if (key === 'concept' && value && typeof value === 'object') {
+                patch.conceptV2 = value.concept ?? value.conceptV2 ?? null
+                patch.thirdPerson = value.thirdPerson ?? null
+                patch.rawLog = value.rawLog ?? null
+              }
+              evPatch(patch)
+            }
           } catch (error) {
             slowFailures.push(key)
             if (request === evolutionRequest) evPatch({ error: `部分数据读取失败：${key}` })
@@ -6774,8 +6827,169 @@ function createStore(initial) {
       )
     }
 
+    // ── task-58 D：演化 v2（concept v2 / thirdPerson）与「训练与审计日志」（rawLog；默认折叠/最近≤20）──
+    const EV2_EN = {
+      models: 'Models & access', control: 'Control mode', evidence: 'Evidence Fabric', lifecycle: 'Data lifecycle', decisionChain: 'Decision chain', dualTrack: 'Dual track',
+      market: 'Market input', decision: 'Decision', execution: 'Execution', review: 'Review', experience: 'Experience', evolution: 'Evolution core',
+      data: 'Market data', memory: 'Memory', retention: 'Retention', trace: 'Decision trace', trainingRoom: 'Training room',
+      ok: 'ok', warn: 'warn', error: 'error', empty: 'empty', off: 'off',
+    }
+    const evStr = (v) => (v == null ? '' : typeof v === 'object' ? JSON.stringify(v) : String(v))
+    const ev2Title = (id, fallback, en) => (en ? (EV2_EN[id] ?? fallback ?? id) : (fallback ?? id))
+    const ev2StatusColor = (s) => s === 'ok' ? DOWN : s === 'warn' ? WARN : (s === 'error' ? UP : MUTED)
+
+    function EvolutionConceptV2({ concept, en, t }) {
+      if (!concept || typeof concept !== 'object' || !Array.isArray(concept.lanes) || !concept.lanes.length) return null
+      const nodes = Array.isArray(concept.nodes) ? concept.nodes : []
+      const edges = Array.isArray(concept.edges) ? concept.edges : []
+      const byLane = new Map()
+      for (const n of nodes) {
+        const laneId = String(n?.lane ?? '')
+        if (!byLane.has(laneId)) byLane.set(laneId, [])
+        byLane.get(laneId).push(n)
+      }
+      const nodeById = new Map(nodes.map((n) => [String(n?.id ?? ''), n]))
+      const nodeLabel = (n) => en ? (EV2_EN[String(n?.id ?? '')] ?? String(n?.label ?? n?.id ?? '')) : String(n?.label ?? n?.id ?? '')
+      const countText = (n) => {
+        const unit = String(n?.unit ?? 'count')
+        const base = n?.display != null ? String(n.display) : fmtCount(Number(n?.count ?? 0))
+        return `${base}${unit === 'bytes' ? ' B' : unit === 'dims' ? (en ? ' dims' : ' 维') : ''}`
+      }
+      const nodeCard = (n, i) => {
+        const status = String(n?.status ?? (n?.empty === true || Number(n?.count ?? 0) === 0 ? 'empty' : 'ok'))
+        const color = ev2StatusColor(status)
+        return h('div', { key: `ev2-node-${n?.id ?? i}`, 'data-ev2-node': String(n?.id ?? i), 'data-ev2-node-status': status, 'data-ev2-node-empty': n?.empty === true || status === 'empty' ? 'true' : undefined, style: { display: 'flex', flexDirection: 'column', gap: 3, padding: '6px 8px', borderRadius: 7, border: `1px solid ${color === MUTED ? LINE : color}`, background: status === 'empty' ? 'transparent' : 'rgba(127,127,127,0.035)', opacity: status === 'empty' ? 0.72 : 1, minWidth: 0 } },
+          h('div', { style: { display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' } },
+            h('span', { style: { fontSize: 10, fontWeight: 650, color: INK, wordBreak: 'break-word' } }, nodeLabel(n)),
+            h('span', { style: { marginLeft: 'auto', fontSize: 11, fontWeight: 700, color, fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' } }, countText(n)),
+            status !== 'ok' ? h('span', { style: { fontSize: 8.5, padding: '0 5px', borderRadius: 999, border: `1px solid ${color}`, color } }, ev2Title(status, status, en)) : null),
+          (n?.desc || n?.hint) ? h('span', { style: { fontSize: 9, color: MUTED, lineHeight: 1.55, wordBreak: 'break-word' } }, evStr(n?.hint ?? n?.desc)) : null,
+          n?.updatedAt ? h('span', { style: { fontSize: 8.5, color: MUTED } }, evTime(n.updatedAt)) : null)
+      }
+      return h(Section, { title: en ? 'Concept map v2 · current system logic' : '概念图 v2 · 最新系统逻辑', hint: en ? 'Real counts & real edges only; empty = 0, no decorative edges' : '真实计数 / 真实边；空 = 0，不造装饰边', right: h('span', { style: { fontSize: 9, color: MUTED } }, `${concept.lanes.length} lanes · ${nodes.length} nodes · ${edges.length} edges`) },
+        h('div', { 'data-ev2-concept': 'true', 'data-ev2-version': String(concept.version ?? ''), style: { display: 'flex', flexDirection: 'column', gap: 8 } },
+          concept.lanes.map((lane) => {
+            const laneId = String(lane?.id ?? '')
+            const laneNodes = byLane.get(laneId) ?? []
+            return h('div', { key: `ev2-lane-${laneId}`, 'data-ev2-lane': laneId, 'data-ev2-lane-empty': lane?.empty === true || laneNodes.length === 0 ? 'true' : undefined, style: { display: 'flex', flexDirection: 'column', gap: 4, padding: '7px 8px', borderRadius: 8, border: `1px solid ${LINE}`, background: lane?.empty === true ? 'transparent' : 'var(--dsw-alias-bg-layer-2, transparent)' } },
+              h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' } },
+                h('span', { style: { fontSize: 11, fontWeight: 700, color: INK } }, ev2Title(laneId, evStr(lane?.label ?? laneId), en)),
+                h('span', { style: { fontSize: 9, color: MUTED } }, `${laneNodes.length} ${en ? 'nodes' : '节点'}`),
+                h('span', { style: { marginLeft: 'auto', fontSize: 9, color: MUTED } }, lane?.count != null ? `${en ? 'count' : '计数'} ${fmtCount(lane.count)}` : ''),
+                lane?.empty === true ? h('span', { style: { fontSize: 8.5, padding: '0 5px', borderRadius: 999, border: `1px solid ${MUTED}`, color: MUTED } }, en ? 'empty' : '空 / 未启用') : null),
+              (lane?.summary && !en) ? h('span', { style: { fontSize: 9, color: MUTED, lineHeight: 1.55, wordBreak: 'break-word' } }, evStr(lane.summary)) : null,
+              laneNodes.length
+                ? h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(190px, 1fr))', gap: 5, alignItems: 'start' } }, laneNodes.map(nodeCard))
+                : h('span', { style: { fontSize: 9, color: MUTED } }, en ? 'No nodes in this lane (not enabled / no data).' : '该层暂无节点（未启用 / 无数据）。'))
+          }),
+          h('div', { 'data-ev2-edges': 'true', style: { display: 'flex', flexDirection: 'column', gap: 3, padding: '7px 8px', borderRadius: 8, border: `1px dashed ${LINE}` } },
+            h('span', { style: { fontSize: 10, fontWeight: 700, color: INK } }, en ? `Real relations (${edges.length})` : `真实关系边（${edges.length}）`),
+            edges.length
+              ? edges.map((e, i) => {
+                  const fromNode = nodeById.get(String(e?.from ?? ''))
+                  const toNode = nodeById.get(String(e?.to ?? ''))
+                  return h('div', { key: `ev2-edge-${i}`, 'data-ev2-edge': String(e?.relation ?? ''), style: { fontSize: 9.5, color: MUTED, lineHeight: 1.55, wordBreak: 'break-word' } },
+                    `${(fromNode ? nodeLabel(fromNode) : evStr(e?.from))} → ${(toNode ? nodeLabel(toNode) : evStr(e?.to))} · ${evStr(e?.relation)}${e?.label ? `（${evStr(e.label)}）` : ''}${e?.count != null ? ` · ${fmtCount(e.count)}` : ''}`)
+                })
+              : h('span', { style: { fontSize: 9.5, color: MUTED } }, en ? 'No real edges this round — nothing decorative is fabricated.' : '当前没有真实关系边（不造装饰边）。')),
+          Array.isArray(concept.legacyEdges) && concept.legacyEdges.length ? h('div', { style: { fontSize: 9, color: MUTED, lineHeight: 1.55 } }, (en ? 'Legacy six-stage relations: ' : '旧六阶段内部关系：') + `${concept.legacyEdges.length}` + (en ? ' (kept in the old graph below).' : '（保留在下方旧六阶段图中）。')) : null))
+    }
+
+    function EvolutionThirdPerson({ tp, en, t }) {
+      if (!tp || typeof tp !== 'object' || !Array.isArray(tp.layers)) return null
+      const cs = tp.currentState && typeof tp.currentState === 'object' ? tp.currentState : {}
+      const watch = Array.isArray(tp.whatToWatch) ? tp.whatToWatch : []
+      const layers = tp.layers
+      const bits = []
+      if (cs.activeModel?.version || cs.activeModel?.family) bits.push(`${en ? 'active model' : 'active 模型'} ${evStr(cs.activeModel?.version ?? '—')}${cs.activeModel?.family ? ` (${evStr(cs.activeModel.family)})` : ''}${cs.activeModel?.paramCount != null ? ` · ${fmtCount(cs.activeModel.paramCount)} params` : ''}`)
+      if (cs.effectiveControlMode ?? cs.controlMode) bits.push(`${en ? 'control' : '控制模式'} ${evStr(cs.effectiveControlMode ?? cs.controlMode)}`)
+      if (cs.tradingMode) bits.push(`${en ? 'trading' : '交易'} ${evStr(cs.tradingMode)}${cs.liveEnabled === true ? ' · liveEnabled' : ''}${cs.liveReady === true ? ' · liveReady' : ' · live not ready'}`)
+      if (cs.activeLoop) bits.push(`${en ? 'loop' : 'loop'} ${cs.activeLoop.alive === true ? 'alive' : 'stopped'}${cs.activeLoop.pid ? ` · pid ${cs.activeLoop.pid}` : ''}${cs.activeLoop.kind ? ` · ${evStr(cs.activeLoop.kind)}` : ''}${cs.activeLoop.target ? ` · target ${evStr(cs.activeLoop.target)}` : ''}${cs.activeLoop.ticks != null ? ` · ticks ${fmtCount(cs.activeLoop.ticks)}` : ''}${cs.activeLoop.lastError ? ` · ${evStr(cs.activeLoop.lastError)}` : ''}`)
+      if (cs.paper) bits.push(`${en ? 'paper' : '模拟盘'} equity ${evStr(cs.paper.equity ?? '—')} · ${cs.paper.positions ?? 0} pos · ${cs.paper.trades ?? 0} trades · ${cs.paper.opens ?? 0} opens${cs.paper.sessionStatus ? ` · session ${evStr(cs.paper.sessionStatus)}` : ''}`)
+      if (cs.data) bits.push(`${en ? 'data' : '数据'} ${cs.data.universeCount ?? '—'} ${en ? 'symbols' : '标的'} · ${en ? 'degraded notes' : '降级提示'} ${cs.data.degradedNotes ?? 0} · ${en ? 'blocked traces' : '被阻断 trace'} ${cs.data.blockedTraces ?? 0}`)
+      if (cs.evidence) bits.push(`${en ? 'evidence' : '证据'} ${cs.evidence.groups ?? '—'} ${en ? 'groups' : '组'} / ${cs.evidence.dims ?? '—'} ${en ? 'dims' : '维'} · ${fmtCount(cs.evidence.records ?? 0)} ${en ? 'records' : '条'}${cs.evidence.activeModelUsesEvidence === false ? (en ? ' · active model does NOT use evidence' : ' · 当前 active 模型未用 evidence') : ''}`)
+      if (cs.evolution) bits.push(`${en ? 'evolution' : '演化'} ${cs.evolution.rounds ?? 0} ${en ? 'rounds' : '轮'} · accepted ${cs.evolution.accepted ?? 0} · rejected ${cs.evolution.rejected ?? 0}`)
+      if (cs.trainingJobs != null) bits.push(`${en ? 'training jobs' : '训练队列'} ${evStr(cs.trainingJobs)}`)
+      if (cs.v3) bits.push(`v3 liveReady=${cs.v3.liveReady === true ? 'true' : 'false'}${cs.v3.models != null ? ` · models ${evStr(cs.v3.models)}` : ''}${cs.v3.reason ? ` · ${evStr(cs.v3.reason)}` : ''}`)
+      return h(Section, { title: en ? 'Third-person view v2 · current real system state' : '第三视角 v2 · 当前真实系统状态', hint: en ? 'Real state only; empty/off is shown as-is' : '只读真实状态；空 / 未启用如实显示', right: h('span', { style: { fontSize: 9, color: MUTED } }, `${layers.length} layers · ${watch.length} watch` + (tp.generatedAt ? ` · ${evTime(tp.generatedAt)}` : '')) },
+        h('div', { 'data-ev2-thirdperson': 'true', style: { display: 'flex', flexDirection: 'column', gap: 8 } },
+          tp.summary ? h('div', { 'data-ev2-summary': 'true', style: { fontSize: 11, lineHeight: 1.7, color: INK, wordBreak: 'break-word' } }, evStr(tp.summary)) : null,
+          bits.length ? h('div', { 'data-ev2-current-state': 'true', style: { display: 'flex', flexWrap: 'wrap', gap: 5 } },
+            bits.map((b, i) => h('span', { key: `cs-${i}`, style: { fontSize: 9, padding: '2px 7px', borderRadius: 999, border: `1px solid ${LINE}`, color: INK, background: 'var(--dsw-alias-bg-layer-2, transparent)', wordBreak: 'break-word' } }, b))) : null,
+          watch.length ? h('div', { 'data-ev2-watch': 'true', style: { display: 'flex', flexDirection: 'column', gap: 4 } },
+            h('span', { style: { fontSize: 10, fontWeight: 700, color: INK } }, en ? 'What to watch' : '建议关注'),
+            watch.map((w, i) => {
+              const sev = String(w?.severity ?? 'info'); const color = sev === 'error' ? UP : sev === 'warn' ? WARN : BRAND
+              return h('div', { key: `watch-${w?.id ?? i}`, 'data-ev2-watch-row': String(w?.id ?? i), 'data-ev2-watch-severity': sev, style: { display: 'flex', gap: 6, alignItems: 'baseline', fontSize: 10, lineHeight: 1.6, padding: '4px 7px', borderRadius: 6, border: `1px solid ${color}`, background: sev === 'info' ? 'transparent' : 'rgba(217,166,54,0.05)' } },
+                h('span', { style: { fontSize: 8.5, fontWeight: 700, color, whiteSpace: 'nowrap' } }, sev.toUpperCase()),
+                h('span', { style: { color: INK, wordBreak: 'break-word' } }, `${evStr(w?.title ?? '')}${w?.detail ? ` — ${evStr(w.detail)}` : ''}`))
+            })) : null,
+          h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(250px, 1fr))', gap: 7, alignItems: 'start' } },
+            layers.map((layer, i) => {
+              const status = String(layer?.status ?? 'empty'); const color = ev2StatusColor(status)
+              const metrics = Array.isArray(layer?.metrics) ? layer.metrics.filter((m) => m && (m.label != null || m.value != null)) : []
+              const warnings = Array.isArray(layer?.warnings) ? layer.warnings.filter(Boolean) : []
+              const evidence = Array.isArray(layer?.evidence) ? layer.evidence.filter(Boolean) : []
+              return h('div', { key: `ev2-layer-${layer?.id ?? i}`, 'data-ev2-layer': String(layer?.id ?? i), 'data-ev2-layer-status': status, 'data-ev2-layer-empty': layer?.empty === true ? 'true' : undefined, style: { display: 'flex', flexDirection: 'column', gap: 4, padding: '8px 9px', borderRadius: 8, border: `1px solid ${color === MUTED ? LINE : color}`, background: status === 'ok' ? 'rgba(48,164,108,0.03)' : status === 'empty' ? 'transparent' : 'rgba(217,166,54,0.04)', opacity: status === 'off' || status === 'empty' ? 0.78 : 1, minWidth: 0 } },
+                h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' } },
+                  h('span', { style: { fontSize: 11, fontWeight: 700, color: INK } }, ev2Title(String(layer?.id ?? ''), evStr(layer?.title ?? layer?.id ?? ''), en)),
+                  h('span', { 'data-ev2-layer-status-label': 'true', style: { marginLeft: 'auto', fontSize: 8.5, fontWeight: 700, padding: '1px 6px', borderRadius: 999, border: `1px solid ${color}`, color } }, ev2Title(status, status, en))),
+                layer?.role ? h('span', { style: { fontSize: 9, color: MUTED, lineHeight: 1.55, wordBreak: 'break-word' } }, evStr(layer.role)) : null,
+                layer?.headline ? h('span', { 'data-ev2-layer-headline': 'true', style: { fontSize: 10, color: INK, lineHeight: 1.6, wordBreak: 'break-word' } }, evStr(layer.headline)) : null,
+                metrics.length ? h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 4 } }, metrics.map((m, k) => h('span', { key: `m-${k}`, style: { fontSize: 9, padding: '1px 6px', borderRadius: 6, border: `1px solid ${LINE}`, color: MUTED, fontVariantNumeric: 'tabular-nums' } }, `${evStr(m.label)}: ${evStr(m.value)}`))) : null,
+                warnings.length ? h('div', { style: { fontSize: 9, color: WARN, lineHeight: 1.55, wordBreak: 'break-word' } }, warnings.map((w, k) => h('div', { key: `w-${k}` }, `· ${evStr(w)}`))) : null,
+                evidence.length ? h('div', { style: { fontSize: 8.5, color: MUTED, lineHeight: 1.5, wordBreak: 'break-word' } }, (en ? 'source: ' : '来源：') + evidence.slice(0, 3).map((e) => `${evStr(e?.label ?? '')}${e?.value != null ? `=${evStr(e.value)}` : ''}${e?.source ? ` (${evStr(e.source)})` : ''}`).join(' · ')) : null)
+            })),
+          tp.disclaimer ? h('div', { style: { fontSize: 9, color: MUTED, lineHeight: 1.6, wordBreak: 'break-word' } }, evStr(tp.disclaimer)) : null))
+    }
+
+    function EvolutionRawLog({ ev, en, t }) {
+      const raw = ev.rawLog && typeof ev.rawLog === 'object' ? ev.rawLog : null
+      const [open, setOpen] = useState(false)
+      const defaultNote = en ? 'Raw decision traces are written to the log for training/audit only; they are NOT yet used as v3 training features (v3 uses aggregated evidence/fills etc.; trace is auxiliary). They are not spread out in normal pages.' : '原始决策轨迹默认只写日志，用于训练/审计；当前 trace 尚未进入 v3 训练特征（v3 用 Evidence Fabric 的聚合 evidence/fills 等；trace 仅辅助）；不在普通页面全量铺开。'
+      if (!raw || raw.available === false) {
+        return h(Section, { title: en ? 'Training & audit log' : '训练与审计日志', hint: en ? 'Folded by default; export only' : '默认折叠；只作训练/审计与导出' },
+          h('div', { 'data-rawlog': 'true', 'data-rawlog-open': 'false', 'data-rawlog-available': 'false', style: { display: 'flex', flexDirection: 'column', gap: 4, fontSize: 10, color: MUTED, lineHeight: 1.65 } },
+            h('span', { style: { color: INK, fontWeight: 600 } }, en ? 'Raw trace log is not available from the backend yet' : '后端 rawLog 尚未就绪'),
+            h('span', null, defaultNote),
+            h('span', null, en ? 'The old "decision trace" full event table is no longer rendered by default.' : '旧的「决策轨迹」全量事件流默认不再铺开；等待 /memory/concept 的 rawLog（计数 + 最近≤20 + 导出）。')))
+      }
+      const recent = Array.isArray(raw.recent) ? raw.recent.slice(0, 20) : []
+      const exportUrl = raw.export?.url ?? `/d01/api/memory/decision-log?format=jsonl&limit=${raw.export?.defaultLimit ?? 100}`
+      const jsonUrl = String(exportUrl).includes('format=jsonl') ? String(exportUrl).replace('format=jsonl', 'format=json') : '/d01/api/memory/decision-log?format=json&limit=100'
+      const note = String(raw.note ?? '') || defaultNote
+      const count = raw.count != null ? raw.count : recent.length
+      return h(Section, { title: en ? 'Training & audit log' : '训练与审计日志', hint: en ? 'Folded by default; recent ≤20; export; not training features yet' : '默认折叠；最近 ≤20；导出；尚未进入训练特征', right: h('span', { 'data-rawlog-total': 'true', style: { fontSize: 9, color: MUTED } }, `${fmtCount(count)} ${en ? 'entries' : '条'}`) },
+        h('div', { 'data-rawlog': 'true', 'data-rawlog-count': String(count), 'data-rawlog-open': open ? 'true' : 'false', style: { display: 'flex', flexDirection: 'column', gap: 6 } },
+          h('div', { 'data-rawlog-note': 'true', style: { fontSize: 10, color: INK, lineHeight: 1.7, wordBreak: 'break-word', padding: '7px 9px', borderRadius: 7, border: `1px dashed ${LINE}`, background: 'var(--dsw-alias-bg-layer-2, transparent)' } }, note),
+          h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 9.5, color: MUTED, lineHeight: 1.55 } },
+            h('span', null, `${fmtCount(count)} ${en ? 'entries' : '条'}${raw.bytes != null ? ` · ${(Number(raw.bytes) / 1024).toFixed(1)} KB` : ''}${raw.updatedAt ? ` · ${evTime(raw.updatedAt)}` : ''}${raw.stats && typeof raw.stats === 'object' ? ` · ${Object.entries(raw.stats).map(([k, v]) => `${k} ${evStr(v)}`).join(' · ')}` : ''}`),
+            h('span', { style: { marginLeft: 'auto', color: MUTED } }, `${en ? 'showing at most' : '最多显示'} ${recent.length} / ${en ? 'latest' : '最近'} ${raw.recentLimit ?? 20}`)),
+          h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' } },
+            h('button', { type: 'button', 'data-rawlog-toggle': 'true', onClick: () => setOpen((v) => !v), style: { cursor: 'pointer', fontSize: 10, fontWeight: 650, padding: '4px 10px', borderRadius: 7, border: `1px solid ${BRAND}`, background: open ? 'rgba(59,130,246,0.10)' : 'transparent', color: BRAND } }, open ? (en ? 'Collapse recent summaries' : '收起最近摘要') : (en ? `Show recent ≤${Math.min(20, raw.recentLimit ?? 20)} summaries` : `展开最近 ≤${Math.min(20, raw.recentLimit ?? 20)} 条摘要`)),
+            h('a', { 'data-rawlog-export': 'jsonl', href: exportUrl, download: 'decision-log.jsonl', style: { fontSize: 10, fontWeight: 600, padding: '4px 9px', borderRadius: 7, border: `1px solid ${LINE}`, color: INK, textDecoration: 'none' } }, en ? 'Export JSONL (≤500, redacted)' : '导出 JSONL（≤500，脱敏）'),
+            h('a', { 'data-rawlog-export': 'json', href: jsonUrl, download: 'decision-log.json', style: { fontSize: 10, fontWeight: 600, padding: '4px 9px', borderRadius: 7, border: `1px solid ${LINE}`, color: INK, textDecoration: 'none' } }, en ? 'Export JSON' : '导出 JSON')),
+          open ? h('div', { 'data-rawlog-recent': 'true', style: { display: 'flex', flexDirection: 'column', gap: 4, maxHeight: 360, overflowY: 'auto' } },
+            recent.length ? recent.map((r, i) => {
+              const action = evStr(r?.action ?? '—'); const key = evStr(r?.key ?? r?.label ?? ''); const reason = evStr(r?.reason ?? r?.title ?? '')
+              const ts = r?.ts != null ? evTime(r.ts) : '—'
+              return h('div', { key: `raw-row-${r?.id ?? i}`, 'data-rawlog-row': String(r?.id ?? i), 'data-rawlog-action': action, style: { display: 'flex', flexDirection: 'column', gap: 2, padding: '5px 7px', borderRadius: 6, border: `1px solid ${LINE}` } },
+                h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', fontSize: 9.5, color: MUTED } },
+                  h('span', { style: { fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' } }, ts),
+                  h('span', { style: { fontSize: 9, fontWeight: 650, padding: '0 5px', borderRadius: 999, border: `1px solid ${LINE}`, color: INK } }, action),
+                  key ? h('span', { style: { color: INK, fontWeight: 600 } }, key) : null,
+                  r?.modelVersion || r?.modelFamily ? h('span', null, `${evStr(r?.modelFamily ?? '')} ${evStr(r?.modelVersion ?? '')}`) : null,
+                  r?.modelValid === false ? h('span', { style: { color: WARN } }, en ? 'model invalid' : '模型无效') : null,
+                  r?.direction ? h('span', null, `${evStr(r.direction)}${r?.confidence != null ? ` ${evStr(r.confidence)}` : ''}`) : null),
+                reason ? h('div', { style: { fontSize: 9.5, color: MUTED, lineHeight: 1.55, wordBreak: 'break-word' } }, reason) : null)
+            }) : h('div', { 'data-rawlog-empty': 'true', style: { fontSize: 9.5, color: MUTED } }, en ? 'No recent summaries.' : '暂无最近摘要。'),
+            h('div', { style: { fontSize: 9, color: MUTED, lineHeight: 1.55 } }, en ? 'Recent summaries are redacted (no full inputs / keys); full export limit 500. 原始决策轨迹不直接铺开。' : '最近摘要已脱敏（不含完整 inputs / 密钥）；导出上限 500。原始决策轨迹不直接铺开。'))
+            : null))
+    }
+
     function EvolutionView({ state, t }) {
       const ev = state.evolution
+      const evEn = /^Paper \+ live/.test(String(t('dual.title') ?? ''))
       useEffect(() => {
         if (!ev.graph) void loadEvolution()
       }, [])
@@ -6796,7 +7010,7 @@ function createStore(initial) {
             key: id, active: ev.tab === id, 'data-ev': id,
             onClick: () => {
               evPatch({ ...closeDrawers, tab: id, note: null })
-              if (id === 'trace' && !store.get().evolution.trace) void loadTrace(null)
+              // task-58 D：决策轨迹页改为「训练与审计日志」只用 rawLog（最近≤20/导出）；默认不再拉全量 /memory/trace。
             },
           }, label)),
           h('div', { style: { marginLeft: 'auto', display: 'flex', gap: 6, alignItems: 'center' } },
@@ -6851,13 +7065,27 @@ function createStore(initial) {
         ev.note ? h('div', { style: { fontSize: 9, color: MUTED } }, ev.note) : null,
         h(EvHelp, { help: EV_HELP[ev.tab] ?? EV_HELP.overview }),
         ev.tab === 'overview' ? h(EvolutionOverview, { ev, t }) : null,
-        ev.tab === 'graph' ? h(EvolutionGraph, { ev, t }) : null,
+        ev.tab === 'graph'
+          ? [
+              ev.conceptV2 && Array.isArray(ev.conceptV2.lanes) && ev.conceptV2.lanes.length ? h(EvolutionConceptV2, { concept: ev.conceptV2, en: evEn, t }) : null,
+              h('div', { 'data-ev-legacy-graph': 'true', style: { display: 'flex', flexDirection: 'column', gap: 6 } },
+                h('div', { style: { fontSize: 10, fontWeight: 650, color: MUTED } }, evEn ? 'Legacy six-stage evidence graph (kept)' : '旧六阶段证据图（保留）'),
+                h(EvolutionGraph, { ev, t })),
+            ]
+          : null,
         ev.tab === 'audit' ? h(EvolutionAudit, { ev, t }) : null,
         ev.tab === 'growth' ? h(EvolutionGrowth, { ev, t }) : null,
         ev.tab === 'knowledge' ? h(EvolutionKnowledge, { ev, t }) : null,
-        ev.tab === 'system' ? h(EvolutionSystem, { ev, t }) : null,
+        ev.tab === 'system'
+          ? [
+              ev.thirdPerson ? h(EvolutionThirdPerson, { tp: ev.thirdPerson, en: evEn, t }) : null,
+              h('div', { 'data-ev-legacy-system': 'true', style: { display: 'flex', flexDirection: 'column', gap: 6 } },
+                h('div', { style: { fontSize: 10, fontWeight: 650, color: MUTED } }, evEn ? 'Legacy system connection diagram (kept)' : '旧系统连线图（保留）'),
+                h(EvolutionSystem, { ev, t })),
+            ]
+          : null,
         ev.tab === 'river' ? h(EvolutionRiver, { ev, t }) : null,
-        ev.tab === 'trace' ? h(EvolutionTrace, { ev, t }) : null,
+        ev.tab === 'trace' ? h(EvolutionRawLog, { ev, en: evEn, t }) : null,
         ev.tab === 'insights' ? h(EvolutionInsights, { ev, t }) : null,
         ev.tab === 'snapshots' ? h(EvolutionSnapshots, { ev, t }) : null,
         h(Section, { title: '只读边界', hint: '私用增强' },
@@ -7398,7 +7626,10 @@ function createStore(initial) {
         return heat >= 0 ? `rgba(229,72,77,${alpha})` : `rgba(48,164,108,${alpha})`
       }
       const assets = data.assets ?? []
-      const selected = pick ? assets.find(row => row.key === pick) : null
+      // ── 热力图 v2：只按 国家/地区 + 行业/板块 聚合，不再逐个列标的 ──
+      // 数据来自 /world-live 的 assets（含 region/group/weight/pct）与
+      // /world-live/sectors（东财行业板块，含 up/down/netFlow）。没有明细的
+      // 不补假值；点击聚合块看涨跌/广度/龙头，龙头最多 4 个，不铺全市场。
       const dials = (data.dials ?? []).map(dial => h('div', {
         key: dial.id,
         style: { border: `1px solid ${LINE}`, borderRadius: 8, padding: '6px 8px', background: 'var(--dsw-alias-bg-layer-1)' },
@@ -7406,35 +7637,98 @@ function createStore(initial) {
       h('div', { style: { fontSize: 9, color: MUTED } }, dial.label),
       h('div', { style: { fontSize: 14, fontWeight: 600, color: dialColor(dial.value) } }, dial.value == null ? '未知' : Number(dial.value).toFixed(2)),
       h('div', { style: { fontSize: 8, color: MUTED, marginTop: 2, lineHeight: 1.5 } }, dial.note)))
-      const cells = assets.map(asset => {
-        const span = asset.weight >= 4 ? 3 : asset.weight >= 3 ? 2 : 1
-        return h('button', {
-          key: asset.key,
-          onClick: () => setPick(asset.key),
-          title: `${asset.name} ${asset.pct == null ? '—' : asset.pct + '%'}`,
-          style: {
-            gridColumn: `span ${span}`,
-            border: pick === asset.key ? `1px solid ${BRAND}` : '1px solid transparent',
-            borderRadius: 6, cursor: 'pointer', padding: '4px 5px', overflow: 'hidden',
-            background: asset.pct == null ? 'var(--dsw-alias-bg-layer-1)' : heatColor(asset.heat),
-            color: asset.pct == null ? MUTED : '#fff',
-            textAlign: 'left', display: 'flex', flexDirection: 'column', justifyContent: 'space-between',
-          },
-        },
-        h('span', { style: { fontSize: 9, fontWeight: 600, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } }, asset.name),
-        h('span', { style: { fontSize: 10, fontVariantNumeric: 'tabular-nums' } }, asset.pct == null ? '未知' : fmtPct(asset.pct)))
+      const regionMeta = region => ({
+        '中国': ['中国', '中国（A股/港股）'],
+        '美洲': ['美国/加拿大', '美洲'],
+        '欧洲': ['欧洲', '德国/英国/法国等'],
+        '亚太': ['亚太', '日本/韩国/澳洲等'],
+        '加密': ['加密市场', '全球（加密）'],
+      }[region] ?? [region || '其他', region || '其他'])
+      const summarize = (rows, id, kind, name, region, group, country) => {
+        let wsum = 0
+        let psum = 0
+        let up = 0
+        let down = 0
+        const leaders = []
+        for (const a of rows) {
+          const w = Math.max(0.5, Number(a.weight) || 1)
+          const pct = Number(a.pct)
+          if (Number.isFinite(pct)) {
+            wsum += w
+            psum += pct * w
+            if (pct > 0) up += 1
+            else if (pct < 0) down += 1
+          }
+          leaders.push({ key: a.key, name: a.name, pct: Number.isFinite(pct) ? pct : null })
+        }
+        leaders.sort((a, b) => Math.abs(b.pct ?? 0) - Math.abs(a.pct ?? 0))
+        const pct = wsum ? Number((psum / wsum).toFixed(2)) : null
+        return {
+          id, kind, name, region, group, country: country ?? regionMeta(region)[1],
+          count: rows.length, pct, up, down, breadth: up + down ? up / (up + down) : null,
+          leaders: leaders.slice(0, 4), heat: pct == null ? null : Math.max(-1, Math.min(1, pct / 2.5)),
+        }
+      }
+      const byRegion = assets.reduce((acc, a) => { const r = a.region || '其他'; (acc[r] ??= []).push(a); return acc }, {})
+      const regionTiles = Object.entries(byRegion).map(([region, rows]) => {
+        const [name, country] = regionMeta(region)
+        return { ...summarize(rows, 'region:' + region, 'region', name, region, null, country), label: name, sub: country }
+      }).sort((a, b) => b.count - a.count)
+      const byGroup = assets.reduce((acc, a) => { const r = a.region || '其他'; const g = a.group || '其他'; const k = r + '|' + g; (acc[k] ??= []).push(a); return acc }, {})
+      const groupTiles = Object.entries(byGroup).map(([k, rows]) => {
+        const [region, group] = k.split('|')
+        const [rn, country] = regionMeta(region)
+        return { ...summarize(rows, 'group:' + k, 'group', group, region, group, country), label: group, sub: rn }
+      }).sort((a, b) => b.count - a.count).slice(0, 10)
+      const sectorTiles = [...(data.sectors ?? [])].filter(row => row && row.name).map(row => {
+        const pct = Number.isFinite(Number(row.pct)) ? Number(row.pct) : null
+        const netFlow = Number.isFinite(Number(row.netFlow)) ? Number(row.netFlow) : null
+        const up = Number(row.up) || 0
+        const down = Number(row.down) || 0
+        return {
+          id: 'sector:' + row.code, kind: 'sector', name: row.name, region: '中国', country: '中国 · 行业板块',
+          group: '行业板块', pct, netFlow, up, down, count: up + down,
+          breadth: up + down ? up / (up + down) : null,
+          heat: pct == null ? null : Math.max(-1, Math.min(1, pct / 2.5)), leaders: [],
+        }
+      }).sort((a, b) => Math.abs(b.netFlow ?? 0) - Math.abs(a.netFlow ?? 0)).slice(0, 18)
+      const heatTiles = [...regionTiles, ...groupTiles, ...sectorTiles]
+      const selected = pick ? heatTiles.find(tile => tile.id === pick) : null
+      const tileStyle = (tile) => ({
+        border: pick === tile.id ? `1px solid ${BRAND}` : '1px solid rgba(255,255,255,.65)',
+        borderRadius: 7, cursor: 'pointer', padding: '6px 8px', overflow: 'hidden', textAlign: 'left',
+        background: tile.pct == null ? 'var(--dsw-alias-bg-layer-1)' : heatColor(tile.heat ?? 0),
+        color: tile.pct == null ? MUTED : '#fff', display: 'flex', flexDirection: 'column', gap: 2, minHeight: 62,
       })
-      const detail = selected ? h(Section, { title: `${selected.name}（${selected.key}）`, hint: '这一格为什么是这个颜色' },
-        h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(160px,1fr))', gap: 6, fontSize: 9 } },
-          h('div', {}, `涨跌：${selected.pct == null ? '未知' : fmtPct(selected.pct)}`),
-          h('div', {}, `权重：${selected.weight} · 分组：${selected.group}`),
-          h('div', {}, `价格：${fmtPrice(selected.price)}`),
-          h('div', {}, `热度：${Number(selected.heat).toFixed(2)} = clamp(涨跌 ÷ ${selected.weight >= 3 ? 3 : 2.5}, -1, 1)`)),
-        h('div', { style: { fontSize: 9, color: MUTED, marginTop: 6, lineHeight: 1.7 } },
-          '红色越深代表相对上涨越强，绿色越深代表相对下跌越强；没有报价的格子保持灰色，不当作 0。这个热度只反映当日相对强弱，不单独构成买卖信号。'),
-        selected.profile ? h('div', { style: { fontSize: 9, marginTop: 6, color: MUTED } },
-          `标的性格（粗画像）：${selected.profile.vol} · ${selected.profile.style} · ATR ${selected.profile.atrPct?.toFixed?.(2) ?? '—'}% · ADX ${selected.profile.adx?.toFixed?.(1) ?? '—'} · 带宽分位 ${selected.profile.widthPctile ?? '—'}`) : null) : null
-
+      const tileInner = (tile, extra) => [
+        h('span', { style: { fontSize: 10.5, fontWeight: 700, display: 'flex', gap: 4, alignItems: 'baseline', flexWrap: 'wrap' } },
+          h('span', null, tile.name), h('span', { style: { fontSize: 8, fontWeight: 500, opacity: 0.82 } }, tile.country ?? '')),
+        h('span', { style: { fontSize: 13, fontWeight: 750, fontVariantNumeric: 'tabular-nums' } }, tile.pct == null ? '未知' : fmtPct(tile.pct)),
+        extra ?? null,
+      ]
+      const regionCards = regionTiles.map(tile => h('button', {
+        key: tile.id, 'data-heatmap-tile': 'region', 'data-heatmap-id': tile.id,
+        onClick: () => setPick(tile.id), title: `${tile.name} · ${tile.sub} · 涨 ${tile.up} / 跌 ${tile.down}`, style: tileStyle(tile),
+      }, tileInner(tile, h('span', { style: { fontSize: 8.5, opacity: 0.86, lineHeight: 1.4 } },
+        `涨 ${tile.up} · 跌 ${tile.down} · ${tile.count} 类资产${tile.leaders?.length ? ` · 龙头 ${tile.leaders.slice(0, 2).map(x => x.name).join('/')}` : ''}`))))
+      const groupCards = groupTiles.map(tile => h('button', {
+        key: tile.id, 'data-heatmap-tile': 'group', 'data-heatmap-id': tile.id,
+        onClick: () => setPick(tile.id), title: `${tile.sub} · ${tile.label} · 涨 ${tile.up} / 跌 ${tile.down}`, style: tileStyle(tile),
+      }, tileInner(tile, h('span', { style: { fontSize: 8.5, opacity: 0.86 } }, `${tile.sub} · 涨 ${tile.up}/跌 ${tile.down} · ${tile.count} 个`))))
+      const detail = selected ? h(Section, { title: `${selected.name} · ${selected.country ?? selected.sub ?? '—'}`, hint: '聚合结果：不逐个列标的，龙头最多展示 4 个' },
+        h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(150px,1fr))', gap: 6, fontSize: 9.5 } },
+          h('div', {}, `涨跌（加权）：${selected.pct == null ? '未知' : fmtPct(selected.pct)}`),
+          h('div', {}, `广度：${selected.breadth == null ? '—' : Math.round(selected.breadth * 100) + '% 上涨'}（涨 ${selected.up} / 跌 ${selected.down}）`),
+          h('div', {}, `成分/板块数：${selected.count}`),
+          selected.netFlow != null ? h('div', {}, `资金净流入：${fmtMoney(selected.netFlow)}`) : null,
+          selected.kind === 'region' ? h('div', {}, `国家/地区：${selected.country ?? selected.name}`) : null,
+        ),
+        selected.leaders?.length ? h('div', { style: { fontSize: 9.5, marginTop: 7, color: INK } },
+          h('span', { style: { color: MUTED } }, '龙头（仅前 4）：'),
+          selected.leaders.map(row => h('span', { key: row.key, style: { marginLeft: 8, fontVariantNumeric: 'tabular-nums' } },
+            `${row.name} ${row.pct == null ? '—' : fmtPct(row.pct)}`))) : null,
+        h('div', { style: { fontSize: 8.5, color: MUTED, marginTop: 6, lineHeight: 1.65 } },
+          '红色越深=加权涨幅越大，绿色越深=跌幅越大；没有报价的成分不按 0 处理。这里只展示国家/地区、行业/板块聚合与少量龙头，不铺全部标的；热度不构成买卖信号。')) : null
       return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
         h('div', { style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' } },
           h('span', { style: { fontSize: 13, fontWeight: 600 } }, '全球态势'),
@@ -7475,22 +7769,28 @@ function createStore(initial) {
         h('div', { id: 'd01-world-inbox' }, h(WorldInbox, { t, inbox: data.inbox, onChange: load })),
         h(WorldScenarios, { items: data.scenarios?.items ?? [], calibration: data.scenarios?.calibration, t, onChange: load }),
         h('div', { id: 'd01-world-drafts' }, h(AutoDrafts, { t, onChange: load })),
-        h(Section, { title: '全球热力图', hint: '面积=权重 · 颜色=涨跌强度 · 点格子看解释' },
-          h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(12,minmax(0,1fr))', gridAutoRows: '48px', gap: 4 } }, cells)),
-        h(CollapseSection, { title: '行业板块热力图', hint: '面积=资金净流入强度 · 颜色=当日涨跌幅；全部行业一次铺开，点格子看名称/涨跌/净流入', defaultOpen: true },
-          (data.sectors ?? []).length ? h('div', { style: { position: 'relative', width: '100%', height: 560, background: '#fff', borderRadius: 8, overflow: 'hidden' } },
-            treemapLayout(data.sectors).map(({ row, x, y, w, h: tileH }) => h('div', {
-              key: row.code,
-              title: `${row.name} ${fmtPct(row.pct)} · 净流入 ${fmtMoney(row.netFlow)}`,
-              style: {
-                position: 'absolute', left: `calc(${(x / 10).toFixed(3)}% + 1px)`, top: `calc(${(y / 5.6).toFixed(3)}% + 1px)`, width: `calc(${(w / 10).toFixed(3)}% - 2px)`, height: `calc(${(tileH / 5.6).toFixed(3)}% - 2px)`,
-                padding: 3, boxSizing: 'border-box', border: '1px solid rgba(255,255,255,.78)', borderRadius: 4, overflow: 'hidden', boxShadow: 'inset 0 0 0 1px rgba(31,35,41,.035)',
-                background: row.pct == null ? 'var(--dsw-alias-bg-layer-2)' : row.pct > 0 ? 'rgba(229,72,77,.20)' : row.pct < 0 ? 'rgba(48,164,108,.20)' : 'var(--dsw-alias-bg-layer-2)',
+        h(Section, { title: '全球板块热力图', hint: '只按国家/地区 + 行业/板块聚合，不逐个列标的；颜色=加权涨跌，面积/资金=成交/净流入强度；点板块看广度与龙头' },
+          h('div', { style: { fontSize: 9.5, fontWeight: 650, color: MUTED, marginBottom: 4 } }, '国家 / 地区（按资产数量与加权涨跌）'),
+          h('div', { 'data-heatmap-regions': 'true', style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(168px,1fr))', gap: 6 } }, regionCards),
+          h('div', { style: { fontSize: 9.5, fontWeight: 650, color: MUTED, margin: '10px 0 4px' } }, '国家/地区 × 板块（指数、个股、主流币等）'),
+          h('div', { 'data-heatmap-groups': 'true', style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(150px,1fr))', gap: 6 } }, groupCards),
+          h('div', { style: { fontSize: 9.5, fontWeight: 650, color: MUTED, margin: '10px 0 4px' } }, '行业板块 · 中国（按资金净流入强度，前 18；只聚合不列个股）'),
+          sectorTiles.length
+            ? h('div', { 'data-heatmap-sectors': 'true', style: { position: 'relative', width: '100%', height: 560, background: '#fff', borderRadius: 8, overflow: 'hidden' } },
+              treemapLayout(sectorTiles).map(({ row, x, y, w, h: tileH }) => h('button', {
+                key: row.id, type: 'button', 'data-heatmap-tile': 'sector', 'data-heatmap-id': row.id,
+                title: `${row.name} · 中国行业 · ${fmtPct(row.pct)} · 涨 ${row.up}/跌 ${row.down} · 净流入 ${fmtMoney(row.netFlow)}`,
+                onClick: () => setPick(row.id),
+                style: {
+                  position: 'absolute', left: `calc(${(x / 10).toFixed(3)}% + 1px)`, top: `calc(${(y / 5.6).toFixed(3)}% + 1px)`, width: `calc(${(w / 10).toFixed(3)}% - 2px)`, height: `calc(${(tileH / 5.6).toFixed(3)}% - 2px)`,
+                  padding: 4, boxSizing: 'border-box', border: pick === row.id ? `1px solid ${BRAND}` : '1px solid rgba(255,255,255,.78)', borderRadius: 5, overflow: 'hidden', cursor: 'pointer', textAlign: 'left',
+                  background: row.pct == null ? 'var(--dsw-alias-bg-layer-2)' : row.pct > 0 ? 'rgba(229,72,77,.20)' : row.pct < 0 ? 'rgba(48,164,108,.20)' : 'var(--dsw-alias-bg-layer-2)',
+                },
               },
-            },
-            h('div', { style: { fontSize: 9, lineHeight: 1.15, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, row.name),
-            h('div', { style: { fontSize: 10, fontWeight: 700, color: pctColor(row.pct), fontVariantNumeric: 'tabular-nums' } }, fmtPct(row.pct)),
-            h('div', { style: { fontSize: 8, color: MUTED, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, fmtMoney(row.netFlow))))) : h('div', { style: { fontSize: 9, color: MUTED } }, '板块数据加载中或暂不可用。')),
+              h('div', { style: { fontSize: 9.5, fontWeight: 650, lineHeight: 1.15, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, row.name),
+              h('div', { style: { fontSize: 11, fontWeight: 750, color: pctColor(row.pct), fontVariantNumeric: 'tabular-nums' } }, fmtPct(row.pct)),
+              h('div', { style: { fontSize: 8, color: MUTED, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, `中国 · 净流入 ${fmtMoney(row.netFlow)} · ${row.up}↑/${row.down}↓`))))
+            : h('div', { style: { fontSize: 9, color: MUTED } }, '行业板块数据加载中或暂不可用（不会用假数据填充）。')),
         (() => {
           const rows = (data.sectors ?? []).filter(row => Number.isFinite(Number(row.netFlow)))
           if (!rows.length) return null
@@ -7584,6 +7884,83 @@ function createStore(initial) {
           h(ExecutionTable, { state, t })))
     }
 
+    // task-58 B：模拟盘 + 实盘双轨卡片（task-54 schema：snapshot.sessions/dual）。
+    // 只有 dual.enabled && 两轨 running 才显示“双轨运行中”；否则按真实 session 显示单轨/未运行，绝不假装。
+    function DualSessionsCard({ state, t }) {
+      const snapshot = state.snapshot ?? {}
+      const dual = snapshot.dual && typeof snapshot.dual === 'object' ? snapshot.dual : null
+      const sessions = snapshot.sessions && typeof snapshot.sessions === 'object' && !Array.isArray(snapshot.sessions) ? snapshot.sessions : null
+      const hasTracks = Boolean(sessions && (sessions.paper || sessions.live))
+      const paper = sessions?.paper ?? null
+      const live = sessions?.live ?? null
+      const dualStr = (v) => (v == null ? '' : (typeof v === 'object' ? JSON.stringify(v) : String(v)))
+      const nowMs = toMs(snapshot.serverNow ?? snapshot.asOf ?? snapshot.ts) ?? Date.now()
+      const isRunningTrack = (track) => Boolean(track && (track.running === true || track.session?.status === 'running' || track.active === true))
+      const paperRunning = isRunningTrack(paper)
+      const liveRunning = isRunningTrack(live)
+      const dualRunning = Boolean(hasTracks && dual && dual.enabled === true && paperRunning && liveRunning)
+      const fallbackRunning = state.session?.status === 'running'
+      const fallbackVenue = state.venue?.live === true ? 'live' : 'paper'
+      const stateKey = hasTracks
+        ? (dualRunning ? 'dual' : (liveRunning && !paperRunning ? 'live' : (paperRunning ? 'paper' : 'idle')))
+        : (fallbackRunning ? fallbackVenue : 'idle')
+      const stateLabel = dualRunning ? t('dual.running') : stateKey === 'live' ? t('dual.onlyLive') : stateKey === 'paper' ? t('dual.onlyPaper') : t('dual.idle')
+      const stateColor = dualRunning ? DOWN : stateKey === 'idle' ? MUTED : BRAND
+      const stopTrack = (key) => {
+        if (state.actionBusy) return
+        store.patch({ actionBusy: `stop-${key}`, error: null })
+        void readJson(`${API}/stop?target=${key}&reason=manual`, 90000).then(() => loadAll({ tick: false })).catch((error) => store.patch({ error: String(error?.message ?? error) })).finally(() => store.patch({ actionBusy: null }))
+      }
+      const trackCard = (key, track) => {
+        if (!track || typeof track !== 'object') return null
+        const s = track.session && typeof track.session === 'object' ? track.session : {}
+        const p = track.progress && typeof track.progress === 'object' ? track.progress : {}
+        const st = track.stats && typeof track.stats === 'object' ? track.stats : {}
+        const running = isRunningTrack(track)
+        const equity = track.equity ?? st.equity ?? null
+        const pnl = track.pnl ?? (equity != null && s.baselineEquity != null ? equity - s.baselineEquity : (st.pnl ?? null))
+        const pnlPct = (pnl != null && s.baselineEquity) ? (pnl / s.baselineEquity) * 100 : (st.pnlPct ?? null)
+        const trades = track.trades ?? track.closedTrades ?? p.trades ?? s.trades ?? 0
+        const opens = track.opens ?? p.opens ?? s.opens ?? 0
+        const positions = track.positionsCount ?? p.positionsCount ?? s.positionsCount ?? (Array.isArray(st.openPositions) ? st.openPositions.length : 0)
+        const started = toMs(track.startedAt ?? p.startedAt ?? s.startedAt)
+        const elapsed = running && started != null ? Math.max(0, nowMs - started) : (Number.isFinite(Number(p.elapsedHours)) ? Number(p.elapsedHours) * 3600000 : null)
+        const source = String(track.source ?? '')
+        const metrics = [
+          ['dual.equity', equity == null ? '—' : fmtMoney(equity), INK],
+          ['dual.pnl', pnl == null ? '—' : `${pnl >= 0 ? '+' : ''}${fmtMoney(pnl)}${pnlPct != null ? ` (${pnlPct >= 0 ? '+' : ''}${Number(pnlPct).toFixed(2)}%)` : ''}`, pnl == null ? MUTED : (pnl >= 0 ? DOWN : UP)],
+          ['dual.elapsed', elapsed == null ? '—' : fmtElapsed(elapsed), INK],
+          ['dual.trades', fmtCount(trades), INK],
+          ['dual.opens', fmtCount(opens), INK],
+          ['dual.positions', fmtCount(positions), INK],
+        ]
+        return h('div', { 'data-session-track': key, 'data-session-track-running': running ? 'true' : 'false', 'data-session-track-primary': track.primary === true ? 'true' : undefined, style: { display: 'flex', flexDirection: 'column', gap: 5, padding: '8px 10px', borderRadius: 9, border: `1px solid ${track.primary === true && running ? BRAND : (running ? DOWN : LINE)}`, background: running ? 'rgba(48,164,108,0.035)' : 'transparent', minWidth: 0 } },
+          h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' } },
+            h('span', { style: { fontSize: 11.5, fontWeight: 700, color: INK } }, t(key === 'live' ? 'dual.live' : 'dual.paper')),
+            h('span', { 'data-session-track-status': 'true', style: { fontSize: 9.5, padding: '1px 7px', borderRadius: 999, border: `1px solid ${running ? DOWN : LINE}`, color: running ? DOWN : MUTED } }, running ? t('status.running') : (s.status ?? t('dual.inactive'))),
+            track.primary === true ? h('span', { style: { fontSize: 9, padding: '1px 6px', borderRadius: 999, border: `1px solid ${BRAND}`, color: BRAND } }, t('dual.primary')) : null,
+            source === 'shadow' ? h('span', { style: { fontSize: 9, padding: '1px 6px', borderRadius: 999, border: `1px solid ${WARN}`, color: WARN } }, t('dual.shadow')) : null,
+            track.ledger ? h('span', { style: { fontSize: 9, color: MUTED, fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace' } }, dualStr(track.ledger)) : null,
+            track.loop?.shared === true || track.loop?.running === true ? h('span', { style: { marginLeft: 'auto', fontSize: 9, color: MUTED } }, `${t('dual.loop')}${track.loop?.shared === true ? ' · shared' : ''}`) : null),
+          h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(84px, 1fr))', gap: 6, fontVariantNumeric: 'tabular-nums' } },
+            metrics.map(([k, v, c]) => h('div', { key: k, 'data-session-metric': k, style: { display: 'flex', flexDirection: 'column', gap: 1, minWidth: 0 } },
+              h('span', { style: { fontSize: 8.5, color: MUTED } }, t(k)),
+              h('span', { title: String(v), style: { fontSize: 10.5, fontWeight: 600, color: c, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } }, v)))),
+          h('div', { style: { display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', fontSize: 9.5, color: MUTED, lineHeight: 1.5, wordBreak: 'break-word' } },
+            h('span', null, `${t('dual.sources')}: ${dualStr(track.ledger ?? '—')}${track.session?.runId ? ` · ${dualStr(track.session.runId)}` : ''}${track.goals?.hours ? ` · ${track.goals.hours}h` : ''}${track.maxTrades != null ? ` · max ${fmtCount(track.maxTrades)}` : ''}${track.note ? ` · ${dualStr(track.note)}` : ''}`),
+            running && key !== (dual?.primary ?? 'paper') ? h('button', { type: 'button', 'data-session-stop': key, onClick: () => stopTrack(key), disabled: Boolean(state.actionBusy), style: { marginLeft: 'auto', appearance: 'none', cursor: state.actionBusy ? 'not-allowed' : 'pointer', fontSize: 9, padding: '2px 7px', borderRadius: 6, border: `1px solid ${LINE}`, background: 'transparent', color: MUTED } }, t('dual.stopTrack')) : null),
+        )
+      }
+      return h('div', { 'data-dual-sessions': 'true', 'data-dual-state': stateKey, 'data-dual-enabled': dualRunning ? 'true' : 'false' },
+        h(Section, { title: t('dual.title'), right: h('span', { 'data-dual-state-label': 'true', style: { fontSize: 9.5, fontWeight: 600, color: stateColor } }, stateLabel) },
+          hasTracks
+            ? h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: 8, alignItems: 'start' } }, trackCard('paper', paper), trackCard('live', live))
+            : h('div', { 'data-dual-fallback': 'true', style: { display: 'flex', flexDirection: 'column', gap: 3, padding: '7px 9px', borderRadius: 7, border: `1px dashed ${LINE}`, fontSize: 10.5, color: INK, lineHeight: 1.6 } },
+                h('span', { style: { fontWeight: 600 } }, `${t('dual.currentReal')}：${fallbackRunning ? (fallbackVenue === 'live' ? t('dual.onlyLive') : t('dual.onlyPaper')) : t('dual.idle')}${fallbackRunning ? ` · ${dualStr(state.session?.runId ?? '')}` : ''}`),
+                h('span', { style: { fontSize: 9.5, color: MUTED } }, t('dual.singleNote'))),
+          h('div', { style: { fontSize: 9.5, color: MUTED, lineHeight: 1.6, wordBreak: 'break-word' } }, [hasTracks ? t('dual.shared') : '', dual && dual.liveReady === false ? t('dual.livePending') : '', dualRunning ? '' : t('dual.autoOff')].filter(Boolean).join(' '))))
+    }
+
     function DeskView({ state, t, running }) {
       const [tab, setTab] = useState('desk')
       return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
@@ -7596,6 +7973,7 @@ function createStore(initial) {
           : h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
             h(TacticalPanel, { state, t, compact: true }),
             h(RiskStrip, { risk: state.snapshot?.risk, t }),
+            h(DualSessionsCard, { state, t }),
             h(RunCard, { state, t }),
             h(BrainCard, { state, t }),
             h('div', { style: { display: 'grid', gridTemplateColumns: 'minmax(0,1fr) minmax(0,1fr)', gap: 10, alignItems: 'start' } },
@@ -8101,26 +8479,28 @@ function createStore(initial) {
       const ui = config.ui ?? {}
       const mode = ui.mode ?? 'pro'
       const chosen = Array.isArray(ui.tabs) && ui.tabs.length ? ui.tabs : ['desk', 'basis', 'world', 'events', 'traces', 'brain', 'coach', 'ashare', 'research', 'notes', 'rules', 'archive', 'tactical', 'evolution']
-      const chosenTop = Array.isArray(ui.top) && ui.top.length ? ui.top : ['cockpit', 'market', 'quant', 'research', 'agent']
+      const chosenTop = Array.isArray(ui.top) && ui.top.length
+        ? (ui.menuV2 === true ? ui.top : [...new Set([...ui.top, 'yuanxi'])])
+        : ['cockpit', 'market', 'quant', 'research', 'agent', 'yuanxi']
       const allTabs = [
         ['desk', '运行台'], ['basis', '决策依据'], ['world', '全球'], ['events', '事件'], ['traces', '轨迹'],
         ['brain', '经验云'], ['coach', '辅助开仓'], ['ashare', 'A股筛选'], ['research', '方法'],
         ['notes', '交易笔记'], ['rules', '策略库'], ['archive', '历史库'], ['tactical', '盘面策略'], ['evolution', '演化'],
       ]
-      const allTop = [['cockpit', '驾驶舱'], ['market', '行情'], ['quant', '量化'], ['research', '研究'], ['agent', '智能体']]
+      const allTop = [['cockpit', '驾驶舱'], ['market', '行情'], ['quant', '量化'], ['research', '研究'], ['agent', '智能体'], ['yuanxi', '元始']]
       const setMode = (next) => {
-        if (next === 'custom') { void saveSettings({ uiMode: next, uiTabs: chosen.join(','), uiTop: chosenTop.join(',') }); return }
-        void saveSettings({ uiMode: next, uiTabs: allTabs.map(([id]) => id).join(','), uiTop: allTop.map(([id]) => id).join(',') })
+        if (next === 'custom') { void saveSettings({ uiMode: next, uiTabs: chosen.join(','), uiTop: chosenTop.join(','), uiMenuV2: '1' }); return }
+        void saveSettings({ uiMode: next, uiTabs: allTabs.map(([id]) => id).join(','), uiTop: allTop.map(([id]) => id).join(','), uiMenuV2: '1' })
       }
       const toggleTab = (id) => {
         const next = chosen.includes(id) ? chosen.filter(item => item !== id) : [...chosen, id]
         if (!next.length) return
-        void saveSettings({ uiMode: 'custom', uiTabs: next.join(','), uiTop: chosenTop.join(',') })
+        void saveSettings({ uiMode: 'custom', uiTabs: next.join(','), uiTop: chosenTop.join(','), uiMenuV2: '1' })
       }
       const toggleTop = (id) => {
         const next = chosenTop.includes(id) ? chosenTop.filter(item => item !== id) : [...chosenTop, id]
         if (!next.length) return
-        void saveSettings({ uiMode: 'custom', uiTabs: chosen.join(','), uiTop: next.join(',') })
+        void saveSettings({ uiMode: 'custom', uiTabs: chosen.join(','), uiTop: next.join(','), uiMenuV2: '1' })
       }
       const menu = [['display', '显示与菜单'], ['trading', '交易与模型'], ['cloud', '数据与云'], ['security', '安全与说明']]
       return h('div', {
@@ -8145,7 +8525,7 @@ function createStore(initial) {
           h('div', { style: { flex: 1, overflowY: 'auto', padding: 16 } },
             tab === 'display'
               ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 14 } },
-                h('div', { style: { fontSize: 10, color: MUTED, lineHeight: 1.7 } }, '专业/极简/自定义会同时作用于插件顶部菜单（驾驶舱/行情/量化/研究/智能体）和内部页签。自定义可以逐项勾选。'),
+                h('div', { style: { fontSize: 10, color: MUTED, lineHeight: 1.7 } }, '专业/极简/自定义会同时作用于插件顶部菜单（驾驶舱/行情/量化/研究/智能体/元始）和内部页签。自定义可以逐项勾选；元始可在此隐藏/恢复（极简模式保留元始入口，避免找不到模型/接入）。'),
                 h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(3,1fr)', gap: 8 } },
                   [['pro', '专业', '全部菜单和诊断页'], ['simple', '极简', '只看盘、决策、经验与辅助'], ['custom', '自定义', '逐项选择顶部与内部页签']].map(([id, label, body]) => h('button', {
                     key: id, type: 'button', onClick: () => setMode(id),
@@ -8158,7 +8538,7 @@ function createStore(initial) {
                   h('div', { style: { fontSize: 11, fontWeight: 700, marginBottom: 5 } }, '内部页签'),
                   h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap' } }, allTabs.map(([id, label]) => h(Chip, { key: id, active: chosen.includes(id), onClick: () => toggleTab(id) }, label)))),
                 h('div', { style: { display: 'flex', alignItems: 'center', gap: 8 } },
-                  h('button', { type: 'button', onClick: () => { void saveSettings({ uiMode: 'pro', uiTabs: allTabs.map(([id]) => id).join(','), uiTop: allTop.map(([id]) => id).join(',') }) }, style: { fontSize: 9, border: `1px solid ${LINE}`, background: 'transparent', color: MUTED, borderRadius: 7, padding: '4px 8px', cursor: 'pointer' } }, '恢复默认菜单'),
+                  h('button', { type: 'button', onClick: () => { void saveSettings({ uiMode: 'pro', uiTabs: allTabs.map(([id]) => id).join(','), uiTop: allTop.map(([id]) => id).join(','), uiMenuV2: '1' }) }, style: { fontSize: 9, border: `1px solid ${LINE}`, background: 'transparent', color: MUTED, borderRadius: 7, padding: '4px 8px', cursor: 'pointer' } }, '恢复默认菜单'),
                   h('span', { style: { fontSize: 9, color: MUTED } }, '取消“运行台”会阻止清空；隐藏当前页会自动切到第一个可见页。')))
               : tab === 'trading'
                 ? h(SettingsCard, { state, t, embedded: true })
@@ -8608,6 +8988,30 @@ function createStore(initial) {
       'run.title': '运行控制',
       'run.hint': '设定目标后启动：达到止盈、触达止损、周期结束或笔数上限会自动停止并写复盘。',
       'run.goalLine': '目标 止盈 {profit}% · 止损 {loss}% · 周期 {hours}h',
+      'dual.title': '模拟盘 + 实盘（双轨）',
+      'dual.running': '双轨运行中（live 主轨 + paper 影子）',
+      'dual.onlyPaper': '当前仅模拟盘（paper）',
+      'dual.onlyLive': '当前仅实盘（live）',
+      'dual.idle': '当前没有运行中的会话',
+      'dual.currentReal': '当前真实状态',
+      'dual.singleNote': '后端双轨会话（sessions/dual）尚未启用/未返回：当前真实状态是单轨，界面不会假装双轨已跑。',
+      'dual.livePending': 'live 未就绪（无密钥 / liveEnabled=false / simulated）：live 轨不会执行真实单。',
+      'dual.autoOff': '默认不自动开 live；双轨需显式 target=both 并确认 liveEnabled/密钥/持仓。',
+      'dual.shared': '同一模型 / loop / forecasts；两轨独立账本与风控，不串仓。',
+      'dual.primary': '主轨',
+      'dual.shadow': '影子',
+      'dual.inactive': '未启用',
+      'dual.equity': '权益',
+      'dual.pnl': '本轮盈亏',
+      'dual.elapsed': '已运行',
+      'dual.trades': '已平仓',
+      'dual.opens': '已开仓',
+      'dual.positions': '持仓',
+      'dual.loop': '共享 loop',
+      'dual.sources': '账本',
+      'dual.startBoth': '同时开启模拟盘（target=both）',
+      'dual.startBothHint': '仅当后端 dual.liveReady 且无实盘持仓；会显式确认并切 live 主轨 + paper 影子（不绕过 liveEnabled/密钥/持仓检查，不静默平仓）。',
+      'dual.stopTrack': '停止此轨',
       'run.start': '启动量化',
       'run.stop': '停止',
       'run.confirmStop': '确认停止',
@@ -9217,6 +9621,30 @@ function createStore(initial) {
       'run.title': 'Run control',
       'run.hint': 'Set goals, then start: profit target, loss limit, planned hours or trade cap stops the run and writes the review.',
       'run.goalLine': 'Goals: +{profit}% / -{loss}% / {hours}h',
+      'dual.title': 'Paper + live (dual track)',
+      'dual.running': 'Dual track running (live primary + paper shadow)',
+      'dual.onlyPaper': 'Paper only (current)',
+      'dual.onlyLive': 'Live only (current)',
+      'dual.idle': 'No running session',
+      'dual.currentReal': 'Current real state',
+      'dual.singleNote': 'Backend dual sessions (sessions/dual) are not enabled/returned yet: the real state is single-track and this UI will not pretend both are running.',
+      'dual.livePending': 'Live not ready (no keys / liveEnabled=false / simulated): the live track will not execute real orders.',
+      'dual.autoOff': 'Live never auto-starts; dual track requires explicit target=both and confirmation of liveEnabled / keys / positions.',
+      'dual.shared': 'Same model / loop / forecasts; separate ledgers and risk per track, no cross-booking.',
+      'dual.primary': 'primary',
+      'dual.shadow': 'shadow',
+      'dual.inactive': 'inactive',
+      'dual.equity': 'Equity',
+      'dual.pnl': 'Run P&L',
+      'dual.elapsed': 'Elapsed',
+      'dual.trades': 'Closed',
+      'dual.opens': 'Opens',
+      'dual.positions': 'Positions',
+      'dual.loop': 'Shared loop',
+      'dual.sources': 'Ledger',
+      'dual.startBoth': 'Start paper alongside live (target=both)',
+      'dual.startBothHint': 'Only when backend dual.liveReady and no real positions; explicit confirm switches to live primary + paper shadow (never bypasses liveEnabled / keys / position checks, never silently flattens).',
+      'dual.stopTrack': 'Stop this track',
       'run.start': 'Start',
       'run.stop': 'Stop',
       'run.confirmStop': 'Confirm stop',
@@ -10099,7 +10527,7 @@ function createStore(initial) {
       'cockpit.yuanxi.jobs.empty': '暂无训练作业',
       'cockpit.yuanxi.jobs.recent': '最近 8 条',
       'cockpit.yuanxi.train': '启动训练',
-      'cockpit.yuanxi.training': '提交中…',
+      'cockpit.yuanxi.training': '训练中…',
       'cockpit.yuanxi.job.status': '状态',
       'cockpit.yuanxi.job.time': '时间',
       'cockpit.yuanxi.job.result': '结果',
@@ -10399,6 +10827,20 @@ function createStore(initial) {
       'cockpit.yuanxi.trace.title': '模型决策链 · 实时思维链',
       'cockpit.yuanxi.trace.subtitle': '可核查的输入/输出/归因链，不是 LLM 内心独白',
       'cockpit.yuanxi.trace.noAttention': '无 attention 权重：模型只输出概率 / 方向 / 净预测等数值；本面板展示真实输入摘要 + 输出 + 仲裁 / 风控 / 执行结果，不是 LLM 内心独白，也不伪造内心独白。',
+      'cockpit.yuanxi.trace.plain.techShow': '展开技术细节（五段链 / 只读 JSON）',
+      'cockpit.yuanxi.trace.plain.techHide': '收起技术细节',
+      'cockpit.yuanxi.trace.plain.verdict': '结论',
+      'cockpit.yuanxi.trace.plain.warnings': '需要注意',
+      'cockpit.yuanxi.trace.plain.whyNot': '为什么不是别的动作',
+      'cockpit.yuanxi.trace.plain.evidenceNote': '证据与归因边界',
+      'cockpit.yuanxi.trace.plain.glossary': '术语（悬浮/点开看解释）',
+      'cockpit.yuanxi.trace.plain.sourceBackend': '人话解释来自后端 explain（trace-language.v1）',
+      'cockpit.yuanxi.trace.plain.sourceFallback': '后端 explain 尚未就绪：当前人话由本地 trace 字段按规则生成，可核查，不是 LLM 内心独白。',
+      'cockpit.yuanxi.trace.plain.whatHappened': '现在发生了什么',
+      'cockpit.yuanxi.trace.plain.steps': '一步一步看',
+      'cockpit.yuanxi.trace.plain.attentionNote': '模型只输出概率 / 方向 / 净预测，没有可展示的注意力权重；这不是 LLM 内心独白。',
+      'cockpit.yuanxi.trace.plain.dataIssue': '数据问题 ≠ 模型看空',
+      'cockpit.yuanxi.trace.plain.dataIssueBody': '行情数据降级时，风控暂停新开仓；这不代表模型看空。请先看数据是否恢复。',
       'cockpit.yuanxi.trace.refresh': '刷新决策链',
       'cockpit.yuanxi.trace.symbol': '标的',
       'cockpit.yuanxi.trace.updated': '更新于',
@@ -10455,6 +10897,110 @@ function createStore(initial) {
       'cockpit.yuanxi.trace.reasonCode.closed_take_profit': '止盈平仓',
       'cockpit.yuanxi.trace.reasonCode.session_not_running': '会话未运行',
       'cockpit.yuanxi.trace.reasonCode.model_unavailable': '模型不可用',
+      'cockpit.yuanxi.lifecycle.title': '模型再训练 · 自动门控',
+      'cockpit.yuanxi.lifecycle.hint': '选择已加载的模型作为基座继续训练；基座不被覆盖，新版本进入模型列表；训练结果仍需门控/人工确认，不会静默切实盘。',
+      'cockpit.yuanxi.lifecycle.base': '基座模型',
+      'cockpit.yuanxi.lifecycle.baseHint': '只列出已加载、可用于继续训练的模型（macro / fullmarket v2/v3 / 外部）；默认当前 active。',
+      'cockpit.yuanxi.lifecycle.baseEmpty': '暂无可选基座（先在「加载模型」或模型列表里加载一个模型）',
+      'cockpit.yuanxi.lifecycle.epochs': 'epochs',
+      'cockpit.yuanxi.lifecycle.seeds': 'seeds',
+      'cockpit.yuanxi.lifecycle.dataDays': '数据范围（天）',
+      'cockpit.yuanxi.lifecycle.notes': '备注 / 数据与权重说明',
+      'cockpit.yuanxi.lifecycle.notesPlaceholder': '例如：加入最近 7 天成交与笔记；手动权重/控制配置变更…',
+      'cockpit.yuanxi.lifecycle.baseTip': '继续训练/fine-tune 从基座初始化；数据积累（新成交/笔记/经验/证据）与手动权重/控制配置会作为训练或评估上下文记录（v3 模型权重不能由 UI 手调）；不覆盖基座，lineage 记录 parent。',
+      'cockpit.yuanxi.lifecycle.retrainBtn': '用此基座继续训练',
+      'cockpit.yuanxi.lifecycle.retrainBusy': '提交再训练…',
+      'cockpit.yuanxi.lifecycle.retrainConfirmTitle': '确认从该基座继续训练',
+      'cockpit.yuanxi.lifecycle.retrainConfirmBody': '将基于 {version} 创建一个新版本（不覆盖基座、不删除 lineage）；训练结果需门控，不会自动切 live；不保证提升。',
+      'cockpit.yuanxi.lifecycle.retrainConfirmBtn': '确认继续训练',
+      'cockpit.yuanxi.lifecycle.cancel': '取消',
+      'cockpit.yuanxi.lifecycle.retrainNotice': '已提交再训练：{job}（基座 {base}）；新版本完成后进入模型列表，需门控/人工确认。',
+      'cockpit.yuanxi.lifecycle.retrainFailed': '提交再训练失败',
+      'cockpit.yuanxi.lifecycle.retrainNotReady': '后端 retrain API 未就绪或失败时不会创建任务；当前真实状态仍是原模型，不会假装训练中。',
+      'cockpit.yuanxi.lifecycle.retrainResultTitle': '最近再训练 / 门控',
+      'cockpit.yuanxi.lifecycle.retrainEmpty': '暂无再训练任务。开启下方自动再训练后，新数据/成交/笔记/经验积累到条件时会创建基座隔离的新版本。',
+      'cockpit.yuanxi.lifecycle.autoTitle': '自动再训练与门控升级',
+      'cockpit.yuanxi.lifecycle.autoEnabled': '开启自动再训练（建议：paper 门控）',
+      'cockpit.yuanxi.lifecycle.autoHint': '默认关闭；开启后达到触发条件时自动从当前基座创建隔离新版本，过门控后才可能晋升；不保证提升。',
+      'cockpit.yuanxi.lifecycle.autoTriggers': '触发条件',
+      'cockpit.yuanxi.lifecycle.trig.newData': '新数据',
+      'cockpit.yuanxi.lifecycle.trig.newTrades': '新成交',
+      'cockpit.yuanxi.lifecycle.trig.newNotes': '新笔记',
+      'cockpit.yuanxi.lifecycle.trig.newExperience': '新经验',
+      'cockpit.yuanxi.lifecycle.trig.manualWeights': '手动权重变更',
+      'cockpit.yuanxi.lifecycle.trig.interval': '按间隔',
+      'cockpit.yuanxi.lifecycle.autoInterval': '最短间隔（小时）',
+      'cockpit.yuanxi.lifecycle.autoPromote': '自动晋升',
+      'cockpit.yuanxi.lifecycle.promote.off': '关闭（只训练，不自动切换）',
+      'cockpit.yuanxi.lifecycle.promote.paper': '仅 paper（门控通过后自动切模拟盘）',
+      'cockpit.yuanxi.lifecycle.promote.prompt': '仅提示人工确认',
+      'cockpit.yuanxi.lifecycle.autoLiveNote': 'live 永不自动升级：实盘切换必须人工在「模型与接入」里确认（liveEnabled/密钥/持仓校验不绕过）。',
+      'cockpit.yuanxi.lifecycle.autoSafety': '不保证提升；不静默切实盘；可回滚（保留 lineage/previous）；失败不影响当前模型/loop。',
+      'cockpit.yuanxi.lifecycle.autoSave': '保存自动设置',
+      'cockpit.yuanxi.lifecycle.autoSaving': '保存中…',
+      'cockpit.yuanxi.lifecycle.autoSaved': '自动再训练设置已保存',
+      'cockpit.yuanxi.lifecycle.autoSaveFailed': '自动设置保存失败',
+      'cockpit.yuanxi.lifecycle.autoNotReady': '后端 autoTrain API 尚未就绪（或保存失败）：当前仅保存为本机草稿，不会实际自动训练/晋升（不假装已启用）。',
+      'cockpit.yuanxi.lifecycle.autoDraftOnly': '仅本机草稿（未生效）',
+      'cockpit.yuanxi.lifecycle.autoBackend': '后端已保存',
+      'cockpit.yuanxi.lifecycle.autoRecent': '最近自动再训练 / 门控结果',
+      'cockpit.yuanxi.lifecycle.autoRecentEmpty': '暂无自动再训练/门控记录。',
+      'cockpit.yuanxi.lifecycle.autoAccepted': '接受',
+      'cockpit.yuanxi.lifecycle.autoRejected': '拒绝',
+      'cockpit.yuanxi.lifecycle.autoGateNote': '门控基于独立 holdout/指标与安全下限；accepted 才晋升；结果与 lineage 记录在演化/模型目录。',
+      'cockpit.yuanxi.access.hide': '移除',
+      'cockpit.yuanxi.access.hideTitle': '从列表移除（仅隐藏，不删文件/lineage；active/使用中由后端拒绝）',
+      'cockpit.yuanxi.access.hideConfirmTitle': '从列表移除 {version}？',
+      'cockpit.yuanxi.access.hideConfirmBody': '仅从模型列表隐藏，不删除 ckpt/report/lineage；可随时在「加载模型」里恢复。active/使用中的模型会被后端拒绝。',
+      'cockpit.yuanxi.access.hideConfirmBtn': '确认移除',
+      'cockpit.yuanxi.access.hideBusy': '移除中…',
+      'cockpit.yuanxi.access.hideNotice': '已从列表隐藏 {version}（文件与 lineage 未删除；可在「加载模型」恢复）',
+      'cockpit.yuanxi.access.hideFailed': '移除失败',
+      'cockpit.yuanxi.access.loadPanelBtn': '加载模型',
+      'cockpit.yuanxi.access.loadPanelTitle': '加载模型 / 搜索已移除与外部模型',
+      'cockpit.yuanxi.access.loadPanelHint': '仅从模型目录加载/恢复，不删除任何文件；加载后可出现在模型列表并可作为训练基座。',
+      'cockpit.yuanxi.access.loadSearchPlaceholder': '搜索 版本 / 名字 / 家族 / 来源…',
+      'cockpit.yuanxi.access.loadFilter.all': '全部',
+      'cockpit.yuanxi.access.loadFilter.loaded': '已加载',
+      'cockpit.yuanxi.access.loadFilter.hidden': '已移除',
+      'cockpit.yuanxi.access.loadFilter.external': '外部/独立训练',
+      'cockpit.yuanxi.access.loadPanelEmpty': '没有匹配的模型（或后端未返回隐藏/外部目录）。',
+      'cockpit.yuanxi.access.loadPanelLoading': '读取模型目录…',
+      'cockpit.yuanxi.access.loadPanelError': '读取加载目录失败',
+      'cockpit.yuanxi.access.loadBtn': '加载',
+      'cockpit.yuanxi.access.loadBusy': '加载中…',
+      'cockpit.yuanxi.access.loadedChip': '已加载',
+      'cockpit.yuanxi.access.loadNotice': '已加载 {version}；现在可在模型列表/训练室基座中选择。',
+      'cockpit.yuanxi.access.loadFailed': '加载失败',
+      'cockpit.yuanxi.access.hiddenChip': '已移除',
+      'cockpit.yuanxi.access.externalChip': '外部/独立训练',
+      'cockpit.yuanxi.access.unavailable': '不可用',
+      'cockpit.yuanxi.access.externalPathPlaceholder': '外部模型路径（ckpt / report / 目录）',
+      'cockpit.yuanxi.access.externalVersionPlaceholder': '版本名（可选）',
+      'cockpit.yuanxi.access.loadExternalBtn': '加载外部模型',
+      'cockpit.yuanxi.access.about': '说明',
+      'cockpit.yuanxi.access.aboutTitle': '关于此模型',
+      'cockpit.yuanxi.access.aboutClose': '收起说明',
+      'cockpit.yuanxi.access.aboutSummary': '一句话',
+      'cockpit.yuanxi.access.aboutSupports': '支持',
+      'cockpit.yuanxi.access.aboutAvailability': '可用性',
+      'cockpit.yuanxi.access.aboutHowTo': '怎么用',
+      'cockpit.yuanxi.access.aboutLimits': '限制 / 风险',
+      'cockpit.yuanxi.access.aboutRecommended': '建议',
+      'cockpit.yuanxi.access.aboutFallback': '后端 description 未就绪：以下由本地目录字段/报告如实生成，不含营销文案。',
+      'cockpit.yuanxi.access.aboutFromCatalog': '说明来自模型目录 description。',
+      'cockpit.yuanxi.lifecycle.autoTickBtn': '立即检查 / 运行一次',
+      'cockpit.yuanxi.lifecycle.autoTickDone': '自动再训练检查完成',
+      'cockpit.yuanxi.lifecycle.autoTickFailed': '自动再训练检查失败',
+      'cockpit.yuanxi.access.externalPathRequired': '请填写外部模型路径',
+      'cockpit.yuanxi.lifecycle.autoBase': '自动再训练基座：当前 active（跟随切换）',
+      'cockpit.yuanxi.lifecycle.retrainJob': '再训练任务',
+      'cockpit.yuanxi.lifecycle.jobState': '状态',
+      'cockpit.yuanxi.lifecycle.gateResult': '门控',
+      'cockpit.yuanxi.lifecycle.promotion': '晋升',
+      'cockpit.yuanxi.lifecycle.gatePassed': '通过',
+      'cockpit.yuanxi.lifecycle.gateFailed': '未通过',
+      'cockpit.yuanxi.lifecycle.gatePending': '待评估',
       'about.title': 'D-01 Cockpit · 量化',
       'about.tagline': '一台装好：读懂今天、按纪律执行、让 AI 接管。',
       'about.version': '版本',
@@ -10735,7 +11281,7 @@ function createStore(initial) {
       'cockpit.yuanxi.jobs.empty': 'No training jobs yet',
       'cockpit.yuanxi.jobs.recent': 'latest 8',
       'cockpit.yuanxi.train': 'Start training',
-      'cockpit.yuanxi.training': 'Starting…',
+      'cockpit.yuanxi.training': 'Training…',
       'cockpit.yuanxi.job.status': 'Status',
       'cockpit.yuanxi.job.time': 'Time',
       'cockpit.yuanxi.job.result': 'Result',
@@ -11035,6 +11581,20 @@ function createStore(initial) {
       'cockpit.yuanxi.trace.title': 'Model decision chain · live thought chain',
       'cockpit.yuanxi.trace.subtitle': 'Auditable input/output/attribution chain — not an LLM inner monologue',
       'cockpit.yuanxi.trace.noAttention': 'No attention weights: the model only outputs probabilities / direction / net prediction. This panel shows real input summaries + outputs + arbitration / risk / execution results; nothing is invented as an inner monologue.',
+      'cockpit.yuanxi.trace.plain.techShow': 'Show technical details (5-stage chain / raw JSON)',
+      'cockpit.yuanxi.trace.plain.techHide': 'Hide technical details',
+      'cockpit.yuanxi.trace.plain.verdict': 'Verdict',
+      'cockpit.yuanxi.trace.plain.warnings': 'Watch out',
+      'cockpit.yuanxi.trace.plain.whyNot': 'Why not another action',
+      'cockpit.yuanxi.trace.plain.evidenceNote': 'Evidence & attribution limits',
+      'cockpit.yuanxi.trace.plain.glossary': 'Glossary (hover / tap for plain meaning)',
+      'cockpit.yuanxi.trace.plain.sourceBackend': 'Plain explanation comes from the backend explain (trace-language.v1)',
+      'cockpit.yuanxi.trace.plain.sourceFallback': 'Backend explain is not ready yet: plain language is generated locally from trace fields by rules — auditable, not an LLM inner monologue.',
+      'cockpit.yuanxi.trace.plain.whatHappened': 'What just happened',
+      'cockpit.yuanxi.trace.plain.steps': 'Step by step',
+      'cockpit.yuanxi.trace.plain.attentionNote': 'The model only outputs probability / direction / net forecast; there are no attention weights to show. This is not an LLM inner monologue.',
+      'cockpit.yuanxi.trace.plain.dataIssue': 'Data problem ≠ bearish model view',
+      'cockpit.yuanxi.trace.plain.dataIssueBody': 'When market data is degraded, risk pauses new entries; this does not mean the model is bearish. Check whether data recovers first.',
       'cockpit.yuanxi.trace.refresh': 'Refresh chain',
       'cockpit.yuanxi.trace.symbol': 'Symbol',
       'cockpit.yuanxi.trace.updated': 'Updated',
@@ -11091,6 +11651,110 @@ function createStore(initial) {
       'cockpit.yuanxi.trace.reasonCode.closed_take_profit': 'Take-profit close',
       'cockpit.yuanxi.trace.reasonCode.session_not_running': 'Session not running',
       'cockpit.yuanxi.trace.reasonCode.model_unavailable': 'Model unavailable',
+      'cockpit.yuanxi.lifecycle.title': 'Model retraining · auto gate',
+      'cockpit.yuanxi.lifecycle.hint': 'Pick a loaded model as the base to continue training; the base is never overwritten and the new version enters the model list; results still need the gate / human confirmation and never silently switch live.',
+      'cockpit.yuanxi.lifecycle.base': 'Base model',
+      'cockpit.yuanxi.lifecycle.baseHint': 'Only loaded, trainable models are listed (macro / fullmarket v2/v3 / external); defaults to the current active model.',
+      'cockpit.yuanxi.lifecycle.baseEmpty': 'No trainable base yet (load a model first via Load model or the model list)',
+      'cockpit.yuanxi.lifecycle.epochs': 'epochs',
+      'cockpit.yuanxi.lifecycle.seeds': 'seeds',
+      'cockpit.yuanxi.lifecycle.dataDays': 'Data window (days)',
+      'cockpit.yuanxi.lifecycle.notes': 'Notes / data & weights context',
+      'cockpit.yuanxi.lifecycle.notesPlaceholder': 'e.g. include last 7 days of trades & notes; manual weight / control changes…',
+      'cockpit.yuanxi.lifecycle.baseTip': 'Continue/fine-tune initialises from the base; accumulated data (trades/notes/experience/evidence) and manual weight/control context are recorded for training or evaluation (v3 weights are not hand-editable in the UI); the base is not overwritten and lineage records parent.',
+      'cockpit.yuanxi.lifecycle.retrainBtn': 'Continue training from this base',
+      'cockpit.yuanxi.lifecycle.retrainBusy': 'Submitting retrain…',
+      'cockpit.yuanxi.lifecycle.retrainConfirmTitle': 'Confirm continue training from this base',
+      'cockpit.yuanxi.lifecycle.retrainConfirmBody': 'A new version will be created from {version} (base not overwritten, lineage kept); results need the gate and never auto-switch live; no improvement is guaranteed.',
+      'cockpit.yuanxi.lifecycle.retrainConfirmBtn': 'Confirm retrain',
+      'cockpit.yuanxi.lifecycle.cancel': 'Cancel',
+      'cockpit.yuanxi.lifecycle.retrainNotice': 'Retrain submitted: {job} (base {base}); the new version enters the model list when ready and needs gate / human confirmation.',
+      'cockpit.yuanxi.lifecycle.retrainFailed': 'Retrain submission failed',
+      'cockpit.yuanxi.lifecycle.retrainNotReady': 'If the retrain API is not ready or fails, no job is created; the real state stays on the current model and nothing pretends to be training.',
+      'cockpit.yuanxi.lifecycle.retrainResultTitle': 'Recent retrain / gate',
+      'cockpit.yuanxi.lifecycle.retrainEmpty': 'No retrain jobs yet. With auto-retrain enabled, accumulated data/trades/notes/experience can create isolated base-derived versions.',
+      'cockpit.yuanxi.lifecycle.autoTitle': 'Auto-retrain & gated promotion',
+      'cockpit.yuanxi.lifecycle.autoEnabled': 'Enable auto-retrain (recommended: paper gate)',
+      'cockpit.yuanxi.lifecycle.autoHint': 'Off by default; when enabled, triggers create an isolated new version from the current base, which may be promoted only after the gate; no improvement is guaranteed.',
+      'cockpit.yuanxi.lifecycle.autoTriggers': 'Triggers',
+      'cockpit.yuanxi.lifecycle.trig.newData': 'New data',
+      'cockpit.yuanxi.lifecycle.trig.newTrades': 'New trades',
+      'cockpit.yuanxi.lifecycle.trig.newNotes': 'New notes',
+      'cockpit.yuanxi.lifecycle.trig.newExperience': 'New experience',
+      'cockpit.yuanxi.lifecycle.trig.manualWeights': 'Manual weight changes',
+      'cockpit.yuanxi.lifecycle.trig.interval': 'On interval',
+      'cockpit.yuanxi.lifecycle.autoInterval': 'Minimum interval (hours)',
+      'cockpit.yuanxi.lifecycle.autoPromote': 'Auto-promote',
+      'cockpit.yuanxi.lifecycle.promote.off': 'Off (train only, no auto switch)',
+      'cockpit.yuanxi.lifecycle.promote.paper': 'Paper only (auto-switch paper after the gate)',
+      'cockpit.yuanxi.lifecycle.promote.prompt': 'Prompt for manual confirmation only',
+      'cockpit.yuanxi.lifecycle.autoLiveNote': 'Live is never auto-promoted: switching live always requires explicit manual confirmation in Model & access (liveEnabled / keys / positions checks are never bypassed).',
+      'cockpit.yuanxi.lifecycle.autoSafety': 'No improvement guaranteed; never silently switches live; rollback via lineage/previous; failures do not affect the current model/loop.',
+      'cockpit.yuanxi.lifecycle.autoSave': 'Save auto settings',
+      'cockpit.yuanxi.lifecycle.autoSaving': 'Saving…',
+      'cockpit.yuanxi.lifecycle.autoSaved': 'Auto-retrain settings saved',
+      'cockpit.yuanxi.lifecycle.autoSaveFailed': 'Failed to save auto settings',
+      'cockpit.yuanxi.lifecycle.autoNotReady': 'The autoTrain API is not ready (or saving failed): this is only a local draft and will not actually train/promote anything (we do not pretend it is enabled).',
+      'cockpit.yuanxi.lifecycle.autoDraftOnly': 'local draft only (not active)',
+      'cockpit.yuanxi.lifecycle.autoBackend': 'saved on backend',
+      'cockpit.yuanxi.lifecycle.autoRecent': 'Recent auto-retrain / gate results',
+      'cockpit.yuanxi.lifecycle.autoRecentEmpty': 'No auto-retrain / gate records yet.',
+      'cockpit.yuanxi.lifecycle.autoAccepted': 'accepted',
+      'cockpit.yuanxi.lifecycle.autoRejected': 'rejected',
+      'cockpit.yuanxi.lifecycle.autoGateNote': 'The gate uses independent holdout / metrics and safety floors; only accepted versions are promoted; results and lineage live in evolution / the model catalog.',
+      'cockpit.yuanxi.access.hide': 'Hide',
+      'cockpit.yuanxi.access.hideTitle': 'Remove from the list (hide only; files/lineage kept; active/in-use ones are rejected by the backend)',
+      'cockpit.yuanxi.access.hideConfirmTitle': 'Remove {version} from the list?',
+      'cockpit.yuanxi.access.hideConfirmBody': 'Hidden from the model list only — ckpt/report/lineage are not deleted; restore anytime via Load model. Active/in-use models are rejected by the backend.',
+      'cockpit.yuanxi.access.hideConfirmBtn': 'Confirm hide',
+      'cockpit.yuanxi.access.hideBusy': 'Hiding…',
+      'cockpit.yuanxi.access.hideNotice': 'Hidden {version} from the list (files and lineage kept; restore via Load model)',
+      'cockpit.yuanxi.access.hideFailed': 'Failed to hide',
+      'cockpit.yuanxi.access.loadPanelBtn': 'Load model',
+      'cockpit.yuanxi.access.loadPanelTitle': 'Load model / search hidden & external models',
+      'cockpit.yuanxi.access.loadPanelHint': 'Load/restore from the model catalog only; no files are deleted. Loaded models appear in the list and can be used as a training base.',
+      'cockpit.yuanxi.access.loadSearchPlaceholder': 'Search version / name / family / source…',
+      'cockpit.yuanxi.access.loadFilter.all': 'All',
+      'cockpit.yuanxi.access.loadFilter.loaded': 'Loaded',
+      'cockpit.yuanxi.access.loadFilter.hidden': 'Hidden',
+      'cockpit.yuanxi.access.loadFilter.external': 'External / standalone',
+      'cockpit.yuanxi.access.loadPanelEmpty': 'No matching models (or the backend does not return hidden/external catalog yet).',
+      'cockpit.yuanxi.access.loadPanelLoading': 'Reading model catalog…',
+      'cockpit.yuanxi.access.loadPanelError': 'Failed to read the load catalog',
+      'cockpit.yuanxi.access.loadBtn': 'Load',
+      'cockpit.yuanxi.access.loadBusy': 'Loading…',
+      'cockpit.yuanxi.access.loadedChip': 'loaded',
+      'cockpit.yuanxi.access.loadNotice': 'Loaded {version}; it is now available in the model list / training base selector.',
+      'cockpit.yuanxi.access.loadFailed': 'Load failed',
+      'cockpit.yuanxi.access.hiddenChip': 'hidden',
+      'cockpit.yuanxi.access.externalChip': 'external / standalone',
+      'cockpit.yuanxi.access.unavailable': 'unavailable',
+      'cockpit.yuanxi.access.externalPathPlaceholder': 'External model path (ckpt / report / dir)',
+      'cockpit.yuanxi.access.externalVersionPlaceholder': 'Version name (optional)',
+      'cockpit.yuanxi.access.loadExternalBtn': 'Load external model',
+      'cockpit.yuanxi.access.about': 'About',
+      'cockpit.yuanxi.access.aboutTitle': 'About this model',
+      'cockpit.yuanxi.access.aboutClose': 'Collapse about',
+      'cockpit.yuanxi.access.aboutSummary': 'Summary',
+      'cockpit.yuanxi.access.aboutSupports': 'Supports',
+      'cockpit.yuanxi.access.aboutAvailability': 'Availability',
+      'cockpit.yuanxi.access.aboutHowTo': 'How to use',
+      'cockpit.yuanxi.access.aboutLimits': 'Limitations / risks',
+      'cockpit.yuanxi.access.aboutRecommended': 'Recommendation',
+      'cockpit.yuanxi.access.aboutFallback': 'Backend description is not ready: the following is generated honestly from local catalog fields / reports, without marketing copy.',
+      'cockpit.yuanxi.access.aboutFromCatalog': 'Description comes from the model catalog description.',
+      'cockpit.yuanxi.lifecycle.autoTickBtn': 'Check / run once now',
+      'cockpit.yuanxi.lifecycle.autoTickDone': 'Auto-retrain check finished',
+      'cockpit.yuanxi.lifecycle.autoTickFailed': 'Auto-retrain check failed',
+      'cockpit.yuanxi.access.externalPathRequired': 'External model path is required',
+      'cockpit.yuanxi.lifecycle.autoBase': 'Auto-retrain base: current active (follows switches)',
+      'cockpit.yuanxi.lifecycle.retrainJob': 'Retrain job',
+      'cockpit.yuanxi.lifecycle.jobState': 'state',
+      'cockpit.yuanxi.lifecycle.gateResult': 'Gate',
+      'cockpit.yuanxi.lifecycle.promotion': 'Promotion',
+      'cockpit.yuanxi.lifecycle.gatePassed': 'passed',
+      'cockpit.yuanxi.lifecycle.gateFailed': 'failed',
+      'cockpit.yuanxi.lifecycle.gatePending': 'pending',
       'about.title': 'D-01 Cockpit',
       'about.tagline': 'One install: read the tape, trade the plan, let an AI take over.',
       'about.version': 'Version',
@@ -12089,6 +12753,9 @@ function createStore(initial) {
       // ≤25 rows (legacy 4-coin) renders exactly as before (no pager, no toggle).
       const [macroForecastPage, setMacroForecastPage] = useState(0)
       const [macroForecastOpen, setMacroForecastOpen] = useState(true)
+      // 标的排序：默认按 24h 流动性/成交额（来自 fullmarket universe.json），
+      // 也支持热度（高置信+置信度）、置信度、名称；不默认按字母。
+      const [macroForecastSort, setMacroForecastSort] = useState('liquidity')
       // 模型与接入（task-47）：注册表/训练中/已训练隔离模型 + 一键用于实盘/模拟盘。
       // 独立目录轮询（5s 热 / 12s 空闲，与 macroPol 的 3s/10s 区分）；失败保留上一份成功目录。
       const [modelsCatalog, setModelsCatalog] = useState(null)
@@ -12098,6 +12765,17 @@ function createStore(initial) {
       const [modelsReload, setModelsReload] = useState(0)
       const [modelConfirm, setModelConfirm] = useState(null)
       const [modelBusy, setModelBusy] = useState(null)
+      // task-58 A：模型管理（加载/移除/说明）+ 基座继续训练 + 自动再训练/门控。
+      const [modelPanel, setModelPanel] = useState({ open: false, query: '', filter: 'all', data: null, loading: false, error: null, busy: null, externalPath: '', externalVersion: '' })
+      const [modelAbout, setModelAbout] = useState({})
+      const [modelHideConfirm, setModelHideConfirm] = useState(null)
+      const [modelHideBusy, setModelHideBusy] = useState(false)
+      const [lifecycle, setLifecycle] = useState({ base: '', epochs: 2, seeds: 1, dataDays: 30, notes: '', confirm: false, busy: false, result: null, error: null })
+      const [autoState, setAutoState] = useState(() => {
+        let draft = null
+        try { const raw = localStorage.getItem('d01.yuanxi.autoTrain.draft'); if (raw) draft = JSON.parse(raw) } catch { /* ignore */ }
+        return { settings: null, state: null, retrain: null, draft: draft && typeof draft === 'object' ? draft : null, busy: null, notice: null, error: null }
+      })
       // 模型决策链 · 实时思维链（task-50 decision-trace API）：独立 5s 轮询；失败保留旧数据并轻量报错。
       const [traceData, setTraceData] = useState(null)
       const [traceError, setTraceError] = useState(null)
@@ -12105,6 +12783,7 @@ function createStore(initial) {
       const [tracePickedId, setTracePickedId] = useState('')
       const [traceShowAll, setTraceShowAll] = useState(false)
       const [traceExpanded, setTraceExpanded] = useState(false)
+      const [traceTechOpen, setTraceTechOpen] = useState(false)
       const [traceReload, setTraceReload] = useState(0)
       const YX_ACCESS_MODES = ['classic_only', 'model_only', 'model_primary', 'model_primary_classic_aux', 'classic_primary_model_aux', 'blend', 'shadow_model', 'shadow_classic']
       const macroForecastTotal = Array.isArray(yuanxi?.forecasts) ? yuanxi.forecasts.length : 0
@@ -12372,6 +13051,171 @@ function createStore(initial) {
         const target = modelsCatalog?.registry?.lastActivation?.previousTarget === 'live' ? 'live' : 'paper'
         modelOpenConfirm(entry, target, 'rollback')
       }
+      // ── task-58 A：模型管理（加载/移除/说明）+ 基座继续训练 + 自动再训练/门控 ───────────────────
+      const DEFAULT_AUTO_SETTINGS = { enabled: false, autoPromote: 'off', baseVersion: null, triggers: { intervalMin: 0, newDataBoundaries: 0, newTrades: 0, newNotes: 0, newExperience: 0, manualWeightChange: false }, epochs: 2, seeds: 1, maxHours: 1 }
+      const normalizeAutoSettings = (s) => {
+        const src = s && typeof s === 'object' ? s : {}
+        const tr = src.triggers && typeof src.triggers === 'object' ? src.triggers : {}
+        return {
+          enabled: src.enabled === true,
+          autoPromote: src.autoPromote === 'paper' ? 'paper' : 'off',
+          baseVersion: src.baseVersion ?? null,
+          triggers: {
+            intervalMin: Math.max(0, Number(tr.intervalMin ?? 0) || 0),
+            newDataBoundaries: Math.max(0, Number(tr.newDataBoundaries ?? 0) || 0),
+            newTrades: Math.max(0, Number(tr.newTrades ?? 0) || 0),
+            newNotes: Math.max(0, Number(tr.newNotes ?? 0) || 0),
+            newExperience: Math.max(0, Number(tr.newExperience ?? 0) || 0),
+            manualWeightChange: tr.manualWeightChange === true,
+          },
+          epochs: Math.max(1, Number(src.epochs ?? 2) || 2),
+          seeds: Math.max(1, Number(src.seeds ?? 1) || 1),
+          maxHours: Math.max(0.1, Number(src.maxHours ?? 1) || 1),
+        }
+      }
+      const patchAutoDraft = (patch) => {
+        setAutoState((prev) => {
+          const base = prev.draft ?? normalizeAutoSettings(prev.settings ?? DEFAULT_AUTO_SETTINGS)
+          const draft = { ...base, ...patch }
+          try { localStorage.setItem('d01.yuanxi.autoTrain.draft', JSON.stringify(draft)) } catch { /* ignore */ }
+          return { ...prev, draft, notice: null, error: null }
+        })
+      }
+      const loadModelPanel = () => {
+        setModelPanel((prev) => ({ ...prev, loading: true, error: null }))
+        void readJson(`${QUANT_API}/yuanxi/models?includeHidden=1&includeExternal=1`).then((data) => {
+          if (!data || typeof data !== 'object') throw new Error('invalid models payload')
+          if (data.ok === false) throw new Error(yxErrorText({ payload: data }, t('cockpit.yuanxi.access.loadPanelError')))
+          setModelPanel((prev) => ({ ...prev, loading: false, data, error: null }))
+        }).catch((error) => {
+          setModelPanel((prev) => ({ ...prev, loading: false, error: `${t('cockpit.yuanxi.access.loadPanelError')}: ${yxErrorText(error, t('cockpit.yuanxi.access.loadPanelError'))}` }))
+        })
+      }
+      const openModelPanel = () => {
+        setModelPanel((prev) => ({ ...prev, open: true, error: null }))
+        loadModelPanel()
+      }
+      const closeModelPanel = () => { if (!modelPanel.busy) setModelPanel((prev) => ({ ...prev, open: false })) }
+      const modelHideSubmit = () => {
+        const target = modelHideConfirm
+        if (!target || modelHideBusy) return
+        const version = String(target.version ?? '')
+        if (!version) return
+        setModelHideBusy(true)
+        setModelsActionError(null)
+        setModelsNotice(null)
+        void postJson(`${QUANT_API}/yuanxi/models/hide`, { version, confirm: true }).then((res) => {
+          if (res && res.ok === false) {
+            const error = new Error(yxErrorText({ payload: res }, t('cockpit.yuanxi.access.hideFailed')))
+            error.payload = res
+            throw error
+          }
+          setModelsNotice(t('cockpit.yuanxi.access.hideNotice').replace('{version}', version))
+          setModelHideConfirm(null)
+          setModelsReload((n) => n + 1)
+          if (modelPanel.open) loadModelPanel()
+        }).catch((error) => {
+          setModelsActionError(`${t('cockpit.yuanxi.access.hideFailed')}: ${yxErrorText(error, t('cockpit.yuanxi.access.hideFailed'))}`)
+        }).finally(() => setModelHideBusy(false))
+      }
+      const modelLoadSubmit = (entry, external) => {
+        if (modelPanel.busy) return
+        let body = null
+        let versionLabel = ''
+        if (external) {
+          const path = String(modelPanel.externalPath ?? '').trim()
+          if (!path) { setModelPanel((prev) => ({ ...prev, error: t('cockpit.yuanxi.access.externalPathRequired') })); return }
+          body = { path }
+          const v = String(modelPanel.externalVersion ?? '').trim()
+          if (v) { body.version = v; versionLabel = v } else versionLabel = path.split(/[\\/]/).pop() || path
+        } else if (entry) {
+          const version = String(entry.version ?? entry.id ?? '')
+          if (!version) return
+          versionLabel = version
+          body = { version }
+          const path = entry.ckptPath ?? entry.reportPath ?? entry.path ?? entry.source?.ckptPath ?? entry.source?.path ?? null
+          const sc = String(entry.sourceClass ?? '').toLowerCase()
+          if ((entry.external === true || entry.standalone === true || sc === 'external' || sc === 'standalone') && entry.hidden !== true && path) body.path = path
+        }
+        if (!body) return
+        setModelPanel((prev) => ({ ...prev, busy: versionLabel || 'load', error: null }))
+        setModelsActionError(null)
+        setModelsNotice(null)
+        void postJson(`${QUANT_API}/yuanxi/models/load`, body).then((res) => {
+          if (res && res.ok === false) {
+            const error = new Error(yxErrorText({ payload: res }, t('cockpit.yuanxi.access.loadFailed')))
+            error.payload = res
+            throw error
+          }
+          setModelsNotice(t('cockpit.yuanxi.access.loadNotice').replace('{version}', String(res?.version ?? versionLabel ?? '')))
+          setModelPanel((prev) => ({ ...prev, busy: null, data: null, externalPath: '', externalVersion: '' }))
+          loadModelPanel()
+          setModelsReload((n) => n + 1)
+        }).catch((error) => {
+          setModelPanel((prev) => ({ ...prev, busy: null, error: `${t('cockpit.yuanxi.access.loadFailed')}: ${yxErrorText(error, t('cockpit.yuanxi.access.loadFailed'))}` }))
+        })
+      }
+      const retrainSubmit = () => {
+        const base = String(lifecycle.base || modelsCatalog?.current?.version || '')
+        if (!base || lifecycle.busy) return
+        if (lifecycle.confirm !== true) { setLifecycle((prev) => ({ ...prev, confirm: true, error: null })); return }
+        setLifecycle((prev) => ({ ...prev, busy: true, error: null, result: null }))
+        setModelsNotice(null)
+        setModelsActionError(null)
+        const body = {
+          baseVersion: base, confirm: true, family: 'auto', mode: 'continue', initFromBase: true,
+          epochs: Math.max(1, Number(lifecycle.epochs) || 1), seeds: Math.max(1, Number(lifecycle.seeds) || 1),
+          dataDays: Math.max(1, Number(lifecycle.dataDays) || 30), notes: String(lifecycle.notes ?? ''), autoPromote: false,
+        }
+        void postJson(`${QUANT_API}/yuanxi/models/retrain`, body).then((res) => {
+          if (res && res.ok === false) {
+            const error = new Error(yxErrorText({ payload: res }, t('cockpit.yuanxi.lifecycle.retrainFailed')))
+            error.payload = res
+            throw error
+          }
+          const job = res?.job ?? res ?? {}
+          setLifecycle((prev) => ({ ...prev, busy: false, confirm: false, result: job }))
+          setModelsNotice(t('cockpit.yuanxi.lifecycle.retrainNotice').replace('{job}', String(job?.id ?? job?.childVersion ?? 'job')).replace('{base}', base))
+          setModelsReload((n) => n + 1)
+        }).catch((error) => {
+          setLifecycle((prev) => ({ ...prev, busy: false, error: `${t('cockpit.yuanxi.lifecycle.retrainFailed')}: ${yxErrorText(error, t('cockpit.yuanxi.lifecycle.retrainFailed'))} · ${t('cockpit.yuanxi.lifecycle.retrainNotReady')}` }))
+        })
+      }
+      const saveAutoSettings = () => {
+        if (autoState.busy) return
+        const draft = autoState.draft ?? normalizeAutoSettings(autoState.settings ?? DEFAULT_AUTO_SETTINGS)
+        const body = { enabled: draft.enabled === true, autoPromote: draft.autoPromote === 'paper' ? 'paper' : 'off', triggers: draft.triggers, epochs: draft.epochs, seeds: draft.seeds, maxHours: draft.maxHours }
+        if (draft.baseVersion) body.baseVersion = draft.baseVersion
+        setAutoState((prev) => ({ ...prev, busy: 'save', notice: null, error: null }))
+        void postJson(`${QUANT_API}/yuanxi/models/auto`, body).then((res) => {
+          if (res && res.ok === false) {
+            const error = new Error(yxErrorText({ payload: res }, t('cockpit.yuanxi.lifecycle.autoSaveFailed')))
+            error.payload = res
+            throw error
+          }
+          try { localStorage.removeItem('d01.yuanxi.autoTrain.draft') } catch { /* ignore */ }
+          setAutoState((prev) => ({ ...prev, busy: null, draft: null, settings: res?.settings ?? body, state: res?.state ?? prev.state, notice: t('cockpit.yuanxi.lifecycle.autoSaved'), error: null }))
+          setModelsReload((n) => n + 1)
+        }).catch((error) => {
+          try { localStorage.setItem('d01.yuanxi.autoTrain.draft', JSON.stringify(draft)) } catch { /* ignore */ }
+          setAutoState((prev) => ({ ...prev, busy: null, draft, notice: null, error: `${t('cockpit.yuanxi.lifecycle.autoSaveFailed')}: ${yxErrorText(error, t('cockpit.yuanxi.lifecycle.autoSaveFailed'))} · ${t('cockpit.yuanxi.lifecycle.autoNotReady')}` }))
+        })
+      }
+      const runAutoTick = () => {
+        if (autoState.busy) return
+        setAutoState((prev) => ({ ...prev, busy: 'tick', notice: null, error: null }))
+        void postJson(`${QUANT_API}/yuanxi/models/auto/tick`, { force: true, confirm: true }).then((res) => {
+          if (res && res.ok === false) {
+            const error = new Error(yxErrorText({ payload: res }, t('cockpit.yuanxi.lifecycle.autoTickFailed')))
+            error.payload = res
+            throw error
+          }
+          setAutoState((prev) => ({ ...prev, busy: null, state: res?.state ?? prev.state, notice: `${t('cockpit.yuanxi.lifecycle.autoTickDone')}: ${yxText(res?.action ?? 'idle')}`, error: null }))
+          setModelsReload((n) => n + 1)
+        }).catch((error) => {
+          setAutoState((prev) => ({ ...prev, busy: null, error: `${t('cockpit.yuanxi.lifecycle.autoTickFailed')}: ${yxErrorText(error, t('cockpit.yuanxi.lifecycle.autoTickFailed'))}` }))
+        })
+      }
       const modelCloseConfirm = () => { if (!modelBusy) setModelConfirm(null) }
       const modelSubmitConfirm = () => {
         const c = modelConfirm
@@ -12468,6 +13312,21 @@ function createStore(initial) {
         return () => { alive = false; if (timer) clearTimeout(timer) }
       }, [view, modelsReload])
 
+      // task-58 A：自动再训练设置 / 最近门控结果（/models/auto + /models/retrain/status）；失败静默（UI 明示草稿/未就绪）。
+      useEffect(() => {
+        if (view !== 'yuanxi') return
+        let alive = true
+        void readJson(`${QUANT_API}/yuanxi/models/auto`).then((data) => {
+          if (!alive || !data || data.ok === false) return
+          setAutoState((prev) => ({ ...prev, settings: data.settings ?? prev.settings, state: data.state ?? prev.state }))
+        }).catch(() => { /* auto API may not be ready yet */ })
+        void readJson(`${QUANT_API}/yuanxi/models/retrain/status`).then((data) => {
+          if (!alive || !data || data.ok === false) return
+          setAutoState((prev) => ({ ...prev, retrain: data }))
+        }).catch(() => { /* retrain API may not be ready yet */ })
+        return () => { alive = false }
+      }, [view, modelsReload])
+
       // 模型决策链（/yuanxi/decision-trace）：仅元始视图；5s 轮询（与 15s status、3s/10s macro、5s/12s models 各自独立）；
       // 切标的 / 手动刷新 / 切回视图立即重拉；alive+seq 保证旧响应不覆盖新选择；失败保留旧数据并轻量报错。
       useEffect(() => {
@@ -12477,7 +13336,7 @@ function createStore(initial) {
         let seq = 0
         const load = () => {
           const id = ++seq
-          const qs = new URLSearchParams({ limit: '50', current: '1' })
+        const qs = new URLSearchParams({ limit: '50', current: '1', locale: String(locale ?? '').toLowerCase().startsWith('en') ? 'en' : 'zh' })
           if (traceSymbol) qs.set('symbol', traceSymbol)
           void readJson(`${QUANT_API}/yuanxi/decision-trace?${qs.toString()}`).then((data) => {
             if (!alive || id !== seq) return
@@ -12493,7 +13352,7 @@ function createStore(initial) {
         load()
         timer = setInterval(load, 5000)
         return () => { alive = false; if (timer) clearInterval(timer) }
-      }, [view, traceSymbol, traceReload])
+      }, [view, traceSymbol, traceReload, locale])
 
       useEffect(() => {
         let alive = true
@@ -12581,9 +13440,13 @@ function createStore(initial) {
 
       const topAllowed = (key) => {
         if (!uiConfig) return true
-        // 元始是新增的独立模型面板：旧版「极简/自定义」菜单设置页只枚举了原来的
-        // 5 个视图，因此这里始终放行，避免切到极简/自定义后没有入口。
-        if (key === 'yuanxi') return true
+        // 元始：专业/极简始终可见（极简保留模型入口，避免找不到）；自定义且由
+        // 新版菜单设置（menuV2=true）保存时，尊重 ui.top 里是否包含 yuanxi。
+        // 旧版自定义设置没有 yuanxi 字段（menuV2 缺省）→ 继续放行，避免升级后入口消失。
+        if (key === 'yuanxi') {
+          if (uiConfig.mode === 'custom' && uiConfig.menuV2 === true && Array.isArray(uiConfig.top)) return uiConfig.top.includes('yuanxi')
+          return true
+        }
         if (uiConfig.mode === 'simple') return ['cockpit', 'market', 'quant'].includes(key)
         if (uiConfig.mode === 'custom' && Array.isArray(uiConfig.top) && uiConfig.top.length) return uiConfig.top.includes(key)
         return true
@@ -14159,12 +15022,21 @@ function createStore(initial) {
         // legacy 4-coin pool (<=25 rows) renders without pager/toggle, exactly as
         // before. Paging is display-only: the engine still consumes every row.
         const MACRO_FORECAST_PAGE_SIZE = 25
+        const forecastIndexMap = new Map(forecasts.map((row, index) => [row, index]))
+        const forecastSorted = [...forecasts].sort((a, b) => {
+          const ai = forecastIndexMap.get(a) ?? 0
+          const bi = forecastIndexMap.get(b) ?? 0
+          if (macroForecastSort === 'name') return String(a?.key ?? '').localeCompare(String(b?.key ?? '')) || ai - bi
+          if (macroForecastSort === 'confidence') return (Number(b?.confidence) || 0) - (Number(a?.confidence) || 0) || ai - bi
+          if (macroForecastSort === 'heat') return (Number(b?.heat) || 0) - (Number(a?.heat) || 0) || ai - bi
+          return (Number(b?.liquidityUsd) || 0) - (Number(a?.liquidityUsd) || 0) || ai - bi
+        })
         const forecastPaged = forecasts.length > MACRO_FORECAST_PAGE_SIZE
         const forecastPages = Math.max(1, Math.ceil(forecasts.length / MACRO_FORECAST_PAGE_SIZE))
         const forecastPage = Math.min(Math.max(0, Number(macroForecastPage) || 0), forecastPages - 1)
         const forecastRows = forecastPaged
-          ? forecasts.slice(forecastPage * MACRO_FORECAST_PAGE_SIZE, (forecastPage + 1) * MACRO_FORECAST_PAGE_SIZE)
-          : forecasts
+          ? forecastSorted.slice(forecastPage * MACRO_FORECAST_PAGE_SIZE, (forecastPage + 1) * MACRO_FORECAST_PAGE_SIZE)
+          : forecastSorted
         const forecastFrom = forecastPaged ? forecastPage * MACRO_FORECAST_PAGE_SIZE + 1 : 1
         const forecastTo = forecastPaged ? Math.min(forecasts.length, (forecastPage + 1) * MACRO_FORECAST_PAGE_SIZE) : forecasts.length
         const forecastValidCount = forecasts.filter((f) => f?.valid === true).length
@@ -14183,10 +15055,34 @@ function createStore(initial) {
             opacity: disabled ? 0.45 : 1,
           },
         }, label)
+        const forecastSortBtn = (value, label) => h('button', {
+          type: 'button', 'data-macro-forecast-sort': value, 'data-macro-forecast-sort-active': macroForecastSort === value ? 'true' : undefined,
+          onClick: () => { setMacroForecastSort(value); setMacroForecastPage(0) },
+          style: {
+            cursor: 'pointer', fontSize: 9.5, fontWeight: macroForecastSort === value ? 700 : 500,
+            padding: '2px 8px', borderRadius: 999,
+            color: macroForecastSort === value ? BRAND : MUTED,
+            background: macroForecastSort === value ? `${BRAND}14` : 'transparent',
+            border: `1px solid ${macroForecastSort === value ? BRAND : LINE}`,
+          },
+        }, label)
+        const forecastLiquidityText = (value) => {
+          const n = Number(value)
+          if (!Number.isFinite(n) || n <= 0) return '—'
+          if (n >= 1e9) return `$${(n / 1e9).toFixed(2)}B`
+          if (n >= 1e6) return `$${(n / 1e6).toFixed(1)}M`
+          return `$${Math.round(n)}`
+        }
         const forecastCard = h('div', { style: cardStyle },
           sectionTitle(t('cockpit.yuanxi.forecasts'), h('span', { style: { fontSize: 10, color: MUTED } }, forecastPaged ? `${forecastShownCount} / ${forecasts.length}` : String(forecastShownCount))),
           forecasts.length && hasForecastData
             ? [
+              h('div', { 'data-macro-forecast-sortbar': 'true', style: { display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap', fontSize: 9.5, color: MUTED } },
+                h('span', null, '排序'),
+                forecastSortBtn('liquidity', '流动性'),
+                forecastSortBtn('heat', '热度'),
+                forecastSortBtn('confidence', '置信度'),
+                forecastSortBtn('name', '名称')),
               forecastPaged ? h('div', { 'data-macro-forecast-summary': 'true', style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 10, color: MUTED } },
                 h('span', { style: { color: INK, fontWeight: 600 } }, mTpl(t('cockpit.yuanxi.forecasts.summary'), {
                   valid: forecastValidCount, total: forecasts.length, version: forecastVersion, threshold: forecastThreshold,
@@ -14204,9 +15100,9 @@ function createStore(initial) {
               forecastPaged && !macroForecastOpen
                 ? null
                 : h('div', { style: { overflowX: 'auto' } },
-              h('table', { style: { width: '100%', minWidth: 940, borderCollapse: 'collapse', fontVariantNumeric: 'tabular-nums' } },
+              h('table', { style: { width: '100%', minWidth: 1060, borderCollapse: 'collapse', fontVariantNumeric: 'tabular-nums' } },
                 h('thead', null, h('tr', null,
-                  th(t('cockpit.yuanxi.col.symbol')), th(t('cockpit.yuanxi.col.direction')), th(t('cockpit.yuanxi.col.size')),
+                  th(t('cockpit.yuanxi.col.symbol')), th('流动性'), th('热度'), th(t('cockpit.yuanxi.col.direction')), th(t('cockpit.yuanxi.col.size')),
                   th(t('cockpit.yuanxi.col.net')), th(t('cockpit.yuanxi.col.up')), th(t('cockpit.yuanxi.col.down')),
                   th(t('cockpit.yuanxi.col.entry')), th(t('cockpit.yuanxi.col.valid')), th(t('cockpit.yuanxi.col.age')),
                   th(t('cockpit.yuanxi.col.model')), th(t('cockpit.yuanxi.col.status')))),
@@ -14229,6 +15125,8 @@ function createStore(initial) {
                     td(h('div', { style: { display: 'flex', flexDirection: 'column', gap: 1 } },
                       h('span', { style: { fontWeight: 600 } }, labelText),
                       labelText !== keyText ? h('span', { style: { fontSize: 9.5, color: MUTED } }, keyText) : null)),
+                    td(h('span', { style: { color: MUTED, fontSize: 9.5 } }, forecastLiquidityText(f?.liquidityUsd))),
+                    td(h('span', { style: { color: Number(f?.heat) > 0 ? INK : MUTED, fontSize: 9.5 } }, f?.heat != null && Number.isFinite(Number(f.heat)) ? Number(f.heat).toFixed(2) : '—')),
                     td(h('span', { style: { color: dirColor(dirRaw), fontWeight: 650 } }, dirText(dirRaw))),
                     td(fmtSize(f?.size)),
                     td(h('span', { style: { color: netNumber > 0 ? UP : netNumber < 0 ? DOWN : MUTED, fontWeight: 600 } }, fmtReturn(f?.net))),
@@ -14371,6 +15269,113 @@ function createStore(initial) {
         const accessStateKey = (m) => (m?.active === true ? 'active' : m?.previous === true ? 'previous' : m?.state === 'archived' ? 'archived' : m?.state === 'failed' ? 'failed' : 'ready')
         const accessStateColor = (m) => (m?.active === true ? DOWN : m?.previous === true ? BRAND : m?.state === 'failed' ? WARN : m?.state === 'archived' ? MUTED : INK)
         const accessStateText = (m) => t(`cockpit.yuanxi.access.${accessStateKey(m)}`)
+        const accessEn = String(locale ?? '').toLowerCase().startsWith('en')
+        const accessIsHidden = (m) => m?.hidden === true || m?.removed === true || m?.state === 'hidden' || m?.visible === false
+        const accessIsExternal = (m) => m?.external === true || m?.standalone === true || ['external', 'standalone'].includes(String(m?.sourceClass ?? m?.sourceKind ?? m?.origin ?? '')) || m?.family === 'external' || m?.source?.external === true
+        const accessL10n = (v, en) => {
+          if (v == null) return ''
+          if (typeof v === 'string') return v
+          if (Array.isArray(v)) return v.map((x) => accessL10n(x, en)).filter(Boolean).join(' · ')
+          if (typeof v === 'object') {
+            const pick = en ? (v.en ?? v.enUS ?? v['en-US']) : (v.zh ?? v['zh-CN'])
+            if (typeof pick === 'string') return pick
+            return yxDetail(v)
+          }
+          return String(v)
+        }
+        // 模型说明：优先 catalog.description（task-53 最终键：summary/summaryEn、supports、availability、howToUse/En、limitations/En、recommendedForLabel）；
+        // 后端未就绪时由本地目录字段如实生成并明确标注 fallback；不写营销/不承诺收益。
+        const accessAboutOf = (m) => {
+          const en = accessEn
+          const d = m?.description && typeof m.description === 'object' ? m.description : null
+          const fromCatalog = Boolean(d && (d.summary || d.summaryEn || d.limitations || d.limitationsEn))
+          if (fromCatalog) {
+            const sup = d.supports && typeof d.supports === 'object' ? d.supports : null
+            const avail = d.availability && typeof d.availability === 'object' ? d.availability : null
+            const supports = []
+            if (sup) {
+              if (sup.symbolsCount != null) supports.push(en ? `${sup.symbolsCount} symbols` : `${sup.symbolsCount} 个标的`)
+              if (Array.isArray(sup.profiles) && sup.profiles.length) supports.push(`${en ? 'profiles' : '周期'} ${sup.profiles.join('/')}`)
+              if (sup.featureSet) supports.push(`${en ? 'features' : '特征'} ${accessL10n(sup.featureSet, en)}`)
+              if (sup.featureContract || sup.evidenceDim != null || sup.inputDim != null) supports.push(`${en ? 'contract' : '契约'} ${accessL10n(sup.featureContract ?? '—', en)}${sup.evidenceDim != null ? ` · ev ${sup.evidenceDim}` : ''}${sup.inputDim != null ? ` · ${sup.inputDim} dim` : ''}`)
+              if (sup.attention != null) supports.push(sup.attention ? (en ? 'v3 same-entry attention (training-side; not exported live)' : 'v3 same-entry attention（训练侧；live 未导出权重）') : (en ? 'no attention weights' : '无 attention 权重（不伪造）'))
+              if (sup.paramCount != null) supports.push(`${Number(sup.paramCount).toLocaleString('en-US')} ${en ? 'params' : '参数'}`)
+              if (sup.architecture) supports.push(accessL10n(sup.architecture, en))
+              if (sup.threshold != null) supports.push(`${en ? 'threshold' : '阈值'} ${Number(sup.threshold).toFixed(4)}`)
+              if (sup.samples && typeof sup.samples === 'object') {
+                const s = sup.samples
+                const bits = []
+                if (s.train != null) bits.push(`train ${s.train}`)
+                if (s.val != null) bits.push(`val ${s.val}`)
+                if (s.test != null) bits.push(`test ${s.test}`)
+                if (bits.length) supports.push(`${en ? 'samples' : '样本'} ${bits.join(' / ')}`)
+              }
+              if (sup.trainingWindow && (sup.trainingWindow.from || sup.trainingWindow.to)) supports.push(`${en ? 'window' : '训练窗口'} ${accessL10n(sup.trainingWindow.from, en) || '—'} → ${accessL10n(sup.trainingWindow.to, en) || '—'}`)
+            }
+            const availability = []
+            if (avail) {
+              availability.push(`${en ? 'paper' : '模拟盘'}: ${avail.paper?.ok ? (en ? 'available' : '可用') : `${en ? 'unavailable' : '不可用'}${Array.isArray(avail.paper?.reasons) && avail.paper.reasons.length ? ` · ${avail.paper.reasons.join('；')}` : ''}`}`)
+              availability.push(`${en ? 'live' : '实盘'}: ${avail.live?.ok ? (en ? 'available (needs liveEnabled/keys/confirm)' : '可用（需 liveEnabled/密钥/确认）') : `${en ? 'unavailable' : '不可用'}${Array.isArray(avail.live?.reasons) && avail.live.reasons.length ? ` · ${avail.live.reasons.join('；')}` : ''}`}`)
+              if (avail.recommendedForLabel || avail.recommendedFor) availability.push(`${en ? 'recommended' : '建议'} ${accessL10n(en ? (d.recommendedForLive === false ? 'paper / research' : (avail.recommendedFor ?? '')) : (avail.recommendedForLabel ?? avail.recommendedFor ?? ''), en)}`)
+            }
+            return {
+              source: 'catalog',
+              summary: accessL10n(en ? (d.summaryEn ?? d.summary ?? '') : (d.summary ?? d.summaryEn ?? ''), en),
+              supports,
+              availability: availability.length ? availability : [en ? 'see model readiness' : '见模型就绪状态'],
+              howToUse: (en ? (d.howToUseEn ?? d.howToUse) : (d.howToUse ?? d.howToUseEn)) ?? [],
+              limitations: (en ? (d.limitationsEn ?? d.limitations) : (d.limitations ?? d.limitationsEn)) ?? [],
+              recommendedFor: accessL10n(en ? (d.recommendedForLabel ?? d.recommendedFor ?? '') : (d.recommendedForLabel ?? d.recommendedFor ?? ''), en),
+            }
+          }
+          const fc = m?.featureContract ?? {}
+          const supports = []
+          if (m?.symbolsCount != null) supports.push(en ? `${m.symbolsCount} symbols` : `${m.symbolsCount} 个标的`)
+          if (fc.name) supports.push(`${en ? 'features' : '特征'} ${yxText(fc.name)}${fc.allEvidence ? ' · evidence' : ''}${fc.evidenceDim != null ? ` · ev ${fc.evidenceDim}` : ''}${fc.inputDim != null ? ` · ${fc.inputDim} dim` : ''}`)
+          if (m?.threshold != null) supports.push(`${en ? 'threshold' : '阈值'} ${Number(m.threshold).toFixed(4)}`)
+          if (m?.paramCount != null) supports.push(`${Number(m.paramCount).toLocaleString('en-US')} ${en ? 'params' : '参数'}`)
+          supports.push(m?.attention?.available === true || m?.attention?.implemented === true ? (en ? 'v3 same-entry attention (training-side, not exported live)' : 'v3 same-entry attention（训练侧；live 未导出权重）') : (en ? 'no attention weights exported (not fabricated)' : '无 attention 权重（不伪造）'))
+          const test = m?.metrics?.test ?? null
+          const limitations = [en ? '65% is a target, not a guarantee; misses are shown as-is.' : '65% 是目标不是保证（未达如实显示）。']
+          if (test?.accuracy != null) { const acc = Number(test.accuracy) <= 1 ? Number(test.accuracy) * 100 : Number(test.accuracy); if (acc < 65) limitations.push(en ? `test accuracy ${acc.toFixed(1)}% (below 65%)` : `test 准确率 ${acc.toFixed(1)}%（未达 65%）`) }
+          if (m?.smoke === true) limitations.push(en ? 'smoke/shim model — not for live.' : 'smoke/冒烟模型，不可实盘。')
+          if (String(m?.family ?? '').includes('v3') || String(m?.modelKind ?? '').includes('v3')) limitations.push(en ? 'v3 evidence is sparse; live usefulness unproven — paper first, no heavy live.' : 'v3 证据稀疏、尚无 edge；先 paper，不建议重仓实盘。')
+          if (m?.state === 'failed') limitations.push(en ? 'state failed — unusable until fixed.' : '状态 failed，修复前不可用。')
+          return {
+            source: 'fallback',
+            summary: en ? `${m?.label ?? yxText(m?.version)} · ${m?.familyLabel ?? m?.family ?? 'model'} · ${m?.symbolsCount ?? '—'} symbols` : `${m?.label ?? yxText(m?.version)} · ${m?.familyLabel ?? m?.family ?? 'model'} · ${m?.symbolsCount ?? '—'} 个标的`,
+            supports,
+            availability: [en ? 'Paper first; live requires liveEnabled + keys + explicit confirm/flatten.' : '先 paper；实盘需 liveEnabled + 密钥 + 明确确认/平仓。'],
+            howToUse: [en ? 'Paper first; live requires liveEnabled + exchange keys + explicit confirm/flatten.' : '先 paper；实盘需 liveEnabled + 交易所密钥 + 明确确认/平仓。'],
+            limitations,
+            recommendedFor: en ? 'observation / paper first; not recommended for heavy live.' : '观察 / 先 paper；不推荐重仓实盘。',
+          }
+        }
+        const accessAllModels = (() => {
+          const map = new Map()
+          const add = (m) => {
+            if (typeof m === 'string' && m) m = { version: m }
+            if (!m || typeof m !== 'object') return
+            const v = String(m.version ?? m.id ?? '')
+            if (!v) return
+            map.set(v, { ...(map.get(v) ?? {}), ...m })
+          }
+          const pd = modelPanel.data
+          if (pd) for (const list of [pd.models, pd.allModels, pd.hiddenModels, pd.externalModels, pd.hidden, pd.external, pd.standalone]) if (Array.isArray(list)) list.forEach(add)
+          for (const m of accessModels) add(m)
+          return [...map.values()]
+        })()
+        const accessPanelQuery = String(modelPanel.query ?? '').trim().toLowerCase()
+        const accessPanelRows = accessAllModels.filter((m) => {
+          const hidden = accessIsHidden(m)
+          const external = accessIsExternal(m)
+          if (modelPanel.filter === 'loaded' && hidden) return false
+          if (modelPanel.filter === 'hidden' && !hidden) return false
+          if (modelPanel.filter === 'external' && !external) return false
+          if (!accessPanelQuery) return true
+          const hay = [m.version, m.label, m.family, m.familyLabel, m.modelKind, m.featureSet, m.sourceClass, m.source?.path, m.source?.dir, m.source?.reportPath, m.ckptPath, m.reportPath, m.description?.summary, m.description?.summaryEn, m.parent, m.parentVersion].filter((x) => x != null).join(' ').toLowerCase()
+          return hay.includes(accessPanelQuery)
+        })
         const accessRows = accessModels.map((m, index) => {
           const version = yxText(m?.version)
           const paperOk = m?.canActivate?.paper?.ok === true
@@ -14389,6 +15394,10 @@ function createStore(initial) {
           const sourceDir = m?.source?.dir ?? ''
           const isActive = m?.active === true
           const useDisabled = Boolean(modelBusy)
+          const hiddenFlag = accessIsHidden(m)
+          const externalFlag = accessIsExternal(m)
+          const aboutOpen = modelAbout[version] === true
+          const about = accessAboutOf(m)
           return h('div', { key: `access-${version}-${index}`, 'data-model-row': version, 'data-model-state': accessStateKey(m), 'data-model-active': isActive ? 'true' : undefined, 'data-model-family': String(m?.family ?? ''), style: { display: 'flex', flexDirection: 'column', gap: 5, padding: '8px 9px', borderRadius: 7, border: `1px solid ${isActive ? DOWN : LINE}`, background: isActive ? 'rgba(48,164,108,0.05)' : 'transparent' } },
             h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' } },
               h('span', { style: { fontSize: 11.5, fontWeight: 650, color: INK, fontVariantNumeric: 'tabular-nums', fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace' } }, version),
@@ -14396,6 +15405,8 @@ function createStore(initial) {
               chip(accessStateText(m), accessStateColor(m), true),
               chip(yxText(m?.familyLabel ?? m?.family ?? '—'), m?.family === 'fullmarket' ? BRAND : MUTED, true),
               m?.imported === true ? chip(t('cockpit.yuanxi.access.imported'), BRAND, true) : null,
+              hiddenFlag ? chip(t('cockpit.yuanxi.access.hiddenChip'), WARN, true) : null,
+              externalFlag ? chip(t('cockpit.yuanxi.access.externalChip'), BRAND, true) : null,
               m?.smoke === true ? chip(t('cockpit.yuanxi.access.smoke'), WARN, true) : null,
               chip(`${t('cockpit.yuanxi.access.contract')} ${yxText(contract?.name ?? m?.featureSet ?? '—')}${contract?.evidenceDim != null ? ` · ev ${mInt(contract.evidenceDim)}` : ''}`, contract?.name === 'all' ? BRAND : MUTED, true),
               chip(`${mInt(m?.symbolsCount)} symbols`, MUTED, true),
@@ -14407,9 +15418,28 @@ function createStore(initial) {
               `${sourceDir ? `${sourceDir}${sourcePath ? ' · ' : ''}` : ''}${sourcePath || '—'}${m?.ckptBytes != null ? ` · ${(Number(m.ckptBytes) / 1024 / 1024).toFixed(2)} MB` : ''}${m?.source?.sha256 ? ` · sha256 ${String(m.source.sha256).slice(0, 12)}…` : ''}${m?.source?.origin === 'copy' ? ' · copied' : ''}`),
             paperReasons.length ? h('div', { 'data-model-paper-reasons': 'true', style: { fontSize: 10, color: WARN, lineHeight: 1.55, wordBreak: 'break-word' } }, `${t('cockpit.yuanxi.access.paperUnavailable')}${paperReasons.join('；')}`) : null,
             liveReasons.length ? h('div', { 'data-model-live-reasons': 'true', style: { fontSize: 10, color: WARN, lineHeight: 1.55, wordBreak: 'break-word' } }, `${t('cockpit.yuanxi.access.liveUnavailable')}${liveReasons.join('；')}`) : null,
+            aboutOpen ? h('div', { 'data-model-about': version, style: { display: 'flex', flexDirection: 'column', gap: 5, padding: '8px 9px', borderRadius: 7, border: `1px dashed ${LINE}`, background: 'var(--dsw-alias-bg-layer-2, transparent)' } },
+              h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' } },
+                h('span', { style: { fontSize: 11, fontWeight: 650, color: INK } }, t('cockpit.yuanxi.access.aboutTitle')),
+                h('span', { style: { fontSize: 9.5, color: MUTED } }, about.source === 'catalog' ? t('cockpit.yuanxi.access.aboutFromCatalog') : t('cockpit.yuanxi.access.aboutFallback'))),
+              about.summary ? h('div', { 'data-model-about-summary': 'true', style: { fontSize: 10.5, color: INK, lineHeight: 1.6, wordBreak: 'break-word' } }, about.summary) : null,
+              [['supports', about.supports], ['availability', about.availability], ['howToUse', about.howToUse], ['limitations', about.limitations]].map(([key, items]) => {
+                const labelKey = key === 'supports' ? 'aboutSupports' : key === 'availability' ? 'aboutAvailability' : key === 'howToUse' ? 'aboutHowTo' : 'aboutLimits'
+                const lines = Array.isArray(items) ? items.filter(Boolean) : (items ? [items] : [])
+                if (!lines.length) return null
+                return h('div', { key: `about-${key}`, 'data-model-about-section': key, style: { display: 'grid', gridTemplateColumns: 'minmax(72px, auto) minmax(0, 1fr)', gap: 6, alignItems: 'baseline', fontSize: 10, lineHeight: 1.55 } },
+                  h('span', { style: { color: MUTED } }, t(`cockpit.yuanxi.access.${labelKey}`)),
+                  h('div', { style: { color: INK, wordBreak: 'break-word' } }, lines.map((line, i) => h('div', { key: i }, key === 'limitations' ? `· ${line}` : line))))
+              }),
+              about.recommendedFor ? h('div', { 'data-model-about-recommended': 'true', style: { display: 'grid', gridTemplateColumns: 'minmax(72px, auto) minmax(0, 1fr)', gap: 6, fontSize: 10, lineHeight: 1.55 } },
+                h('span', { style: { color: MUTED } }, t('cockpit.yuanxi.access.aboutRecommended')),
+                h('span', { style: { color: WARN, fontWeight: 600, wordBreak: 'break-word' } }, about.recommendedFor)) : null
+            ) : null,
             h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', marginTop: 1 } },
               isActive ? chip(t('cockpit.yuanxi.access.currentTitle'), DOWN, true) : null,
               h('div', { style: { marginLeft: 'auto', display: 'flex', gap: 6, flexWrap: 'wrap' } },
+                actionBtn(aboutOpen ? t('cockpit.yuanxi.access.aboutClose') : t('cockpit.yuanxi.access.about'), () => setModelAbout((prev) => ({ ...prev, [version]: !prev[version] })), { primary: false, attrs: { 'data-model-about-toggle': version } }),
+                actionBtn(t('cockpit.yuanxi.access.hide'), () => { setModelsActionError(null); setModelsNotice(null); setModelHideConfirm({ version, label: m?.label ?? version }) }, { disabled: useDisabled || isActive || hiddenFlag, primary: false, title: isActive ? t('cockpit.yuanxi.access.hideTitle') : t('cockpit.yuanxi.access.hideTitle'), attrs: { 'data-model-hide': version, 'data-model-hide-disabled': isActive ? 'true' : undefined } }),
                 actionBtn(t('cockpit.yuanxi.access.useLive'), () => modelOpenConfirm(m, 'live'), { disabled: useDisabled || !liveOk, primary: false, title: liveOk ? t('cockpit.yuanxi.access.useLive') : liveReasons.concat(paperReasons).join('；'), attrs: { 'data-model-use': version, 'data-model-target': 'live' } }),
                 actionBtn(t('cockpit.yuanxi.access.usePaper'), () => modelOpenConfirm(m, 'paper'), { disabled: useDisabled || !paperOk, primary: true, title: paperOk ? t('cockpit.yuanxi.access.usePaper') : paperReasons.join('；'), attrs: { 'data-model-use': version, 'data-model-target': 'paper' } })
               )
@@ -14458,8 +15488,56 @@ function createStore(initial) {
           accessTraining.length ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6 } }, accessTrainingRows) : h('div', { 'data-model-training-empty': 'true', style: { fontSize: 10.5, color: MUTED, lineHeight: 1.6 } }, t('cockpit.yuanxi.access.trainingEmpty')),
           h('div', { style: { fontSize: 10, color: MUTED, lineHeight: 1.55 } }, t('cockpit.yuanxi.access.trainingSwitchable'))
         ) : null
+        const loadFilterKeys = ['all', 'loaded', 'hidden', 'external']
+        const modelLoadPanel = modelPanel.open ? h('div', { 'data-model-load-panel': 'true', style: { display: 'flex', flexDirection: 'column', gap: 7, padding: '9px 10px', borderRadius: 9, border: `1px solid ${BRAND}`, background: 'var(--dsw-alias-bg-layer-2, transparent)' } },
+          h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+            h('span', { style: { fontSize: 11.5, fontWeight: 650, color: INK } }, t('cockpit.yuanxi.access.loadPanelTitle')),
+            h('span', { style: { fontSize: 9.5, color: MUTED } }, `${accessPanelRows.length} / ${accessAllModels.length}`),
+            h('div', { style: { marginLeft: 'auto', display: 'flex', gap: 6 } },
+              actionBtn(t('cockpit.yuanxi.access.loadPanelBtn'), loadModelPanel, { primary: false, disabled: modelPanel.loading, attrs: { 'data-model-load-reload': 'true' } }),
+              actionBtn(t('cockpit.yuanxi.lifecycle.cancel'), closeModelPanel, { primary: false, attrs: { 'data-model-load-close': 'true' } }))),
+          h('div', { style: { fontSize: 10, color: MUTED, lineHeight: 1.55, wordBreak: 'break-word' } }, t('cockpit.yuanxi.access.loadPanelHint')),
+          h('input', { type: 'search', 'data-model-search': 'true', value: modelPanel.query ?? '', placeholder: t('cockpit.yuanxi.access.loadSearchPlaceholder'), onChange: (event) => setModelPanel((prev) => ({ ...prev, query: event?.target?.value ?? '' })), style: { fontSize: 10.5, padding: '5px 8px', borderRadius: 6, border: `1px solid ${LINE}`, background: 'var(--dsw-alias-bg-layer-1)', color: INK, width: '100%', boxSizing: 'border-box' } }),
+          h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' } },
+            loadFilterKeys.map((key) => h('button', { key, type: 'button', 'data-model-filter': key, 'data-model-filter-active': modelPanel.filter === key ? 'true' : undefined, onClick: () => setModelPanel((prev) => ({ ...prev, filter: key })), style: { appearance: 'none', cursor: 'pointer', fontSize: 10, fontWeight: 600, padding: '3px 9px', borderRadius: 999, border: `1px solid ${modelPanel.filter === key ? BRAND : LINE}`, background: modelPanel.filter === key ? 'rgba(59,130,246,0.10)' : 'transparent', color: modelPanel.filter === key ? BRAND : MUTED } }, t(`cockpit.yuanxi.access.loadFilter.${key}`))),
+            h('span', { style: { marginLeft: 'auto', fontSize: 9.5, color: MUTED } }, modelPanel.data ? (() => { const c = modelPanel.data.counts ?? {}; return `${t('cockpit.yuanxi.access.loadFilter.loaded')} ${c.loaded ?? c.visible ?? '—'} · ${t('cockpit.yuanxi.access.loadFilter.hidden')} ${c.hidden ?? '—'} · ${t('cockpit.yuanxi.access.loadFilter.external')} ${c.external ?? '—'} / ${c.standalone ?? '—'}` })() : '')),
+          modelPanel.error ? h('div', { 'data-model-panel-error': 'true', style: { fontSize: 10.5, color: WARN, lineHeight: 1.55, wordBreak: 'break-word' } }, modelPanel.error) : null,
+          modelPanel.loading ? h('div', { style: { fontSize: 10.5, color: MUTED } }, t('cockpit.yuanxi.access.loadPanelLoading')) : null,
+          accessPanelRows.length
+            ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 5, maxHeight: 280, overflowY: 'auto' } }, accessPanelRows.map((m, i) => {
+              const v = yxText(m?.version ?? m?.id ?? `#${i}`)
+              const hidden = accessIsHidden(m)
+              const external = accessIsExternal(m)
+              const canLoad = hidden || (external && m?.loaded !== true && m?.active !== true)
+              const busy = String(modelPanel.busy ?? '') === v
+              return h('div', { key: `panel-${v}-${i}`, 'data-model-panel-row': v, 'data-model-panel-state': hidden ? 'hidden' : external ? 'external' : 'loaded', style: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', padding: '6px 8px', borderRadius: 6, border: `1px solid ${hidden ? WARN : LINE}`, background: hidden ? 'rgba(217,166,54,0.05)' : 'transparent' } },
+                h('span', { style: { fontSize: 10.5, fontWeight: 650, color: INK, fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace', wordBreak: 'break-all' } }, v),
+                h('span', { style: { fontSize: 10, color: MUTED } }, yxText(m?.label ?? '')),
+                chip(yxText(m?.familyLabel ?? m?.family ?? '—'), MUTED, true),
+                hidden ? chip(t('cockpit.yuanxi.access.hiddenChip'), WARN, true) : null,
+                external ? chip(t('cockpit.yuanxi.access.externalChip'), BRAND, true) : null,
+                !hidden && !external ? chip(t('cockpit.yuanxi.access.loadedChip'), DOWN, true) : null,
+                m?.active === true ? chip(t('cockpit.yuanxi.access.currentTitle'), DOWN, true) : null,
+                m?.hiddenAt ? h('span', { style: { fontSize: 9, color: MUTED } }, `${yxText(String(m.hiddenAt))}`) : null,
+                h('span', { style: { marginLeft: 'auto', display: 'flex', gap: 5 } },
+                  canLoad
+                    ? actionBtn(busy ? t('cockpit.yuanxi.access.loadBusy') : t('cockpit.yuanxi.access.loadBtn'), () => modelLoadSubmit(m, false), { primary: true, disabled: Boolean(modelPanel.busy), attrs: { 'data-model-load': v } })
+                    : null)
+              )
+            }))
+            : (!modelPanel.loading && !modelPanel.error ? h('div', { 'data-model-panel-empty': 'true', style: { fontSize: 10.5, color: MUTED, lineHeight: 1.6 } }, t('cockpit.yuanxi.access.loadPanelEmpty')) : null),
+          h('div', { style: { borderTop: `1px dashed ${LINE}`, paddingTop: 7, display: 'flex', flexDirection: 'column', gap: 5 } },
+            h('span', { style: { fontSize: 10, fontWeight: 650, color: INK } }, t('cockpit.yuanxi.access.externalChip')),
+            h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap' } },
+              h('input', { type: 'text', 'data-model-external-path': 'true', value: modelPanel.externalPath ?? '', placeholder: t('cockpit.yuanxi.access.externalPathPlaceholder'), onChange: (event) => setModelPanel((prev) => ({ ...prev, externalPath: event?.target?.value ?? '' })), style: { flex: '1 1 220px', fontSize: 10.5, padding: '5px 8px', borderRadius: 6, border: `1px solid ${LINE}`, background: 'var(--dsw-alias-bg-layer-1)', color: INK } }),
+              h('input', { type: 'text', 'data-model-external-version': 'true', value: modelPanel.externalVersion ?? '', placeholder: t('cockpit.yuanxi.access.externalVersionPlaceholder'), onChange: (event) => setModelPanel((prev) => ({ ...prev, externalVersion: event?.target?.value ?? '' })), style: { flex: '0 1 170px', fontSize: 10.5, padding: '5px 8px', borderRadius: 6, border: `1px solid ${LINE}`, background: 'var(--dsw-alias-bg-layer-1)', color: INK } }),
+              actionBtn(modelPanel.busy && modelPanel.busy !== 'load' ? t('cockpit.yuanxi.access.loadBusy') : t('cockpit.yuanxi.access.loadExternalBtn'), () => modelLoadSubmit(null, true), { primary: false, disabled: Boolean(modelPanel.busy), attrs: { 'data-model-load-external': 'true' } }))
+          )
+        ) : null
         const accessListBlock = access ? h('div', { 'data-model-list': 'true', style: { display: 'flex', flexDirection: 'column', gap: 6 } },
-          h('div', { style: { display: 'flex', alignItems: 'center', gap: 8 } }, h('span', { style: { fontSize: 11.5, fontWeight: 650, color: INK } }, t('cockpit.yuanxi.access.modelsTitle')), h('span', { style: { fontSize: 10, color: MUTED } }, String(accessModels.length))),
+          h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } }, h('span', { style: { fontSize: 11.5, fontWeight: 650, color: INK } }, t('cockpit.yuanxi.access.modelsTitle')), h('span', { style: { fontSize: 10, color: MUTED } }, String(accessModels.length)),
+            h('div', { style: { marginLeft: 'auto' } }, actionBtn(modelPanel.open ? t('cockpit.yuanxi.access.loadPanelBtn') : t('cockpit.yuanxi.access.loadPanelBtn'), () => (modelPanel.open ? loadModelPanel() : openModelPanel()), { primary: false, attrs: { 'data-model-load-open': 'true' } }))),
+          modelLoadPanel,
           accessModels.length ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6 } }, accessRows) : h('div', { 'data-model-list-empty': 'true', style: { fontSize: 10.5, color: MUTED, lineHeight: 1.6 } }, t('cockpit.yuanxi.access.modelsEmpty')),
           Array.isArray(access.limitations) && access.limitations.length ? h('div', { 'data-model-limitations': 'true', style: { fontSize: 10, color: MUTED, lineHeight: 1.55 } }, access.limitations.map((line, i) => h('div', { key: `access-limit-${i}` }, `· ${yxText(line)}`))) : null
         ) : null
@@ -14469,6 +15547,12 @@ function createStore(initial) {
           modelsError ? h('div', { 'data-model-load-error': 'true', style: { fontSize: 10.5, color: WARN, lineHeight: 1.5, wordBreak: 'break-word' } }, modelsError) : null,
           modelsNotice ? h('div', { 'data-model-notice': 'true', style: { fontSize: 10.5, color: DOWN, lineHeight: 1.5, wordBreak: 'break-word' } }, modelsNotice) : null,
           modelsActionError && !modelConfirm ? h('div', { 'data-model-error': 'true', style: { fontSize: 10.5, color: DOWN, lineHeight: 1.5, whiteSpace: 'pre-wrap', wordBreak: 'break-word' } }, modelsActionError) : null,
+          modelHideConfirm ? h('div', { 'data-model-hide-confirm': String(modelHideConfirm.version ?? ''), style: { display: 'flex', flexDirection: 'column', gap: 6, padding: '9px 10px', borderRadius: 8, border: `1px solid ${WARN}`, background: 'rgba(217,166,54,0.06)' } },
+            h('div', { style: { fontSize: 11, fontWeight: 650, color: INK, wordBreak: 'break-word' } }, t('cockpit.yuanxi.access.hideConfirmTitle').replace('{version}', String(modelHideConfirm.version ?? ''))),
+            h('div', { style: { fontSize: 10, color: MUTED, lineHeight: 1.6, wordBreak: 'break-word' } }, t('cockpit.yuanxi.access.hideConfirmBody')),
+            h('div', { style: { display: 'flex', gap: 6, justifyContent: 'flex-end', flexWrap: 'wrap' } },
+              actionBtn(t('cockpit.yuanxi.lifecycle.cancel'), () => { if (!modelHideBusy) setModelHideConfirm(null) }, { primary: false, disabled: modelHideBusy, attrs: { 'data-model-hide-cancel': 'true' } }),
+              actionBtn(modelHideBusy ? t('cockpit.yuanxi.access.hideBusy') : t('cockpit.yuanxi.access.hideConfirmBtn'), modelHideSubmit, { primary: true, disabled: modelHideBusy, attrs: { 'data-model-hide-confirm-submit': 'true' } }))) : null,
           !access ? h('div', { 'data-model-loading': 'true', style: { fontSize: 10.5, color: MUTED, padding: '4px 0' } }, modelsError ? t('cockpit.yuanxi.access.error.load') : '…') : accessCurrentBlock,
           accessTrainingBlock,
           accessListBlock
@@ -14523,6 +15607,139 @@ function createStore(initial) {
             )
           )
         })() : null
+
+        // ── task-58 A：模型再训练（选已加载基座继续训练） + 自动再训练/门控升级（paper 门控；live 永不自动）──
+        const lifecycleBaseModels = accessAllModels.filter((m) => !accessIsHidden(m) && m?.ready !== false && m?.state !== 'failed' && ['macro', 'fullmarket', 'fullmarket_v2', 'fullmarket_v3', 'external', 'standalone', ''].includes(String(m?.family ?? m?.modelKind ?? '').toLowerCase()) || m?.active === true)
+        lifecycleBaseModels.sort((a, b) => Number(b?.active === true) - Number(a?.active === true) || String(a?.version ?? '').localeCompare(String(b?.version ?? '')))
+        const lifecycleBase = lifecycle.base || accessCurrent.version || lifecycleBaseModels[0]?.version || ''
+        const lifecycleBaseEntry = lifecycleBaseModels.find((m) => String(m.version) === String(lifecycleBase)) ?? accessModels.find((m) => String(m.version) === String(lifecycleBase)) ?? null
+        const retrainJobMap = new Map()
+        for (const list of [autoState.retrain?.jobs, autoState.retrain?.active ? [autoState.retrain.active] : null, autoState.retrain?.last ? [autoState.retrain.last] : null, accessTraining, lifecycle.result ? [lifecycle.result] : null]) {
+          if (!Array.isArray(list)) continue
+          for (const job of list) {
+            if (!job || typeof job !== 'object') continue
+            const isRetrain = job.kind === 'retrain' || job.jobKind === 'retrain' || job.baseVersion != null || job.childVersion != null || job.baseVersion === String(job.baseVersion)
+            if (!isRetrain) continue
+            const id = String(job.id ?? job.jobId ?? `${job.childVersion ?? ''}-${job.startedAt ?? ''}`)
+            retrainJobMap.set(id, { ...(retrainJobMap.get(id) ?? {}), ...job })
+          }
+        }
+        const retrainJobs = [...retrainJobMap.values()].sort((a, b) => (Number(b?.updatedAt ?? b?.startedAt ?? 0) || 0) - (Number(a?.updatedAt ?? a?.startedAt ?? 0) || 0)).slice(0, 5)
+        const autoDraft = autoState.draft ?? normalizeAutoSettings(autoState.settings ?? DEFAULT_AUTO_SETTINGS)
+        const autoDirty = autoState.draft != null
+        const autoInfo = autoState.state && typeof autoState.state === 'object' ? autoState.state : {}
+        const autoSaved = Boolean(autoState.settings) && !autoDirty
+        const autoNumber = (value, setter, attrs, width = 64) => h('input', { type: 'number', min: 0, step: 1, value: value ?? 0, ...attrs, onChange: (event) => setter(Math.max(0, Number(event?.target?.value ?? 0) || 0)), style: { width, fontSize: 10.5, padding: '3px 6px', borderRadius: 5, border: `1px solid ${LINE}`, background: 'var(--dsw-alias-bg-layer-1)', color: INK, fontVariantNumeric: 'tabular-nums' } })
+        const autoTriggerFields = [
+          ['intervalMin', 'trig.interval', 60], ['newDataBoundaries', 'trig.newData', 48], ['newTrades', 'trig.newTrades', 64],
+          ['newNotes', 'trig.newNotes', 64], ['newExperience', 'trig.newExperience', 64],
+        ]
+        const retrainStateLabel = (state) => {
+          const map = { training: t('cockpit.yuanxi.training'), completed: 'completed', failed: t('cockpit.yuanxi.access.trainingFailed'), cancelled: 'cancelled', gate_passed: 'gate passed', gate_failed: 'gate failed', promoted: 'promoted', gate_passed_manual: 'gate passed · manual' }
+          return map[String(state ?? '')] ?? yxText(state ?? '—')
+        }
+        const modelLifecycleCard = h('div', { 'data-model-lifecycle': 'true', style: cardStyle },
+          sectionTitle(t('cockpit.yuanxi.lifecycle.title'), h('span', { style: { fontSize: 10, color: MUTED } }, yxText(accessCurrent.version ?? '—'))),
+          h('div', { style: { fontSize: 10.5, color: MUTED, lineHeight: 1.6, wordBreak: 'break-word' } }, t('cockpit.yuanxi.lifecycle.hint')),
+          // 基座选择 + 继续训练
+          h('div', { 'data-retrain-base-block': 'true', style: { display: 'flex', flexDirection: 'column', gap: 6, padding: '9px 10px', borderRadius: 8, border: `1px solid ${LINE}` } },
+            h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+              h('span', { style: { fontSize: 11, fontWeight: 650, color: INK } }, t('cockpit.yuanxi.lifecycle.base')),
+              h('select', { 'data-retrain-base': 'true', 'aria-label': t('cockpit.yuanxi.lifecycle.base'), value: lifecycleBase, onChange: (event) => setLifecycle((prev) => ({ ...prev, base: event?.target?.value ?? '', confirm: false, error: null })), style: { fontSize: 10.5, padding: '4px 7px', borderRadius: 6, border: `1px solid ${LINE}`, background: 'var(--dsw-alias-bg-layer-2)', color: INK, maxWidth: '100%', minWidth: 240 } },
+                lifecycleBaseModels.length ? lifecycleBaseModels.map((m) => h('option', { key: m.version, value: m.version }, `${m.version} · ${m.familyLabel ?? m.family ?? 'model'}${m.active === true ? ' · active' : ''}${m.parentVersion || m.parent ? ` · base ${m.parentVersion ?? m.parent}` : ''}`)) : h('option', { value: '' }, t('cockpit.yuanxi.lifecycle.baseEmpty'))),
+              lifecycleBaseEntry?.active === true ? chip(t('cockpit.yuanxi.access.currentTitle'), DOWN, true) : null,
+              lifecycleBaseEntry?.parentVersion || lifecycleBaseEntry?.parent ? chip(`${t('cockpit.yuanxi.lifecycle.base')} ${yxText(lifecycleBaseEntry.parentVersion ?? lifecycleBaseEntry.parent)}`, MUTED, true) : null),
+            h('div', { style: { fontSize: 9.5, color: MUTED, lineHeight: 1.55 } }, t('cockpit.yuanxi.lifecycle.baseHint')),
+            lifecycleBaseModels.length ? null : h('div', { 'data-retrain-base-empty': 'true', style: { fontSize: 10, color: WARN, lineHeight: 1.55 } }, t('cockpit.yuanxi.lifecycle.baseEmpty')),
+            lifecycleBaseEntry ? h('div', { 'data-retrain-base-meta': 'true', style: { fontSize: 9.5, color: MUTED, lineHeight: 1.55, wordBreak: 'break-word', fontVariantNumeric: 'tabular-nums' } }, [
+              `family ${yxText(lifecycleBaseEntry.family ?? '—')}`,
+              lifecycleBaseEntry.featureSet ? `featureSet ${yxText(lifecycleBaseEntry.featureSet)}` : null,
+              lifecycleBaseEntry.featureContract?.name ? `contract ${yxText(lifecycleBaseEntry.featureContract.name)}${lifecycleBaseEntry.featureContract.evidenceDim != null ? ` · ev ${mInt(lifecycleBaseEntry.featureContract.evidenceDim)}` : ''}` : null,
+              lifecycleBaseEntry.threshold != null ? `threshold ${Number(lifecycleBaseEntry.threshold).toFixed(4)}` : null,
+              lifecycleBaseEntry.metrics?.test?.accuracy != null ? `acc ${mAcc(lifecycleBaseEntry.metrics.test.accuracy)}` : null,
+              lifecycleBaseEntry.symbolsCount != null ? `${mInt(lifecycleBaseEntry.symbolsCount)} symbols` : null,
+              lifecycleBaseEntry.description?.recommendedForLabel ? t('cockpit.yuanxi.lifecycle.gateResult') + ' ' + yxText(lifecycleBaseEntry.description.recommendedForLabel) : null,
+            ].filter(Boolean).join(' · ')) : null,
+            h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 10, color: MUTED } },
+              h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: 4 } }, t('cockpit.yuanxi.lifecycle.epochs'), h('input', { type: 'number', min: 1, 'data-retrain-epochs': 'true', value: lifecycle.epochs, onChange: (event) => setLifecycle((prev) => ({ ...prev, epochs: Math.max(1, Number(event?.target?.value ?? 1) || 1), confirm: false })), style: { width: 56, fontSize: 10.5, padding: '3px 6px', borderRadius: 5, border: `1px solid ${LINE}`, background: 'var(--dsw-alias-bg-layer-1)', color: INK } })),
+              h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: 4 } }, t('cockpit.yuanxi.lifecycle.seeds'), h('input', { type: 'number', min: 1, 'data-retrain-seeds': 'true', value: lifecycle.seeds, onChange: (event) => setLifecycle((prev) => ({ ...prev, seeds: Math.max(1, Number(event?.target?.value ?? 1) || 1), confirm: false })), style: { width: 56, fontSize: 10.5, padding: '3px 6px', borderRadius: 5, border: `1px solid ${LINE}`, background: 'var(--dsw-alias-bg-layer-1)', color: INK } })),
+              h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: 4 } }, t('cockpit.yuanxi.lifecycle.dataDays'), h('input', { type: 'number', min: 1, 'data-retrain-datadays': 'true', value: lifecycle.dataDays, onChange: (event) => setLifecycle((prev) => ({ ...prev, dataDays: Math.max(1, Number(event?.target?.value ?? 30) || 30), confirm: false })), style: { width: 64, fontSize: 10.5, padding: '3px 6px', borderRadius: 5, border: `1px solid ${LINE}`, background: 'var(--dsw-alias-bg-layer-1)', color: INK } }))),
+            h('input', { type: 'text', 'data-retrain-notes': 'true', value: lifecycle.notes ?? '', placeholder: t('cockpit.yuanxi.lifecycle.notesPlaceholder'), onChange: (event) => setLifecycle((prev) => ({ ...prev, notes: event?.target?.value ?? '', confirm: false })), style: { width: '100%', boxSizing: 'border-box', fontSize: 10.5, padding: '5px 8px', borderRadius: 6, border: `1px solid ${LINE}`, background: 'var(--dsw-alias-bg-layer-1)', color: INK } }),
+            h('div', { style: { fontSize: 9.5, color: MUTED, lineHeight: 1.6, wordBreak: 'break-word' } }, t('cockpit.yuanxi.lifecycle.baseTip')),
+            lifecycle.confirm ? h('div', { 'data-retrain-confirm-panel': 'true', style: { display: 'flex', flexDirection: 'column', gap: 6, padding: '8px 9px', borderRadius: 7, border: `1px solid ${WARN}`, background: 'rgba(217,166,54,0.06)' } },
+              h('div', { style: { fontSize: 11, fontWeight: 650, color: INK } }, t('cockpit.yuanxi.lifecycle.retrainConfirmTitle')),
+              h('div', { style: { fontSize: 10.5, color: INK, lineHeight: 1.6, wordBreak: 'break-word' } }, t('cockpit.yuanxi.lifecycle.retrainConfirmBody').replace('{version}', String(lifecycleBase))),
+              h('div', { style: { fontSize: 9.5, color: MUTED, lineHeight: 1.55 } }, t('cockpit.yuanxi.lifecycle.autoSafety')),
+              h('div', { style: { display: 'flex', gap: 6, justifyContent: 'flex-end', flexWrap: 'wrap' } },
+                actionBtn(t('cockpit.yuanxi.lifecycle.cancel'), () => setLifecycle((prev) => ({ ...prev, confirm: false })), { primary: false, disabled: lifecycle.busy, attrs: { 'data-retrain-cancel': 'true' } }),
+                actionBtn(lifecycle.busy ? t('cockpit.yuanxi.lifecycle.retrainBusy') : t('cockpit.yuanxi.lifecycle.retrainConfirmBtn'), retrainSubmit, { primary: true, disabled: lifecycle.busy, attrs: { 'data-retrain-confirm-submit': 'true' } }))) : null,
+            h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' } },
+              actionBtn(lifecycle.busy ? t('cockpit.yuanxi.lifecycle.retrainBusy') : t('cockpit.yuanxi.lifecycle.retrainBtn'), retrainSubmit, { primary: true, disabled: lifecycle.busy || !lifecycleBase, attrs: { 'data-retrain-submit': 'true' } }),
+              lifecycle.base ? chip(`${t('cockpit.yuanxi.lifecycle.base')} ${lifecycleBase}`, MUTED, true) : null),
+            lifecycle.error ? h('div', { 'data-retrain-error': 'true', style: { fontSize: 10.5, color: WARN, lineHeight: 1.55, wordBreak: 'break-word' } }, lifecycle.error) : null
+          ),
+          // 最近再训练 / 门控结果
+          h('div', { 'data-retrain-jobs': 'true', style: { display: 'flex', flexDirection: 'column', gap: 5, borderTop: `1px dashed ${LINE}`, paddingTop: 7 } },
+            h('span', { style: { fontSize: 11, fontWeight: 650, color: INK } }, t('cockpit.yuanxi.lifecycle.retrainResultTitle')),
+            retrainJobs.length ? retrainJobs.map((job, i) => {
+              const jobId = String(job.id ?? job.jobId ?? `job-${i}`)
+              const gate = job.gate && typeof job.gate === 'object' ? job.gate : null
+              const promo = job.promotion && typeof job.promotion === 'object' ? job.promotion : null
+              const gatePassed = gate ? (gate.passed === true || gate.status === 'passed') : (['gate_passed', 'promoted', 'gate_passed_manual'].includes(String(job.state ?? job.status ?? '')))
+              const gateFailed = gate ? (gate.passed === false || gate.status === 'failed') : (['gate_failed'].includes(String(job.state ?? job.status ?? '')))
+              return h('div', { key: `retrain-job-${jobId}-${i}`, 'data-retrain-job': jobId, 'data-retrain-job-state': String(job.state ?? job.status ?? ''), style: { display: 'flex', flexDirection: 'column', gap: 3, padding: '6px 8px', borderRadius: 6, border: `1px solid ${LINE}` } },
+                h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', fontSize: 10.5, color: INK } },
+                  h('span', { style: { fontWeight: 650, fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace' } }, jobId),
+                  chip(retrainStateLabel(job.state ?? job.status), gateFailed || job.state === 'failed' ? WARN : (gatePassed || job.state === 'promoted' || job.state === 'training' ? DOWN : MUTED), true),
+                  job.trigger ? chip(String(job.trigger), MUTED, true) : null,
+                  job.baseVersion ? h('span', { style: { color: MUTED } }, `${t('cockpit.yuanxi.lifecycle.base')} ${yxText(job.baseVersion)}`) : null,
+                  job.childVersion ? h('span', { style: { color: MUTED } }, `→ ${yxText(job.childVersion)}`) : null),
+                gate ? h('div', { style: { fontSize: 9.5, color: gateFailed ? WARN : (gatePassed ? DOWN : MUTED), lineHeight: 1.5 } }, `${t('cockpit.yuanxi.lifecycle.gateResult')}: ${gateFailed ? t('cockpit.yuanxi.lifecycle.gateFailed') : (gatePassed ? t('cockpit.yuanxi.lifecycle.gatePassed') : t('cockpit.yuanxi.lifecycle.gatePending'))}${Array.isArray(gate.checks) ? ` · ${gate.checks.filter((c) => c?.ok === true).length}/${gate.checks.length}` : ''}${Array.isArray(gate.improvedMetrics) && gate.improvedMetrics.length ? ` · improved ${gate.improvedMetrics.join(', ')}` : ''}${gate.reason ? ` · ${yxText(gate.reason)}` : ''}`) : null,
+                promo ? h('div', { style: { fontSize: 9.5, color: MUTED, lineHeight: 1.5 } }, `${t('cockpit.yuanxi.lifecycle.promotion')}: ${yxText(promo.status ?? '—')}${promo.target ? ` → ${yxText(promo.target)}` : ''}${promo.previousVersion ? ` · previous ${yxText(promo.previousVersion)}` : ''}${promo.reason ? ` · ${yxText(promo.reason)}` : ''}`) : null,
+                job.error ? h('div', { style: { fontSize: 9.5, color: WARN, lineHeight: 1.5, wordBreak: 'break-word' } }, yxText(job.error)) : null)
+            }) : h('div', { 'data-retrain-jobs-empty': 'true', style: { fontSize: 10, color: MUTED, lineHeight: 1.6 } }, t('cockpit.yuanxi.lifecycle.retrainEmpty')),
+            h('div', { style: { fontSize: 9.5, color: MUTED, lineHeight: 1.55 } }, t('cockpit.yuanxi.lifecycle.autoGateNote'))),
+          // 自动再训练/门控升级设置（默认关；live 永不自动）
+          h('div', { 'data-auto-train': 'true', style: { display: 'flex', flexDirection: 'column', gap: 6, borderTop: `1px dashed ${LINE}`, paddingTop: 8 } },
+            h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+              h('span', { style: { fontSize: 11, fontWeight: 650, color: INK } }, t('cockpit.yuanxi.lifecycle.autoTitle')),
+              chip(autoSaved ? t('cockpit.yuanxi.lifecycle.autoBackend') : t('cockpit.yuanxi.lifecycle.autoDraftOnly'), autoSaved ? DOWN : WARN, true),
+              autoDirty ? chip(t('cockpit.yuanxi.lifecycle.autoDraftOnly'), WARN, true) : null,
+              autoInfo.runsToday != null ? h('span', { style: { fontSize: 9.5, color: MUTED } }, `today ${autoInfo.runsToday} · lastCheck ${autoInfo.lastCheckAt ? yxTime(Number(autoInfo.lastCheckAt)) : '—'}`) : null),
+            h('div', { style: { fontSize: 10, color: MUTED, lineHeight: 1.6, wordBreak: 'break-word' } }, `${t('cockpit.yuanxi.lifecycle.autoHint')} ${t('cockpit.yuanxi.lifecycle.autoBase')}`),
+            h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: 6, fontSize: 10.5, color: INK, fontWeight: 600 } },
+              h('input', { type: 'checkbox', 'data-auto-enabled': 'true', checked: autoDraft.enabled === true, onChange: (event) => patchAutoDraft({ enabled: event?.target?.checked === true }) }),
+              t('cockpit.yuanxi.lifecycle.autoEnabled')),
+            h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 10, color: MUTED } },
+              h('span', null, t('cockpit.yuanxi.lifecycle.autoPromote')),
+              h('select', { 'data-auto-promote': 'true', value: autoDraft.autoPromote, onChange: (event) => patchAutoDraft({ autoPromote: event?.target?.value === 'paper' ? 'paper' : 'off' }), style: { fontSize: 10.5, padding: '3px 6px', borderRadius: 6, border: `1px solid ${LINE}`, background: 'var(--dsw-alias-bg-layer-1)', color: INK } },
+                h('option', { value: 'off' }, t('cockpit.yuanxi.lifecycle.promote.off')),
+                h('option', { value: 'paper' }, t('cockpit.yuanxi.lifecycle.promote.paper')),
+                h('option', { value: 'prompt', disabled: true }, t('cockpit.yuanxi.lifecycle.promote.prompt'))),
+              h('span', { style: { fontSize: 9.5, color: WARN } }, 'live 不自动')),
+            h('div', { 'data-auto-triggers': 'true', style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 10, color: MUTED } },
+              h('span', { style: { fontWeight: 600, color: INK } }, t('cockpit.yuanxi.lifecycle.autoTriggers')),
+              autoTriggerFields.map(([key, labelKey, width]) => h('label', { key, style: { display: 'inline-flex', alignItems: 'center', gap: 4, whiteSpace: 'nowrap' } }, t(`cockpit.yuanxi.lifecycle.${labelKey}`), autoNumber(autoDraft.triggers?.[key] ?? 0, (value) => patchAutoDraft({ triggers: { ...(autoDraft.triggers ?? {}), [key]: value } }), { 'data-auto-trigger': key }, width))),
+              h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: 4, whiteSpace: 'nowrap' } }, h('input', { type: 'checkbox', 'data-auto-trigger': 'manualWeightChange', checked: autoDraft.triggers?.manualWeightChange === true, onChange: (event) => patchAutoDraft({ triggers: { ...(autoDraft.triggers ?? {}), manualWeightChange: event?.target?.checked === true } }) }), t('cockpit.yuanxi.lifecycle.trig.manualWeights'))),
+            h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 10, color: MUTED } },
+              h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: 4 } }, t('cockpit.yuanxi.lifecycle.autoInterval'), autoNumber(autoDraft.triggers?.intervalMin ?? 0, (value) => patchAutoDraft({ triggers: { ...(autoDraft.triggers ?? {}), intervalMin: value } }), { 'data-auto-interval': 'true' }, 64)),
+              h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: 4 } }, 'epochs', autoNumber(autoDraft.epochs, (value) => patchAutoDraft({ epochs: Math.max(1, value || 1) }), { 'data-auto-epochs': 'true' }, 52)),
+              h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: 4 } }, 'seeds', autoNumber(autoDraft.seeds, (value) => patchAutoDraft({ seeds: Math.max(1, value || 1) }), { 'data-auto-seeds': 'true' }, 52)),
+              h('label', { style: { display: 'inline-flex', alignItems: 'center', gap: 4 } }, 'maxHours', autoNumber(autoDraft.maxHours, (value) => patchAutoDraft({ maxHours: value || 0.1 }), { 'data-auto-maxhours': 'true' }, 52))),
+            h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap', alignItems: 'center' } },
+              actionBtn(autoState.busy === 'save' ? t('cockpit.yuanxi.lifecycle.autoSaving') : t('cockpit.yuanxi.lifecycle.autoSave'), saveAutoSettings, { primary: true, disabled: Boolean(autoState.busy), attrs: { 'data-auto-save': 'true' } }),
+              actionBtn(autoState.busy === 'tick' ? t('cockpit.yuanxi.lifecycle.autoSaving') : t('cockpit.yuanxi.lifecycle.autoTickBtn'), runAutoTick, { primary: false, disabled: Boolean(autoState.busy), attrs: { 'data-auto-tick': 'true' } })),
+            autoState.notice ? h('div', { 'data-auto-notice': 'true', style: { fontSize: 10.5, color: DOWN, lineHeight: 1.55, wordBreak: 'break-word' } }, yxText(autoState.notice)) : null,
+            autoState.error ? h('div', { 'data-auto-error': 'true', style: { fontSize: 10.5, color: WARN, lineHeight: 1.55, wordBreak: 'break-word' } }, yxText(autoState.error)) : null,
+            h('div', { style: { fontSize: 9.5, color: MUTED, lineHeight: 1.6, wordBreak: 'break-word' } }, t('cockpit.yuanxi.lifecycle.autoLiveNote')),
+            h('div', { style: { fontSize: 9.5, color: MUTED, lineHeight: 1.55, wordBreak: 'break-word' } }, t('cockpit.yuanxi.lifecycle.autoSafety')),
+            h('div', { 'data-auto-recent': 'true', style: { fontSize: 9.5, color: MUTED, lineHeight: 1.55, wordBreak: 'break-word' } },
+              h('span', { style: { fontWeight: 600, color: INK } }, `${t('cockpit.yuanxi.lifecycle.autoRecent')}：`),
+              autoInfo.lastGate ? h('div', { 'data-auto-last-gate': 'true' }, `gate ${autoInfo.lastGate.childVersion ?? autoInfo.lastGate.jobId ?? '—'} ${autoInfo.lastGate.passed === true ? t('cockpit.yuanxi.lifecycle.autoAccepted') : t('cockpit.yuanxi.lifecycle.autoRejected')}${autoInfo.lastGate.evaluatedAt ? ` · ${yxTime(Number(autoInfo.lastGate.evaluatedAt))}` : ''}`) : null,
+              autoInfo.lastPromotion ? h('span', { 'data-auto-last-promotion': 'true' }, ` · promotion ${yxText(autoInfo.lastPromotion.status ?? '—')}${autoInfo.lastPromotion.target ? ` → ${yxText(autoInfo.lastPromotion.target)}` : ''}${autoInfo.lastPromotion.reason ? ` · ${yxText(autoInfo.lastPromotion.reason)}` : ''}`) : null,
+              !autoInfo.lastGate && !autoInfo.lastPromotion ? h('span', { 'data-auto-recent-empty': 'true' }, t('cockpit.yuanxi.lifecycle.autoRecentEmpty')) : null)
+          )
+        )
 
         const jobsCard = h('div', { style: cardStyle },
           h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
@@ -14751,6 +15968,150 @@ function createStore(initial) {
           [trFieldLabel('session'), trExec.session && typeof trExec.session === 'object' ? `${trVal(trExec.session.status)} · ${trEn ? 'closed' : '已平仓'} ${trVal(trExec.session.trades)} · ${trEn ? 'opens' : '已开仓'} ${trVal(trExec.session.opens)} · ${trEn ? 'positions' : '持仓'} ${trVal(trExec.session.positionsCount ?? trExec.session.positions)}` : null],
           [trEn ? 'note' : '备注', trExec.note],
         ])
+        // ── task-58 C：决策链默认人话（explain-ready 优先；后端 explain 未就绪时用本地规则 fallback）──
+        const trPctText = (value) => { const n = Number(value); if (!Number.isFinite(n)) return '—'; return `${(n >= 0 && n <= 1 ? n * 100 : n).toFixed(1)}%` }
+        const trScoreText = (value) => { const n = Number(value); if (!Number.isFinite(n)) return '—'; return `${(n >= 0 && n <= 1 ? n * 100 : n).toFixed(1)} ${trEn ? 'pts' : '分'}` }
+        const trSideText = (direction) => { const s = String(direction ?? '').toLowerCase(); return s === 'long' ? (trEn ? 'long' : '做多') : s === 'short' ? (trEn ? 'short' : '做空') : (trEn ? 'flat/neutral' : '观望/无方向') }
+        const trToneColor = (tone) => tone === 'bad' ? UP : tone === 'warn' ? WARN : tone === 'ok' ? DOWN : BRAND
+        const trToneBg = (tone) => tone === 'bad' ? 'rgba(229,72,77,0.07)' : tone === 'warn' ? 'rgba(217,166,54,0.08)' : tone === 'ok' ? 'rgba(48,164,108,0.07)' : 'rgba(59,130,246,0.05)'
+        const trPlainBackend = (() => {
+          const ex = trChain?.explain
+          if (!ex || typeof ex !== 'object' || !(ex.headline || ex.summary || ex.plain || (Array.isArray(ex.steps) && ex.steps.length))) return null
+          const steps = (Array.isArray(ex.steps) ? ex.steps : []).filter((s) => s && typeof s === 'object' && (s.text || s.title)).map((s, i) => ({ key: String(s.key ?? `step-${i}`), title: yxText(s.title ?? ''), text: yxText(s.text ?? ''), tone: ['ok', 'warn', 'bad', 'info'].includes(s.tone) ? s.tone : 'info' }))
+          const v = ex.verdict && typeof ex.verdict === 'object' ? ex.verdict : { label: ex.verdict }
+          const warnings = (Array.isArray(ex.warnings) ? ex.warnings : (Array.isArray(ex.warningTexts) ? ex.warningTexts : [])).map((w) => (w && typeof w === 'object' ? { code: String(w.code ?? ''), severity: ['info', 'warn', 'critical'].includes(w.severity) ? w.severity : 'warn', text: yxText(w.text ?? '') } : { code: '', severity: 'warn', text: yxText(w) })).filter((w) => w.text)
+          const glossary = (Array.isArray(ex.glossary) ? ex.glossary : []).filter((g) => g && typeof g === 'object' && (g.label || g.plain || g.key)).map((g) => ({ key: String(g.key ?? g.term ?? ''), label: yxText(g.label ?? g.term ?? g.key ?? ''), plain: yxText(g.plain ?? ''), technical: yxText(g.technical ?? '') }))
+          return {
+            source: 'backend', tone: ['ok', 'warn', 'bad', 'info'].includes(ex.tone) ? ex.tone : 'info',
+            headline: yxText(ex.headline ?? ex.summary ?? ex.plain ?? ''),
+            summary: yxText(ex.summary ?? ex.plain ?? ''),
+            steps,
+            verdict: { label: yxText(v.label ?? ''), plain: yxText(v.plain ?? ''), action: yxText(v.action ?? trActionRaw), tone: ['ok', 'warn', 'bad', 'info'].includes(v.tone) ? v.tone : 'info' },
+            whyNot: (Array.isArray(ex.whyNot) ? ex.whyNot : []).map((x) => yxText(x && typeof x === 'object' ? (x.text ?? '') : x)).filter(Boolean),
+            warnings,
+            evidenceNote: yxText(ex.evidenceNote ?? ''),
+            attributionNote: yxText(ex.attributionNote ?? t('cockpit.yuanxi.trace.plain.attentionNote')),
+            glossary,
+          }
+        })()
+        const trPlainFallback = (() => {
+          if (!trChain) return null
+          const label = yxText(trChain.label ?? trChain.key ?? trRaw?.selected ?? '')
+          const pUp = Number(trModel.probUp); const pDown = Number(trModel.probDown); const pFlat = Number(trModel.probFlat)
+          const conf = Number(trModel.confidence); const thr = Number(trModel.threshold ?? trRaw?.model?.threshold)
+          const hasProbs = trModel.present !== false && Number.isFinite(pUp) && Number.isFinite(pDown)
+          const modelAbsent = trModel.present === false || trModel.valid === false
+          const blockCodes = (Array.isArray(trRisk.blockReasons) ? trRisk.blockReasons : []).map((b) => typeof b === 'string' ? b : (b?.code ?? '')).map((x) => String(x).toLowerCase())
+          const degraded = trReasonCode === 'data_degraded' || blockCodes.some((c) => c.includes('degraded')) || (trInputs.barsQuality != null && /degrad|stale|partial|missing|fallback/i.test(String(trInputs.barsQuality)))
+          const leverage = Number(trRisk.leverage ?? trPlan.leverage ?? trPosition?.leverage)
+          const actionPlain = { open: trEn ? 'Opening a position' : '开仓', hold: trEn ? 'Holding the existing position' : '继续持有', watch: trEn ? 'Watching only' : '观望', skip: trEn ? 'No trade this time' : '这次不交易', blocked: trEn ? 'Blocked by risk/data checks' : '被风控/数据检查拦截', close: trEn ? 'Closing the position' : '平仓', rejected: trEn ? 'Order rejected' : '下单被拒', cooldown: trEn ? 'In cooldown' : '拒单冷却中', waiting: trEn ? 'Waiting for a valid forecast' : '等待下一轮有效预测' }[trActionKey] ?? (trEn ? 'No action' : '暂无动作')
+          let headline = ''
+          if (trReasonCode === 'data_degraded' || blockCodes.includes('data_degraded')) headline = trEn ? `${label}: no trade — market data is degraded, so risk pauses new entries. This is NOT a bearish model view.` : `${label} 这次不交易：行情数据降级（degraded），风控暂停新开仓——不是模型看空。`
+          else if (trActionKey === 'hold' && trPosition) headline = trEn ? `${label}: keep holding ${trSideText(trPosition.side)} ${trVal(trPosition.qty)} @ ${trVal(trPosition.entry)}; stop ${trVal(trPosition.stop ?? trPlan.stop)} / target ${trVal(trPosition.target1 ?? trPlan.target1)}.` : `${label} 继续持有：已有多单 ${trVal(trPosition.qty)} 个（入场 ${trVal(trPosition.entry)}），当前没有新的反向信号；止损 ${trVal(trPosition.stop ?? trPlan.stop)}，目标 ${trVal(trPosition.target1 ?? trPlan.target1)}。`
+          else if (trActionKey === 'open') headline = trEn ? `${label}: open ${trSideText(trOut.direction ?? trModel.direction)} ${trVal(trOut.size ?? trModel.size ?? '—')}; stop ${trVal(trPlan.stop)}, target ${trVal(trPlan.target1)}.` : `${label} 开仓：${trSideText(trOut.direction ?? trModel.direction)} ${trVal(trOut.size ?? trModel.size ?? '—')}，止损 ${trVal(trPlan.stop)}，目标 ${trVal(trPlan.target1)}。`
+          else if (trActionKey === 'close') headline = trEn ? `${label}: position closed — ${trReasonMapped || trReasonHuman || 'closed'}.` : `${label} 平仓：${trReasonMapped || trReasonHuman || '已平仓'}。`
+          else if (trActionKey === 'cooldown') headline = trEn ? `${label}: the last order was rejected; cooldown is active and no retry will be made yet.` : `${label} 上次挂单被拒，冷却中，期间不再尝试。`
+          else if (trActionKey === 'rejected') headline = trEn ? `${label}: the order was rejected${trOrder?.error ? ` (${trVal(trOrder.error)})` : ''}.` : `${label} 这次没开成：下单被交易所拒绝${trOrder?.error ? `（${trOrder.error}）` : ''}。`
+          else if (trActionKey === 'waiting') headline = trEn ? `${label}: waiting — ${trReasonMapped || trReasonHuman || 'no valid forecast yet'}.` : `${label} 正在等待：${trReasonMapped || trReasonHuman || '暂无有效预测'}。`
+          else if (trActionKey === 'blocked') headline = trEn ? `${label}: blocked — ${trReasonMapped || trReasonHuman || 'risk/data check not passed'}; this does not mean the model is bearish.` : `${label} 被拦截：${trReasonMapped || trReasonHuman || '风控/数据条件不允许'}；这不等于模型看空。`
+          else if (trActionKey === 'skip' && trReasonCode === 'low_confidence' && hasProbs) headline = trEn ? `${label}: no trade — the model sees up ${trPctText(pUp)}, down ${trPctText(pDown)}${Number.isFinite(pFlat) ? `, flat ${trPctText(pFlat)}` : ''}; confidence ${trScoreText(conf)} is below the ${trScoreText(thr)} threshold.` : `${label} 这次不交易：模型认为上涨 ${trPctText(pUp)}、下跌 ${trPctText(pDown)}${Number.isFinite(pFlat) ? `、横盘 ${trPctText(pFlat)}` : ''}，把握 ${trScoreText(conf)}，低于 ${trScoreText(thr)} 的门槛，所以不出手。`
+          else if (trActionKey === 'skip') headline = trEn ? `${label}: no trade — ${trReasonMapped || trReasonHuman || 'entry conditions not met'}.` : `${label} 这次不交易：${trReasonMapped || trReasonHuman || '入场条件未满足'}。`
+          else if (trActionKey === 'watch') headline = trEn ? `${label}: watching for now — ${trReasonMapped || trReasonHuman || 'entry threshold not reached'}.` : `${label} 暂时观望：${trReasonMapped || trReasonHuman || '还没到入场门槛'}。`
+          else headline = trEn ? `${label}: ${actionPlain}.` : `${label}：${actionPlain}。`
+          const sumBits = []
+          if (trReasonHuman && trReasonHuman !== trReasonMapped) sumBits.push(trReasonHuman)
+          else if (trReasonMapped && trActionKey !== 'skip') sumBits.push(trReasonMapped)
+          if (trActionKey === 'hold' && trPosition) sumBits.push(trEn ? `Unrealised P&L about ${trVal(trPosition.unrealised ?? trPosition.pnl)}; stop/target rules keep managing the position — this is not a new entry.` : `当前浮盈约 ${trVal(trPosition.unrealised ?? trPosition.pnl)}；继续由止损/目标规则管理，不是新开仓。`)
+          if (trActionKey === 'hold') sumBits.push(trEn ? 'Why not add: no new same-direction entry signal; why not sell: exit rules are not triggered.' : '为什么不加仓：没有新的同向入场信号；为什么不卖：止损/目标等退出条件尚未触发。')
+          if (modelAbsent && trActionKey !== 'hold') sumBits.push(trEn ? 'This symbol is not covered / the model is not participating here — this is not a bearish model view.' : '这只标的当前不在模型覆盖内 / 模型未参与，这次判断不是模型看空。')
+          if (trReasonCode === 'low_confidence' && hasProbs) sumBits.push(trEn ? `Confidence ${trScoreText(conf)} vs threshold ${trScoreText(thr)}; it did not reach the entry bar.` : `把握 ${trScoreText(conf)} 对门槛 ${trScoreText(thr)}，没达到出手标准。`)
+          if (degraded) sumBits.push(trEn ? 'Market data is degraded, so risk pauses new entries — not a bearish call.' : '行情数据降级，风控暂停新开仓；这不是模型看空。')
+          const summary = sumBits.filter(Boolean).join(' ')
+          const steps = []
+          {
+            const b = []
+            if (trInputs.price != null) b.push(`${trEn ? 'price' : '现价'} ${trVal(trInputs.price)}`)
+            if ((trMarket.regimeLabel ?? trMarket.regime) != null) b.push(`${trEn ? 'regime' : '市场阶段'} ${trVal(trMarket.regimeLabel ?? trMarket.regime)}`)
+            if (trMarket.worldScore != null) b.push(`${trEn ? 'world score' : '世界分'} ${trVal(trMarket.worldScore)}`)
+            if (trInputs.barsQuality != null) b.push(`${trEn ? 'bar quality' : 'K 线质量'} ${trVal(trInputs.barsQuality)}`)
+            if (trEvidence) b.push(trEvidence.available === false ? (trEn ? 'evidence: unavailable' : '证据层：不可用') : (trEn ? `evidence groups: ${Array.isArray(trEvidence.featureGroups) ? trEvidence.featureGroups.join('/') : trVal(trEvidence.source)}` : `证据组：${Array.isArray(trEvidence.featureGroups) ? trEvidence.featureGroups.join('/') : trVal(trEvidence.source)}`))
+            if (trMemory) b.push(trMemory.available === false ? (trEn ? 'memory: unavailable' : '记忆：不可用') : (trEn ? `memory ${trVal(trMemory.samples)} samples, win ${trVal(trMemory.winRate)}` : `记忆 ${trVal(trMemory.samples)} 样本、胜率 ${trVal(trMemory.winRate)}`))
+            if (trClassic) b.push(`${trEn ? 'classic signal' : '经典策略'} ${trSideText(trClassic.direction)}（${trEn ? 'net' : '净分'} ${trVal(trClassic.net)}${trClassic.threshold != null ? ` / ${trEn ? 'threshold' : '门槛'} ${trVal(trClassic.threshold)}` : ''}）`)
+            steps.push({ key: 'inputs', title: trEn ? 'What it saw' : '看到了什么', tone: degraded ? 'warn' : 'info', text: (trEn ? 'What it saw: ' : '看到了什么：') + (b.length ? b.join(trEn ? '; ' : '；') + (trEn ? '.' : '。') : (trEn ? 'limited input summary.' : '输入摘要有限。')) + (degraded ? (trEn ? ' Market data is degraded — the risk layer pauses new entries, which is not a bearish model call.' : ' 行情数据处于降级状态——风控因此暂停新开仓，这不是模型看空。') : '') })
+          }
+          {
+            let text = ''
+            if (modelAbsent) text = trEn ? `The model is not covering / not participating for ${label}. No probability is fabricated; this is not a bearish model view.` : `模型没有覆盖 / 未参与 ${label} 的判断，不会伪造概率；这不等于模型看空。`
+            else if (hasProbs) text = trEn ? `Model: up ${trPctText(pUp)}, down ${trPctText(pDown)}${Number.isFinite(pFlat) ? `, flat ${trPctText(pFlat)}` : ' (binary up/down — no flat probability)'}; confidence ${trScoreText(conf)} vs threshold ${trScoreText(thr)} (${trModel.highConf === true ? 'above the high-confidence bar' : 'below the high-confidence bar'}); direction ${trSideText(trModel.direction)}, net ${trVal(trModel.modelNet ?? trModel.net)}, size ${trVal(trModel.size)}.` : `模型：上涨 ${trPctText(pUp)}、下跌 ${trPctText(pDown)}${Number.isFinite(pFlat) ? `、横盘 ${trPctText(pFlat)}` : '（二分类，无横盘概率）'}；把握 ${trScoreText(conf)} 对门槛 ${trScoreText(thr)}（${trModel.highConf === true ? '达到高置信档' : '未达高置信档'}）；方向 ${trSideText(trModel.direction)}，净分 ${trVal(trModel.modelNet ?? trModel.net)}，仓位 ${trVal(trModel.size)}。`
+            else text = trEn ? `The model has no valid probability this round${trModel.staleReason ? ` (${trReasonMapped || trReasonHuman || trModel.staleReason})` : ''}; this is not a bearish view.` : `本轮模型没有有效概率${trModel.staleReason || trReasonMapped || trReasonHuman ? `（${trReasonMapped || trReasonHuman || trModel.staleReason}）` : ''}；这不等于模型看空。`
+            steps.push({ key: 'model', title: trEn ? 'How the model judged' : '模型怎么判断', tone: modelAbsent ? 'warn' : (hasProbs && trModel.highConf !== true && (trActionKey === 'skip' || trActionKey === 'watch') ? 'warn' : 'info'), text })
+          }
+          {
+            let text = ''
+            const modeLabel = trArb.mode ? `${trEn ? 'Control mode' : '控制模式'} ${yxText(trRaw?.control?.label ?? trArb.mode)}（mode=${trVal(trArb.mode)}${trArb.legacy === true ? ' · legacy' : ''}${trArb.driver ? ` · driver=${trVal(trArb.driver)}` : ''}）` : ''
+            if (trArb.summary) text = yxText(trArb.summary)
+            else if (trArb.legacy === true) text = trEn ? `Legacy behaviour: classic rules and the model each handle part of the universe (engine ${trVal(trArb.engine ?? 'classic')}, driver ${trVal(trArb.driver ?? 'flat')}).` : `旧行为 legacy：经典规则与模型各管一部分（engine ${trVal(trArb.engine ?? 'classic')}，driver ${trVal(trArb.driver ?? 'flat')}）。`
+            else text = trEn ? `Control mode ${trVal(trArb.mode ?? '—')}, driver ${trVal(trArb.driver ?? '—')}.` : `控制模式 ${trVal(trArb.mode ?? '—')}，由 ${trVal(trArb.driver ?? '—')} 主导。`
+            if (trClassic && hasProbs) text += trEn ? ` Classic says ${trSideText(trClassic.direction)} (net ${trVal(trClassic.net)}); model says ${trSideText(trModel.direction)}.` : ` 经典策略方向 ${trSideText(trClassic.direction)}（净分 ${trVal(trClassic.net)}），模型方向 ${trSideText(trModel.direction)}。`
+            steps.push({ key: 'arbitration', title: trEn ? 'Who decides' : '谁说了算', tone: 'info', text: modeLabel ? `${modeLabel}。${text}` : text })
+          }
+          {
+            const rb = []
+            if (Array.isArray(trRisk.blockReasons) && trRisk.blockReasons.length) rb.push((trEn ? 'risk/data checks not passed: ' : '风控/数据检查未通过：') + trRisk.blockReasons.map((x) => (typeof x === 'string' ? x : (x?.reason ?? x?.code ?? yxText(x)))).join('；') + ((degraded || blockCodes.includes('data_degraded')) ? (trEn ? ' — not a bearish model view.' : '（不是模型看空）。') : ''))
+            const hasPlan = trPlan.present !== false && (trPlan.entry != null || trPlan.stop != null)
+            if (hasPlan) {
+              const entryN = Number(trPlan.entry); const stopN = Number(trPlan.stop)
+              const stopPct = Number.isFinite(entryN) && entryN !== 0 && Number.isFinite(stopN) ? Math.abs((stopN - entryN) / entryN) * 100 : null
+              let ptext = trEn ? `Plan: entry ${trVal(trPlan.entry)}, stop ${trVal(trPlan.stop)}${stopPct != null ? ` (~${stopPct.toFixed(2)}% away)` : ''}, target 1 ${trVal(trPlan.target1)}, target 2 ${trVal(trPlan.target2)}.` : `计划：入场 ${trVal(trPlan.entry)}，止损 ${trVal(trPlan.stop)}${stopPct != null ? `（距入场约 ${stopPct.toFixed(2)}%）` : ''}，目标 1 ${trVal(trPlan.target1)} / 目标 2 ${trVal(trPlan.target2)}。`
+              if (trRisk.riskBudget != null) ptext += trEn ? ` Risk budget ${trVal(trRisk.riskBudget)}${trRisk.cappedBy ? ` (capped by ${trVal(trRisk.cappedBy)})` : ''}.` : ` 风险预算 ${trVal(trRisk.riskBudget)}${trRisk.cappedBy ? `（封顶来源 ${trVal(trRisk.cappedBy)}）` : ''}。`
+              if (Number.isFinite(leverage) && leverage > 0) ptext += trEn ? ` Leverage ${trVal(leverage)}x amplifies both gains and losses.` : ` 杠杆 ${trVal(leverage)}x，会同时放大盈亏。`
+              rb.push(ptext)
+            } else if (trActionKey === 'hold' && trPosition) {
+              rb.push(trEn ? `Existing position ${trVal(trPosition.qty)} @ ${trVal(trPosition.entry)}; stop ${trVal(trPosition.stop ?? trPlan.stop)}, target ${trVal(trPosition.target1 ?? trPlan.target1)}; no new add-on order this round.` : `已有持仓 ${trVal(trPosition.qty)} @ ${trVal(trPosition.entry)}；止损 ${trVal(trPosition.stop ?? trPlan.stop)}、目标 ${trVal(trPosition.target1 ?? trPlan.target1)}；本次不加仓、也不新开仓。`)
+            } else if (!rb.length) rb.push(trEn ? 'No new position plan this round (not opened / no valid plan); no risk budget consumed.' : '本轮没有新开仓计划（未开仓/无有效计划），不占用新的风险预算。')
+            steps.push({ key: 'risk', title: trEn ? 'Risk & position check' : '风险与仓位检查', tone: (Array.isArray(trRisk.blockReasons) && trRisk.blockReasons.length) || degraded ? 'warn' : 'info', text: rb.join(' ') })
+          }
+          {
+            const eb = []
+            eb.push(`${trEn ? 'Action' : '动作'}：${trActionLabel}${trReasonMapped ? `（${trReasonMapped}）` : ''}`)
+            if (trOrder) eb.push(trEn ? `latest order ${trVal(trOrder.status)} · ${trVal(trOrder.side)} ${trVal(trOrder.qty)} · filled ${trVal(trOrder.filledQty)} · avg ${trVal(trOrder.avgPrice ?? trOrder.price)}` : `最近订单 ${trVal(trOrder.status)} · ${trVal(trOrder.side)} ${trVal(trOrder.qty)} · 成交 ${trVal(trOrder.filledQty)} · 均价 ${trVal(trOrder.avgPrice ?? trOrder.price)}（可能为历史单）`)
+            if (trCooldown) eb.push((trEn ? 'cooldown remaining ' : '冷却剩余 ') + `${Math.max(0, Math.round((Number(trCooldown.remainingMs) || 0) / 1000))}s${trCooldown.error ? ` · ${trVal(trCooldown.error)}` : ''}`)
+            if (trOrder?.error) eb.push(`${trEn ? 'order error' : '订单错误'}：${trVal(trOrder.error)}`)
+            if (trExec.session && typeof trExec.session === 'object') eb.push(trEn ? `session ${trVal(trExec.session.status)} · closed ${trVal(trExec.session.trades ?? 0)} · opens ${trVal(trExec.session.opens ?? 0)} · positions ${trVal(trExec.session.positionsCount ?? trExec.session.positions ?? 0)}` : `本轮会话 ${trVal(trExec.session.status)} · 已平仓 ${trVal(trExec.session.trades ?? 0)} · 已开仓 ${trVal(trExec.session.opens ?? 0)} · 持仓 ${trVal(trExec.session.positionsCount ?? trExec.session.positions ?? 0)}`)
+            steps.push({ key: 'execution', title: trEn ? 'What was actually done' : '最后做了什么', tone: trActionKey === 'rejected' ? 'bad' : (trActionKey === 'cooldown' || trActionKey === 'blocked') ? 'warn' : (trActionKey === 'open' || trActionKey === 'hold') ? 'ok' : 'info', text: eb.join(trEn ? '; ' : '；') + (trEn ? '.' : '。') })
+          }
+          const tone = trActionKey === 'rejected' ? 'bad' : (trActionKey === 'blocked' || trActionKey === 'cooldown' || degraded) ? 'warn' : (trActionKey === 'open' || trActionKey === 'hold') ? 'ok' : 'info'
+          const verdictPlain = trActionKey === 'hold' ? (trEn ? 'Keep holding; manage by stop/target; no new add-on.' : '继续拿着，由止损/目标管理；不加仓也不卖。') : trActionKey === 'open' ? (trEn ? 'Open the planned position; risk budget and stop apply.' : '按计划开仓，占用风险预算并挂好止损。') : (trActionKey === 'skip' || trActionKey === 'watch') ? (trEn ? 'Do nothing this round; wait for the next valid signal.' : '这轮不操作，等下一次有效信号。') : trActionKey === 'blocked' ? (trEn ? 'Risk/data blocks take precedence; no new entry.' : '风控/数据阻断优先，不开新仓。') : (trEn ? 'See the action above.' : '见上方动作与原因。')
+          const whyNot = []
+          if (degraded) whyNot.push(trEn ? 'Not a bearish model call: market data is degraded and risk pauses new entries.' : '不是模型看空：行情数据降级，风控暂停新开仓，真正原因是数据不合格/不完整。')
+          if (modelAbsent) whyNot.push(trEn ? 'Not a model sell signal: this symbol is outside model coverage / the model did not participate.' : '不是模型看空：这只不在模型覆盖内 / 模型未参与，无法据此做方向判断。')
+          if (trReasonCode === 'low_confidence' && hasProbs) whyNot.push(trEn ? `Confidence ${trScoreText(conf)} is below the threshold ${trScoreText(thr)} — no entry.` : `把握不够：置信度 ${trScoreText(conf)} 低于门槛 ${trScoreText(thr)}，所以不出手。`)
+          if (Array.isArray(trRisk.blockReasons) && trRisk.blockReasons.length) whyNot.push((trEn ? 'Risk checks: ' : '风控条件未满足：') + trRisk.blockReasons.map((x) => (typeof x === 'string' ? x : (x?.reason ?? x?.code ?? ''))).join('；'))
+          if (trCooldown) whyNot.push(trEn ? 'Cooldown after the last rejected order is still active — no retry yet.' : '上次拒单后的冷却尚未结束，期间不会重试。')
+          if (trOrder?.error) whyNot.push(trEn ? `The order was rejected: ${trVal(trOrder.error)}` : `下单被拒：${trVal(trOrder.error)}`)
+          if (trActionKey === 'hold') whyNot.push(trEn ? 'Why not add: no new same-direction entry signal; why not sell: exit rules are not triggered.' : '为什么不加仓：没有新的同向入场信号；为什么不卖：止损/目标等退出条件尚未触发。')
+          const warnings = []
+          if (degraded || trReasonCode === 'data_degraded') warnings.push({ code: 'data_degraded', severity: 'warn', text: trEn ? 'Market data is degraded: risk pauses new entries. This is NOT a bearish model view; check data recovery first.' : '行情数据降级（degraded）：风控暂停新开仓；这不是模型看空，先看数据是否恢复。' })
+          for (const c of blockCodes) if (c && c !== 'data_degraded') warnings.push({ code: c, severity: 'warn', text: (trEn ? 'Risk/data block: ' : '风控/数据阻断：') + c })
+          if (modelAbsent && trActionKey !== 'hold') warnings.push({ code: 'model_not_covered', severity: 'info', text: trEn ? 'The model does not cover / did not participate for this symbol; no probability is fabricated.' : '该标的未被模型覆盖 / 模型未参与；没有伪造概率。' })
+          if (trEvidence && (trEvidence.available === false || trEvidence.evidenceDim === 0 || trEvidence.allEvidence === false)) warnings.push({ code: 'evidence_sparse', severity: 'warn', text: trEn ? 'Evidence layer is unavailable / effectively empty this round — events/notes are not driving the model; this is evidence sparsity, not a bearish call.' : '证据层本轮不可用 / 有效维度为 0：事件、笔记等证据没有参与模型判断，不能说它们在起作用；这是证据不足，不是模型看空。' })
+          if (trCooldown) warnings.push({ code: 'cooldown', severity: 'warn', text: trEn ? `Cooldown is active: ${Math.max(0, Math.round((Number(trCooldown.remainingMs) || 0) / 1000))}s remaining; no retry during cooldown.` : `拒单冷却中（剩余 ${Math.max(0, Math.round((Number(trCooldown.remainingMs) || 0) / 1000))}s），期间不会重试。` })
+          if (trOrder?.error) warnings.push({ code: 'order_rejected', severity: 'critical', text: (trEn ? 'Order rejected: ' : '订单被拒：') + trVal(trOrder.error) })
+          if (Number.isFinite(leverage) && leverage >= 10) warnings.push({ code: 'leverage_risk', severity: 'info', text: trEn ? `Leverage ${trVal(leverage)}x magnifies both gains and losses; size carefully.` : `杠杆 ${trVal(leverage)}x 会同时放大盈亏，请控制仓位。` })
+          if (trModel.staleReason) warnings.push({ code: 'model_stale', severity: 'warn', text: (trEn ? 'Model state: ' : '模型状态：') + yxText(trModel.staleReason) })
+          const evidenceNote = (modelAbsent ? (trEn ? 'The model did not participate; this round has no model-output evidence attribution. This is not a bearish model view. ' : '模型本轮未参与，不存在模型输出的证据归因；这不等于模型看空。') : '') + (trEvidence && trEvidence.available === false ? (trEn ? 'Evidence is unavailable this round; events/notes did not enter the judgment — this is evidence sparsity, not a bearish view. ' : '本轮证据层不可用/有效维度为 0：事件、笔记等证据没有参与模型判断，不能说它们在起作用；这是证据积累不足，不是模型看空。') : '') + t('cockpit.yuanxi.trace.plain.attentionNote')
+          const glossary = [
+            { key: 'probability', label: trEn ? 'probability' : '概率', plain: trEn ? 'The model\'s estimated chance of up/down; it is not a certainty.' : '模型对涨/跌的估计概率，不是确定会涨/会跌。', technical: 'probUp / probDown' },
+            { key: 'confidence', label: trEn ? 'confidence' : '把握分', plain: trEn ? 'How far the model is from a coin flip; higher means more decisive, not more likely to be right.' : '模型离“五五开”有多远；越高只是越有把握，不等于一定对。', technical: 'confidence = |p − 0.5| × 2 (display 0–100)' },
+            { key: 'threshold', label: trEn ? 'threshold' : '阈值 / 门槛', plain: trEn ? 'The minimum confidence required to act; below it the system does not open a new position.' : '达到才会出手的最低把握分；低于它就不开新仓。', technical: 'model.threshold / risk gates' },
+            { key: 'high_conf', label: trEn ? 'high-confidence tier' : '高置信档', plain: trEn ? 'A stricter bar; not reaching it does not mean bearish.' : '更高一档的门槛；没达到不代表看空。', technical: 'highConf' },
+            { key: 'evidence', label: trEn ? 'evidence' : '证据层', plain: trEn ? 'Events, notes, experience and other evidence groups; missing values are masked, not bearish.' : '事件、笔记、经验等证据组；缺失按 mask 处理，不代表看空。', technical: 'evidenceDim / mask' },
+            { key: 'data_degraded', label: trEn ? 'data degraded' : '数据降级', plain: trEn ? 'Market data is incomplete or fallback; risk pauses new entries. Not a model direction call.' : '行情数据不完整或用替代数据；风控暂停新开仓，不是模型的方向判断。', technical: 'barsQuality: degraded' },
+            { key: 'attention', label: trEn ? 'attention' : 'attention 权重', plain: trEn ? 'There are no exported attention weights in live forecasts; none are fabricated.' : 'live 预测没有导出注意力权重，界面不会伪造；不是 LLM 内心独白。', technical: 'attention.available=false' },
+          ]
+          return { source: 'fallback', tone, headline, summary, steps, verdict: { label: trActionLabel, plain: verdictPlain, action: trActionRaw, tone }, whyNot: whyNot.filter(Boolean), warnings, evidenceNote, attributionNote: t('cockpit.yuanxi.trace.plain.attentionNote'), glossary }
+        })()
+        const trPlain = trPlainBackend ?? trPlainFallback
         const trStages = trChain ? [
           { key: 'inputs', icon: '①', title: t('cockpit.yuanxi.trace.stage.inputs'), rows: trInputRows },
           { key: 'model', icon: '②', title: t('cockpit.yuanxi.trace.stage.model'), rows: trModelRows },
@@ -14824,17 +16185,44 @@ function createStore(initial) {
           trChain
             ? h('div', { 'data-trace-current': 'true', style: { display: 'flex', flexDirection: 'column', gap: 6, borderTop: `1px dashed ${LINE}`, paddingTop: 8 } },
                 trHead,
-                h('div', { 'data-trace-stages': 'true', style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(230px, 1fr))', gap: 8, alignItems: 'start' } }, trStages.map(trStageEl)),
-                h('div', { 'data-trace-no-attention': 'true', style: { fontSize: 10, color: MUTED, lineHeight: 1.55, wordBreak: 'break-word' } }, t('cockpit.yuanxi.trace.noAttention')),
-                h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' } },
-                  h('button', {
-                    type: 'button', 'data-trace-json-toggle': 'true', onClick: () => setTraceExpanded((v) => !v),
-                    style: { appearance: 'none', cursor: 'pointer', fontSize: 10, fontWeight: 600, padding: '3px 9px', borderRadius: 6, border: `1px solid ${LINE}`, background: 'transparent', color: INK },
-                  }, traceExpanded ? t('cockpit.yuanxi.trace.collapseJson') : t('cockpit.yuanxi.trace.expandJson')),
-                  h('span', { style: { fontSize: 9.5, color: MUTED } }, t('cockpit.yuanxi.trace.jsonNote'))),
-                traceExpanded
-                  ? h('pre', { 'data-trace-json': 'true', style: { margin: 0, padding: '8px 9px', borderRadius: 6, border: `1px solid ${LINE}`, background: 'rgba(127,127,127,0.08)', fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace', fontSize: 9.5, lineHeight: 1.55, color: INK, whiteSpace: 'pre-wrap', wordBreak: 'break-word', maxHeight: 280, overflowY: 'auto' } }, trSafeJson(trChain))
-                  : null)
+                trPlain ? h('div', { 'data-trace-plain': 'true', 'data-trace-plain-source': trPlain.source, style: { display: 'flex', flexDirection: 'column', gap: 8 } },
+                  trPlain.warnings.some((w) => w.code === 'data_degraded') ? h('div', { 'data-trace-data-issue': 'true', role: 'note', style: { display: 'flex', flexDirection: 'column', gap: 2, padding: '7px 9px', borderRadius: 8, border: `1px solid ${WARN}`, background: 'rgba(217,166,54,0.08)' } },
+                    h('span', { style: { fontSize: 10.5, fontWeight: 700, color: WARN } }, `⚠ ${t('cockpit.yuanxi.trace.plain.dataIssue')}`),
+                    h('span', { style: { fontSize: 10.5, color: INK, lineHeight: 1.6, wordBreak: 'break-word' } }, t('cockpit.yuanxi.trace.plain.dataIssueBody'))) : null,
+                  h('div', { style: { display: 'flex', alignItems: 'flex-start', gap: 8, flexWrap: 'wrap' } },
+                    h('div', { 'data-trace-headline': 'true', style: { flex: '1 1 320px', fontSize: 12.5, fontWeight: 700, color: INK, lineHeight: 1.65, wordBreak: 'break-word' } }, trPlain.headline || trPlain.summary || '—'),
+                    trPlain.verdict?.label ? h('span', { 'data-trace-verdict': 'true', style: { fontSize: 10, fontWeight: 700, padding: '2px 9px', borderRadius: 999, border: `1px solid ${trToneColor(trPlain.verdict.tone)}`, color: trToneColor(trPlain.verdict.tone), background: trToneBg(trPlain.verdict.tone), whiteSpace: 'nowrap' } }, trPlain.verdict.label) : null),
+                  trPlain.summary && trPlain.summary !== trPlain.headline ? h('div', { 'data-trace-summary': 'true', style: { fontSize: 11, color: INK, lineHeight: 1.65, wordBreak: 'break-word' } }, trPlain.summary) : null,
+                  trPlain.verdict?.plain ? h('div', { 'data-trace-verdict-plain': 'true', style: { fontSize: 10.5, color: MUTED, lineHeight: 1.6, wordBreak: 'break-word' } }, trPlain.verdict.plain) : null,
+                  trPlain.warnings.length ? h('div', { 'data-trace-warnings': 'true', style: { display: 'flex', flexDirection: 'column', gap: 4 } },
+                    h('span', { style: { fontSize: 10, fontWeight: 700, color: MUTED } }, t('cockpit.yuanxi.trace.plain.warnings')),
+                    trPlain.warnings.map((w, i) => h('div', { key: `warn-${w.code || i}`, 'data-trace-warning': w.code || 'warn', 'data-trace-warning-severity': w.severity, style: { fontSize: 10.5, color: w.severity === 'critical' ? UP : (w.severity === 'info' ? INK : WARN), lineHeight: 1.6, padding: '5px 8px', borderRadius: 6, border: `1px solid ${w.severity === 'critical' ? UP : (w.severity === 'info' ? LINE : WARN)}`, background: w.severity === 'critical' ? 'rgba(229,72,77,0.07)' : (w.severity === 'info' ? 'transparent' : 'rgba(217,166,54,0.06)'), wordBreak: 'break-word' } }, `${w.severity === 'critical' ? '⛔' : w.severity === 'info' ? 'ℹ' : '⚠'} ${w.text}`))) : null,
+                  trPlain.steps.length ? h('div', { 'data-trace-plain-steps': 'true', style: { display: 'flex', flexDirection: 'column', gap: 5 } },
+                    trPlain.steps.map((s, i) => h('div', { key: `plain-step-${s.key}-${i}`, 'data-trace-step': s.key, 'data-trace-step-tone': s.tone, style: { display: 'grid', gridTemplateColumns: 'auto minmax(0, 1fr)', gap: 8, alignItems: 'start', padding: '6px 8px', borderRadius: 7, border: `1px solid ${LINE}`, background: trToneBg(s.tone) } },
+                      h('span', { style: { width: 17, height: 17, borderRadius: 9, display: 'inline-flex', alignItems: 'center', justifyContent: 'center', fontSize: 9.5, fontWeight: 700, color: trToneColor(s.tone), border: `1px solid ${trToneColor(s.tone)}` } }, String(i + 1)),
+                      h('div', { style: { display: 'flex', flexDirection: 'column', gap: 2, minWidth: 0 } },
+                        h('span', { style: { fontSize: 10.5, fontWeight: 700, color: trToneColor(s.tone) } }, s.title),
+                        h('span', { 'data-trace-step-text': 'true', style: { fontSize: 10.5, color: INK, lineHeight: 1.65, wordBreak: 'break-word' } }, s.text))))) : null,
+                  trPlain.whyNot.length ? h('div', { 'data-trace-why-not': 'true', style: { display: 'flex', flexDirection: 'column', gap: 2 } },
+                    h('span', { style: { fontSize: 10, fontWeight: 700, color: MUTED } }, t('cockpit.yuanxi.trace.plain.whyNot')),
+                    trPlain.whyNot.map((line, i) => h('div', { key: `why-not-${i}`, style: { fontSize: 10.5, color: INK, lineHeight: 1.65, wordBreak: 'break-word' } }, `· ${line}`))) : null,
+                  trPlain.evidenceNote ? h('div', { 'data-trace-evidence-note': 'true', style: { display: 'flex', flexDirection: 'column', gap: 2 } },
+                    h('span', { style: { fontSize: 10, fontWeight: 700, color: MUTED } }, t('cockpit.yuanxi.trace.plain.evidenceNote')),
+                    h('span', { style: { fontSize: 10, color: MUTED, lineHeight: 1.65, wordBreak: 'break-word' } }, trPlain.evidenceNote)) : null,
+                  trPlain.attributionNote ? h('div', { 'data-trace-attribution-note': 'true', style: { fontSize: 10, color: MUTED, lineHeight: 1.6, wordBreak: 'break-word' } }, trPlain.attributionNote) : null,
+                  trPlain.glossary.length ? h('div', { 'data-trace-glossary-list': 'true', style: { display: 'flex', alignItems: 'center', gap: 5, flexWrap: 'wrap' } },
+                    h('span', { style: { fontSize: 9.5, color: MUTED } }, t('cockpit.yuanxi.trace.plain.glossary')),
+                    trPlain.glossary.map((g) => h('span', { key: `glossary-${g.key}`, 'data-trace-glossary': g.key, title: `${g.plain}${g.technical ? ` · ${g.technical}` : ''}`, style: { fontSize: 9.5, padding: '2px 7px', borderRadius: 999, border: `1px dashed ${LINE}`, color: BRAND, cursor: 'help', whiteSpace: 'nowrap' } }, g.label || g.key))) : null,
+                  h('div', { style: { fontSize: 9.5, color: MUTED, lineHeight: 1.55, wordBreak: 'break-word' } }, trPlain.source === 'backend' ? t('cockpit.yuanxi.trace.plain.sourceBackend') : t('cockpit.yuanxi.trace.plain.sourceFallback')),
+                  h('div', { 'data-trace-no-attention': 'true', style: { fontSize: 10, color: MUTED, lineHeight: 1.55, wordBreak: 'break-word' } }, t('cockpit.yuanxi.trace.noAttention')),
+                  h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' } },
+                    h('button', { type: 'button', 'data-trace-tech-toggle': 'true', onClick: () => setTraceTechOpen((v) => !v), style: { appearance: 'none', cursor: 'pointer', fontSize: 10, fontWeight: 600, padding: '4px 10px', borderRadius: 6, border: `1px solid ${LINE}`, background: 'transparent', color: INK } }, traceTechOpen ? t('cockpit.yuanxi.trace.plain.techHide') : t('cockpit.yuanxi.trace.plain.techShow')))) : null,
+                traceTechOpen ? h('div', { 'data-trace-tech': 'true', style: { display: 'flex', flexDirection: 'column', gap: 6, borderTop: `1px dashed ${LINE}`, paddingTop: 7 } },
+                  h('div', { 'data-trace-stages': 'true', style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(230px, 1fr))', gap: 8, alignItems: 'start' } }, trStages.map(trStageEl)),
+                  h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center' } },
+                    h('button', { type: 'button', 'data-trace-json-toggle': 'true', onClick: () => setTraceExpanded((v) => !v), style: { appearance: 'none', cursor: 'pointer', fontSize: 10, fontWeight: 600, padding: '3px 9px', borderRadius: 6, border: `1px solid ${LINE}`, background: 'transparent', color: INK } }, traceExpanded ? t('cockpit.yuanxi.trace.collapseJson') : t('cockpit.yuanxi.trace.expandJson')),
+                    h('span', { style: { fontSize: 9.5, color: MUTED } }, t('cockpit.yuanxi.trace.jsonNote'))),
+                  traceExpanded ? h('pre', { 'data-trace-json': 'true', style: { margin: 0, padding: '8px 9px', borderRadius: 6, border: `1px solid ${LINE}`, background: 'rgba(127,127,127,0.08)', fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace', fontSize: 9.5, lineHeight: 1.55, color: INK, whiteSpace: 'pre-wrap', wordBreak: 'break-word', maxHeight: 280, overflowY: 'auto' } }, trSafeJson(trChain)) : null) : null)
             : null,
           trRecent.length
             ? h('div', { 'data-trace-ring': 'true', style: { borderTop: `1px dashed ${LINE}`, paddingTop: 8, display: 'flex', flexDirection: 'column', gap: 5 } },
@@ -14852,7 +16240,7 @@ function createStore(initial) {
             : null)
 
         body = h('div', { style: { flex: 1, minHeight: 0, overflow: 'auto', padding: 16, display: 'flex', flexDirection: 'column', gap: 14 } },
-          statusCard, runBanner, decisionTraceCard, unifiedCard, macroCard, runCard, configCard, forecastCard, modelCard, modelAccessCard, jobsCard, accessConfirm)
+          statusCard, runBanner, decisionTraceCard, unifiedCard, macroCard, runCard, configCard, forecastCard, modelCard, modelAccessCard, modelLifecycleCard, jobsCard, accessConfirm)
       } else if (view === 'market') {
         body = h('div', { style: { flex: 1, minHeight: 0, height: '100%', overflow: 'hidden' } },
           h(marketPanel, { t: marketT, locale }))

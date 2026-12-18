@@ -76,6 +76,7 @@ function createQuantHarness(options = {}) {
   let componentProps = null
   let snapshotPayload = typeof options.snapshot === 'function' ? options.snapshot : () => (options.snapshot ?? uSnapshot(BASE_NOW))
   let tracePayload = options.trace ?? null
+  let evolutionPayload = options.evolution ?? null
   let traceHolds = []
   const requests = []
   let now = BASE_NOW
@@ -157,6 +158,7 @@ function createQuantHarness(options = {}) {
       if (hold) return hold.promise
       return jsonResponse(200, tracePayload ?? { ok: false, error: 'no trace' })
     }
+    if (url.startsWith('/d01/api/memory/concept')) return jsonResponse(200, evolutionPayload ?? { ok: true, schema: 'd01.evolution.view.v2', concept: null, thirdPerson: null, rawLog: null })
     if (url.startsWith('/market-radar/api/')) return jsonResponse(200, { ok: true })
     return jsonResponse(200, { ok: true })
   }
@@ -392,6 +394,7 @@ function createQuantHarness(options = {}) {
     pageText: () => textOf(rootTree),
     setSnapshot(payload) { snapshotPayload = typeof payload === 'function' ? payload : () => payload },
     setTrace(payload) { tracePayload = payload },
+    setEvolution(payload) { evolutionPayload = payload },
     holdNextSnapshot,
     snapshotRequests: () => requests.filter((r) => r.url.startsWith('/d01/api/snapshot')),
     tickRequests: () => requests.filter((r) => r.url.startsWith('/d01/api/snapshot') && /[?&]tick=1/.test(r.url)),
@@ -582,4 +585,206 @@ test('策略轨迹（静态）：默认只渲染最近 50 条 + 汇总，不全�
   assert.ok(!/'\{\{[a-zA-Z_]+\}\}'/.test(quantSource), 'no double-brace placeholders left in quant dictionaries')
   const marketSource = readFileSync(join(root, 'packages', 'market-radar', 'client.js'), 'utf8')
   assert.ok(marketSource.includes('{{version}}'), 'market-radar keeps its own {{}} template system (untouched)')
+})
+
+// ── task-58 B：paper + live 双轨渲染（schema 来自 task-54：snapshot.sessions/dual）────────────
+const uDualPaperTrack = () => ({
+  key: 'paper', active: true, running: true, primary: false, source: 'shadow', ledger: 'paper-parallel', equity: 100050, pnl: 50, opens: 3, trades: 1, closedTrades: 1, positionsCount: 1,
+  startedAt: BASE_NOW - 2 * 3600000, endsAt: BASE_NOW + 22 * 3600000, goals: { hours: 24 }, maxTrades: 40,
+  session: { status: 'running', runId: 'paper-1', baselineEquity: 100000, trades: 1, opens: 3, positionsCount: 1, goals: { hours: 24 } },
+  progress: { elapsedHours: 2, trades: 1, opens: 3, positionsCount: 1 },
+  stats: { equity: 100050, pnl: 50, openPositions: [{ key: 'AMZNUSDT' }] }, loop: { shared: true, running: true, liveState: 'running' }, note: 'paper shadow ledger',
+})
+const uDualLiveTrack = () => ({
+  key: 'live', active: true, running: true, primary: true, source: 'primary', ledger: 'primary', equity: 5.98, pnl: -0.02, opens: 2, trades: 0, closedTrades: 0, positionsCount: 0,
+  startedAt: BASE_NOW - 3600000, endsAt: BASE_NOW + 23 * 3600000, goals: { hours: 24 }, maxTrades: 99999,
+  session: { status: 'running', runId: 'live-1', baselineEquity: 6, trades: 0, opens: 2, positionsCount: 0, goals: { hours: 24 } },
+  progress: { elapsedHours: 1, trades: 0, opens: 2, positionsCount: 0 },
+  stats: { equity: 5.98, pnl: -0.02, openPositions: [] }, loop: { shared: true, running: true, liveState: 'running' }, note: 'live primary ledger',
+})
+const uDualEnabled = () => ({ enabled: true, mode: 'live', primary: 'live', parallelPaper: true, liveReady: true, liveArmed: true, paperShadow: true, sharedLoop: true })
+const uPaperOnlyDual = () => ({ enabled: false, mode: 'paper', primary: 'paper', parallelPaper: false, liveReady: false, liveArmed: false, paperShadow: false, sharedLoop: true })
+
+test('双轨（渲染）：dual.enabled + 两轨 running 才显示双轨；paper-only 如实标仅模拟盘；无 sessions 明确单轨 fallback', async () => {
+  const dualSnap = { ...uSnapshot(BASE_NOW), dual: uDualEnabled(), sessions: { paper: uDualPaperTrack(), live: uDualLiveTrack() } }
+  const app = createQuantHarness({ snapshot: dualSnap })
+  await app.boot()
+  assert.deepEqual(app.rt.errors, [], `render errors:\n${app.rt.errors.map((e) => e?.stack ?? String(e)).join('\n')}`)
+  assert.equal(app.elementsOf('div').find((el) => el.props['data-dual-sessions'] === 'true').props['data-dual-state'], 'dual')
+  assert.equal(app.elementsOf('div').find((el) => el.props['data-dual-sessions'] === 'true').props['data-dual-enabled'], 'true')
+  let tracks = app.elementsOf('div').filter((el) => el.props['data-session-track'])
+  assert.deepEqual(tracks.map((t) => t.props['data-session-track']), ['paper', 'live'], 'two real track cards (paper + live)')
+  const paperCard = tracks.find((t) => t.props['data-session-track'] === 'paper')
+  const liveCard = tracks.find((t) => t.props['data-session-track'] === 'live')
+  assert.equal(paperCard.props['data-session-track-running'], 'true')
+  assert.equal(liveCard.props['data-session-track-running'], 'true')
+  assert.ok(app.textOf(paperCard).includes('100,050'), 'paper equity from its own ledger')
+  assert.ok(app.textOf(paperCard).includes('paper-parallel'), 'paper ledger id shown, not mixed')
+  assert.ok(app.textOf(liveCard).includes('5.98'), 'live equity from primary')
+  assert.ok(app.textOf(liveCard).includes('live-1'), 'paper row must not show live runId (paper shows paper-1)')
+  assert.ok(app.textOf(paperCard).includes('paper-1'), 'paper session runId shown')
+  assert.ok(app.textOf(paperCard).includes('1') && app.textOf(liveCard).includes('2'), 'independent opens counts (paper 3 / live 2)')
+  const text = app.pageText()
+  assert.ok(text.includes('双轨运行中（live 主轨 + paper 影子）'), 'dual running label only when both running + enabled')
+  assert.ok(text.includes('同一模型 / loop / forecasts'), 'shared model/loop explanation')
+  assert.ok(!text.includes('后端双轨会话（sessions/dual）尚未启用/未返回'), 'no single-track fallback when dual is real')
+
+  // paper-only: real state, never claimed as dual.
+  const paperOnlySnap = { ...uSnapshot(BASE_NOW), dual: uPaperOnlyDual(), sessions: { paper: { ...uDualPaperTrack(), primary: true, source: 'primary', ledger: 'primary' }, live: { key: 'live', active: false, running: false, primary: false, source: 'inactive', ledger: null, session: null, progress: null, stats: null, equity: null, opens: 0, trades: 0, closedTrades: 0, positionsCount: 0, loop: { shared: true, running: true, liveState: 'running' }, note: 'inactive: live not started' } } }
+  const app2 = createQuantHarness({ snapshot: paperOnlySnap })
+  await app2.boot()
+  assert.deepEqual(app2.rt.errors, [])
+  const dualEl2 = app2.elementsOf('div').find((el) => el.props['data-dual-sessions'] === 'true')
+  assert.equal(dualEl2.props['data-dual-state'], 'paper')
+  assert.equal(dualEl2.props['data-dual-enabled'], 'false')
+  const text2 = app2.pageText()
+  assert.ok(text2.includes('当前仅模拟盘（paper）'), 'paper-only shown honestly')
+  assert.ok(!text2.includes('双轨运行中'), 'must not pretend dual is running')
+  assert.ok(text2.includes('live 未就绪'), 'live not ready note when dual.liveReady=false')
+  assert.ok(text2.includes('默认不自动开 live'), 'explicit safety note')
+  tracks = app2.elementsOf('div').filter((el) => el.props['data-session-track'])
+  assert.equal(tracks.find((t) => t.props['data-session-track'] === 'live').props['data-session-track-running'], 'false', 'inactive live track is not running even when shared loop runs')
+
+  // No sessions/dual from backend: explicit single-track fallback (no fake dual).
+  const app3 = createQuantHarness({ snapshot: uSnapshot(BASE_NOW) })
+  await app3.boot()
+  assert.deepEqual(app3.rt.errors, [])
+  assert.ok(app3.elementsOf('div').some((el) => el.props['data-dual-fallback'] === 'true'), 'single-track fallback block')
+  assert.ok(app3.pageText().includes('后端双轨会话（sessions/dual）尚未启用/未返回'), 'single-track note shown')
+  assert.ok(!app3.elementsOf('div').some((el) => el.props['data-session-track']), 'no fabricated track cards without sessions')
+
+  // Idle + dual.liveReady + dual not enabled -> explicit start-both control sends target=both&confirm=1.
+  const idleDualSnap = { ...uSnapshot(BASE_NOW), session: uSession({ status: 'stopped' }), dual: { enabled: false, mode: 'paper', primary: 'paper', parallelPaper: false, liveReady: true, liveArmed: false, paperShadow: false, sharedLoop: true }, sessions: { paper: { ...uDualPaperTrack(), running: false, active: false }, live: { key: 'live', active: false, running: false, primary: false, source: 'inactive', session: null, progress: null, stats: null, equity: null, opens: 0, trades: 0, closedTrades: 0, positionsCount: 0 } } }
+  const app4 = createQuantHarness({ snapshot: idleDualSnap })
+  await app4.boot()
+  const bothBtn = app4.buttons().find((b) => b.props['data-start-both'] === 'true')
+  assert.ok(bothBtn, 'start-both control present only when backend dual.liveReady and not enabled')
+  await bothBtn.props.onClick({ preventDefault() {}, stopPropagation() {} })
+  await app4.settle()
+  const startReq = app4.requests.filter((r) => r.url.startsWith('/d01/api/start')).pop()
+  assert.ok(startReq && /[?&]target=both(&|$)/.test(startReq.url) && /[?&]confirm=1(&|$)/.test(startReq.url), 'start-both sends explicit target=both&confirm=1')
+})
+
+// ── task-58 D：演化 v2（concept v2 / thirdPerson）+ 训练与审计日志（rawLog 折叠/最近≤20/导出）──
+const uEvolutionV2 = () => {
+  const lanes = [
+    ['models', '模型与接入', false, 3], ['control', '控制模式', false, 1], ['evidence', 'Evidence Fabric', false, 73], ['lifecycle', '数据生命周期', true, 0],
+    ['decisionChain', '决策链', false, 262], ['dualTrack', '双轨', false, 1], ['market', '市场输入', false, 172], ['decision', '决策', false, 0],
+    ['execution', '执行', false, 0], ['review', '复盘', false, 0], ['experience', '经验', false, 0], ['evolution', '演化', false, 3],
+  ].map(([id, label, empty, count]) => ({ id, label, summary: id === 'lifecycle' ? '保留策略未运行/无数据' : `${label} 摘要`, empty, count }))
+  const nodes = [
+    { id: 'n:model:active', lane: 'models', kind: 'model', label: 'active 模型', count: 1, display: 'ys-macro-fullmarket-20261218-102343', unit: 'count', status: 'ok', empty: false, hint: '当前 active；family fullmarket' },
+    { id: 'n:evidence:group:event', lane: 'evidence', kind: 'evidence', label: '事件证据组', count: 12, display: '12', unit: 'dims', status: 'warn', empty: false, hint: 'tail mask 5.2%' },
+    { id: 'n:dual:paper', lane: 'dualTrack', kind: 'dual', label: 'paper 会话', count: 1, display: '1', unit: 'count', status: 'ok', empty: false, hint: 'running' },
+    { id: 'n:dual:live', lane: 'dualTrack', kind: 'dual', label: 'live 会话', count: 0, display: '0', unit: 'count', status: 'empty', empty: true, hint: '未启用（liveReady=false）' },
+    { id: 'n:life:hot', lane: 'lifecycle', kind: 'bytes', label: 'hot 数据', count: 0, display: '0', unit: 'bytes', status: 'empty', empty: true, hint: '未运行/无数据' },
+  ]
+  const edges = [
+    { from: 'n:model:active', to: 'n:evidence:group:event', relation: 'based_on', label: '使用', count: 12 },
+    { from: 'n:dual:paper', to: 'n:model:active', relation: 'governed_by', label: '共享模型', count: 1 },
+  ]
+  const layers = [
+    ['data', '市场数据', 'warn', '行情降级 114 条，风控暂停新开仓'], ['models', '模型与接入', 'ok', 'active ys-macro-fullmarket-20261218-102343（fullmarket）'],
+    ['control', '控制模式', 'ok', '当前 model_primary；autoFallback 待命'], ['evidence', 'Evidence Fabric', 'warn', '8 组 73 维；当前 active 未用 evidence'],
+    ['memory', '记忆', 'ok', '经验/笔记累计'], ['evolution', '演化', 'warn', '3 轮 accepted 0 / rejected 3'],
+    ['execution', '执行', 'ok', 'paper 运行中；live 未启用'], ['retention', '数据保留', 'empty', 'retention 摘要未运行/无数据'],
+    ['trace', '决策链', 'warn', '300 条 ring；blocked 189'], ['trainingRoom', '训练室', 'off', '训练队列 0；autoTrain 默认关'],
+  ].map(([id, title, status, headline]) => ({ id, title, role: 'role', status, headline, metrics: [{ label: '计数', value: status === 'empty' ? 0 : 1 }], empty: status === 'empty' || status === 'off', warnings: status === 'warn' ? ['真实警告'] : [], evidence: [{ label: 'source', value: id, source: 'state' }] }))
+  const recent = Array.from({ length: 22 }, (_, i) => ({ id: `trc_${i}`, ts: BASE_NOW - i * 60000, key: 'AMZNUSDT', label: 'AMZN', action: i % 2 ? 'hold' : 'blocked', reasonCode: i % 2 ? 'position_open' : 'data_degraded', reason: `测试摘要 #${i}`, modelFamily: 'macro', modelVersion: 'ys-test', modelValid: false, direction: 'flat', confidence: 0.1 }))
+  return {
+    ok: true, schema: 'd01.evolution.view.v2', version: 'yuanshi.evolution.v2', generatedAt: BASE_NOW, lanes: [], nodes: [], edges: [],
+    concept: { version: 'yuanshi.evolution.v2', lanes, nodes, edges, legacyEdges: [{ from: 'c:market', to: 'c:decision', label: '旧', count: 1 }], totals: { lanes: 12, nodes: 5, edges: 2, emptyNodes: 2 } },
+    thirdPerson: {
+      version: 'yuanshi.evolution.v2', generatedAt: BASE_NOW, summary: '系统由数据/模型/控制/证据/执行/保留/训练室等层组成；当前 paper-only，数据降级，v3 liveReady 但未激活。',
+      currentState: { engine: 'yuanxi', controlMode: 'model_primary', effectiveControlMode: 'model_primary', tradingMode: 'paper', liveEnabled: false, liveReady: false, activeModel: { version: 'ys-macro-fullmarket-20261218-102343', family: 'fullmarket', paramCount: 123456, threshold: 0.0278 }, activeLoop: { alive: true, pid: 6420, kind: 'fullmarket', modelVersion: 'ys-macro-fullmarket-20261218-102343', target: 'paper', ticks: 1 }, paper: { equity: 5.98, positions: 0, trades: 2, opens: 0, sessionStatus: 'running' }, data: { universeCount: 172, degradedNotes: 114, blockedTraces: 189 }, evidence: { groups: 8, dims: 73, records: 1300, activeModelUsesEvidence: false }, evolution: { rounds: 3, accepted: 0, rejected: 3 }, trainingJobs: 0, v3: { liveReady: true, models: 5, reason: 'ready but not active' } },
+      layers,
+      whatToWatch: [{ id: 'data_degraded', severity: 'error', title: '数据降级', detail: '不是模型看空；风控暂停新开仓' }, { id: 'v3_live_ready_not_active', severity: 'info', title: 'v3 ready 未激活', detail: '当前 active 仍是 fullmarket v2' }],
+      disclaimer: '只读真实 state；空/未启用如实显示，不伪造。',
+    },
+    rawLog: { available: true, kind: 'decision-traces.jsonl', count: 262, bytes: 180000, updatedAt: BASE_NOW - 60000, recentLimit: 20, recent, stats: { blocked: 189, hold: 73 }, export: { url: '/d01/api/memory/decision-log?format=jsonl&limit=500', defaultLimit: 100, maxLimit: 500 }, note: '原始轨迹默认只写日志用于训练/审计；尚未进入 v3 训练特征；不在普通页面全量铺开。' },
+  }
+}
+
+test('演化 v2（渲染）：概念图 v2 lanes/空节点/真实边、第三视角 layers/whatToWatch、训练与审计日志默认折叠+最近≤20+导出', async () => {
+  const app = createQuantHarness({ snapshot: uSnapshot(BASE_NOW), evolution: uEvolutionV2() })
+  await app.boot()
+  assert.deepEqual(app.rt.errors, [], `boot errors:\n${app.rt.errors.map((e) => e?.stack ?? String(e)).join('\n')}`)
+  const nav = app.buttons().find((b) => app.textOf(b) === '演化')
+  assert.ok(nav, 'evolution nav chip present')
+  await nav.props.onClick({ preventDefault() {}, stopPropagation() {} })
+  await app.settle(40)
+  assert.deepEqual(app.rt.errors, [], `evolution load errors:\n${app.rt.errors.map((e) => e?.stack ?? String(e)).join('\n')}`)
+  assert.ok(app.requests.some((r) => r.url.startsWith('/d01/api/memory/concept')), 'concept v2 fetched from /memory/concept')
+  const tab = (label) => app.buttons().find((b) => app.textOf(b) === label)
+  // 概念图 v2
+  const graphTab = tab('概念图'); assert.ok(graphTab, 'graph tab present')
+  await graphTab.props.onClick({ preventDefault() {}, stopPropagation() {} }); await app.settle()
+  let text = app.pageText()
+  assert.ok(app.elementsOf('div').some((el) => el.props['data-ev2-concept'] === 'true'), 'concept v2 section rendered')
+  assert.equal(app.elementsOf('div').filter((el) => el.props['data-ev2-lane']).length, 12, 'all 12 real lanes rendered')
+  const laneEmpty = app.elementsOf('div').find((el) => el.props['data-ev2-lane'] === 'lifecycle')
+  assert.ok(laneEmpty && laneEmpty.props['data-ev2-lane-empty'] === 'true', 'empty lane shown as empty (not fabricated)')
+  assert.equal(app.elementsOf('div').filter((el) => el.props['data-ev2-node']).length, 5, 'all nodes incl. empty ones rendered')
+  assert.equal(app.elementsOf('div').find((el) => el.props['data-ev2-node'] === 'n:dual:live').props['data-ev2-node-status'], 'empty')
+  assert.equal(app.elementsOf('div').filter((el) => el.props['data-ev2-edge']).length, 2, 'only real edges rendered')
+  assert.ok(text.includes('模型与接入') && text.includes('Evidence Fabric') && text.includes('双轨'), 'new lanes visible')
+  assert.ok(text.includes('12 维') && text.includes('active 模型'), 'node counts/units visible')
+  assert.ok(text.includes('based_on') && text.includes('governed_by'), 'real edge relations visible')
+  assert.ok(app.elementsOf('div').some((el) => el.props['data-ev-legacy-graph'] === 'true'), 'legacy six-stage graph kept (compat)')
+  // 第三视角 v2
+  const sysTab = tab('第三视角'); assert.ok(sysTab, 'system tab present')
+  await sysTab.props.onClick({ preventDefault() {}, stopPropagation() {} }); await app.settle()
+  text = app.pageText()
+  assert.ok(app.elementsOf('div').some((el) => el.props['data-ev2-thirdperson'] === 'true'), 'thirdPerson v2 rendered')
+  assert.equal(app.elementsOf('div').filter((el) => el.props['data-ev2-layer']).length, 10, 'all 10 layers rendered')
+  const layerData = app.elementsOf('div').find((el) => el.props['data-ev2-layer'] === 'data')
+  assert.equal(layerData.props['data-ev2-layer-status'], 'warn')
+  assert.ok(app.textOf(layerData).includes('行情降级 114 条'), 'layer headline from real state')
+  assert.ok(text.includes('ys-macro-fullmarket-20261218-102343'), 'currentState active model rendered')
+  assert.ok(text.includes('equity 5.98') || text.includes('equity 5.97'), 'currentState paper equity')
+  assert.equal(app.elementsOf('div').filter((el) => el.props['data-ev2-watch-row']).length, 2, 'whatToWatch rows rendered')
+  assert.ok(app.elementsOf('div').some((el) => el.props['data-ev2-watch-severity'] === 'error'), 'watch severity preserved')
+  assert.ok(app.elementsOf('div').some((el) => el.props['data-ev-legacy-system'] === 'true'), 'legacy system diagram kept (compat)')
+  // 训练与审计日志（默认折叠，最近≤20，导出）
+  const logTab = tab('训练与审计日志'); assert.ok(logTab, 'raw log tab present (renamed from 决策轨迹)')
+  await logTab.props.onClick({ preventDefault() {}, stopPropagation() {} }); await app.settle()
+  text = app.pageText()
+  const rawEl = app.elementsOf('div').find((el) => el.props['data-rawlog'] === 'true')
+  assert.ok(rawEl, 'rawLog section rendered')
+  assert.equal(rawEl.props['data-rawlog-open'], 'false', 'raw log collapsed by default')
+  assert.equal(app.elementsOf('div').filter((el) => el.props['data-rawlog-row']).length, 0, 'no raw summaries rendered while collapsed')
+  assert.ok(text.includes('262') && text.includes('KB'), 'count/bytes summary shown')
+  assert.ok(text.includes('尚未进入 v3 训练特征'), 'honest note: trace not yet used as v3 training features')
+  assert.ok(text.includes('不在普通页面全量铺开'), 'note: not spread out in normal pages')
+  const exports = app.elementsOf('a').filter((a) => a.props['data-rawlog-export'])
+  assert.equal(exports.length, 2, 'JSONL + JSON export links')
+  assert.ok(exports[0].props.href.includes('/memory/decision-log') && exports[0].props.href.includes('format=jsonl'), 'JSONL export URL')
+  assert.ok(exports[1].props.href.includes('format=json'), 'JSON export URL')
+  const toggle = app.buttons().find((b) => b.props['data-rawlog-toggle'] === 'true')
+  assert.ok(toggle, 'raw log toggle')
+  await toggle.props.onClick({ preventDefault() {}, stopPropagation() {} }); await app.settle()
+  assert.equal(app.elementsOf('div').filter((el) => el.props['data-rawlog-row']).length, 20, 'only latest ≤20 summaries rendered after expand')
+  const expandedText = app.pageText()
+  assert.ok(expandedText.includes('测试摘要 #0') && expandedText.includes('测试摘要 #19'), 'recent rows shown')
+  const shownIds = app.elementsOf('div').filter((el) => el.props['data-rawlog-row']).map((el) => el.props['data-rawlog-row'])
+  assert.ok(shownIds.includes('trc_0') && shownIds.includes('trc_19'), 'latest 20 rows include #0..#19')
+  assert.ok(!shownIds.includes('trc_20') && !shownIds.includes('trc_21'), 'older summaries beyond 20 not spread')
+  assert.ok(!app.requests.some((r) => r.url.startsWith('/d01/api/memory/trace')), 'old /memory/trace full trace is not fetched by default')
+})
+
+test('演化 v2（兼容）：旧 payload 无 concept/thirdPerson/rawLog 时不崩；决策轨迹不再直接铺开，显示 rawLog 未就绪说明', async () => {
+  const app = createQuantHarness({ snapshot: uSnapshot(BASE_NOW), evolution: { ok: true, lanes: [], nodes: [], edges: [], totals: {}, quality: {} } })
+  await app.boot()
+  const nav = app.buttons().find((b) => app.textOf(b) === '演化')
+  await nav.props.onClick({ preventDefault() {}, stopPropagation() {} })
+  await app.settle(40)
+  assert.deepEqual(app.rt.errors, [], `legacy evolution errors:\n${app.rt.errors.map((e) => e?.stack ?? String(e)).join('\n')}`)
+  const tab = (label) => app.buttons().find((b) => app.textOf(b) === label)
+  await tab('概念图').props.onClick({ preventDefault() {}, stopPropagation() {} }); await app.settle()
+  assert.ok(!app.elementsOf('div').some((el) => el.props['data-ev2-concept'] === 'true'), 'no fake concept v2 when backend lacks it')
+  await tab('训练与审计日志').props.onClick({ preventDefault() {}, stopPropagation() {} }); await app.settle()
+  const rawEl = app.elementsOf('div').find((el) => el.props['data-rawlog'] === 'true')
+  assert.ok(rawEl && rawEl.props['data-rawlog-available'] === 'false', 'rawLog unavailable state')
+  assert.ok(app.pageText().includes('后端 rawLog 尚未就绪'), 'friendly unavailable note')
+  assert.ok(!app.requests.some((r) => r.url.startsWith('/d01/api/memory/trace')), 'old full trace endpoint not called by default')
 })

@@ -74,7 +74,7 @@ export function liveTradingReadiness(config = {}, env = process.env) {
     if (!nonEmpty(passphrase)) missing.push('passphrase')
     keysReady = missing.length === 0
     simulated = okx.simulated !== false
-    if (!liveEnabled) reasons.push('逐笔实盘未启用：请先在「设置 → 交易」开启 liveEnabled（本接口不会替你打开实盘开关）')
+    if (!liveEnabled) reasons.push('逐笔实盘未启用：请先在「设置 → 交易与模型 → 实盘开关（liveEnabled）」开启 liveEnabled（本接口不会替你打开实盘开关）')
     if (!keysReady) reasons.push(`OKX 实盘 API key 不完整（缺少 ${missing.join(' / ')}）`)
     if (simulated) reasons.push('OKX 仍为模拟盘环境（trading.okx.simulated !== false）；实盘切换要求 simulated=false')
   } else {
@@ -82,7 +82,7 @@ export function liveTradingReadiness(config = {}, env = process.env) {
     const secret = env?.D01_BINANCE_SECRET || env?.MARKET_RADAR_BINANCE_SECRET || trading.apiSecret || ''
     keysReady = nonEmpty(key) && nonEmpty(secret)
     simulated = trading.testnet !== false
-    if (!liveEnabled) reasons.push('逐笔实盘未启用：请先在「设置 → 交易」开启 liveEnabled（本接口不会替你打开实盘开关）')
+    if (!liveEnabled) reasons.push('逐笔实盘未启用：请先在「设置 → 交易与模型 → 实盘开关（liveEnabled）」开启 liveEnabled（本接口不会替你打开实盘开关）')
     if (!keysReady) reasons.push('Binance 实盘 API key 不完整（缺少 apiKey / apiSecret）')
     if (simulated) reasons.push('Binance 仍为测试网（trading.testnet !== false）；实盘切换要求 testnet=false')
   }

@@ -30,7 +30,9 @@ const isYuanxiKey = (key) => key === 'cockpit.view.yuanxi' || key.startsWith('co
 
 test('元始 view sits beside the existing nav tabs and is accepted by every view allowlist', () => {
   assert.match(source, /topAllowed\('yuanxi'\)\s*\?\s*navChip\('yuanxi',\s*t\('cockpit\.view\.yuanxi'\)\)/)
-  assert.ok(source.includes("if (key === 'yuanxi') return true"), 'topAllowed must always allow the yuanxi tab (simple/custom menus only list the old five views)')
+  // 新逻辑：专业/极简始终显示元始；自定义且 menuV2=true 时由 ui.top 控制元始可见性；
+  // 旧版自定义（无 menuV2）仍放行，避免升级后入口消失。
+  assert.ok(source.includes('uiConfig.menuV2 === true') && source.includes("uiConfig.top.includes('yuanxi')"), 'yuanxi visibility is controlled by custom menu (menuV2) while pro/simple/legacy custom remain visible')
   assert.ok((source.match(/v === 'yuanxi'/g) ?? []).length >= 2, 'readPref initial state and d01:prefs sync must both accept yuanxi')
   assert.ok(zhKeys.has('cockpit.view.yuanxi') && enKeys.has('cockpit.view.yuanxi'), 'nav label must exist in both inline dictionaries')
   // The generated artifact must carry the same nav wiring.
@@ -423,6 +425,15 @@ function createCockpitHarness() {
     registry: { lastActivation: null }, limitations: [],
   }
   let modelActivateResponse = { ok: true, version: 'ys-macro-fullmarket-test', target: 'paper', loop: { pid: 6123, kind: 'fullmarket' }, session: { runId: 'run-model-new', status: 'running' }, warnings: [] }
+  // task-58 A：模型管理/再训练/自动再训练（activation-dev task-53）。
+  let modelsAllPayload = null
+  let modelsHideResponse = { ok: true, version: 'ys-hidden', hidden: true, removed: true, filesKept: true }
+  let modelsLoadResponse = { ok: true, loaded: true, version: 'ys-loaded', hidden: false, source: 'hidden' }
+  let modelsRetrainResponse = { ok: true, job: { id: 'retrain-1', kind: 'retrain', family: 'macro', baseVersion: 'ys-macro-20261218-081830', childVersion: 'ys-macro-child-1', status: 'running', state: 'training', trigger: 'manual', progress: { epoch: 1, epochs: 3 } } }
+  let autoSettingsPayload = null
+  let autoStatePayload = null
+  let autoSaveResponse = null
+  let autoTickResponse = { ok: true, action: 'started', state: { runsToday: 1, lastCheckAt: U_T0 } }
   const jsonResponse = (status, payload) => ({
     ok: status >= 200 && status < 300,
     status,
@@ -442,6 +453,22 @@ function createCockpitHarness() {
     if (route === '/d01/api/yuanxi/macro/finetune' && method === 'POST') return jsonResponse(200, macroFinetuneResponse)
     if (route === '/d01/api/yuanxi/macro/deploy' && method === 'POST') return jsonResponse(200, macroDeployResponse)
     if (route === '/d01/api/yuanxi/models' && method === 'GET') return jsonResponse(200, modelsPayload ?? { ok: false, error: 'models not configured' })
+    if (route.startsWith('/d01/api/yuanxi/models?') && method === 'GET') return jsonResponse(200, modelsAllPayload ?? modelsPayload ?? { ok: false, error: 'models not configured' })
+    if (route.startsWith('/d01/api/yuanxi/models/retrain/status') && method === 'GET') return jsonResponse(200, { ok: true, active: null, jobs: [], last: null })
+    if (route.startsWith('/d01/api/yuanxi/models/auto') && method === 'GET' && !route.includes('/tick')) return jsonResponse(200, { ok: true, settings: autoSettingsPayload, state: autoStatePayload })
+    if (route.startsWith('/d01/api/yuanxi/models/hide') && method === 'POST') return jsonResponse(200, modelsHideResponse)
+    if (route.startsWith('/d01/api/yuanxi/models/load') && method === 'POST') return jsonResponse(200, modelsLoadResponse)
+    if (route.startsWith('/d01/api/yuanxi/models/retrain') && method === 'POST' && !route.includes('/cancel')) return jsonResponse(200, modelsRetrainResponse)
+    if (route.startsWith('/d01/api/yuanxi/models/auto/tick') && method === 'POST') {
+      if (autoTickResponse?.ok && autoTickResponse.state) autoStatePayload = autoTickResponse.state
+      return jsonResponse(200, autoTickResponse)
+    }
+    if (route.startsWith('/d01/api/yuanxi/models/auto') && method === 'POST') {
+      const resp = autoSaveResponse ?? { ok: true, settings: autoSettingsPayload, state: autoStatePayload }
+      if (resp?.ok && resp.settings) autoSettingsPayload = resp.settings
+      if (resp?.ok && resp.state) autoStatePayload = resp.state
+      return jsonResponse(200, resp)
+    }
     if (route === '/d01/api/yuanxi/models/activate' && method === 'POST') return jsonResponse(200, modelActivateResponse)
     if (route === '/d01/api/yuanxi/models/rollback' && method === 'POST') return jsonResponse(200, { ...modelActivateResponse, rollback: true })
     if (route.startsWith('/d01/api/yuanxi/decision-trace')) {
@@ -552,6 +579,14 @@ function createCockpitHarness() {
     setMacroDeployResponse(payload) { macroDeployResponse = payload },
     setModelsCatalog(payload) { modelsPayload = payload },
     setModelActivateResponse(payload) { modelActivateResponse = payload },
+    setModelsAll(payload) { modelsAllPayload = payload },
+    setModelsHideResponse(payload) { modelsHideResponse = payload },
+    setModelsLoadResponse(payload) { modelsLoadResponse = payload },
+    setModelsRetrainResponse(payload) { modelsRetrainResponse = payload },
+    setAutoSettings(payload) { autoSettingsPayload = payload },
+    setAutoState(payload) { autoStatePayload = payload },
+    setAutoSaveResponse(payload) { autoSaveResponse = payload },
+    setAutoTickResponse(payload) { autoTickResponse = payload },
     setTrace(payload) { tracePayload = payload ?? emptyTrace },
     pageText, textOf, elementsOf, buttons, rowByKey,
   }
@@ -2741,6 +2776,15 @@ test('模型决策链（渲染）：五段链/无 attention 标注/动作+原因
   has('不是 LLM 内心独白')
   assert.ok(app.elementsOf('div').some((el) => el.props['data-trace-panel'] === 'true'), 'data-trace-panel present')
   assert.ok(app.textOf(app.elementsOf('div').find((el) => el.props['data-trace-panel'] === 'true')).length > 300, 'trace card has content')
+  // task-58 C：默认人话，技术五段/JSON 折叠在「技术细节」里（默认不显示）。
+  assert.equal(app.elementsOf('div').filter((el) => el.props['data-trace-stage']).length, 0, 'technical five-stage chain is collapsed by default')
+  assert.ok(app.elementsOf('div').some((el) => el.props['data-trace-plain'] === 'true'), 'plain-language explanation is shown by default')
+  const techBtn = app.buttons().find((b) => b.props['data-trace-tech-toggle'] === 'true')
+  assert.ok(techBtn, 'technical details toggle present')
+  await techBtn.props.onClick({ preventDefault() {}, stopPropagation() {} })
+  await app.settle()
+  assertRenderClean(app.rt)
+  text = app.pageText()
   const stages = app.elementsOf('div').filter((el) => el.props['data-trace-stage'])
   assert.deepEqual(stages.map((s) => s.props['data-trace-stage']), ['inputs', 'model', 'arbitration', 'risk', 'execution'], 'five stages in order: inputs → model → arbitration → risk/plan → execution')
   for (const title of ['输入', '模型', '仲裁', '风控 / 计划', '执行 / 输出']) has(title)
@@ -2909,7 +2953,12 @@ test('模型决策链（渲染）：真实默认态 legacy / 模型未覆盖 / �
   app.setTrace(uTraceLegacyPayload())
   await app.boot()
   assertRenderClean(app.rt)
-  const text = app.pageText()
+  const legacyTechBtn = app.buttons().find((b) => b.props['data-trace-tech-toggle'] === 'true')
+  assert.ok(legacyTechBtn, 'technical toggle present for legacy probe')
+  await legacyTechBtn.props.onClick({ preventDefault() {}, stopPropagation() {} })
+  await app.settle()
+  assertRenderClean(app.rt)
+  let text = app.pageText()
   const has = (needle) => assert.ok(text.includes(needle), `missing ${JSON.stringify(needle)}\n--- page ---\n${text.slice(0, 9000)}`)
   has('持有')
   has('已有持仓')
@@ -2936,4 +2985,266 @@ test('模型决策链（渲染）：真实默认态 legacy / 模型未覆盖 / �
   for (const fabricated of ['涨概率', '跌概率', '横盘概率', 'probUp', 'probDown', '0.805']) assert.ok(!modelText.includes(fabricated), `must not fabricate model probability: ${fabricated}`)
   assert.equal(app.elementsOf('div').filter((el) => el.props['data-trace-stage']).length, 5, 'still a five-stage chain')
   assert.ok(app.elementsOf('button').filter((b) => b.props['data-trace-recent']).length === 0, 'no ring entries yet (ring not written)')
+})
+
+// ── task-58 A：模型管理（移除/加载/说明）+ 基座再训练 + 自动再训练/门控 ─────────────────────────
+test('模型管理（渲染）：说明 catalog/fallback、移除确认（active 禁用/后端拒绝）、加载面板（搜索/筛选/隐藏恢复/外部）、基座再训练、自动设置保存/失败/门控', async () => {
+  const hiddenVersion = 'ys-macro-hidden-20261217'
+  const extVersion = 'ys-external-20261218-x'
+  const described = accessMacro({
+    description: {
+      summary: '面向 4 币的宏观模型说明（真实）', summaryEn: 'Macro model description (real)',
+      supports: { symbolsCount: 4, profiles: ['4h', '8h', '12h', '24h'], featureSet: 'full', featureContract: 'full', evidenceDim: 0, attention: false, inputDim: 180, paramCount: 123456, threshold: 0.2062, samples: { train: 1000, val: 200, test: 100 } },
+      availability: { paper: { ok: true, reasons: [] }, live: { ok: false, reasons: ['live 未就绪'] }, recommendedForLabel: '模拟盘验证（不建议实盘）', recommendedFor: 'paper' },
+      howToUse: ['先用于模拟盘。'], limitations: ['65% 未达（acc 51.9%）', 'evidence train/val=0'], recommendedForLabel: '模拟盘验证（不建议实盘）', recommendedForLive: false,
+    },
+  })
+  const hiddenModel = accessMacro({ version: hiddenVersion, label: '旧宏观（已移除）', active: false, hidden: true, removed: true, hiddenAt: U_T0, sourceClass: 'hidden', description: null })
+  const extModel = accessFm({ version: extVersion, label: '外部独立模型', family: 'macro', familyLabel: 'macro', modelKind: 'macro', external: true, standalone: true, sourceClass: 'external', imported: true, active: false, ckptPath: 'C:\\models\\external-x.ckpt', featureContract: { name: 'full' }, threshold: 0.2, symbolsCount: 4 })
+  const baseModels = [described, accessFm(), accessV3()]
+  const app = createCockpitHarness()
+  app.setStatus(uBaseStatus())
+  app.setModelsCatalog(accessCatalog({ models: baseModels, training: [] }))
+  app.setModelsAll(accessCatalog({ models: [...baseModels, hiddenModel, extModel], training: [], counts: { total: 5, visible: 3, hidden: 1, external: 1, standalone: 1, loaded: 4, active: 1 } }))
+  app.setModelsRetrainResponse({ ok: true, job: { id: 'retrain-ui-1', kind: 'retrain', family: 'fullmarket_v3', baseVersion: ACCESS_V3, childVersion: 'ys-macro-v3-child-1', state: 'training', trigger: 'manual' } })
+  app.setAutoSettings({ enabled: false, autoPromote: 'off', baseVersion: null, triggers: { intervalMin: 0, newDataBoundaries: 0, newTrades: 0, newNotes: 0, newExperience: 0, manualWeightChange: false }, epochs: 2, seeds: 1, maxHours: 1 })
+  app.setAutoState({ lastCheckAt: U_T0 - 60000, runsToday: 0, lastGate: { jobId: 'retrain-old', childVersion: 'ys-child-old', baseVersion: ACCESS_MACRO, passed: true, evaluatedAt: U_T0 - 3600000, improvedMetrics: ['accuracy'], checks: [{ id: 'minAccuracy', ok: true }] }, lastPromotion: { status: 'promoted', target: 'paper', previousVersion: ACCESS_MACRO } })
+  app.setAutoSaveResponse({ ok: true, settings: { enabled: true, autoPromote: 'paper', triggers: { intervalMin: 0, newDataBoundaries: 0, newTrades: 3, newNotes: 0, newExperience: 0, manualWeightChange: false }, epochs: 2, seeds: 1, maxHours: 1 }, state: { runsToday: 0, lastCheckAt: U_T0 } })
+  await app.boot()
+  assertRenderClean(app.rt)
+  assert.ok(app.elementsOf('div').some((el) => el.props['data-model-lifecycle'] === 'true'), 'retrain/auto card present')
+  // active model: hide disabled with prompt; description from catalog
+  const activeHide = app.elementsOf('button').find((b) => b.props['data-model-hide'] === ACCESS_MACRO)
+  assert.ok(activeHide, 'hide button present on active row')
+  assert.equal(activeHide.props.disabled, true, 'active model hide is disabled (backend also rejects)')
+  assert.equal(activeHide.props['data-model-hide-disabled'], 'true')
+  assert.ok(String(activeHide.props.title ?? '').includes('仅隐藏') && String(activeHide.props.title ?? '').includes('active'), 'active hide explained')
+  const aboutBtn = app.elementsOf('button').find((b) => b.props['data-model-about-toggle'] === ACCESS_MACRO)
+  await aboutBtn.props.onClick({ preventDefault() {}, stopPropagation() {} }); await app.settle()
+  let about = app.elementsOf('div').find((el) => el.props['data-model-about'] === ACCESS_MACRO)
+  assert.ok(about, 'about block expanded')
+  let aboutText = app.textOf(about)
+  for (const needle of ['面向 4 币的宏观模型说明（真实）', '模拟盘验证（不建议实盘）', '65% 未达（acc 51.9%）', 'evidence train/val=0', '先用于模拟盘', '无 attention 权重（不伪造）', '123,456 参数', '来自模型目录 description']) assert.ok(aboutText.includes(needle), `about missing ${JSON.stringify(needle)}`)
+  const fmAboutBtn = app.elementsOf('button').find((b) => b.props['data-model-about-toggle'] === ACCESS_FM)
+  await fmAboutBtn.props.onClick({ preventDefault() {}, stopPropagation() {} }); await app.settle()
+  about = app.elementsOf('div').find((el) => el.props['data-model-about'] === ACCESS_FM)
+  aboutText = app.textOf(about)
+  assert.ok(aboutText.includes('后端 description 未就绪'), 'fallback description explicitly labelled')
+  assert.ok(aboutText.includes('65% 是目标不是保证'), 'fallback includes honest 65% limitation')
+  assertRenderClean(app.rt)
+
+  // Hide: confirm only (no file delete), POST {version, confirm:true}; backend rejection shows error.
+  const fmHide = app.elementsOf('button').find((b) => b.props['data-model-hide'] === ACCESS_FM)
+  assert.equal(fmHide.props.disabled, false, 'non-active model can be hidden')
+  await fmHide.props.onClick({ preventDefault() {}, stopPropagation() {} }); await app.settle()
+  assert.ok(app.elementsOf('div').some((el) => el.props['data-model-hide-confirm'] === ACCESS_FM), 'hide confirm shown')
+  assert.ok(!app.requests.some((r) => r.route.includes('/models/hide')), 'no hide request before confirm')
+  const hideSubmit = app.elementsOf('button').find((b) => b.props['data-model-hide-confirm-submit'] === 'true')
+  await hideSubmit.props.onClick({ preventDefault() {}, stopPropagation() {} }); await app.settle()
+  assertRenderClean(app.rt)
+  const hideReq = app.requests.filter((r) => r.route === '/d01/api/yuanxi/models/hide').pop()
+  assert.ok(hideReq && hideReq.method === 'POST', 'hide POST sent')
+  assert.deepEqual(hideReq.body, { version: ACCESS_FM, confirm: true }, 'hide body carries version + confirm')
+  assert.ok(app.pageText().includes('已从列表隐藏'), 'hide notice says hidden from list (files kept)')
+  assert.ok(app.pageText().includes('文件与 lineage 未删除'), 'hide notice explains files/lineage kept')
+  // backend rejection (training_base) is surfaced, not swallowed
+  app.setModelsHideResponse({ ok: false, code: 'training_base', error: '当前训练基座不能移除，请先结束训练' })
+  const v3Hide = app.elementsOf('button').find((b) => b.props['data-model-hide'] === ACCESS_V3)
+  await v3Hide.props.onClick({ preventDefault() {}, stopPropagation() {} }); await app.settle()
+  await app.elementsOf('button').find((b) => b.props['data-model-hide-confirm-submit'] === 'true').props.onClick({ preventDefault() {}, stopPropagation() {} }); await app.settle()
+  assertRenderClean(app.rt)
+  assert.ok(app.pageText().includes('当前训练基座不能移除'), 'backend hide rejection error shown')
+  app.setModelsHideResponse({ ok: true, version: ACCESS_FM, hidden: true, removed: true, filesKept: true })
+
+  // Load panel: search / filters / restore hidden / load external / manual external path.
+  const openLoad = app.elementsOf('button').find((b) => b.props['data-model-load-open'] === 'true')
+  await openLoad.props.onClick({ preventDefault() {}, stopPropagation() {} }); await app.settle()
+  assertRenderClean(app.rt)
+  assert.ok(app.requests.some((r) => r.method === 'GET' && r.route.startsWith('/d01/api/yuanxi/models?') && r.route.includes('includeHidden=1')), 'load panel requests includeHidden catalog')
+  let panel = app.elementsOf('div').find((el) => el.props['data-model-load-panel'] === 'true')
+  assert.ok(panel, 'load panel open')
+  let panelRows = app.elementsOf('div').filter((el) => el.props['data-model-panel-row'])
+  assert.equal(panelRows.length, 5, 'panel lists visible + hidden + external (deduped)')
+  assert.ok(panelRows.some((r) => r.props['data-model-panel-row'] === hiddenVersion && r.props['data-model-panel-state'] === 'hidden'), 'hidden model listed')
+  assert.ok(panelRows.some((r) => r.props['data-model-panel-row'] === extVersion && r.props['data-model-panel-state'] === 'external'), 'external model listed')
+  const search = app.elementsOf('input').find((el) => el.props['data-model-search'] === 'true')
+  await search.props.onChange({ target: { value: 'external' } }); await app.settle()
+  panelRows = app.elementsOf('div').filter((el) => el.props['data-model-panel-row'])
+  assert.deepEqual(panelRows.map((r) => r.props['data-model-panel-row']), [extVersion], 'search filters by version/name/source')
+  await search.props.onChange({ target: { value: '' } }); await app.settle()
+  const hiddenFilter = app.elementsOf('button').find((b) => b.props['data-model-filter'] === 'hidden')
+  await hiddenFilter.props.onClick({ preventDefault() {}, stopPropagation() {} }); await app.settle()
+  panelRows = app.elementsOf('div').filter((el) => el.props['data-model-panel-row'])
+  assert.deepEqual(panelRows.map((r) => r.props['data-model-panel-row']), [hiddenVersion], 'hidden filter shows only hidden models')
+  const loadHiddenBtn = app.elementsOf('button').find((b) => b.props['data-model-load'] === hiddenVersion)
+  assert.ok(loadHiddenBtn, 'load button for hidden model')
+  await loadHiddenBtn.props.onClick({ preventDefault() {}, stopPropagation() {} }); await app.settle(30)
+  const loadReq = app.requests.filter((r) => r.route === '/d01/api/yuanxi/models/load').pop()
+  assert.ok(loadReq && loadReq.method === 'POST', 'load POST sent')
+  assert.deepEqual(loadReq.body, { version: hiddenVersion }, 'restore hidden sends {version}')
+  assert.ok(app.pageText().includes('已加载'), 'load notice shown')
+  app.setModelsLoadResponse({ ok: true, loaded: true, imported: true, version: extVersion, origin: 'copy', sourceClass: 'external' })
+  const extFilter = app.elementsOf('button').find((b) => b.props['data-model-filter'] === 'external')
+  await extFilter.props.onClick({ preventDefault() {}, stopPropagation() {} }); await app.settle(30)
+  const loadExtBtn = app.elementsOf('button').find((b) => b.props['data-model-load'] === extVersion)
+  assert.ok(loadExtBtn, 'load button for external model')
+  await loadExtBtn.props.onClick({ preventDefault() {}, stopPropagation() {} }); await app.settle(30)
+  const extReq = app.requests.filter((r) => r.route === '/d01/api/yuanxi/models/load').pop()
+  assert.ok(extReq && extReq.body.version === extVersion && String(extReq.body.path ?? '').includes('external-x.ckpt'), 'external load sends version + path')
+  // manual external path form
+  const extPathInput = app.elementsOf('input').find((el) => el.props['data-model-external-path'] === 'true')
+  const extVersionInput = app.elementsOf('input').find((el) => el.props['data-model-external-version'] === 'true')
+  await extPathInput.props.onChange({ target: { value: 'C:\\models\\manual.ckpt' } }); await app.settle()
+  await extVersionInput.props.onChange({ target: { value: 'ys-manual-ext' } }); await app.settle()
+  const loadManualBtn = app.elementsOf('button').find((b) => b.props['data-model-load-external'] === 'true')
+  await loadManualBtn.props.onClick({ preventDefault() {}, stopPropagation() {} }); await app.settle(30)
+  const manualReq = app.requests.filter((r) => r.route === '/d01/api/yuanxi/models/load').pop()
+  assert.ok(manualReq && manualReq.body.path === 'C:\\models\\manual.ckpt' && manualReq.body.version === 'ys-manual-ext', 'manual external load sends path + version')
+  assertRenderClean(app.rt)
+
+  // Retrain from a selected loaded base (v3): confirm first, then POST exact body; base not overwritten; job shown.
+  const baseSelect = app.elementsOf('select').find((el) => el.props['data-retrain-base'] === 'true')
+  assert.ok(baseSelect, 'base selector present')
+  assert.ok(baseSelect.children.some((o) => o.props.value === ACCESS_MACRO) && baseSelect.children.some((o) => o.props.value === ACCESS_V3), 'base selector lists loaded models (macro/v3)')
+  await baseSelect.props.onChange({ target: { value: ACCESS_V3 } }); await app.settle()
+  const epochsInput = app.elementsOf('input').find((el) => el.props['data-retrain-epochs'] === 'true')
+  const seedsInput = app.elementsOf('input').find((el) => el.props['data-retrain-seeds'] === 'true')
+  const notesInput = app.elementsOf('input').find((el) => el.props['data-retrain-notes'] === 'true')
+  await epochsInput.props.onChange({ target: { value: '3' } }); await app.settle()
+  await seedsInput.props.onChange({ target: { value: '2' } }); await app.settle()
+  await notesInput.props.onChange({ target: { value: '加入最近 7 天成交与笔记' } }); await app.settle()
+  const retrainBtn = app.elementsOf('button').find((b) => b.props['data-retrain-submit'] === 'true')
+  await retrainBtn.props.onClick({ preventDefault() {}, stopPropagation() {} }); await app.settle()
+  assert.ok(app.elementsOf('div').some((el) => el.props['data-retrain-confirm-panel'] === 'true'), 'retrain confirm panel appears before submit')
+  assert.ok(!app.requests.some((r) => r.route === '/d01/api/yuanxi/models/retrain'), 'no retrain POST before confirm')
+  const confirmBody = app.textOf(app.elementsOf('div').find((el) => el.props['data-retrain-confirm-panel'] === 'true'))
+  assert.ok(confirmBody.includes(ACCESS_V3) && confirmBody.includes('不覆盖基座') && confirmBody.includes('不保证提升'), 'confirm explains base kept / no improvement guarantee')
+  const retrainConfirm = app.elementsOf('button').find((b) => b.props['data-retrain-confirm-submit'] === 'true')
+  await retrainConfirm.props.onClick({ preventDefault() {}, stopPropagation() {} }); await app.settle(30)
+  assertRenderClean(app.rt)
+  const retrainReq = app.requests.filter((r) => r.route === '/d01/api/yuanxi/models/retrain').pop()
+  assert.ok(retrainReq && retrainReq.method === 'POST', 'retrain POST sent after confirm')
+  assert.deepEqual(retrainReq.body, { baseVersion: ACCESS_V3, confirm: true, family: 'auto', mode: 'continue', initFromBase: true, epochs: 3, seeds: 2, dataDays: 30, notes: '加入最近 7 天成交与笔记', autoPromote: false }, 'retrain body sends selected base + config, never overwrites base')
+  assert.ok(app.pageText().includes('已提交再训练'), 'retrain notice shown')
+  assert.ok(app.elementsOf('div').some((el) => el.props['data-retrain-job'] === 'retrain-ui-1'), 'retrain job row shown (running)')
+  assert.ok(/training|训练中/i.test(app.textOf(app.elementsOf('div').find((el) => el.props['data-retrain-job'] === 'retrain-ui-1'))), 'job state shown')
+
+  // Auto-retrain/gate settings: loaded state, gate result display, save, error (draft only), tick.
+  assert.ok(app.pageText().includes('后端已保存'), 'auto settings marked saved on backend')
+  assert.ok(app.pageText().includes('接受') && app.pageText().includes('promotion promoted → paper'), 'last gate/promotion result shown')
+  assert.ok(app.elementsOf('div').some((el) => el.props['data-auto-last-gate'] === 'true'), 'last gate element present')
+  const autoEnable = app.elementsOf('input').find((el) => el.props['data-auto-enabled'] === 'true')
+  assert.equal(autoEnable.props.checked, false, 'auto retrain default off')
+  await autoEnable.props.onChange({ target: { checked: true } }); await app.settle()
+  const autoPromote = app.elementsOf('select').find((el) => el.props['data-auto-promote'] === 'true')
+  assert.ok(!autoPromote.children.some((o) => o.props.value === 'live'), 'no live option in autoPromote (live never auto)')
+  await autoPromote.props.onChange({ target: { value: 'paper' } }); await app.settle()
+  const newTrades = app.elementsOf('input').find((el) => el.props['data-auto-trigger'] === 'newTrades')
+  await newTrades.props.onChange({ target: { value: '3' } }); await app.settle()
+  assert.ok(app.pageText().includes('仅本机草稿（未生效）'), 'edited draft marked local draft only until saved')
+  const autoSaveBtn = app.elementsOf('button').find((b) => b.props['data-auto-save'] === 'true')
+  await autoSaveBtn.props.onClick({ preventDefault() {}, stopPropagation() {} }); await app.settle(30)
+  assertRenderClean(app.rt)
+  const autoReq = app.requests.filter((r) => r.route === '/d01/api/yuanxi/models/auto' && r.method === 'POST').pop()
+  assert.ok(autoReq, 'auto settings POST sent')
+  assert.equal(autoReq.body.enabled, true)
+  assert.equal(autoReq.body.autoPromote, 'paper', 'autoPromote only off/paper')
+  assert.equal(autoReq.body.triggers.newTrades, 3, 'trigger threshold sent')
+  assert.ok(autoReq.body.triggers && 'manualWeightChange' in autoReq.body.triggers && 'intervalMin' in autoReq.body.triggers, 'all trigger keys sent')
+  assert.ok(app.pageText().includes('自动再训练设置已保存'), 'auto save notice shown')
+  // failure -> draft kept, explicitly not active (not pretending)
+  app.setAutoSaveResponse({ ok: false, error: 'auto api not ready' })
+  const autoEnable2 = app.elementsOf('input').find((el) => el.props['data-auto-enabled'] === 'true')
+  await autoEnable2.props.onChange({ target: { checked: false } }); await app.settle()
+  await app.elementsOf('button').find((b) => b.props['data-auto-save'] === 'true').props.onClick({ preventDefault() {}, stopPropagation() {} }); await app.settle(30)
+  assertRenderClean(app.rt)
+  const autoErr = app.textOf(app.elementsOf('div').find((el) => el.props['data-auto-error'] === 'true'))
+  assert.ok(autoErr.includes('auto api not ready') && autoErr.includes('autoTrain API 尚未就绪'), 'auto save failure explains draft-only / not active')
+  assert.ok(app.elementsOf('div').some((el) => el.props['data-auto-error'] === 'true'), 'auto error rendered')
+  assert.ok(app.pageText().includes('仅本机草稿（未生效）'), 'failed save stays marked as draft only')
+  // tick now (explicit force+confirm)
+  app.setAutoSaveResponse(null)
+  await app.elementsOf('button').find((b) => b.props['data-auto-tick'] === 'true').props.onClick({ preventDefault() {}, stopPropagation() {} }); await app.settle(30)
+  assertRenderClean(app.rt)
+  const tickReq = app.requests.filter((r) => r.route === '/d01/api/yuanxi/models/auto/tick').pop()
+  assert.ok(tickReq && tickReq.body.force === true && tickReq.body.confirm === true, 'auto tick sends force+confirm')
+  assert.ok(app.textOf(app.elementsOf('div').find((el) => el.props['data-auto-notice'] === 'true')).includes('started'), 'tick action shown')
+  // safety copy: live never auto + no guarantee + rollback
+  const text = app.pageText()
+  assert.ok(text.includes('live 永不自动升级') && text.includes('不保证提升') && text.includes('可回滚'), 'safety/limits copy present')
+})
+
+// ── task-58 C：决策链人话（explain-ready 优先 + fallback；data_degraded 醒目且不是看空）────────────────
+test('模型决策链（人话）：explain-ready 优先（headline/steps/verdict/warnings/glossary）+ 技术折叠；data_degraded fallback 醒目且不称看空', async () => {
+  const backendExplain = {
+    version: 'trace-language.v1', schema: 'd01.yuanxi.decision-explain.v1', locale: 'zh', tone: 'warn',
+    headline: 'BTC 这次不交易：行情数据降级（degraded），风控暂停新开仓——不是模型看空。',
+    summary: '行情数据不合格，风控先暂停新开仓；这不是方向判断。',
+    steps: [
+      { key: 'inputs', title: '看到了什么', text: 'K 线质量 degraded；世界分正常。', tone: 'warn' },
+      { key: 'model', title: '模型怎么判断', text: '这次模型没有给出有效方向（no_valid_forecast）。', tone: 'info' },
+      { key: 'arbitration', title: '谁说了算', text: '控制模式 model_primary，但数据阻断优先。', tone: 'info' },
+      { key: 'risk', title: '风险与仓位检查', text: 'data_degraded：风控暂停新开仓，不是模型看空。', tone: 'warn' },
+      { key: 'execution', title: '最后做了什么', text: '没有下单；继续观察。', tone: 'info' },
+    ],
+    verdict: { action: 'blocked', label: '风控暂停（数据降级）', plain: '这轮不操作，等数据恢复。', tone: 'warn' },
+    whyNot: ['不是模型看空：这次模型没有给出有效方向，真正原因是行情数据不合格。'],
+    warnings: [{ code: 'data_degraded', severity: 'warn', text: '行情数据降级（degraded）：风控暂停新开仓；不是模型看空。' }],
+    warningTexts: ['行情数据降级（degraded）：风控暂停新开仓；不是模型看空。'],
+    evidenceNote: '证据层本次不可用；这是证据积累不足，不是模型看空。模型只输出概率/方向，没有注意力权重。',
+    attributionNote: '模型只输出概率/方向，没有可展示的注意力权重；这不是 LLM 的内心独白。',
+    glossary: [{ key: 'data_degraded', label: '数据降级', plain: '行情数据不完整；风控暂停新开仓，不是看空。', technical: 'barsQuality: degraded' }],
+    glossaryTerms: ['data_degraded'],
+  }
+  const blockedCurrent = uTraceCurrent({
+    key: 'BTCUSDT', label: 'BTC', action: 'blocked', reasonCode: 'data_degraded', reason: '行情数据降级，风控暂停新开仓',
+    inputs: { ...uTraceCurrent().inputs, barsQuality: 'degraded', price: 95000 },
+    risk: { ...uTraceCurrent().risk, blockReasons: ['data_degraded'], frozen: false },
+    plan: { present: false },
+    outputs: { action: 'blocked', direction: 'flat', size: null, open: false, orderStatus: 'none', reasonCode: 'data_degraded', reason: '行情数据降级，风控暂停新开仓' },
+    explain: backendExplain,
+  })
+  const app = createCockpitHarness()
+  app.setTrace(uTracePayload({ selected: 'BTCUSDT', current: blockedCurrent, recent: [] }))
+  await app.boot()
+  assertRenderClean(app.rt)
+  const text = app.pageText()
+  const plain = app.elementsOf('div').find((el) => el.props['data-trace-plain'] === 'true')
+  assert.ok(plain, 'plain block present')
+  assert.equal(plain.props['data-trace-plain-source'], 'backend', 'backend explain preferred when ready')
+  assert.ok(text.includes('BTC 这次不交易：行情数据降级（degraded），风控暂停新开仓——不是模型看空。'), 'backend headline rendered')
+  assert.ok(!app.elementsOf('div').some((el) => el.props['data-trace-plain-source'] === 'fallback'), 'no fallback when backend explain present')
+  assert.equal(app.elementsOf('div').filter((el) => el.props['data-trace-step']).length, 5, '5 human steps')
+  assert.deepEqual(app.elementsOf('div').filter((el) => el.props['data-trace-step']).map((el) => el.props['data-trace-step']), ['inputs', 'model', 'arbitration', 'risk', 'execution'], 'steps follow chain order')
+  assert.ok(app.textOf(app.elementsOf('span').find((el) => el.props['data-trace-verdict'] === 'true')).includes('风控暂停（数据降级）'), 'verdict label shown')
+  assert.ok(app.elementsOf('div').some((el) => el.props['data-trace-data-issue'] === 'true'), 'data_degraded highlighted as data issue (not bearish)')
+  assert.ok(app.textOf(app.elementsOf('div').find((el) => el.props['data-trace-data-issue'] === 'true')).includes('数据问题 ≠ 模型看空'))
+  assert.ok(app.elementsOf('div').some((el) => el.props['data-trace-warning'] === 'data_degraded'), 'warn code data_degraded')
+  assert.ok(app.textOf(app.elementsOf('div').find((el) => el.props['data-trace-why-not'] === 'true')).includes('不是模型看空'))
+  assert.ok(app.textOf(app.elementsOf('div').find((el) => el.props['data-trace-evidence-note'] === 'true')).includes('证据积累不足'))
+  assert.ok(app.textOf(app.elementsOf('div').find((el) => el.props['data-trace-attribution-note'] === 'true')).includes('不是 LLM 的内心独白'))
+  assert.ok(app.elementsOf('span').some((el) => el.props['data-trace-glossary'] === 'data_degraded'), 'glossary chip from backend')
+  assert.ok(String(app.elementsOf('span').find((el) => el.props['data-trace-glossary'] === 'data_degraded').props.title).includes('不是看空'), 'glossary tooltip plain meaning')
+  assert.equal(app.elementsOf('div').filter((el) => el.props['data-trace-stage']).length, 0, 'technical five-stage chain collapsed by default')
+  assert.ok(!app.elementsOf('button').some((b) => b.props['data-trace-json-toggle'] === 'true'), 'read-only JSON not shown before tech expand')
+  await app.elementsOf('button').find((b) => b.props['data-trace-tech-toggle'] === 'true').props.onClick({ preventDefault() {}, stopPropagation() {} }); await app.settle()
+  assert.equal(app.elementsOf('div').filter((el) => el.props['data-trace-stage']).length, 5, 'tech five stages available after expand')
+  assert.ok(app.elementsOf('button').some((b) => b.props['data-trace-json-toggle'] === 'true'), 'JSON toggle available inside tech details')
+
+  // fallback path: no explain in trace; local rule generates plain language and highlights data_degraded.
+  const fallbackCurrent = { ...blockedCurrent }; delete fallbackCurrent.explain
+  const app2 = createCockpitHarness()
+  app2.setTrace(uTracePayload({ selected: 'BTCUSDT', current: fallbackCurrent, recent: [] }))
+  await app2.boot()
+  assertRenderClean(app2.rt)
+  const plain2 = app2.elementsOf('div').find((el) => el.props['data-trace-plain'] === 'true')
+  assert.equal(plain2.props['data-trace-plain-source'], 'fallback', 'local fallback used when backend explain absent')
+  const text2 = app2.pageText()
+  assert.ok(text2.includes('不是模型看空'), 'fallback headline explicitly says data issue is not bearish')
+  assert.ok(text2.includes('数据问题 ≠ 模型看空'), 'fallback data issue banner')
+  assert.ok(app2.elementsOf('div').some((el) => el.props['data-trace-warning'] === 'data_degraded'), 'fallback warning data_degraded')
+  assert.ok(app2.elementsOf('div').filter((el) => el.props['data-trace-step']).length === 5, 'fallback still renders 5 human steps')
+  assert.ok(app2.elementsOf('div').some((el) => el.props['data-trace-why-not'] === 'true'), 'fallback whyNot')
+  assert.ok(text2.includes('证据') && text2.includes('不是 LLM'), 'fallback evidence/attribution notes')
+  assert.ok(!text2.includes('undefined') && !text2.includes('NaN'), 'fallback plain text has no undefined/NaN')
 })

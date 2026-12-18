@@ -19,6 +19,16 @@ import { PERP_DEFAULTS, sizeEntry } from './portfolio.js'
 
 const STATE_DIR = stateDir()
 const STATE_FILE = path.join(STATE_DIR, 'paper.json')
+// Parallel paper-shadow ledger (task-54). The legacy/primary ledger stays
+// `paper.json` (paper-only book, or the live mirror when running live). Only
+// account='paper' reads/writes this second file; default calls are untouched.
+const STATE_FILE_PAPER = path.join(STATE_DIR, 'paper-parallel.json')
+function fileFor(account = '') {
+  return account === 'paper' ? STATE_FILE_PAPER : STATE_FILE
+}
+export function ledgerFile(account = '') {
+  return fileFor(account)
+}
 
 export const PAPER_DEFAULTS = {
   startEquity: 100000,
@@ -64,9 +74,9 @@ function blankState(startEquity = PAPER_DEFAULTS.startEquity) {
   }
 }
 
-export function loadState() {
+export function loadState(account = '') {
   try {
-    const raw = fs.readFileSync(STATE_FILE, 'utf8')
+    const raw = fs.readFileSync(fileFor(account), 'utf8')
     const parsed = JSON.parse(raw)
     if (!parsed || typeof parsed.positions !== 'object' || !parsed.positions || !Number.isFinite(parsed.equity)) throw new Error('账本格式异常')
     return {
@@ -82,12 +92,13 @@ export function loadState() {
   }
 }
 
-export function saveState(state) {
+export function saveState(state, account = '') {
   ensureDir()
   const payload = { ...state, updatedAt: Date.now() }
-  const tmp = `${STATE_FILE}.tmp`
+  const file = fileFor(account)
+  const tmp = `${file}.tmp`
   fs.writeFileSync(tmp, JSON.stringify(payload))
-  fs.renameSync(tmp, STATE_FILE)
+  fs.renameSync(tmp, file)
   return payload
 }
 
@@ -97,9 +108,9 @@ export function canInitializeCapital(book, plan) {
   return book.equity === book.startEquity && book.curve.every(point => point.equity === book.startEquity)
 }
 
-export function resetState(startEquity = PAPER_DEFAULTS.startEquity) {
+export function resetState(startEquity = PAPER_DEFAULTS.startEquity, account = '') {
   const state = blankState(Number(startEquity) > 0 ? Number(startEquity) : PAPER_DEFAULTS.startEquity)
-  saveState(state)
+  saveState(state, account)
   return state
 }
 

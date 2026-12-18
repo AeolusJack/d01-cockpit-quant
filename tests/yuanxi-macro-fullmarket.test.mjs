@@ -155,9 +155,17 @@ test('full-market deploy.symbols: covered = deploy.symbols ∩ defs; live rows m
 
   // macroTargets reads deploy.json itself and accepts { deploy } / the deploy object.
   const direct = macro.macroTargets(DEFS)
-  assert.deepEqual(direct.map(t => t.key), ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'RKLBUSDT', 'ORCLUSDT', 'HOODUSDT', 'CRCLUSDT', 'AMZNUSDT', 'AVGOUSDT'])
-  assert.deepEqual(macro.macroTargets(DEFS, { deploy: FULL_DEPLOY }).map(t => t.symbol), ['BTC', 'ETH', 'SOL', 'BNB', 'RKLB', 'ORCL', 'HOOD', 'CRCL', 'AMZN', 'AVGO'])
-  assert.deepEqual(macro.macroTargets(DEFS, FULL_DEPLOY).map(t => t.symbol), ['BTC', 'ETH', 'SOL', 'BNB', 'RKLB', 'ORCL', 'HOOD', 'CRCL', 'AMZN', 'AVGO'])
+  // Ordering is liquidity-first when a universe (volume24hUsd) is available;
+  // never require alphabetical order. Coverage/set must match exactly.
+  const expectedKeys = ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'RKLBUSDT', 'ORCLUSDT', 'HOODUSDT', 'CRCLUSDT', 'AMZNUSDT', 'AVGOUSDT']
+  const expectedSymbols = ['BTC', 'ETH', 'SOL', 'BNB', 'RKLB', 'ORCL', 'HOOD', 'CRCL', 'AMZN', 'AVGO']
+  assert.deepEqual(sorted(direct.map(t => t.key)), sorted(expectedKeys))
+  assert.deepEqual(sorted(macro.macroTargets(DEFS, { deploy: FULL_DEPLOY }).map(t => t.symbol)), sorted(expectedSymbols))
+  assert.deepEqual(sorted(macro.macroTargets(DEFS, FULL_DEPLOY).map(t => t.symbol)), sorted(expectedSymbols))
+  for (const list of [direct, macro.macroTargets(DEFS, { deploy: FULL_DEPLOY }), macro.macroTargets(DEFS, FULL_DEPLOY)]) {
+    const liqs = list.map(t => t.liquidityUsd).filter(Number.isFinite)
+    assert.deepEqual(liqs, [...liqs].sort((a, b) => b - a), 'targets are sorted by 24h liquidity when metadata is available')
+  }
   // deploy.symbols ∩ defs: NVDA/DOGE/600519/SH000001 are in the D-01 pool but not in the model's list.
   assert.equal(direct.some(t => ['NVDAUSDT', 'DOGEUSDT', '600519', 'SH000001'].includes(t.key)), false)
   // deploy.symbols defaults: base/key/instId forms all become the same OKX base.
@@ -169,7 +177,7 @@ test('full-market deploy.symbols: covered = deploy.symbols ∩ defs; live rows m
   assert.equal(prep.error, undefined)
   assert.deepEqual(sorted(prep.covered), sorted(['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'RKLBUSDT', 'ORCLUSDT', 'HOODUSDT', 'CRCLUSDT', 'AMZNUSDT', 'AVGOUSDT']))
   assert.deepEqual(sorted(prep.signals.keys()), sorted(['BTCUSDT', 'RKLBUSDT', 'AMZNUSDT']), 'only high-confidence current-version live rows in this slot become signals')
-  assert.deepEqual(prep.staleKeys, ['ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'ORCLUSDT', 'HOODUSDT', 'CRCLUSDT', 'AVGOUSDT'])
+  assert.deepEqual(sorted(prep.staleKeys), sorted(['ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'ORCLUSDT', 'HOODUSDT', 'CRCLUSDT', 'AVGOUSDT']))
   assert.equal(prep.staleKeys.includes('NVDAUSDT'), false, 'non-covered symbols are never in staleKeys (they stay classic)')
   assert.equal(prep.staleKeys.includes('DOGEUSDT'), false)
   assert.equal(prep.signals.has('NVDAUSDT'), false, 'a high-confidence row for a non-covered symbol must not produce a signal')

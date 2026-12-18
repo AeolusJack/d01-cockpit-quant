@@ -29,6 +29,7 @@
  * records (kind='macro'); promote/reject/rollback stay with the training room.
  */
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { stateDir } from '../paths.js'
 import { convictionFromSize } from './protocol.js'
@@ -183,7 +184,52 @@ export function macroTargets(defs = [], options = {}) {
     seenBases.add(base)
     out.push({ key, symbol: base, label: def.label ?? base, venue: 'binance' })
   }
+  // Liquidity-first ordering (user request: do not list symbols alphabetically).
+  // `universe.json` is produced by the full-market collector and sorted by
+  // 24h quote volume; it also carries `volume24hUsd` for every symbol. The old
+  // 4-coin macro deploy has no fullmarket universe — keep its legacy order.
+  try {
+    const liq = liquidityMap(deploy)
+    if (liq.size) {
+      for (const row of out) {
+        const v = liq.get(row.key)
+        if (Number.isFinite(v)) row.liquidityUsd = v
+      }
+      out.sort((a, b) => {
+        const av = Number.isFinite(a.liquidityUsd) ? a.liquidityUsd : -1
+        const bv = Number.isFinite(b.liquidityUsd) ? b.liquidityUsd : -1
+        return bv - av
+      })
+      out.forEach((row, index) => { row.liquidityRank = index + 1 })
+    }
+  } catch { /* liquidity metadata is best effort; never block trading on it */ }
   return out
+}
+
+/** Read {symbol -> volume24hUsd} from the full-market universe (best effort). */
+function liquidityMap(deploy) {
+  const map = new Map()
+  const candidates = [
+    process.env.D01_FULLMARKET_LIVE_DIR,
+    deploy?.dataDir,
+    'C:\\deepseek-harness\\fullmarket-live-data',
+    join(homedir(), 'deepseek-harness', 'fullmarket-live-data'),
+  ].map(value => String(value ?? '').trim()).filter(Boolean)
+  for (const dir of candidates) {
+    try {
+      const file = join(dir, 'universe.json')
+      if (!existsSync(file)) continue
+      const raw = JSON.parse(readFileSync(file, 'utf8'))
+      const rows = Array.isArray(raw?.symbols) ? raw.symbols : Array.isArray(raw) ? raw : []
+      for (const row of rows) {
+        const key = String(row?.key ?? row?.symbol ?? '').toUpperCase()
+        const v = Number(row?.volume24hUsd)
+        if (key && Number.isFinite(v) && v > 0) map.set(key, v)
+      }
+      if (map.size) break
+    } catch { /* try next candidate */ }
+  }
+  return map
 }
 
 function errorMessage(code, { tf, H, profileKey, profiles } = {}) {
@@ -231,6 +277,9 @@ function evaluateMacro({ cfg = {}, defs = [], now = Date.now() } = {}) {
   const details = new Map()
   // Per-target non-signal reason for the status view ('' / unset => signal or deploy-level error).
   const reasons = new Map()
+  // Per-target non-signal analysis (best low-confidence row) — declared in the
+  // outer scope because evaluateMacro returns it for macroStatusView.
+  const analysis = new Map()
   let liveRowCount = 0
   let slotLiveRows = 0
 
@@ -252,9 +301,8 @@ function evaluateMacro({ cfg = {}, defs = [], now = Date.now() } = {}) {
       // Warmup rows, other profiles, other slots, low-confidence rows and
       // not-yet-made/expired rows are skipped here and never become signals.
       const best = new Map()
-      const analysis = new Map()
       const analysisFor = key => {
-        if (!analysis.has(key)) analysis.set(key, { matchingRows: 0, lowConf: false, awaiting: false, expired: false, mismatchRows: 0 })
+        if (!analysis.has(key)) analysis.set(key, { matchingRows: 0, lowConf: false, awaiting: false, expired: false, mismatchRows: 0, best: null })
         return analysis.get(key)
       }
       const expectedVersion = String(deploy.version ?? '')
@@ -291,6 +339,24 @@ function evaluateMacro({ cfg = {}, defs = [], now = Date.now() } = {}) {
           : (Number.isFinite(prob) ? (prob > 0.5 ? 'long' : prob < 0.5 ? 'short' : 'flat') : 'flat')
         const qualified = row.highConf === true && Number.isFinite(confidence) && confidence >= threshold - 1e-9
           && Number.isFinite(prob) && (direction === 'long' || direction === 'short')
+        // Remember the strongest non-qualified row for the status/trace view so a
+        // low-confidence slot can be explained (`low_confidence`, confidence vs
+        // threshold, raw trinary probUp/probDown/probFlat) instead of a generic
+        // "model_unavailable / no_valid_forecast".  Display-only; no signal.
+        {
+          const candidateLow = {
+            confidence: Number.isFinite(confidence) ? confidence : null,
+            prob: Number.isFinite(prob) ? prob : null,
+            probUp: Number.isFinite(Number(row.probUp)) ? Number(row.probUp) : null,
+            probDown: Number.isFinite(Number(row.probDown)) ? Number(row.probDown) : null,
+            probFlat: Number.isFinite(Number(row.probFlat)) ? Number(row.probFlat) : null,
+            direction,
+            highConf: row.highConf === true,
+            threshold,
+            tsMs,
+          }
+          if (!info.best || (candidateLow.confidence ?? -1) > (info.best.confidence ?? -1)) info.best = candidateLow
+        }
         if (!qualified) { info.lowConf = true; continue }
         const version = rowVersion
         const candidate = {
@@ -421,7 +487,7 @@ function evaluateMacro({ cfg = {}, defs = [], now = Date.now() } = {}) {
 
   return {
     nowMs, targets, covered, deploy, liveStatus, report, profiles, threshold, tf, H, tfMs, span, slot, graceMs,
-    profileKey, signals, details, reasons, staleKeys, error, errorCode, rowsError, status, paths,
+    profileKey, signals, details, reasons, staleKeys, error, errorCode, rowsError, status, paths, analysis,
   }
 }
 
@@ -689,7 +755,7 @@ export function macroStatusView({ cfg = {}, defs = [], now = Date.now(), snapsho
       fallback: { active: false, from: 'macro', to: cfg?.fallbackEngine === 'flat' ? 'flat' : 'rules', reason: 'model_error' },
     }
   }
-  const { targets, deploy, liveStatus, report, profiles, threshold, tf, H, span, slot, graceMs, profileKey, signals, details, reasons, error } = ev
+  const { targets, deploy, liveStatus, report, profiles, threshold, tf, H, span, slot, graceMs, profileKey, signals, details, reasons, error, analysis } = ev
   const effectiveProfiles = profiles
   const models = macroModelsForStatus({ deploy, report, modelsDir: ev.paths.modelsDir, now: nowMs })
   const deployed = Boolean(deploy && deploy.active === true)
@@ -727,6 +793,8 @@ export function macroStatusView({ cfg = {}, defs = [], now = Date.now(), snapsho
         source: 'macro_live',
       }
     }
+    const why = reasons.get(target.key) ?? 'no_forecast'
+    const low = why === 'low_confidence' ? (analysis?.get(target.key)?.best ?? null) : null
     return {
       key: target.key,
       label: target.label,
@@ -740,13 +808,18 @@ export function macroStatusView({ cfg = {}, defs = [], now = Date.now(), snapsho
       validUntilMs: slot !== null && span !== null ? slot + span + graceMs : null,
       late: false,
       direction: 'flat',
+      lowConfidence: Boolean(low),
+      lowConfDirection: low?.direction ?? null,
       size: null,
       net: null,
       up: null,
       down: null,
       conviction: null,
-      confidence: null,
-      prob: null,
+      confidence: low?.confidence ?? null,
+      prob: low?.prob ?? null,
+      probUp: low?.probUp ?? null,
+      probDown: low?.probDown ?? null,
+      probFlat: low?.probFlat ?? null,
       highConf: false,
       threshold,
       valid: false,
@@ -754,9 +827,19 @@ export function macroStatusView({ cfg = {}, defs = [], now = Date.now(), snapsho
       // New non-signal reasons (UI maps to grey states): no_forecast /
       // low_confidence / awaiting_live / version_mismatch / expired /
       // deploy_inactive / unsupported. Never a tradable forecast.
-      reason: reasons.get(target.key) ?? 'no_forecast',
+      reason: why,
       source: 'macro',
     }
+  })
+  // Add display/sort metadata (liquidity from universe.json, heat from model
+  // attention/confidence). These are advisory ranking fields only; they never
+  // change signals, sizing, risk or execution.
+  forecasts.forEach((row, index) => {
+    const target = targets[index] ?? {}
+    row.liquidityUsd = Number.isFinite(Number(target.liquidityUsd)) ? Number(target.liquidityUsd) : null
+    row.liquidityRank = Number.isFinite(Number(target.liquidityRank)) ? Number(target.liquidityRank) : null
+    const conf = Number.isFinite(Number(row.confidence)) ? Number(row.confidence) : 0
+    row.heat = Number(((row.highConf === true ? 1 : 0) + conf).toFixed(6))
   })
   const validCount = signals.size
   const autoFallback = cfg.autoFallback !== false

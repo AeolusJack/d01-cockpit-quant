@@ -37,6 +37,7 @@ import { sessionInfo } from '../world/session.js'
 import { macroPaths } from './macro.js'
 import { resolveControlConfig } from './arbitration.js'
 import { featureContractFor } from '../models/catalog.mjs'
+import { attachExplanations, EXPLAIN_VERSION, EXPLAIN_SCHEMA } from './explain.js'
 
 export const TRACE_SCHEMA = 'd01.yuanxi.decision-trace.v1'
 export const TRACE_RING_MAX = 300
@@ -316,6 +317,13 @@ function collectContext({ snapshot = null, now = Date.now(), config = null } = {
   const forecasts = Array.isArray(status?.forecasts) ? status.forecasts : []
   const forecastByKey = new Map(forecasts.map(row => [String(row.key), row]))
   const coveredSet = new Set(Array.isArray(yx?.covered) ? yx.covered : [])
+  // task-56: v3 live inference (YS live_v3) may attach per-run evidence coverage /
+  // evidenceMode to forecast rows or live status. Only read what is actually there;
+  // absent fields stay null (never fabricated).
+  const statusEvidence = status?.evidenceCoverage ?? status?.macro?.evidenceCoverage ?? status?.evidence ?? null
+  const forecastEvidence = forecasts.find(f => f && (f.evidenceCoverage || f.evidenceMode)) ?? null
+  const perRunCoverage = forecastEvidence?.evidenceCoverage ?? statusEvidence ?? null
+  const evidenceMode = forecastEvidence?.evidenceMode ?? status?.evidenceMode ?? status?.macro?.evidenceMode ?? null
 
   const tradeEventsByKey = new Map()
   const notExecutedByKey = new Map()
@@ -376,17 +384,21 @@ function collectContext({ snapshot = null, now = Date.now(), config = null } = {
     const c = report?.evidenceCoverage ?? report?.data?.evidenceCoverage ?? report?.coverage?.evidence ?? null
     if (c && typeof c === 'object') reportCoverage = c
   } catch { reportCoverage = null }
+  const effectiveCoverage = reportCoverage ?? (perRunCoverage && typeof perRunCoverage === 'object' ? perRunCoverage : null)
   const evidence = {
-    available: reportCoverage != null,
-    source: reportCoverage != null ? 'model_report' : 'model_report_contract_only',
+    available: effectiveCoverage != null,
+    source: reportCoverage != null ? 'model_report' : (effectiveCoverage != null ? 'per_run_forecast_or_status' : 'model_report_contract_only'),
     featureGroups: featureContract?.groups ?? null,
     evidenceDim: featureContract?.evidenceDim ?? null,
     allEvidence: Boolean(featureContract?.allEvidence),
     inputDim: featureContract?.inputDim ?? null,
-    coverage: reportCoverage,
+    coverage: effectiveCoverage,
+    evidenceMode: evidenceMode ?? null,
     coverageNote: reportCoverage != null
       ? '来自模型 report 的 evidence coverage 摘要；逐样本/逐特征值不在 D-01 运行时暴露。'
-      : 'D-01 状态未持久化逐样本 evidence 覆盖（train/val/test tail/sparse 数值不在 trace 可读范围）；仅展示契约组维度/evidenceDim/report 可得摘要，不伪造覆盖数值。',
+      : effectiveCoverage != null
+        ? `来自本轮 live 预测/状态的 evidence 覆盖摘要（evidenceMode=${evidenceMode ?? effectiveCoverage?.evidenceMode ?? '—'}）；逐样本/逐特征值不在 D-01 运行时暴露，不伪造。`
+        : 'D-01 状态未持久化逐样本 evidence 覆盖（train/val/test tail/sparse 数值不在 trace 可读范围）；仅展示契约组维度/evidenceDim/report 可得摘要，不伪造覆盖数值。',
     note: 'Evidence Fabric 特征由训练/推理侧构造；trace 只展示契约组维度与可得摘要，不展示全量特征向量、不展示 attention 权重。',
   }
 
@@ -1070,7 +1082,7 @@ function summaryOf(trace) {
 // ---------------------------------------------------------------------------
 // Public API view
 // ---------------------------------------------------------------------------
-export function traceView({ snapshot = null, symbol = '', limit = TRACE_LIMIT_DEFAULT, now = Date.now(), config = null } = {}) {
+function traceViewCore({ snapshot = null, symbol = '', limit = TRACE_LIMIT_DEFAULT, now = Date.now(), config = null } = {}) {
   const lim = Math.max(1, Math.min(TRACE_LIMIT_MAX, Math.floor(Number(limit) || TRACE_LIMIT_DEFAULT)))
   const requested = String(symbol ?? '').trim().toUpperCase()
   const wantKey = requested && requested !== 'ALL' ? requested : ''
@@ -1139,6 +1151,36 @@ export function traceView({ snapshot = null, symbol = '', limit = TRACE_LIMIT_DE
     snapshot: { ts: ctx.snapshotTs, ageMs: ctx.ageMs, stale: ctx.stale },
     limits: { ...base.limits, returned: recent.length, symbols: symbols.length, current: current ? 1 : 0, ringStored: rawRing.length },
     errors: ctx.errors,
+  }
+}
+
+/**
+ * Public trace view + plain-language explanations (task-56).
+ *
+ * The raw trace chain (`inputs/model/arbitration/risk/plan/execution/outputs/
+ * updates`) is unchanged and stays the source of truth.  This wrapper is
+ * additive:
+ *   - `current.explain`            full plain-language explain for the selected symbol
+ *   - `recent[i].explain`          full explain for each returned ring entry
+ *   - `explain` (top level)        compact index: {version, schema, locale,
+ *                                  generatedAt, currentId, currentKey, recent:[...]}
+ * Pass `explain: '0'|false|'none'` to disable (existing fields/order unchanged;
+ * top-level `explain` is then null). `locale: 'zh'` (default) or `'en'`.
+ * Explanations are deterministic templates (explain.js), never an LLM call and
+ * never fabricated attention/CoT. A failure here must never break the trace.
+ */
+export function traceView(opts = {}) {
+  const view = traceViewCore(opts)
+  const locale = String(opts?.locale ?? 'zh').toLowerCase().startsWith('en') ? 'en' : 'zh'
+  const rawExplain = opts?.explain
+  const on = !(rawExplain === false || rawExplain === 0 || ['0', 'false', 'none', 'off', 'no'].includes(String(rawExplain ?? '').toLowerCase()))
+  if (!on) return { ...view, explain: null }
+  const now = Number.isFinite(Number(opts?.now)) ? Number(opts.now) : Date.now()
+  try {
+    return attachExplanations(view, { locale, now, enabled: true })
+  } catch {
+    // Plain-language layer is best-effort; the raw trace must always render.
+    return { ...view, explain: null }
   }
 }
 
