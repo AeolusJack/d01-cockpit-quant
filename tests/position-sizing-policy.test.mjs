@@ -5,23 +5,24 @@ import { performanceFromTrades, loadLiquidityMap } from '../packages/d01-quant/q
 
 const perp = { ...PERP_DEFAULTS, maxSymbolPct: 0.2, maxGrossPct: 1.5, minNotional: 25 }
 
-test('auto sizing: 6 U book gets a meaningful single-symbol notional (not dust); recommended ~15%', () => {
+test('auto sizing: 6 U book recommended ~15%, but the fixed single-position minimum ratio (20%) raises target to 1.2U (not dust)', () => {
   const rec = recommendedPositionPct({ equity: 6, liquidityUsd: 50e6 })
   assert.equal(rec.pct, 0.15)
   assert.deepEqual(rec.band, [0.05, 0.3])
   const plan = sizeEntry({ equity: 6, price: 100, stopDistance: 20, leverage: 10, perp, positionMode: 'auto', liquidityUsd: 50e6, performance: null })
   assert.ok(plan.qty > 0)
-  assert.equal(plan.notional, 0.9)
+  assert.equal(plan.notional, 1.2)
   assert.ok(plan.notional >= 0.5, `expected a meaningful notional, got ${plan.notional}`)
   assert.equal(plan.positionPolicy.mode, 'auto')
   assert.equal(plan.positionPolicy.requestedPct, 0.15)
-  assert.equal(plan.positionPolicy.targetNotional, 0.9)
+  assert.equal(plan.positionPolicy.targetNotional, 1.2)
+  assert.equal(plan.positionPolicy.minSinglePositionPct, 0.2)
 })
 
-test('manual dial: 15% of 6 U = 0.9 U notional (margin 0.09 U at 10x); 40% is allowed and bigger', () => {
+test('manual dial: 15% of 6 U is raised to fixed min 20% = 1.2U (margin 0.12U, not 0.09U); 40% is allowed and bigger', () => {
   const a = sizeEntry({ equity: 6, price: 100, stopDistance: 20, leverage: 10, perp, positionMode: 'manual', singlePositionPct: 0.15, liquidityUsd: 50e6 })
-  assert.equal(a.notional, 0.9)
-  assert.equal(a.margin, 0.09)
+  assert.equal(a.notional, 1.2)
+  assert.equal(a.margin, 0.12)
   assert.equal(a.positionPolicy.mode, 'manual')
   const b = sizeEntry({ equity: 6, price: 100, stopDistance: 20, leverage: 10, perp, positionMode: 'manual', singlePositionPct: 0.40, liquidityUsd: 50e6 })
   assert.equal(b.notional, 2.4)

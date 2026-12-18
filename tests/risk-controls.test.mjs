@@ -58,16 +58,21 @@ test('engine reads the dialed limits each tick (no restart): maxPositions, coold
   assert.match(engine, /JSON\.stringify\(config\) === JSON\.stringify\(loadConfig\(\)\)/)
 })
 
-test('entry threshold & risk budget dials actually change calculations', () => {
+test('entry threshold dial; small book uses min-ratio floor over risk-hard-cap; large book risk-hard-cap still binds', () => {
   assert.equal(controlEntryThreshold({ mode: 'model_primary' }, 0.24), 0.24)
   assert.equal(controlEntryThreshold({ mode: 'model_primary', entryThreshold: 0.4 }, 0.24), 0.4)
   assert.equal(controlEntryThreshold({ mode: 'blend', blendThreshold: 0.3, entryThreshold: 0.5 }, 0.24), 0.5)
 
   const perp = { ...PERP_DEFAULTS, maxSymbolPct: 0.2, maxGrossPct: 1.5, minNotional: 25, smallBookRiskPct: 0.01, mediumBookRiskPct: 0.02, riskHardCapMult: 1 }
+  // Small book (6U < smallBookUsd 100): fixed min ratio 20% = 1.2U wins; risk-hard cap is
+  // lifted to at least the min target so a 6U book is not permanently skipped.
   const tight = sizeEntry({ equity: 6, price: 100, stopDistance: 20, leverage: 10, perp, positionMode: 'auto', liquidityUsd: 50e6 })
-  assert.equal(tight.notional, 0.3) // risk hard cap: 6 * 1% * 1 * (100/20) = 0.3 U, binds before target 0.9 U
+  assert.equal(tight.notional, 1.2)
   const looser = sizeEntry({ equity: 6, price: 100, stopDistance: 20, leverage: 10, perp: { ...perp, riskHardCapMult: 2 }, positionMode: 'auto', liquidityUsd: 50e6 })
-  assert.equal(looser.notional, 0.6) // 6 * 1% * 2 * 5 = 0.6 U
-  const floor = sizeEntry({ equity: 6, price: 100, stopDistance: 20, leverage: 10, perp: { ...perp, riskHardCapMult: 2, smallBookRiskPct: 0.05 }, positionMode: 'auto', liquidityUsd: 50e6 })
-  assert.equal(floor.notional, 0.9) // default 5% floor: hard cap 3 U, auto target 15% = 0.9 U
+  assert.equal(looser.notional, 1.2)
+  // Large book (1000U): auto rec 8% = 80U target; 1% risk × 1 × (100/20)=50U hard cap binds.
+  const largeTight = sizeEntry({ equity: 1000, price: 100, stopDistance: 20, leverage: 10, perp, positionMode: 'auto', liquidityUsd: 50e6 })
+  assert.equal(largeTight.notional, 50)
+  const largeLooser = sizeEntry({ equity: 1000, price: 100, stopDistance: 20, leverage: 10, perp: { ...perp, riskHardCapMult: 2 }, positionMode: 'auto', liquidityUsd: 50e6 })
+  assert.equal(largeLooser.notional, 80) // hard cap 100U > target 80U
 })

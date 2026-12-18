@@ -64,7 +64,7 @@ test('playbook is wired: engine applies per-symbol conviction/size/stop/block, s
   const paper = readFileSync(new URL('../packages/d01-quant/quant/paper.js', import.meta.url), 'utf8')
   const portfolio = readFileSync(new URL('../packages/d01-quant/quant/portfolio.js', import.meta.url), 'utf8')
   assert.match(engine, /import \{ evaluatePlaybook \} from '\.\/playbook\.js'/)
-  assert.match(engine, /const playbook = evaluatePlaybook\(\{ now: Date\.now\(\), instruments, config \}\)/)
+  assert.match(engine, /playbook = evaluatePlaybook\(\{ now: Date\.now\(\), instruments, config \}\)/)
   assert.match(engine, /weekend_reversion_chase/)
   assert.match(engine, /volume_retest_failed/)
   assert.match(engine, /us_volatile_chase_guard/)

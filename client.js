@@ -3247,7 +3247,7 @@ h('div', { style: { height: '100%', width: `${(Math.max(0, Math.min(1, value)) *
             )
             : h('div', { style: { fontSize: 10, color: MUTED, padding: '8px 0 2px' } }, '交易所当前没有合约持仓。'),
           h('div', { 'data-live-dial-note': 'true', style: { fontSize: 9.5, color: MUTED, lineHeight: 1.6 } },
-            '仓位拨盘对新的实盘开仓生效（按交易所真实权益 / 流动性 / 胜率；仍受风控、最小名义、交易所合约步长与确认约束）。已有实盘持仓不重开 / 不加仓；实际下单会按合约最小步长取整（例如目标 0.9U 可能落成 0.56U 的 1 张 DOT）。'),
+            '仓位拨盘对新的实盘开仓生效（按交易所真实权益 / 流动性 / 胜率；仍受风控、最小名义、交易所合约步长与确认约束）。已有实盘持仓不重开 / 不加仓。新开按合约步长「就近取整，少填超过 10% 则向上取一手；单笔不得低于最小比例/最小名义下限 90%」——避免目标 30% 被步长向下切成 0.09U 保证金碎仓；若一手就超过目标 1.75×，则跳过（不放大）。'),
           sizingDial,
         )
       }
@@ -8232,6 +8232,12 @@ function TacticalPanel({ state, t, compact = false }) {
         hint: '其它市场最大占比（商品等）；防止冷门品种过度集中。', example: '40%×6=2：最多 2 个其它市场新仓；推荐 40%。' },
       { id: 'manualNotionalUsd', group: 'allocation', path: ['sizing', 'manualNotionalUsd'], label: '固定单笔名义（0=按百分比）', unit: 'U', min: 0, max: 1000000, step: 100, rec: 0,
         hint: '>0：新开目标名义 = 此 U 数（再乘市场/时段/对冲乘数），忽略上方 auto/手动%目标；适合面值从几 U 到几百 U、几千 U、几万 U 的不同资金规模。仍受单标的/总敞口/流动性/最小名义约束，自动/手动均可生效；0=按上方拨盘。', example: '0=按 30% 目标；50→每笔目标 50U（1000U 账户）；5000→每笔 5000U（10万U 账户）；50000→每笔 5万U（需相应权益/流动性/上限；会受 maxSymbolPct/maxGrossPct/流动性上限约束）。' },
+      { id: 'minSinglePositionPct', group: 'allocation', path: ['sizing', 'minSinglePositionPct'], label: '单标的仓位最小比例（固定死）', unit: '%权益', min: 5, max: 50, step: 1, scale: 100, rec: 20,
+        hint: '硬下限（%模式/auto/手动都生效）：目标名义不低于 权益×此比例；hedge/weekend/时段乘数把目标压低时也会被抬回这个下限；低于下限 90% 的碎仓直接跳过，不再开 0.09U 保证金的小单。小资金（<smallBookUsd）以比例为主。', example: '20%：权益 5.84U → 每笔目标 ≥1.17U；手动 30%（1.75U）时按 30%；若对冲/周末乘数把它压到 0.5U → 抬回 1.17U；COIN 目标 1.75U → 一手 0.01≈0.92U 太小 → 取 0.02≈1.85U（保证金≈0.18U，不再 0.09U）。推荐 20%。' },
+      { id: 'smallBookUsd', group: 'allocation', path: ['sizing', 'smallBookUsd'], label: '小资金阈值（低于=比例优先）', unit: 'U', min: 20, max: 1000, step: 20, rec: 100,
+        hint: '权益 < 此值：小资金，按「最小比例」为主，不套用大资金的固定美元下限；权益 ≥ 此值：大资金，固定名义模式还会启用 minSinglePositionUsd 绝对下限。', example: '100U：5.84U / 50U 账户按比例（20% 下限）；≥100U 账户的固定名义（如填 5U）会被 minSinglePositionUsd=25U 抬到 25U。推荐 100U。' },
+      { id: 'minSinglePositionUsd', group: 'allocation', path: ['sizing', 'minSinglePositionUsd'], label: '大资金/固定名义 · 单标的最小名义', unit: 'U', min: 0, max: 1000, step: 5, rec: 25,
+        hint: '仅当 权益≥smallBookUsd 且用固定名义（manualNotionalUsd>0）时生效：固定名义目标不低于此 U 数；%模式仍以 minSinglePositionPct 为准（大资金 20% 通常已远大于此值）。小资金账户不受此美元下限限制。', example: '25U：1000U 账户填固定 5U → 实际目标 25U（避免大账户开 5U 碎片）；100U 账户仍可按 20% 比例；推荐 25U。' },
       { id: 'trendAlignEnabled', group: 'trend', path: ['trendAlign', 'enabled'], label: '阶段趋势对齐（上升→多 / 下降→空）', kind: 'select', bool: true, options: ['on', 'off'], rec: 'on',
         hint: '开启后覆盖 model_primary 的 12h 宏观方向：trendUp→做多、trendDown→做空（仍需经典净分 classicNet 同向且 ≥ 阈值）；趋势但经典未确认→观望；非趋势（shock/range/squeeze）默认观望。只影响新开，旧仓不自动反手。', example: '趋势上涨：若经典净分为正且≥0.08 → 做多（如 LDO +0.218、FLOKI +0.204）；不再因为 12h 模型空而显示/做空。趋势下跌：经典净分≤-0.08 → 做空（BTC -0.195、INJ -0.153）。推荐开启。' },
       { id: 'trendMinClassic', group: 'trend', path: ['trendAlign', 'minClassic'], label: '趋势对齐 · 经典净分门槛', unit: '|net|', min: 0, max: 0.5, step: 0.01, rec: 0.08,

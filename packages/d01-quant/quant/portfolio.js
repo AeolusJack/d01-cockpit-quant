@@ -162,7 +162,7 @@ export function recommendedPositionPct({ equity = 0, liquidityUsd = null, perfor
 }
 
 export function sizeEntry({ equity, price, stopDistance, perp = PERP_DEFAULTS, leverage, regime, openCount = 0, grossUsed = 0, riskPerTrade = 0.01, maxPositions = 6, maxLeverage = 1.5, bias = 1, source = 'auto', riskRoom = Infinity,
-  positionMode = 'risk', singlePositionPct = 0, minPositionPct = 0.05, maxPositionPct = 0.30, liquidityUsd = null, maxVolumeParticipationPct = 0.0005, performance = null, exposureMult = 1, manualNotionalUsd = 0 }) {
+  positionMode = 'risk', singlePositionPct = 0, minPositionPct = 0.05, maxPositionPct = 0.30, liquidityUsd = null, maxVolumeParticipationPct = 0.0005, performance = null, exposureMult = 1, manualNotionalUsd = 0, minSinglePositionPct = 0.20, minSinglePositionUsd = 25, smallBookUsd = 100 }) {
   const eq = Number(equity)
   const entry = num(price)
   const stop = num(stopDistance)
@@ -189,6 +189,15 @@ export function sizeEntry({ equity, price, stopDistance, perp = PERP_DEFAULTS, l
   let positionPolicy = null
   let cappedByPolicy = null
   const fixedNotional = Math.max(0, Number(manualNotionalUsd) || 0)
+  // Hard single-position floor:
+  //  - small book (< smallBookUsd, default 100U): ratio-first — target is never
+  //    below equity × minSinglePositionPct (default 20%); a few-U/几十-U account
+  //    must not receive dust orders from hedge/weekend multipliers or lot floors.
+  //  - larger book / fixed-USD mode: also enforce an absolute minSinglePositionUsd
+  //    (default 25U) so fixed notional isn't set to a meaningless 5U on a big account.
+  const minSinglePct = Math.max(0, Math.min(1, num(minSinglePositionPct, 0.20)))
+  const smallBook = eq < Math.max(1, num(smallBookUsd, 100))
+  const usdFloor = Math.max(0, num(minSinglePositionUsd, 25))
   if (positionMode === 'auto' || positionMode === 'manual' || fixedNotional > 0) {
     const minPct = Math.max(0.02, Math.min(0.30, Number(minPositionPct) || 0.05))
     const maxPct = Math.max(minPct, Math.min(0.60, Number(maxPositionPct) || 0.30))
@@ -203,13 +212,31 @@ export function sizeEntry({ equity, price, stopDistance, perp = PERP_DEFAULTS, l
     const liq = Number(liquidityUsd)
     const liquidityCapUsd = liq > 0 ? liq * Math.max(0.0001, Math.min(0.02, Number(maxVolumeParticipationPct) || 0.0005)) : null
     const exposure = Math.max(0.1, Math.min(1.5, num(exposureMult, 1)))
-    let targetNotional = (fixedNotional > 0 ? fixedNotional : eq * pct) * exposure
+    let targetNotional
+    let minTargetNotional
+    if (fixedNotional > 0) {
+      targetNotional = fixedNotional * exposure
+      minTargetNotional = smallBook ? 0 : usdFloor
+      targetNotional = Math.max(targetNotional, minTargetNotional)
+    } else {
+      targetNotional = eq * pct * exposure
+      // Small book: ratio-first hard floor. Larger book: use the USD floor
+      // (minSinglePositionUsd) instead of a % floor, so a large account isn't
+      // forced into 20% of equity per symbol (which would also fight the
+      // liquidity/symbol/gross caps).
+      minTargetNotional = smallBook ? eq * minSinglePct : usdFloor
+      targetNotional = Math.max(targetNotional, minTargetNotional)
+    }
     if (liquidityCapUsd != null) {
       if (liquidityCapUsd < eq * minPct) {
         return { qty: 0, reason: 'liquidity-too-low', liquidityUsd: liq, liquidityCapUsd: round(liquidityCapUsd, 2), minLiquidityNeededUsd: round(eq * minPct / Math.max(0.0001, Number(maxVolumeParticipationPct) || 0.0005), 0),
           positionPolicy: { mode: positionMode, requestedPct: pct, band: [minPct, maxPct], base: rec?.base ?? null, liquidityMult: rec?.liquidityMult ?? null, performanceMult: rec?.performanceMult ?? null, samples: rec?.samples ?? 0, winRate: rec?.winRate ?? null, liquidityCapUsd: round(liquidityCapUsd, 2) } }
       }
       if (liquidityCapUsd < targetNotional) { targetNotional = liquidityCapUsd; cappedByPolicy = 'liquidity-cap' }
+      if (minTargetNotional > 0 && targetNotional < minTargetNotional) {
+        return { qty: 0, reason: 'liquidity-below-min-position', liquidityUsd: liq, liquidityCapUsd: round(liquidityCapUsd, 2), minTargetNotional: round(minTargetNotional, 2),
+          positionPolicy: { mode: fixedNotional > 0 ? 'fixed' : positionMode, requestedPct: pct, targetNotional: round(targetNotional, 2), minSinglePositionPct: minSinglePct, minSinglePositionUsd: usdFloor, smallBookUsd: num(smallBookUsd, 100), minTargetNotional: round(minTargetNotional, 2), cappedBy: 'liquidity-cap' } }
+      }
     }
     if (positionMode === 'manual' || fixedNotional > 0) {
       // The human dial is authoritative (bounded by liquidity/symbol/gross caps
@@ -220,12 +247,17 @@ export function sizeEntry({ equity, price, stopDistance, perp = PERP_DEFAULTS, l
       // (risk > 2× the effective per-trade risk budget) caps it; liquidity and
       // symbol/gross caps below still apply.
       const hardMult = Math.max(1, Math.min(5, num(perp.riskHardCapMult, 2)))
-      const riskHardCapNotional = eq * effectiveRisk * hardMult * entry / stop
+      // Small book: the fixed minimum ratio (minSinglePositionPct) wins over the
+      // auto risk-hard cap — otherwise a 6U book with 1% risk could never reach
+      // its 20% minimum and would always be skipped. Large books keep the cap.
+      const rawRiskHardCap = eq * effectiveRisk * hardMult * entry / stop
+      const riskHardCapNotional = smallBook ? Math.max(minTargetNotional, rawRiskHardCap) : rawRiskHardCap
       qty = Math.min(targetNotional, riskHardCapNotional) / entry
       if (riskHardCapNotional < targetNotional) cappedByPolicy = 'risk-hard-cap'
     }
     positionPolicy = {
       mode: fixedNotional > 0 ? 'fixed' : positionMode, requestedPct: round(pct, 4), band: [minPct, maxPct], manualNotionalUsd: fixedNotional > 0 ? fixedNotional : 0,
+      minSinglePositionPct: minSinglePct, minSinglePositionUsd: usdFloor, smallBookUsd: num(smallBookUsd, 100), minTargetNotional: round(minTargetNotional, 2),
       base: rec?.base ?? null, liquidityMult: rec?.liquidityMult ?? null, performanceMult: rec?.performanceMult ?? null,
       samples: rec?.samples ?? 0, winRate: rec?.winRate ?? null,
       targetNotional: round(targetNotional, 2), exposureMult: round(exposure, 2), liquidityUsd: liq > 0 ? liq : null, liquidityCapUsd: liquidityCapUsd == null ? null : round(liquidityCapUsd, 2),
@@ -254,7 +286,13 @@ export function sizeEntry({ equity, price, stopDistance, perp = PERP_DEFAULTS, l
   // position; scale it down to 5% of equity for small/medium books.
   const minNotional = eq < 100 ? Math.min(configuredMin, eq < 20 ? 0.25 : 0.5) : Math.min(configuredMin, Math.max(1, eq * 0.05))
   qty = Math.floor(qty * 1e8) / 1e8
-  if (!(qty > 0) || qty * entry < minNotional) return { qty: 0, reason: 'below-min-notional' }
+  if (!(qty > 0) || qty * entry < minNotional - 0.01) return { qty: 0, reason: 'below-min-notional' }
+  // Never fill a position materially below the minimum single-position target
+  // (ratio floor for % mode / USD floor for fixed mode on larger books). If
+  // liquidity/symbol/gross caps push it below 90% of that floor → skip instead
+  // of opening a dust order the user explicitly does not want.
+  const minTarget = Number(positionPolicy?.minTargetNotional) || 0
+  if (minTarget > 0 && qty * entry < minTarget * 0.9) return { qty: 0, reason: 'below-min-position-target', minTargetNotional: minTarget, cappedBy, positionPolicy }
   return {
     qty: round(qty, 8),
     notional: round(qty * entry, 2),

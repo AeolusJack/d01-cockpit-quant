@@ -190,13 +190,30 @@ function floorTo(value, step) {
 }
 
 /** Base units → whole contracts, respecting lotSz and minSz. */
-export async function contractsFor(key, baseQty) {
-  const spec = await contractOf(key)
-  if (!(spec?.ctVal > 0)) return null
+export function roundContractLots(baseQty, spec, { round = 'floor', minFillRatio = 0.9, maxOvershoot = 1.75 } = {}) {
+  if (!(spec?.ctVal > 0) || !(spec?.lotSz > 0) || !(Number(baseQty) > 0)) return null
   const raw = Number(baseQty) / spec.ctVal
+  if (round === 'nearest') {
+    // Entries: nearest lot; if that underfills >10% of target, take the next lot
+    // up; never take a lot that overshoots the target by >maxOvershoot (e.g. a
+    // 4.5U BTC lot for a 1.7U target is skipped, not silently opened 2.6× big).
+    const nearest = Math.round(raw / spec.lotSz) * spec.lotSz
+    const ceil = Math.ceil(raw / spec.lotSz) * spec.lotSz
+    let lots = nearest
+    if (lots < raw * minFillRatio || lots < spec.minSz) lots = ceil
+    if (lots < spec.minSz) lots = spec.minSz
+    if (Number(lots) * spec.ctVal > Number(baseQty) * maxOvershoot) return null
+    return Number(lots.toFixed(8))
+  }
   const lots = floorTo(raw, spec.lotSz)
   if (!(lots >= spec.minSz)) return null
   return Number(lots.toFixed(8))
+}
+
+export async function contractsFor(key, baseQty, options = {}) {
+  const spec = await contractOf(key)
+  if (!(spec?.ctVal > 0)) return null
+  return roundContractLots(baseQty, spec, options)
 }
 
 export async function setLeverage(key, leverage, mgnMode = 'isolated') {
@@ -219,7 +236,10 @@ export async function marketOrder({ key, side, qty, reduceOnly = false, clientOr
   if (!canSend?.()) return { ok: false, error: '提交授权失效' }
   const spec = await contractOf(key)
   if (!spec) return { ok: false, error: `OKX 未上架 ${instIdOf(key)}；该标的只观察，不在 OKX 下单` }
-  const sz = await contractsFor(key, qty)
+  // Closing must floor to whole lots (never exceed the position); opening uses
+  // nearest/next-up lot so a manual 30% target isn't silently cut to a 0.09U
+  // margin dust fill by lot-step flooring (COIN .01898→.01, SOL .026→.02).
+  const sz = await contractsFor(key, qty, reduceOnly ? { round: 'floor' } : { round: 'nearest', minFillRatio: 0.9, maxOvershoot: 1.75 })
   if (!sz) return { ok: false, error: `OKX 最小 ${spec.minSz} 张（约 ${(spec.minSz * spec.ctVal).toFixed(4)} ${spec.ccy}），当前分配不足` }
   const config = loadConfig()
   const mgnMode = config.margin?.mode === 'cross' ? 'cross' : 'isolated'

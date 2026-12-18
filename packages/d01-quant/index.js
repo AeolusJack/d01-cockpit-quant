@@ -1907,6 +1907,9 @@ export function apply(ctx) {
       if (num(bs.profitLockTriggerPct) !== undefined) sizing.profitLockTriggerPct = clamp(bs.profitLockTriggerPct, 5, 100, 20)
       if (num(bs.profitLockRatioPct) !== undefined) sizing.profitLockRatioPct = clamp(bs.profitLockRatioPct, 10, 100, 50)
       if (num(bs.manualNotionalUsd) !== undefined) sizing.manualNotionalUsd = clamp(bs.manualNotionalUsd, 0, 1000000, 0)
+      if (num(bs.minSinglePositionPct) !== undefined) sizing.minSinglePositionPct = clamp(bs.minSinglePositionPct, 0.05, 0.50, 0.20)
+      if (num(bs.minSinglePositionUsd) !== undefined) sizing.minSinglePositionUsd = clamp(bs.minSinglePositionUsd, 0, 5000, 25)
+      if (num(bs.smallBookUsd) !== undefined) sizing.smallBookUsd = clamp(bs.smallBookUsd, 10, 5000, 100)
       if (num(sizing.maxPositionPct) !== undefined && num(sizing.minPositionPct) !== undefined && sizing.maxPositionPct < sizing.minPositionPct) sizing.maxPositionPct = sizing.minPositionPct
       if (num(body?.entryThreshold) !== undefined) {
         const entryThreshold = clamp(body.entryThreshold, 0.05, 0.9, 0.24)

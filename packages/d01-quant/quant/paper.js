@@ -455,6 +455,9 @@ export function step(state, updates, { threshold = PAPER_DEFAULTS.threshold, ts 
       performance: sizing?.performance?.[update.key] ?? null,
       exposureMult: sizing?.exposureMultByKey?.[update.key] ?? sizing?.exposureMult ?? 1,
       manualNotionalUsd: override?.manualNotionalUsd ?? sizing?.manualNotionalUsd ?? 0,
+      minSinglePositionPct: sizing?.minSinglePositionPct ?? 0.20,
+      minSinglePositionUsd: sizing?.minSinglePositionUsd ?? 25,
+      smallBookUsd: sizing?.smallBookUsd ?? 100,
     })
     const qty = plan.qty
     if (!(qty > 0)) continue
