@@ -1080,7 +1080,7 @@ function createStore(initial) {
         h('div', { style: { display: 'flex', justifyContent: 'space-between', fontSize: 9.5, color: MUTED } },
           h('span', null, label.left), h('span', null, label.right)),
         h('div', { style: { height: 5, borderRadius: 3, background: LINE, overflow: 'hidden' } },
-          h('div', { style: { height: '100%', width: `${Math.round(Math.max(0, Math.min(1, value)) * 100)}%`, background: color } })),
+h('div', { style: { height: '100%', width: `${(Math.max(0, Math.min(1, value)) * 100).toFixed(1)}%`, background: color } })),
       )
     }
 
@@ -1222,8 +1222,11 @@ function createStore(initial) {
       const changePct = liveAccount ? runPct : (Number.isFinite(Number(progress?.changePct)) ? Number(progress.changePct) : runPct)
       const tpGoal = Number(session.goals?.profitPct)
       const slGoal = Number(session.goals?.lossPct)
-      const liveProgressToProfit = tpGoal > 0 ? Math.max(0, Math.min(100, (changePct / tpGoal) * 100)) : (progress?.progressToProfit ?? 0)
-      const liveProgressToLoss = slGoal > 0 ? Math.max(0, Math.min(100, (-changePct / slGoal) * 100)) : (progress?.progressToLoss ?? 0)
+      // ProgressBar expects a 0..1 FRACTION (it multiplies by 100 for width).
+      // Do NOT multiply by 100 here: 0.20% / 23% must be 0.0087 → ~1% width,
+      // not 0.87 → clamped to 100%/89%. (1.0.76 regression: bar filled instantly.)
+      const liveProgressToProfit = tpGoal > 0 ? Math.max(0, Math.min(1, changePct / tpGoal)) : Math.max(0, Math.min(1, Number(progress?.progressToProfit ?? 0)))
+      const liveProgressToLoss = slGoal > 0 ? Math.max(0, Math.min(1, -changePct / slGoal)) : Math.max(0, Math.min(1, Number(progress?.progressToLoss ?? 0)))
       const tpRight = `${Math.max(0, changePct).toFixed(2)}% / ${Number.isFinite(tpGoal) ? tpGoal : '—'}%`
       const slRight = `${Math.max(0, -changePct).toFixed(2)}% / ${Number.isFinite(slGoal) ? slGoal : '—'}%`
       // 指标单元：标签行（帮助符只跟在标签旁，带 title/aria-label）+ 数值行（右对齐、等宽、单行省略）。
