@@ -1431,6 +1431,45 @@ function createStore(initial) {
       const bookPositions = Array.isArray(stats.book?.positions) ? stats.book.positions : (Array.isArray(stats.openPositions) ? stats.openPositions : [])
       const bookByKey = new Map(bookPositions.map(p => [String(p.key ?? ''), p]))
       const equity = liveAccount ? (Number.isFinite(remoteData?.equity) ? remoteData.equity : (Number.isFinite(remoteData?.available) ? remoteData.available : (stats.equity ?? 0))) : (stats.equity ?? 0)
+      const sizingDial = (() => {
+          const eqNow = Number((liveAccount ? equity : stats.equity) ?? equity) || 0
+          const levNow = Math.max(1, Number(snapshot.config?.margin?.leverage ?? 10))
+          const autoBase = eqNow > 0 && eqNow < 20 ? 15 : eqNow < 100 ? 12 : eqNow < 1000 ? 10 : eqNow < 10000 ? 8 : 6
+          const allPct = Number(sizingCfg.minPositionPct ?? 0.05) * 100
+          const bandMax = Number(sizingCfg.maxPositionPct ?? 0.30) * 100
+          const manualMax = 40
+          return h('div', { 'data-sizing-dial': 'true', style: { border: `1px solid ${LINE}`, borderRadius: 9, padding: '8px 10px', background: 'rgba(255,255,255,0.55)', display: 'flex', flexDirection: 'column', gap: 6 } },
+            h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+              h('span', { style: { fontSize: 10.5, fontWeight: 650, color: INK } }, '仓位拨盘 · 单标的占权益'),
+              h('span', { style: { fontSize: 9, color: MUTED } }, `当前权益 ${fmtMoney(eqNow)} U · ${levNow}x · 自动范围 ${allPct.toFixed(0)}%–${bandMax.toFixed(0)}% · 手动上限 ${manualMax}%`),
+              h('span', { style: { marginLeft: 'auto', display: 'flex', gap: 4 } },
+                h(Chip, { active: dialMode === 'auto', onClick: () => { setDialMode('auto'); setDialMsg('') } }, '自动推荐'),
+                h(Chip, { active: dialMode === 'manual', onClick: () => { setDialMode('manual'); setDialMsg('') } }, '手动拨盘')),
+            ),
+            dialMode === 'auto'
+              ? h('div', { style: { fontSize: 9.5, color: MUTED, lineHeight: 1.55 } }, `自动建议：当前小资金档约 ${autoBase}% / 标的（≈ ${fmtMoney(eqNow * autoBase / 100)} U 名义，${levNow}x 占用保证金 ≈ ${fmtMoney(eqNow * autoBase / 100 / levNow)} U）；实际按资金档 × 24h 流动性档 × 近 8 笔完整交易胜率调整，并受 24h 成交额×0.05% 与 ${allPct.toFixed(0)}%–${bandMax.toFixed(0)}% 区间约束。大资金遇到低流动性标的会自动降档，低于下限则跳过，避免滑点。`)
+              : h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+                h('span', { style: { fontSize: 9.5, color: MUTED } }, '手动'),
+                h('input', { type: 'range', min: 5, max: manualMax, step: 1, value: dialPct, 'data-sizing-dial-range': 'true', onChange: event => { setDialPct(Number(event.target.value)); setDialMsg('') }, style: { flex: 1, minWidth: 180, accentColor: BRAND } }),
+                h('b', { 'data-sizing-dial-value': 'true', style: { fontSize: 13, minWidth: 42, textAlign: 'right', fontVariantNumeric: 'tabular-nums' } }, `${dialPct}%`),
+                h('span', { style: { fontSize: 9, color: MUTED } }, `≈ ${fmtMoney(eqNow * dialPct / 100)} U 名义 · 保证金 ≈ ${fmtMoney(eqNow * dialPct / 100 / levNow)} U`)),
+            h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+              h('button', {
+                type: 'button', 'data-sizing-dial-save': 'true', disabled: dialBusy,
+                onClick: async () => {
+                  setDialBusy(true); setDialMsg('')
+                  try {
+                    const res = await postJson('plan/apply', { positionMode: dialMode, singlePositionPct: dialPct / 100 })
+                    setDialMsg(res?.ok ? `已保存：${dialMode === 'auto' ? '自动推荐' : `手动 ${dialPct}%`}（下一笔新开仓生效，已有持仓不动）` : `保存失败：${res?.error ?? '未知错误'}`)
+                  } catch (error) { setDialMsg(`保存失败：${String(error?.message ?? error)}`) } finally { setDialBusy(false) }
+                },
+                style: { fontSize: 10, fontWeight: 650, padding: '4px 11px', borderRadius: 7, border: `1px solid ${BRAND}`, background: dialBusy ? MUTED : BRAND, color: '#fff', cursor: dialBusy ? 'wait' : 'pointer' },
+              }, dialBusy ? '保存中…' : '保存拨盘'),
+              dialMsg ? h('span', { 'data-sizing-dial-msg': 'true', style: { fontSize: 9, color: dialMsg.startsWith('已保存') ? DOWN : UP } }, dialMsg) : null,
+              h('span', { style: { fontSize: 8.8, color: MUTED } }, '推荐 10%–18%；小资金取 15% 左右，不要小到尘埃；手动可到 40%，越大止损亏损越大。作用于下一笔新开仓；已有持仓/风控减仓不重开。'),
+            ),
+          )
+        })()
       if (liveAccount) {
         const available = Number.isFinite(remoteData?.available) ? remoteData.available : equity
         return h(Section, { title: '实盘账户与持仓', hint: '只显示 OKX 交易所实时权益与真实持仓，不再混用纸面账本' },
@@ -1462,6 +1501,9 @@ function createStore(initial) {
               })
             )
             : h('div', { style: { fontSize: 10, color: MUTED, padding: '8px 0 2px' } }, '交易所当前没有合约持仓。'),
+          h('div', { 'data-live-dial-note': 'true', style: { fontSize: 9.5, color: MUTED, lineHeight: 1.6 } },
+            '仓位拨盘对新的实盘开仓生效（按交易所真实权益 / 流动性 / 胜率；仍受风控、最小名义、交易所合约步长与确认约束）。已有实盘持仓不重开 / 不加仓；实际下单会按合约最小步长取整（例如目标 0.9U 可能落成 0.56U 的 1 张 DOT）。'),
+          sizingDial,
         )
       }
       const base = session.baselineEquity ?? equity
@@ -1500,45 +1542,7 @@ function createStore(initial) {
         h('div', { style: { fontSize: 9.5, color: MUTED, display: 'flex', gap: 8, flexWrap: 'wrap' } },
           h('span', null, `${t('account.plan')}: ${t('account.perSymbol')} ≤ ${totals.maxSymbolPct ?? 20}% · ${t('account.grossCap')} ≤ ${totals.maxGrossPct ?? 150}%`),
         ),
-        (() => {
-          const eqNow = Number(stats.equity ?? equity) || 0
-          const levNow = Math.max(1, Number(snapshot.config?.margin?.leverage ?? 10))
-          const autoBase = eqNow > 0 && eqNow < 20 ? 15 : eqNow < 100 ? 12 : eqNow < 1000 ? 10 : eqNow < 10000 ? 8 : 6
-          const allPct = Number(sizingCfg.minPositionPct ?? 0.05) * 100
-          const bandMax = Number(sizingCfg.maxPositionPct ?? 0.30) * 100
-          const manualMax = 40
-          return h('div', { 'data-sizing-dial': 'true', style: { border: `1px solid ${LINE}`, borderRadius: 9, padding: '8px 10px', background: 'rgba(255,255,255,0.55)', display: 'flex', flexDirection: 'column', gap: 6 } },
-            h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
-              h('span', { style: { fontSize: 10.5, fontWeight: 650, color: INK } }, '仓位拨盘 · 单标的占权益'),
-              h('span', { style: { fontSize: 9, color: MUTED } }, `当前权益 ${fmtMoney(eqNow)} U · ${levNow}x · 自动范围 ${allPct.toFixed(0)}%–${bandMax.toFixed(0)}% · 手动上限 ${manualMax}%`),
-              h('span', { style: { marginLeft: 'auto', display: 'flex', gap: 4 } },
-                h(Chip, { active: dialMode === 'auto', onClick: () => { setDialMode('auto'); setDialMsg('') } }, '自动推荐'),
-                h(Chip, { active: dialMode === 'manual', onClick: () => { setDialMode('manual'); setDialMsg('') } }, '手动拨盘')),
-            ),
-            dialMode === 'auto'
-              ? h('div', { style: { fontSize: 9.5, color: MUTED, lineHeight: 1.55 } }, `自动建议：当前小资金档约 ${autoBase}% / 标的（≈ ${fmtMoney(eqNow * autoBase / 100)} U 名义，${levNow}x 占用保证金 ≈ ${fmtMoney(eqNow * autoBase / 100 / levNow)} U）；实际按资金档 × 24h 流动性档 × 近 8 笔完整交易胜率调整，并受 24h 成交额×0.05% 与 ${allPct.toFixed(0)}%–${bandMax.toFixed(0)}% 区间约束。大资金遇到低流动性标的会自动降档，低于下限则跳过，避免滑点。`)
-              : h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
-                h('span', { style: { fontSize: 9.5, color: MUTED } }, '手动'),
-                h('input', { type: 'range', min: 5, max: manualMax, step: 1, value: dialPct, 'data-sizing-dial-range': 'true', onChange: event => { setDialPct(Number(event.target.value)); setDialMsg('') }, style: { flex: 1, minWidth: 180, accentColor: BRAND } }),
-                h('b', { 'data-sizing-dial-value': 'true', style: { fontSize: 13, minWidth: 42, textAlign: 'right', fontVariantNumeric: 'tabular-nums' } }, `${dialPct}%`),
-                h('span', { style: { fontSize: 9, color: MUTED } }, `≈ ${fmtMoney(eqNow * dialPct / 100)} U 名义 · 保证金 ≈ ${fmtMoney(eqNow * dialPct / 100 / levNow)} U`)),
-            h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
-              h('button', {
-                type: 'button', 'data-sizing-dial-save': 'true', disabled: dialBusy,
-                onClick: async () => {
-                  setDialBusy(true); setDialMsg('')
-                  try {
-                    const res = await postJson('plan/apply', { positionMode: dialMode, singlePositionPct: dialPct / 100 })
-                    setDialMsg(res?.ok ? `已保存：${dialMode === 'auto' ? '自动推荐' : `手动 ${dialPct}%`}（下一笔新开仓生效，已有持仓不动）` : `保存失败：${res?.error ?? '未知错误'}`)
-                  } catch (error) { setDialMsg(`保存失败：${String(error?.message ?? error)}`) } finally { setDialBusy(false) }
-                },
-                style: { fontSize: 10, fontWeight: 650, padding: '4px 11px', borderRadius: 7, border: `1px solid ${BRAND}`, background: dialBusy ? MUTED : BRAND, color: '#fff', cursor: dialBusy ? 'wait' : 'pointer' },
-              }, dialBusy ? '保存中…' : '保存拨盘'),
-              dialMsg ? h('span', { 'data-sizing-dial-msg': 'true', style: { fontSize: 9, color: dialMsg.startsWith('已保存') ? DOWN : UP } }, dialMsg) : null,
-              h('span', { style: { fontSize: 8.8, color: MUTED } }, '推荐 10%–18%；小资金取 15% 左右，不要小到尘埃；手动可到 40%，越大止损亏损越大。作用于下一笔新开仓；已有持仓/风控减仓不重开。'),
-            ),
-          )
-        })(),
+        sizingDial,
         open.length
           ? h('div', { 'data-positions-table': 'true', style: { display: 'flex', flexDirection: 'column', gap: 4, marginTop: 2 } },
             h('div', { style: { display: 'flex', alignItems: 'center', gap: 6 } },

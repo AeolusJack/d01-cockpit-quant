@@ -26,3 +26,23 @@ test('quant views: each tab is wrapped in its own ViewErrorBoundary keyed by vie
   assert.match(src, /state\.view === 'world'\s*\? h\(WorldPanel, \{ t \}\)/)
   assert.match(src, /state\.view === 'basis'\s*\? h\(BasisPanel, \{ state, t \}\)/)
 })
+
+test('live AccountCard keeps the same sizing dial (capital/liquidity/winrate/manual) as paper', () => {
+  const decl = src.indexOf('const sizingDial = (() => {')
+  const live = src.indexOf('if (liveAccount) {')
+  assert.ok(decl > 0, 'sizingDial must be declared once')
+  assert.ok(decl < live, 'sizingDial must be declared before the liveAccount early return')
+  const liveStart = src.indexOf("title: '实盘账户与持仓'")
+  assert.ok(liveStart > live)
+  const liveSeg = src.slice(liveStart, liveStart + 9000)
+  assert.match(liveSeg, /data-live-dial-note/)
+  assert.match(liveSeg, /sizingDial,/)
+  const paperStart = src.indexOf("h(Section, { title: t('account.title')")
+  assert.ok(paperStart > liveStart)
+  const paperSeg = src.slice(paperStart, paperStart + 5000)
+  assert.match(paperSeg, /sizingDial,/)
+  assert.match(src, /const eqNow = Number\(\(liveAccount \? equity : stats\.equity\) \?\? equity\) \|\| 0/)
+  // One dial implementation only: no duplicated manual range/save controls.
+  assert.equal((src.match(/data-sizing-dial-range/g) ?? []).length, 1)
+  assert.equal((src.match(/data-sizing-dial-save/g) ?? []).length, 1)
+})
