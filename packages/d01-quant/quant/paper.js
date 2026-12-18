@@ -420,6 +420,7 @@ export function step(state, updates, { threshold = PAPER_DEFAULTS.threshold, ts 
       liquidityUsd: sizing?.liquidity?.[update.key] ?? update.liquidityUsd ?? null,
       maxVolumeParticipationPct: sizing?.maxVolumeParticipationPct ?? 0.0005,
       performance: sizing?.performance?.[update.key] ?? null,
+      exposureMult: sizing?.exposureMultByKey?.[update.key] ?? sizing?.exposureMult ?? 1,
     })
     const qty = plan.qty
     if (!(qty > 0)) continue

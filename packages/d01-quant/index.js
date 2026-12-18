@@ -11,6 +11,7 @@
  */
 import { snapshot as quantSnapshot, setError as setQuantError, catalogOf, recoveryStatus, recoverExecution, closePaper, closePaperShadow, stopPaperShadow, lastGood, runControlView as engineRunControlView, resumeIfNeeded, resetReconcile, UNIVERSE, defOf, libraryDefinitions } from './quant/engine.js'
 import { normalizeUniverseKeys } from './quant/yuanxi/market.js'
+import { evaluatePlaybook } from './quant/playbook.js'
 import { buildDualView, dualEnabled, migratePaperToShadow, shadowFiles, PAPER_SESSION_FILE } from './quant/dual.js'
 import { liveTradingReadiness } from './quant/models/contracts.mjs'
 import { resolveControlConfig, toStoredControlConfig } from './quant/yuanxi/arbitration.js'
@@ -1813,9 +1814,19 @@ export function apply(ctx) {
     }
     endpoint('controls', async () => {
       const c = loadConfig()
-      return { ok: true, risk: c.risk ?? {}, sizing: c.sizing ?? {}, leverage: Number(c.margin?.leverage ?? 1),
+      return { ok: true, risk: c.risk ?? {}, sizing: c.sizing ?? {}, playbook: c.playbook ?? {}, leverage: Number(c.margin?.leverage ?? 1),
         entryThreshold: Number(c.yuanxi?.control?.entryThreshold ?? 0.24), recommended: CONTROLS_RECOMMENDED,
         effective: 'next_tick', tickMs: 60000 }
+    })
+    // 时段/形态辅助的可见性兜底：会话停止/未 tick 时也能用最近快照+当前时间显示
+    // “此刻窗口是否生效、会怎么调”（仅展示/预估，不会下单；重启 run 后实际生效）。
+    endpoint('playbook', async () => {
+      const snap = lastGood({ fromDisk: true }) || lastGood() || {}
+      const config = loadConfig()
+      const playbook = evaluatePlaybook({ now: Date.now(), instruments: snap.instruments ?? [], config })
+      const session = getSession()
+      return { ok: true, playbook, asOf: Date.now(), session: session.status, stopReason: session.stopReason ?? null,
+        note: session.status === 'running' ? 'next tick applies' : 'session not running: advisory estimate only; restart a run to apply' }
     })
     endpoint('controls/apply', async (_url, req) => {
       const body = await readJson(req)
@@ -1871,11 +1882,41 @@ export function apply(ctx) {
         saveConfig({ yuanxi: { control: { ...(current.yuanxi?.control ?? {}), entryThreshold } } })
       }
       const leverage = num(body?.margin?.leverage ?? body?.leverage)
-      saveConfig({ risk, ...(leverage !== undefined ? { margin: { ...(current.margin ?? {}), leverage: Math.max(1, Math.min(20, leverage)) } } : {}) })
+      // 时段/形态辅助拨盘（playbook）：美股高波动窗口、周末区间、1h 放量回踩。
+      let playbookPatch = {}
+      if (body?.playbook && typeof body.playbook === 'object') {
+        const book = { ...(current.playbook ?? {}) }
+        const bp = body.playbook
+        if (bp.usVolatileEnabled !== undefined) book.usVolatileEnabled = bp.usVolatileEnabled === true || bp.usVolatileEnabled === 'on' || bp.usVolatileEnabled === 'true'
+        if (num(bp.usStartHour) !== undefined) book.usStartHour = clamp(bp.usStartHour, 0, 23.75, 7.5)
+        if (num(bp.usSplitHour) !== undefined) book.usSplitHour = clamp(bp.usSplitHour, 0, 23.75, 10.5)
+        if (num(bp.usEndHour) !== undefined) book.usEndHour = clamp(bp.usEndHour, 0.25, 24, 11.5)
+        if (num(book.usSplitHour) <= num(book.usStartHour)) book.usSplitHour = Math.min(23.75, num(book.usStartHour) + 0.5)
+        if (num(book.usEndHour) <= num(book.usSplitHour)) book.usEndHour = Math.min(24, num(book.usSplitHour) + 0.5)
+        if (num(bp.usSizeMult) !== undefined) book.usSizeMult = clamp(bp.usSizeMult, 0.2, 1.2, 0.7)
+        if (num(bp.usThresholdAddPct) !== undefined) book.usThresholdAddPct = clamp(bp.usThresholdAddPct, 0, 20, 3)
+        if (num(bp.usStopWidenPct) !== undefined) book.usStopWidenPct = clamp(bp.usStopWidenPct, 80, 200, 120)
+        if (num(bp.usChaseGuardAtr) !== undefined) book.usChaseGuardAtr = clamp(bp.usChaseGuardAtr, 1, 5, 2)
+        if (bp.weekendModeEnabled !== undefined) book.weekendModeEnabled = bp.weekendModeEnabled === true || bp.weekendModeEnabled === 'on' || bp.weekendModeEnabled === 'true'
+        if (num(bp.weekendSizeMult) !== undefined) book.weekendSizeMult = clamp(bp.weekendSizeMult, 0.2, 1.2, 0.85)
+        if (num(bp.weekendRsiLow) !== undefined) book.weekendRsiLow = clamp(bp.weekendRsiLow, 5, 50, 32)
+        if (num(bp.weekendRsiHigh) !== undefined) book.weekendRsiHigh = clamp(bp.weekendRsiHigh, 50, 95, 68)
+        if (num(bp.weekendBoostPct) !== undefined) book.weekendBoostPct = clamp(bp.weekendBoostPct, 0, 20, 5)
+        if (num(book.weekendRsiHigh) <= num(book.weekendRsiLow)) book.weekendRsiHigh = Math.min(95, num(book.weekendRsiLow) + 5)
+        if (bp.volumeRetestEnabled !== undefined) book.volumeRetestEnabled = bp.volumeRetestEnabled === true || bp.volumeRetestEnabled === 'on' || bp.volumeRetestEnabled === 'true'
+        if (num(bp.volumeSpikeMult) !== undefined) book.volumeSpikeMult = clamp(bp.volumeSpikeMult, 1, 5, 1.8)
+        if (num(bp.volumeProxyAtr) !== undefined) book.volumeProxyAtr = clamp(bp.volumeProxyAtr, 0.5, 4, 1.6)
+        if (num(bp.volumeRetestMinPct) !== undefined) book.volumeRetestMinPct = clamp(bp.volumeRetestMinPct, 0, 3, 0.15)
+        if (num(bp.volumeRetestMaxPct) !== undefined) book.volumeRetestMaxPct = clamp(bp.volumeRetestMaxPct, 0.2, 6, 1.2)
+        if (num(book.volumeRetestMaxPct) <= num(book.volumeRetestMinPct)) book.volumeRetestMaxPct = Math.min(6, num(book.volumeRetestMinPct) + 0.2)
+        if (num(bp.volumeRetestBoostPct) !== undefined) book.volumeRetestBoostPct = clamp(bp.volumeRetestBoostPct, 0, 20, 5)
+        playbookPatch = { playbook: book }
+      }
+      saveConfig({ risk, ...(leverage !== undefined ? { margin: { ...(current.margin ?? {}), leverage: Math.max(1, Math.min(20, leverage)) } } : {}), ...playbookPatch })
       saveSizing(sizing)
       const fresh = loadConfig()
       logEvent({ kind: 'controls', action: 'apply', status: 'ok', note: `风控拨盘更新：maxPositions=${fresh.risk?.maxPositions} maxHeatPct=${fresh.risk?.maxHeatPct}% maxPortfolioNotionalPct=${fresh.risk?.maxPortfolioNotionalPct}% minPositionPct=${Number((fresh.sizing?.minPositionPct ?? 0.05) * 100).toFixed(1)}% leverage=${fresh.margin?.leverage} entryThreshold=${fresh.yuanxi?.control?.entryThreshold ?? 0.24}` })
-      return { ok: true, risk: fresh.risk, sizing: fresh.sizing, leverage: fresh.margin?.leverage ?? 1,
+      return { ok: true, risk: fresh.risk, sizing: fresh.sizing, playbook: fresh.playbook, leverage: fresh.margin?.leverage ?? 1,
         entryThreshold: Number(fresh.yuanxi?.control?.entryThreshold ?? 0.24), appliedAt: Date.now(), effective: 'next_tick', tickMs: 60000 }
     }, 'POST')
 

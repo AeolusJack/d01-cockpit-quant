@@ -162,7 +162,7 @@ export function recommendedPositionPct({ equity = 0, liquidityUsd = null, perfor
 }
 
 export function sizeEntry({ equity, price, stopDistance, perp = PERP_DEFAULTS, leverage, regime, openCount = 0, grossUsed = 0, riskPerTrade = 0.01, maxPositions = 6, maxLeverage = 1.5, bias = 1, source = 'auto', riskRoom = Infinity,
-  positionMode = 'risk', singlePositionPct = 0, minPositionPct = 0.05, maxPositionPct = 0.30, liquidityUsd = null, maxVolumeParticipationPct = 0.0005, performance = null }) {
+  positionMode = 'risk', singlePositionPct = 0, minPositionPct = 0.05, maxPositionPct = 0.30, liquidityUsd = null, maxVolumeParticipationPct = 0.0005, performance = null, exposureMult = 1 }) {
   const eq = Number(equity)
   const entry = num(price)
   const stop = num(stopDistance)
@@ -201,7 +201,8 @@ export function sizeEntry({ equity, price, stopDistance, perp = PERP_DEFAULTS, l
     }
     const liq = Number(liquidityUsd)
     const liquidityCapUsd = liq > 0 ? liq * Math.max(0.0001, Math.min(0.02, Number(maxVolumeParticipationPct) || 0.0005)) : null
-    let targetNotional = eq * pct
+    const exposure = Math.max(0.1, Math.min(1.5, num(exposureMult, 1)))
+    let targetNotional = eq * pct * exposure
     if (liquidityCapUsd != null) {
       if (liquidityCapUsd < eq * minPct) {
         return { qty: 0, reason: 'liquidity-too-low', liquidityUsd: liq, liquidityCapUsd: round(liquidityCapUsd, 2), minLiquidityNeededUsd: round(eq * minPct / Math.max(0.0001, Number(maxVolumeParticipationPct) || 0.0005), 0),
@@ -226,7 +227,7 @@ export function sizeEntry({ equity, price, stopDistance, perp = PERP_DEFAULTS, l
       mode: positionMode, requestedPct: round(pct, 4), band: [minPct, maxPct],
       base: rec?.base ?? null, liquidityMult: rec?.liquidityMult ?? null, performanceMult: rec?.performanceMult ?? null,
       samples: rec?.samples ?? 0, winRate: rec?.winRate ?? null,
-      targetNotional: round(targetNotional, 2), liquidityUsd: liq > 0 ? liq : null, liquidityCapUsd: liquidityCapUsd == null ? null : round(liquidityCapUsd, 2),
+      targetNotional: round(targetNotional, 2), exposureMult: round(exposure, 2), liquidityUsd: liq > 0 ? liq : null, liquidityCapUsd: liquidityCapUsd == null ? null : round(liquidityCapUsd, 2),
       maxVolumeParticipationPct: Math.max(0.0001, Math.min(0.02, Number(maxVolumeParticipationPct) || 0.0005)),
     }
   }

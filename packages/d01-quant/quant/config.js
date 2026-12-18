@@ -50,6 +50,13 @@ export const CONFIG_DEFAULTS = {
     negative: { action: 'derisk', drawdownPct: 2.5, velocityPct: 1.2, fundingApr: 120, basisBps: 45 },
     positive: { action: 'notify', givebackPct: 1.2, armPct: 1.5 },
   },
+  // Time / pattern auxiliary playbook (advisory only; see quant/playbook.js).
+  playbook: {
+    usVolatileEnabled: true, usStartHour: 7.5, usSplitHour: 10.5, usEndHour: 11.5,
+    usSizeMult: 0.7, usThresholdAddPct: 3, usStopWidenPct: 120, usChaseGuardAtr: 2,
+    weekendModeEnabled: true, weekendSizeMult: 0.85, weekendRsiLow: 32, weekendRsiHigh: 68, weekendBoostPct: 5,
+    volumeRetestEnabled: true, volumeSpikeMult: 1.8, volumeProxyAtr: 1.6, volumeRetestMinPct: 0.15, volumeRetestMaxPct: 1.2, volumeRetestBoostPct: 5,
+  },
   // Rule library tuning: which built-in rules are off, and per-rule weight nudges.
   strategies: {
     disabled: [],

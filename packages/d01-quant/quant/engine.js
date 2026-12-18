@@ -19,6 +19,7 @@ import { summarizeDecision } from './decision.js'
 import * as paper from './paper.js'
 import { PERP_DEFAULTS, describeBook } from './portfolio.js'
 import { applySizingPolicy } from './sizing-policy.js'
+import { evaluatePlaybook } from './playbook.js'
 import { logDecision, logEvent, recentEvents, venueInfo, pendingOrders } from './execution.js'
 import { userStrategies } from './user.js'
 import { buildReview, getSession, markEquity, noteOpen, noteOpens, notePartial, noteTrade, noteTrades, progressOf, resume as resumeSession, saveReview, sessionView, setPartial, setTrades, stop as stopSession, syncOpens, syncTrades } from './session.js'
@@ -498,6 +499,19 @@ export async function evaluate(def, deriv, extra = [], overlay = null, tuning = 
     lastBar: (() => {
       const bar = fast[fast.length - 1]
       return bar ? { ts: bar[0], open: bar[1], high: bar[2], low: bar[3], close: bar[4], volume: bar[5] } : null
+    })(),
+    // 1h volume ratio vs previous 20 bars + last-bar range/ATR: inputs for the
+    // auxiliary 1h volume-spike/pullback playbook (proxy when volume is absent).
+    volumeRatio: (() => {
+      const prev = fast.slice(-21, -1)
+      const avg = prev.length ? prev.reduce((sum, bar) => sum + (Number(bar[5]) || 0), 0) / prev.length : 0
+      const lastVol = Number(fast[fast.length - 1]?.[5]) || 0
+      return avg > 0 ? Number((lastVol / avg).toFixed(2)) : null
+    })(),
+    barRangeAtr: (() => {
+      const bar = fast[fast.length - 1]
+      const a = Number(features?.atr)
+      return bar && a > 0 ? Number(((bar[2] - bar[3]) / a).toFixed(2)) : null
     })(),
     slow: lastSlow ? { close: lastSlow[4], ts: lastSlow[0] } : null,
     // true => macro-covered 1h-only model fast path (see modelFastPathEligible)
@@ -1126,6 +1140,42 @@ async function buildSnapshot({ tick = false } = {}) {
           fundingApr: item.extras?.fundingApr ?? null,
         }
       })
+    // Time / pattern auxiliary playbook (advisory): US premarket/open high-vol
+    // window (smaller size, higher bar, wider stop, chase guard), weekend range
+    // reversion (crypto RSI extremes), 1h volume-spike + pullback-hold. It only
+    // tilts new-entry conviction/size/stop and can block chasing; it never
+    // overrides the model direction, exits, risk limits or manual/profit-lock.
+    const playbook = evaluatePlaybook({ now: Date.now(), instruments, config })
+    const playbookBlocks = new Set()
+    for (const update of updates) {
+      const row = playbook.perSymbol?.[update.key]
+      if (!row) continue
+      let delta = 0
+      let block = null
+      if (row.reversion?.desired && update.direction) {
+        if (update.direction === row.reversion.desired) delta += playbook.weekend.boost
+        else if (row.reversion.extreme) block = 'weekend_reversion_chase'
+      }
+      if (row.retest?.direction && update.direction) {
+        if (row.retest.status === 'hold') delta += update.direction === row.retest.direction ? playbook.volume.boost : -playbook.volume.boost
+        else if (row.retest.status === 'failed' && update.direction === row.retest.direction) block = 'volume_retest_failed'
+      }
+      if (playbook.us.active && update.direction) {
+        delta -= playbook.us.thresholdAdd
+        if (update.stop != null && Number(update.stopDistance) > 0 && Number(update.price) > 0) {
+          const sign = update.direction === 'long' ? 1 : -1
+          const widened = Number(update.stopDistance) * playbook.us.stopWidenMult
+          update.stop = Number((Number(update.price) - sign * widened).toFixed(6))
+          update.stopDistance = widened
+        }
+        if (row.chase) block = 'us_volatile_chase_guard'
+      }
+      if (update.direction && delta) update.conviction = Math.max(0, Math.min(1, Number(update.conviction) + delta))
+      row.applied = { block, convictionDelta: Number(delta.toFixed(3)), stopWidened: Boolean(playbook.us.active) }
+      if (block) playbookBlocks.add(update.key)
+    }
+    playbook.blocks = [...playbookBlocks]
+
     // Structured core: audited evidence can block new entries or halve risk.
     // It never closes a position and never changes exits — only entries/budget.
     const coreGate = gateFor(instruments, { config })
@@ -1148,6 +1198,13 @@ async function buildSnapshot({ tick = false } = {}) {
       bias: { ...(config.sizing?.bias ?? {}), ...coreGate.bias },
     }
     applySizingPolicy(sizing, { config, trades: state.trades ?? [] })
+    sizing.exposureMultByKey = {}
+    for (const update of updates) {
+      let mult = 1
+      if (playbook.us.active) mult *= playbook.us.sizeMult
+      if (playbook.weekend.active && update.market === 'crypto') mult *= playbook.weekend.sizeMult
+      if (mult !== 1) sizing.exposureMultByKey[update.key] = Number(mult.toFixed(3))
+    }
     // 世界分只做“战略闸门”：风险偏好强时略增风险预算，偏弱时减半，
     // 极弱时阻止新开仓；它永远不改止损/止盈，也不平已有仓位。
     const worldScore = currentWorldScore()
@@ -1234,7 +1291,8 @@ async function buildSnapshot({ tick = false } = {}) {
     }
     const proposals = armed ? [] : null
     const blockAll = !validRun() || worldBlock || portfolio.block || recovery.blocked || (armed && reconcileState.ok !== true)
-    const result = paper.step(state, updates, { threshold: entryThreshold, fees: config.fees, trail: scaleTrail(config.exitPolicy?.trail ?? null, overlay?.trailBias), sizing, blockOpen: coreGate.blockOpen, blockAll, proposals })
+    const blockOpenForStep = coreGate.blockOpen === true ? true : new Set([...(coreGate.blockOpen ?? []), ...playbookBlocks])
+    const result = paper.step(state, updates, { threshold: entryThreshold, fees: config.fees, trail: scaleTrail(config.exitPolicy?.trail ?? null, overlay?.trailBias), sizing, blockOpen: blockOpenForStep, blockAll, proposals })
     for (const gate of coreGate.gates) {
       const stamp = `${gate.key}:${gate.action}`
       if (Date.now() - (coreLogged.get(stamp) ?? 0) < 10 * 60 * 1000) continue
@@ -1838,6 +1896,7 @@ async function buildSnapshot({ tick = false } = {}) {
     reconcile: reconcileState,
     config: publicConfig(),
     risk,
+    playbook,
     core: coreSummary ?? lastCoreSummary,
     decision: summarizeDecision({
       instruments,

@@ -6351,6 +6351,7 @@ function TacticalPanel({ state, t, compact = false }) {
       { id: 'portfolio', title: '组合闸门（限制新开 / 总风险）' },
       { id: 'risk', title: '风控触发与动作（负向 / 正向 / 冷却 / 冻结）' },
       { id: 'sizing', title: '单标的 / 风险预算（配合上方「仓位拨盘」）' },
+      { id: 'playbook', title: '时段与形态辅助（美股盘前/开盘、周末区间、1h 放量回踩）' },
     ]
     const RISK_DIAL_ROWS = [
       { id: 'maxPositions', group: 'portfolio', path: ['risk', 'maxPositions'], label: '最大同时持仓数', unit: '个', min: 1, max: 20, step: 1, scale: 1, rec: 6,
@@ -6419,6 +6420,44 @@ function TacticalPanel({ state, t, compact = false }) {
         hint: '触发=有利价格幅度×杠杆（保证金收益率）；杠杆越大，同样价格幅度放大越多→越早达到阈值。只影响有利方向的持仓；亏损仓不触发。', example: '10x：价格有利 2% = 20% 保证金→触发；20x：价格有利 1% 就=20%→更早触发；同一实际 2% 幅度在 20x 是 40% 保证金，锁定利润也翻倍。推荐 20%。' },
       { id: 'profitLockRatioPct', group: 'sizing', path: ['sizing', 'profitLockRatioPct'], label: '锁盈比例（峰值保证金盈利）', unit: '%峰值', min: 10, max: 100, step: 5, scale: 1, rec: 50,
         hint: '达到阈值后锁定“峰值保证金盈利×此比例”；止损只朝有利方向移动（棘轮），峰值继续增长会继续抬止损；锁得越多越稳但越容易被回撤扫掉。', example: '峰 20% 保证金 × 50% → 锁 10% 保证金：10x 止损抬到价格 +1%（空单下移 1%）；峰涨到 30% → 锁 15% → 止损抬到价格 +1.5%；不会倒退。推荐 50%。' },
+      { id: 'usVolatileEnabled', group: 'playbook', path: ['playbook', 'usVolatileEnabled'], label: '美股高波动窗口防护', kind: 'select', bool: true, options: ['on', 'off'], rec: 'on',
+        hint: '开启：默认 07:30–11:30 ET（07:30–10:30 盘前 / 10:30–11:30 开盘后）新开自动缩仓、提高门槛、放宽止损、拦截大振幅追单（防上下 V 反扫）。只影响新开，不替模型定方向、不替代风控。', example: '当前若在窗口内：仓位×0.7、门槛+0.03、止损宽×1.2；1h 振幅/ATR≥2.0 → 该标的新开被拦（chase guard），等回踩确认。关闭→窗口不生效。推荐开启。' },
+      { id: 'usStartHour', group: 'playbook', path: ['playbook', 'usStartHour'], label: '美股高波动窗口 · 开始（ET 时）', unit: 'ET', min: 0, max: 12, step: 0.25, rec: 7.5,
+        hint: 'America/New_York 时间；默认 7.5=07:30；窗口周一至周五（周末走周末模式）。', example: '7.5=07:30 ET；当前你所在时区可用右侧时间显示核对；修改后下一 tick 生效。' },
+      { id: 'usSplitHour', group: 'playbook', path: ['playbook', 'usSplitHour'], label: '盘前 / 开盘后分界（ET 时）', unit: 'ET', min: 6, max: 16, step: 0.25, rec: 10.5,
+        hint: '开始到分界=盘前窗口；分界到结束=刚开盘窗口（同一套防护；UI 分开展示阶段）。', example: '10.5=10:30 ET；7:30–10:30 盘前，10:30–11:30 开盘后。' },
+      { id: 'usEndHour', group: 'playbook', path: ['playbook', 'usEndHour'], label: '美股高波动窗口 · 结束（ET 时）', unit: 'ET', min: 8, max: 20, step: 0.25, rec: 11.5,
+        hint: '到结束时间窗口自动关闭，恢复常规参数；不会影响已有仓位。', example: '11.5=11:30 ET；过后不再缩仓/提门槛/追单拦截。' },
+      { id: 'usSizeMult', group: 'playbook', path: ['playbook', 'usSizeMult'], label: '高波动窗口 · 新开仓位乘数', unit: '%', min: 20, max: 120, step: 5, scale: 100, rec: 70,
+        hint: '窗口内自动目标/手动目标 × 此比例（仅新开）；降低 V 反扫时的亏损暴露。', example: '70%：当前手动 30% → 新开目标 1.79U×0.7≈1.25U；100%=不缩；推荐 70%。' },
+      { id: 'usThresholdAddPct', group: 'playbook', path: ['playbook', 'usThresholdAddPct'], label: '高波动窗口 · 入场门槛提高', unit: '×0.01', min: 0, max: 20, step: 1, rec: 3,
+        hint: '窗口内所有新开 conviction 门槛 +此值（按 0.01 计）；要求更强信号，避免噪音扫单。', example: '3 → 门槛 +0.03（0.24→0.27）；推荐 3。调到 0 → 不提高门槛。' },
+      { id: 'usStopWidenPct', group: 'playbook', path: ['playbook', 'usStopWidenPct'], label: '高波动窗口 · 止损宽度乘数', unit: '%', min: 80, max: 200, step: 5, scale: 100, rec: 120,
+        hint: '窗口内新开止损距离 × 此比例（给 V 反扫留空间；与缩仓配合，避免被插针扫掉；风险上限仍生效）。', example: '120%=止损宽度×1.2（20%→24%）；配合仓位×0.7，止损亏损额约 0.7×1.2=0.84 倍原值。推荐 120%。' },
+      { id: 'usChaseGuardAtr', group: 'playbook', path: ['playbook', 'usChaseGuardAtr'], label: '高波动窗口 · V反追单保护（ATR 倍）', unit: '×ATR', min: 1, max: 5, step: 0.1, rec: 2,
+        hint: '窗口内若 1h 振幅 或 |现价−1h开盘| ≥ 此×ATR → 该标的本 tick 新开被拦（blocked: us_volatile_chase_guard）；已有仓/平仓不受影响。', example: '2.0：1h 振幅≥2×ATR 不追（大概率上下扫）；调到 3 更宽松，调到 1.5 更严。推荐 2.0。' },
+      { id: 'weekendModeEnabled', group: 'playbook', path: ['playbook', 'weekendModeEnabled'], label: '周末区间模式（crypto）', kind: 'select', bool: true, options: ['on', 'off'], rec: 'on',
+        hint: '周末（Asia/Shanghai 周六/周日）只对 crypto：RSI 极端做均值回归（高抛低吸）；追极端方向的新开被拦；仓位略缩。非周末不生效。', example: '周末 RSI≤32 → 偏多辅助（+0.05 conviction）；RSI≥68 → 偏空辅助；若模型方向与回归相反 → 拦新开。推荐开启。' },
+      { id: 'weekendSizeMult', group: 'playbook', path: ['playbook', 'weekendSizeMult'], label: '周末 · 新开仓位乘数', unit: '%', min: 20, max: 120, step: 5, scale: 100, rec: 85,
+        hint: '仅周末 crypto 新开；和周末区间模式配合，降低周末高低震荡的暴露。', example: '85%：30% 手动 → 1.79U×0.85≈1.52U；推荐 85%。' },
+      { id: 'weekendRsiLow', group: 'playbook', path: ['playbook', 'weekendRsiLow'], label: '周末超卖阈值（偏多）', unit: 'RSI', min: 10, max: 50, step: 1, rec: 32,
+        hint: 'crypto RSI ≤ 此值 → 高抛低吸偏多辅助；只加信心/允许回归方向，不强制反着模型做。', example: 'RSI 28 ≤32 → 若模型做多则 conviction +0.05；若模型还在追空 → 周末追空被拦。推荐 32。' },
+      { id: 'weekendRsiHigh', group: 'playbook', path: ['playbook', 'weekendRsiHigh'], label: '周末超买阈值（偏空）', unit: 'RSI', min: 50, max: 95, step: 1, rec: 68,
+        hint: 'crypto RSI ≥ 此值 → 高抛低吸偏空辅助；若模型方向为追多 → 拦新开。', example: 'RSI 72 ≥68 → 模型做空则 +0.05；模型做多追高 → 拦。推荐 68。' },
+      { id: 'weekendBoostPct', group: 'playbook', path: ['playbook', 'weekendBoostPct'], label: '周末回归 · 信心补偿', unit: '×0.01', min: 0, max: 20, step: 1, rec: 5,
+        hint: '周末极端 RSI 且模型方向与高抛低吸一致 → conviction +此值（按 0.01 计）；反向追单直接拦，不加分。', example: '5 → +0.05（0.70→0.75）；推荐 5。' },
+      { id: 'volumeRetestEnabled', group: 'playbook', path: ['playbook', 'volumeRetestEnabled'], label: '1h 放量回踩不破辅助', kind: 'select', bool: true, options: ['on', 'off'], rec: 'on',
+        hint: '1h 放量（量比≥阈值；快照无量能历史时用振幅/ATR 代理）后回踩不破 EMA20/突破位 → 同向 conviction +补偿；假回踩破位 → 拦该方向追单；不替代模型方向。', example: 'BTC 1h 量比 2.2≥1.8、阳线冲高后回踩 0.5% 守住 EMA20：做多 conviction +0.05；若跌破 → 不再追多。推荐开启。' },
+      { id: 'volumeSpikeMult', group: 'playbook', path: ['playbook', 'volumeSpikeMult'], label: '放量阈值（量比 × 20 均量）', unit: '×', min: 1, max: 5, step: 0.1, rec: 1.8,
+        hint: '当前 1h 成交量 / 前 20 根均量 ≥ 此值 → 放量；放量是回踩确认的前提。', example: '1.8：最近 1h 量比 2.5 → 放量；下调 1.3 更容易触发（更多噪音），上调 3 更严。推荐 1.8。' },
+      { id: 'volumeProxyAtr', group: 'playbook', path: ['playbook', 'volumeProxyAtr'], label: '无量能历史时的振幅代理', unit: '×ATR', min: 0.5, max: 4, step: 0.1, rec: 1.6,
+        hint: '快照没有 volumeRatio 时，用 1h (高−低)/ATR ≥ 此值 作为“放量/急拉”代理（面板标 proxy）；有真实量比时优先用量比。', example: '1.6：1h 振幅≥1.6×ATR 视为放量代理；快照当前 BTC volumeRatio 可得时不用代理。推荐 1.6。' },
+      { id: 'volumeRetestMinPct', group: 'playbook', path: ['playbook', 'volumeRetestMinPct'], label: '回踩幅度下限', unit: '%', min: 0, max: 3, step: 0.05, rec: 0.15,
+        hint: '放量后回踩必须够深（≥此%）才算“回踩”，避免把横盘当回踩。', example: '0.15%：回踩小于 0.15% 不算；推荐 0.15%。' },
+      { id: 'volumeRetestMaxPct', group: 'playbook', path: ['playbook', 'volumeRetestMaxPct'], label: '回踩幅度上限', unit: '%', min: 0.2, max: 6, step: 0.1, rec: 1.2,
+        hint: '回踩超过此% 视为破位/太深，不算“回踩不破”（反成 failed → 不追该方向）。', example: '1.2%：回踩 0.5% 守住 → hold；回踩 2% 破位 → failed，不追。推荐 1.2%。' },
+      { id: 'volumeRetestBoostPct', group: 'playbook', path: ['playbook', 'volumeRetestBoostPct'], label: '放量回踩 · 信心补偿', unit: '×0.01', min: 0, max: 20, step: 1, rec: 5,
+        hint: '放量回踩不破且模型方向一致 → conviction +此值（按 0.01）；若方向相反 → 减同样分值；假突破 → 拦该方向。', example: '5 → +0.05；推荐 5。' },
     ]
     const riskDialRead = (obj, path) => path.reduce((o, k) => (o == null ? undefined : o[k]), obj)
     const riskDialWrite = (obj, path, value) => {
@@ -6478,7 +6517,7 @@ function TacticalPanel({ state, t, compact = false }) {
             const canonical = row.kind === 'select' ? (row.bool ? (v === 'on' || v === true) : v) : Number(v) / (row.scale || 1)
             if (row.path[0] === 'risk') riskDialWrite(payload.risk, row.path.slice(1), canonical)
             else if (row.path[0] === 'sizing') riskDialWrite(payload.sizing, row.path.slice(1), canonical)
-            else payload[row.path[0]] = canonical
+            else riskDialWrite(payload, row.path, canonical)
           }
           const res = await postJson('controls/apply', payload, 20000)
           if (!res?.ok) throw new Error(res?.error ?? '保存失败')
@@ -6528,6 +6567,68 @@ function TacticalPanel({ state, t, compact = false }) {
       )
     }
 
+    function PlaybookPanel({ state }) {
+      const snap = state.snapshot ?? {}
+      const [fallback, setFallback] = React.useState(null)
+      React.useEffect(() => {
+        if (snap.playbook) return undefined
+        let stop = false
+        readJson(`${API}/playbook`).then(r => { if (!stop && r?.ok) setFallback(r.playbook) }).catch(() => {})
+        return () => { stop = true }
+      }, [snap.ts, snap.playbook])
+      const pb = snap.playbook ?? fallback
+      if (!pb) return h('div', { 'data-playbook': 'true', style: { fontSize: 10, color: MUTED, padding: '7px 9px', border: `1px dashed ${LINE}`, borderRadius: 9 } }, '时段与形态辅助：等待下一 tick 快照…（不影响其它页签）')
+      const adHoc = !snap.playbook
+      const sessionNow = snap.session ?? {}
+      const us = pb.us ?? {}
+      const wk = pb.weekend ?? {}
+      const vol = pb.volume ?? {}
+      const held = [...(snap.stats?.openPositions ?? []), ...(snap.reconcile?.remotePositions ?? [])].map(p => String(p.key ?? ''))
+      const top = (snap.instruments ?? []).filter(i => i.signal?.direction && i.signal.direction !== 'flat').sort((a, b) => Number(b.signal?.conviction ?? 0) - Number(a.signal?.conviction ?? 0)).slice(0, 6).map(i => String(i.key ?? ''))
+      const keys = [...new Set([...held, ...top])].filter(Boolean).slice(0, 10)
+      const num = (v, d = '—') => v == null || v === '' || !Number.isFinite(Number(v)) ? d : v
+      const cols = 'minmax(64px,1.1fr) 52px 70px 76px 104px 134px 150px'
+      return h('div', { 'data-playbook': 'true', style: { marginTop: 2, border: `1px solid ${LINE}`, borderRadius: 10, background: 'var(--dsw-alias-bg-layer-1)', padding: '8px 10px', display: 'flex', flexDirection: 'column', gap: 6 } },
+        h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+          h('span', { style: { fontSize: 11.5, fontWeight: 700, color: INK } }, '时段与形态辅助 — 美股盘前/开盘 V 反扫、周末高抛低吸、1h 放量回踩'),
+          h('span', { style: { fontSize: 9, color: MUTED } }, '辅助层只影响新开仓；不覆盖模型方向/不替代风控/不动已有仓；下一 tick 生效'),
+          adHoc ? h('span', { 'data-playbook-adhoc': 'true', style: { fontSize: 9, color: WARN, fontWeight: 650 } }, `会话 ${sessionNow.status ?? '—'}${sessionNow.stopReason ? '（' + sessionNow.stopReason + '）' : ''}：当前无新 tick，以下按最近快照+当前时间估算；重新启动 run 后才实际作用于新开仓。`) : null),
+        h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap', fontSize: 9.5 } },
+          h('span', { 'data-playbook-us': us.active ? 'active' : 'idle', style: { padding: '2px 7px', borderRadius: 6, border: `1px solid ${us.active ? WARN : LINE}`, color: us.active ? WARN : MUTED } }, `美股高波动窗口 ${us.window ?? '—'} · ${us.weekday ?? ''} ${us.localTime ?? ''} ET · ${us.active ? (us.phase === 'premarket' ? '盘前生效' : '开盘后生效') : '未激活'}`),
+          h('span', { 'data-playbook-weekend': wk.active ? 'active' : 'idle', style: { padding: '2px 7px', borderRadius: 6, border: `1px solid ${wk.active ? BRAND : LINE}`, color: wk.active ? BRAND : MUTED } }, `周末区间 ${wk.active ? '生效' : '未激活'} · ${wk.weekday ?? ''} ${wk.localTime ?? ''} (${wk.zone ?? 'Asia/Shanghai'})`),
+          h('span', { style: { padding: '2px 7px', borderRadius: 6, border: `1px solid ${LINE}`, color: MUTED } }, `1h 放量回踩 ${vol.enabled ? '开启' : '关闭'} · 量比≥${vol.spikeMult ?? '—'}× / 代理≥${vol.proxyAtr ?? '—'}×ATR`),
+        ),
+        h('div', { style: { fontSize: 9.2, color: MUTED, lineHeight: 1.6 } },
+          h('div', null, us.note ?? '—'),
+          h('div', null, wk.note ?? '—'),
+          h('div', null, vol.note ?? '—'),
+          h('div', { style: { marginTop: 2 } }, '生效规则：' + (us.active ? `美股窗口内 仓位×${us.sizeMult} / 门槛+${Number(us.thresholdAdd ?? 0).toFixed(2)} / 止损宽×${us.stopWidenMult} / 1h 振幅或延伸≥${us.chaseGuardAtr}×ATR 拦追单；` : '美股窗口未生效；') + (wk.active ? `周末 crypto 仓位×${wk.sizeMult}，RSI≤${wk.rsiLow} 偏多 / ≥${wk.rsiHigh} 偏空，反向追单拦；` : '') + (vol.enabled ? `放量回踩不破同向 +${Number(vol.boost ?? 0).toFixed(2)}、反向 −${Number(vol.boost ?? 0).toFixed(2)}，假回踩拦同向；` : '') + '已有仓按原止损/锁盈管理。'),
+        ),
+        keys.length
+          ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 2, overflowX: 'auto' } },
+            h('div', { style: { display: 'grid', gridTemplateColumns: cols, gap: 6, fontSize: 8.2, color: MUTED, padding: '2px 4px', borderBottom: `1px solid ${LINE}`, minWidth: 700 } },
+              [['标的', 'left'], ['RSI', 'right'], ['1h量比/代理', 'right'], ['1h振幅/ATR', 'right'], ['周末回归', 'left'], ['放量回踩', 'left'], ['辅助动作', 'left']].map(([label, align]) => h('span', { key: label, style: { textAlign: align } }, label))),
+            keys.map(key => {
+              const row = pb.perSymbol?.[key] ?? {}
+              const rev = row.reversion ? `${row.reversion.desired === 'long' ? '偏多' : '偏空'}·RSI ${row.reversion.rsi}` : '—'
+              const ret = row.retest ? (row.retest.status === 'hold' ? `回踩不破→${row.retest.direction === 'long' ? '偏多' : '偏空'}` : `假回踩/未守住→不追${row.retest.direction === 'long' ? '多' : '空'}`) : '—'
+              const app = row.applied
+              const act = app ? `${app.block ? `拦截(${app.block})` : '放行'}${app.convictionDelta ? ` · 信心${app.convictionDelta > 0 ? '+' : ''}${app.convictionDelta}` : ''}${app.stopWidened ? ' · 止损放宽' : ''}` : '—'
+              return h('div', { key, style: { display: 'grid', gridTemplateColumns: cols, gap: 6, fontSize: 9, padding: '3px 4px', borderBottom: `1px solid ${LINE}`, minWidth: 700, alignItems: 'center' } },
+                h('b', { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, key),
+                h('span', { style: { textAlign: 'right', fontVariantNumeric: 'tabular-nums' } }, num(row.rsi)),
+                h('span', { style: { textAlign: 'right', fontVariantNumeric: 'tabular-nums' }, title: row.spikeProxy ? '无量比历史，用振幅/ATR代理' : '' }, row.volumeRatio != null ? `${row.volumeRatio}×${row.spike ? ' 放量' : ''}` : (row.spike ? `代理 ${row.barRangeAtr}×` : num(row.barRangeAtr) + '×')),
+                h('span', { style: { textAlign: 'right', fontVariantNumeric: 'tabular-nums' } }, num(row.barRangeAtr)),
+                h('span', { style: { color: row.reversion ? BRAND : MUTED } }, rev),
+                h('span', { style: { color: row.retest ? (row.retest.status === 'hold' ? DOWN : WARN) : MUTED } }, ret),
+                h('span', { style: { color: app?.block ? UP : MUTED } }, act))
+            }),
+            h('div', { style: { fontSize: 8.5, color: MUTED, lineHeight: 1.5 } }, '辅助动作是“本 tick 实际作用”：拦截=该标的新开被拦（不拦已有仓/平仓）；信心±=conviction 调整；止损放宽=新开止损距离×美股窗口乘数。1h 量能历史不可得时以 1h 振幅/ATR 代理并标“代理”。'),
+          )
+          : null,
+      )
+    }
+
     function DeskView({ state, t, running }) {
       const [tab, setTab] = useState('desk')
       return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
@@ -6547,6 +6648,7 @@ function TacticalPanel({ state, t, compact = false }) {
               h(AccountCard, { state, t }),
               state.review && !state.venue?.live ? h(ReviewCard, { review: state.review, t }) : h(SignalTable, { state, t })),
             state.review ? h(SignalTable, { state, t }) : null,
+            h(PlaybookPanel, { state }),
             h(RiskControlsPanel, { state }),
             h('div', { style: { fontSize: 9.5, color: MUTED, border: `1px dashed ${LINE}`, borderRadius: 8, padding: '7px 9px' } }, '设置已移到右上角齿轮：菜单、专业/极简、AI 模型、交易所和交易参数都在那里。'),
             h(ExecutionTable, { state, t }),
