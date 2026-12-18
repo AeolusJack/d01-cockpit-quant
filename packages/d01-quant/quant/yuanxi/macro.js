@@ -40,7 +40,11 @@ const BASE_PROFILES = Object.freeze(['4h', '8h', '12h', '24h'])
 // four MTF crypto majors. New full-market deploy files write `symbols` (or
 // `universe`); only when neither is present/usable do we fall back to this.
 const LEGACY_MACRO_BASES = Object.freeze([...MTF_SYMBOLS])
-const TARGET_SYMBOL_RE = /^([A-Z0-9]{2,24})USDT$/
+// Base length 1 is allowed: the real OKX fullmarket universe contains `OUSDT`
+// (base `O`, the 172nd symbol). `normalizeBase` already accepts 1..24; keep this
+// regex in sync so OUSDT is a covered target (with uncoveredPolicy=classic it
+// would otherwise silently be traded by classic instead of the model/flat).
+const TARGET_SYMBOL_RE = /^([A-Z0-9]{1,24})USDT$/
 const MAX_MEANINGFUL_ABS_SIZE = 0.6
 
 // Module-level cache of the parsed live forecast rows; keyed by file mtime+size

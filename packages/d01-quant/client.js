@@ -2246,6 +2246,14 @@ function createStore(initial) {
       return h('input', { ...shared, defaultValue: value ?? '', onBlur: event => onCommit(event.target.value) })
     }
 
+    // Classic × model control UI: option ids mirror yuanxi/arbitration.js.
+    const CONTROL_UI_MODES = ['', 'classic_only', 'model_only', 'model_primary', 'model_primary_classic_aux', 'classic_primary_model_aux', 'blend', 'shadow_model', 'shadow_classic']
+    const CONTROL_UI_DEFAULTS = {
+      modelWeight: 0.5, classicWeight: 0.5, conflictAction: 'flat', agreeBoost: 1.0, conflictSize: 0.5,
+      classicVetoConviction: 0.5, modelVetoConfidence: 0, modelPrimaryFallback: 'classic', auxPolicy: 'ignore',
+      blendThreshold: null, modelLeadOnClassicFlat: false, uncoveredPolicy: 'classic',
+    }
+
     function SettingsCard({ state, t, embedded = false }) {
       const config = state.config ?? {}
       const open = embedded || Boolean(state.settingsOpen)
@@ -2258,6 +2266,28 @@ function createStore(initial) {
       const risk = config.risk ?? { negative: {}, positive: {} }
       const exitOnStop = config.exitPolicy?.onStop ?? 'keep'
       const active = new Set(config.universe ?? [])
+      // Classic × model control (config.yuanxi.control; absent/invalid mode = legacy).
+      const controlRaw = config.yuanxi?.control && typeof config.yuanxi.control === 'object'
+        ? config.yuanxi.control
+        : (typeof config.yuanxi?.control === 'string' ? { mode: config.yuanxi.control } : {})
+      const controlModeRaw = String(controlRaw.mode ?? config.yuanxi?.controlMode ?? '').trim().toLowerCase()
+      const controlMode = CONTROL_UI_MODES.includes(controlModeRaw) ? controlModeRaw : ''
+      const controlNum = (key, fallback) => (Number.isFinite(Number(controlRaw[key])) ? Number(controlRaw[key]) : fallback)
+      const control = {
+        modelWeight: Math.max(0, Math.min(1, controlNum('modelWeight', CONTROL_UI_DEFAULTS.modelWeight))),
+        classicWeight: Math.max(0, Math.min(1, controlNum('classicWeight', CONTROL_UI_DEFAULTS.classicWeight))),
+        conflictAction: ['flat', 'reduce', 'model', 'classic'].includes(String(controlRaw.conflictAction ?? '')) ? String(controlRaw.conflictAction) : CONTROL_UI_DEFAULTS.conflictAction,
+        agreeBoost: Math.max(1, Math.min(1.5, controlNum('agreeBoost', CONTROL_UI_DEFAULTS.agreeBoost))),
+        conflictSize: Math.max(0.05, Math.min(1, controlNum('conflictSize', CONTROL_UI_DEFAULTS.conflictSize))),
+        classicVetoConviction: Math.max(0, Math.min(1, controlNum('classicVetoConviction', CONTROL_UI_DEFAULTS.classicVetoConviction))),
+        modelVetoConfidence: Math.max(0, Math.min(1, controlNum('modelVetoConfidence', CONTROL_UI_DEFAULTS.modelVetoConfidence))),
+        modelPrimaryFallback: ['classic', 'flat'].includes(String(controlRaw.modelPrimaryFallback ?? '')) ? String(controlRaw.modelPrimaryFallback) : CONTROL_UI_DEFAULTS.modelPrimaryFallback,
+        auxPolicy: ['ignore', 'veto'].includes(String(controlRaw.auxPolicy ?? '')) ? String(controlRaw.auxPolicy) : CONTROL_UI_DEFAULTS.auxPolicy,
+        blendThreshold: controlRaw.blendThreshold == null || controlRaw.blendThreshold === '' ? null : Math.max(0.01, Math.min(1, controlNum('blendThreshold', 0.24))),
+        modelLeadOnClassicFlat: controlRaw.modelLeadOnClassicFlat === true || controlRaw.modelLeadOnClassicFlat === 1 || controlRaw.modelLeadOnClassicFlat === '1' || controlRaw.modelLeadOnClassicFlat === 'true',
+        uncoveredPolicy: ['classic', 'flat'].includes(String(controlRaw.uncoveredPolicy ?? '')) ? String(controlRaw.uncoveredPolicy) : CONTROL_UI_DEFAULTS.uncoveredPolicy,
+      }
+      const saveControl = patch => { void saveSettings(patch, 'control') }
       const capital = config.capital ?? { source: 'manual', venue: 'okx', manualUsd: 100000, useFraction: 1 }
       const current = config
       const venueName = config.trading?.venue === 'binance' ? 'binance' : 'okx'
@@ -2321,6 +2351,79 @@ function createStore(initial) {
         const next = new Set(active)
         next.add(code)
         void saveSettings({ universe: [...next].join(',') }, 'universe')
+      }
+      // Classic × model control helpers (flat control* params -> config/save).
+      const controlSelect = (labelKey, value, param, options) => h(Field, { label: t(labelKey) },
+        h('select', {
+          value,
+          'data-control-param': param,
+          onChange: event => saveControl({ [param]: event.target.value }),
+          style: { fontSize: 10.5, padding: '4px 6px', borderRadius: 6, border: `1px solid ${LINE}`, background: 'transparent', color: INK },
+        }, options.map(([v, labelKey2]) => h('option', { key: `${param}-${v}`, value: v }, t(labelKey2)))))
+      const controlNumber = (labelKey, value, param, { step = 0.05, min = 0, max = 1 } = {}) => h(Field, { label: t(labelKey) },
+        h(NumberInput, {
+          value: value ?? '',
+          step,
+          min,
+          width: 74,
+          onCommit: v => saveControl({ [param]: Math.max(min, Math.min(max, Number(v))) }),
+        }))
+      const controlSummary = (() => {
+        if (!controlMode) return t('settings.control.legacyNote')
+        const parts = [t(`settings.control.mode.${controlMode}`)]
+        if (controlMode === 'model_primary_classic_aux' || controlMode === 'classic_primary_model_aux') {
+          parts.push(`${t('settings.control.agreeBoost')} ×${Number(control.agreeBoost).toFixed(2)}`)
+          parts.push(`${t('settings.control.conflictAction')} ${t(`settings.control.conflict.${control.conflictAction}`)}`)
+        }
+        if (controlMode === 'blend') {
+          parts.push(`${t('settings.control.weights')} ${Number(control.modelWeight).toFixed(2)} / ${Number(control.classicWeight).toFixed(2)}`)
+          parts.push(`${t('settings.control.blendThreshold')} ${(control.blendThreshold ?? 0.24).toFixed(2)}`)
+        }
+        if (['model_primary', 'model_primary_classic_aux', 'blend'].includes(controlMode)) {
+          parts.push(`${t('settings.control.modelPrimaryFallback')} ${t(`settings.control.fallback.${control.modelPrimaryFallback}`)}`)
+        }
+        if (controlMode === 'classic_primary_model_aux' && control.modelLeadOnClassicFlat) parts.push(t('settings.control.modelLeadOnClassicFlat'))
+        if (controlMode === 'shadow_model' || controlMode === 'shadow_classic') parts.push(t('settings.control.shadowNote'))
+        return parts.join(' · ')
+      })()
+      const controlFields = []
+      if (controlMode) {
+        if (controlMode === 'blend') {
+          controlFields.push(
+            controlNumber('settings.control.modelWeight', control.modelWeight, 'controlModelWeight'),
+            controlNumber('settings.control.classicWeight', control.classicWeight, 'controlClassicWeight'),
+            controlNumber('settings.control.blendThreshold', control.blendThreshold ?? 0.24, 'controlBlendThreshold', { step: 0.01, min: 0.01, max: 1 }),
+            controlSelect('settings.control.modelPrimaryFallback', control.modelPrimaryFallback, 'controlModelPrimaryFallback', [['classic', 'settings.control.fallback.classic'], ['flat', 'settings.control.fallback.flat']]),
+          )
+        }
+        if (controlMode === 'model_primary') {
+          controlFields.push(controlSelect('settings.control.modelPrimaryFallback', control.modelPrimaryFallback, 'controlModelPrimaryFallback', [['classic', 'settings.control.fallback.classic'], ['flat', 'settings.control.fallback.flat']]))
+        }
+        if (controlMode === 'model_primary_classic_aux') {
+          controlFields.push(
+            controlNumber('settings.control.agreeBoost', control.agreeBoost, 'controlAgreeBoost', { step: 0.05, min: 1, max: 1.5 }),
+            controlSelect('settings.control.conflictAction', control.conflictAction, 'controlConflictAction', [['flat', 'settings.control.conflict.flat'], ['reduce', 'settings.control.conflict.reduce'], ['model', 'settings.control.conflict.model'], ['classic', 'settings.control.conflict.classic']]),
+            ...(control.conflictAction === 'reduce' ? [controlNumber('settings.control.conflictSize', control.conflictSize, 'controlConflictSize', { step: 0.05, min: 0.05, max: 1 })] : []),
+            controlNumber('settings.control.classicVetoConviction', control.classicVetoConviction, 'controlClassicVetoConviction', { step: 0.05, min: 0, max: 1 }),
+            controlSelect('settings.control.modelPrimaryFallback', control.modelPrimaryFallback, 'controlModelPrimaryFallback', [['classic', 'settings.control.fallback.classic'], ['flat', 'settings.control.fallback.flat']]),
+            controlSelect('settings.control.auxPolicy', control.auxPolicy, 'controlAuxPolicy', [['ignore', 'settings.control.aux.ignore'], ['veto', 'settings.control.aux.veto']]),
+          )
+        }
+        if (controlMode === 'classic_primary_model_aux') {
+          controlFields.push(
+            controlNumber('settings.control.agreeBoost', control.agreeBoost, 'controlAgreeBoost', { step: 0.05, min: 1, max: 1.5 }),
+            controlSelect('settings.control.conflictAction', control.conflictAction, 'controlConflictAction', [['flat', 'settings.control.conflict.flat'], ['reduce', 'settings.control.conflict.reduce'], ['model', 'settings.control.conflict.model'], ['classic', 'settings.control.conflict.classic']]),
+            ...(control.conflictAction === 'reduce' ? [controlNumber('settings.control.conflictSize', control.conflictSize, 'controlConflictSize', { step: 0.05, min: 0.05, max: 1 })] : []),
+            controlNumber('settings.control.modelVetoConfidence', control.modelVetoConfidence, 'controlModelVetoConfidence', { step: 0.05, min: 0, max: 1 }),
+            controlSelect('settings.control.auxPolicy', control.auxPolicy, 'controlAuxPolicy', [['ignore', 'settings.control.aux.ignore'], ['veto', 'settings.control.aux.veto']]),
+            h(Field, { label: t('settings.control.modelLeadOnClassicFlat') },
+              h(Chip, {
+                active: control.modelLeadOnClassicFlat === true,
+                onClick: () => saveControl({ controlModelLeadOnClassicFlat: control.modelLeadOnClassicFlat !== true }),
+              }, control.modelLeadOnClassicFlat === true ? t('settings.control.on') : t('settings.control.off'))),
+          )
+        }
+        controlFields.push(controlSelect('settings.control.uncoveredPolicy', control.uncoveredPolicy, 'controlUncoveredPolicy', [['classic', 'settings.control.uncovered.classic'], ['flat', 'settings.control.uncovered.flat']]))
       }
       const header = embedded ? null : h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
         h('span', { style: { fontSize: 12.5, fontWeight: 650, color: INK } }, t('settings.title')),
@@ -2744,6 +2847,27 @@ function createStore(initial) {
           h('span', { style: { fontSize: 9, color: MUTED } }, t('settings.poolAddHint')),
         ),
         h('span', { style: { fontSize: 9, color: MUTED } }, t('settings.poolHint')),
+      ),
+      // ---- classic × model control (independent section)
+      h('div', { 'data-control-panel': 'true', style: { display: 'flex', flexDirection: 'column', gap: 7, borderTop: `1px dashed ${LINE}`, paddingTop: 8 } },
+        h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' } },
+          h('span', { style: { fontSize: 10.5, fontWeight: 650, color: INK } }, `◆ ${t('settings.control.title')}`),
+          h(Hint, { text: t('settings.control.hint') }),
+          h('span', {
+            'data-control-mode': controlMode || 'legacy',
+            style: { fontSize: 9, fontWeight: 600, padding: '1px 7px', borderRadius: 999, border: `1px solid ${controlMode ? BRAND : LINE}`, color: controlMode ? BRAND : MUTED },
+          }, controlMode ? controlMode : t('settings.control.mode.legacy'))),
+        h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'flex-end' } },
+          h('div', { style: { minWidth: 250, flex: '1 1 280px' } },
+            controlSelect('settings.control.modeLabel', controlMode, 'controlMode', CONTROL_UI_MODES.map(mode => [mode, `settings.control.mode.${mode || 'legacy'}`]))),
+          controlFields),
+        h('span', { style: { fontSize: 9, color: MUTED, lineHeight: 1.55 } }, t(`settings.control.modeDesc.${controlMode || 'legacy'}`)),
+        h('div', {
+          'data-control-summary': controlMode || 'legacy',
+          style: { fontSize: 9.5, color: MUTED, lineHeight: 1.55, border: `1px dashed ${LINE}`, borderRadius: 8, padding: '6px 8px' },
+        },
+        h('span', { style: { fontWeight: 600, color: INK } }, `${t('settings.control.effective')}: `), controlSummary,
+        h('span', null, ` · ${t('settings.control.savedHint')}`)),
       ),
       // ---- archive
       h('div', { style: { display: 'flex', flexDirection: 'column', gap: 5 } },
@@ -6905,6 +7029,56 @@ function createStore(initial) {
       'settings.poolCollapse': '收起',
       'settings.poolSelectFiltered': '全选当前列表',
       'settings.poolNoMatch': '没有匹配的标的',
+      'settings.control.title': '经典 × 模型 协同控制',
+      'settings.control.hint': '决定经典策略和量化模型如何共同决定方向/仓位；未启用时沿用旧 engine / primary / advisory 语义。',
+      'settings.control.modeLabel': '协同模式',
+      'settings.control.mode.legacy': '旧行为（不启用协同控制）',
+      'settings.control.mode.classic_only': '仅经典（模型只观察）',
+      'settings.control.mode.model_only': '仅模型（covered 由模型独占）',
+      'settings.control.mode.model_primary': '模型为主（可回退经典）',
+      'settings.control.mode.model_primary_classic_aux': '模型为主 + 经典辅助',
+      'settings.control.mode.classic_primary_model_aux': '经典为主 + 模型辅助',
+      'settings.control.mode.blend': '加权融合（blend）',
+      'settings.control.mode.shadow_model': '影子模型（经典执行）',
+      'settings.control.mode.shadow_classic': '影子经典（模型执行）',
+      'settings.control.modeDesc.legacy': '未启用协同控制：沿用旧 engine / primary / advisory / autoFallback / stalePolicy 语义，行为逐字段不变。',
+      'settings.control.modeDesc.classic_only': '经典策略决定全部标的；covered 的模型信号仅记录观察，不影响方向与仓位。',
+      'settings.control.modeDesc.model_only': 'covered 标的只用模型（无效/低置信/stale → 空仓 + stalePolicy）；非 covered 默认仍走经典。',
+      'settings.control.modeDesc.model_primary': '模型为主；模型无有效信号时按“模型无效回退”走经典或空仓。',
+      'settings.control.modeDesc.model_primary_classic_aux': '模型为主；经典同向加成、强反向按冲突处理，经典无信号时模型照常。',
+      'settings.control.modeDesc.classic_primary_model_aux': '经典为主；模型同向加成、强反向否决/减仓，经典无信号时默认不允许模型领跑。',
+      'settings.control.modeDesc.blend': '按权重融合：模型签名分×权重 + 经典净分×权重；|score| 低于阈值时空仓，冲突可被权重压平。',
+      'settings.control.modeDesc.shadow_model': '经典执行；模型只记录观察（影子对照），不参与方向与仓位。',
+      'settings.control.modeDesc.shadow_classic': '模型执行（同“仅模型”）；经典只记录观察，不回退经典。',
+      'settings.control.legacyNote': '未启用协同控制：沿用旧 engine / primary / advisory 语义。',
+      'settings.control.shadowNote': '影子对照（不参与执行）',
+      'settings.control.effective': '当前生效',
+      'settings.control.weights': '权重（模型/经典）',
+      'settings.control.modelWeight': '模型权重',
+      'settings.control.classicWeight': '经典权重',
+      'settings.control.blendThreshold': '融合阈值',
+      'settings.control.agreeBoost': '一致加成',
+      'settings.control.conflictAction': '冲突处理',
+      'settings.control.conflictSize': '冲突减仓系数',
+      'settings.control.classicVetoConviction': '经典否决阈值',
+      'settings.control.modelVetoConfidence': '模型否决置信阈值',
+      'settings.control.modelPrimaryFallback': '模型无效回退',
+      'settings.control.auxPolicy': '辅助缺失处理',
+      'settings.control.modelLeadOnClassicFlat': '经典空仓时允许模型领跑',
+      'settings.control.uncoveredPolicy': '非 covered 标的',
+      'settings.control.conflict.flat': '空仓观望',
+      'settings.control.conflict.reduce': '减仓保留',
+      'settings.control.conflict.model': '模型覆盖',
+      'settings.control.conflict.classic': '经典覆盖',
+      'settings.control.fallback.classic': '回退经典',
+      'settings.control.fallback.flat': '空仓',
+      'settings.control.aux.ignore': '忽略（经典不变）',
+      'settings.control.aux.veto': '否决开仓',
+      'settings.control.uncovered.classic': '经典',
+      'settings.control.uncovered.flat': '空仓',
+      'settings.control.on': '开启',
+      'settings.control.off': '关闭',
+      'settings.control.savedHint': '保存后下一 tick 生效。',
       'settings.execTip': '停止量化时是否顺手平掉仓位，以及保证金模式与杠杆：这两项会下发到交易所。',
       'settings.marginTip': '逐仓 = 每个合约独立保证金，最多亏掉这一仓；全仓 = 所有仓位共用保证金，抗回撤但可能被连环爆仓。',
       'settings.leverageTip': '杠杆决定占用多少保证金，不改变止损距离；止损由 ATR 决定，所以杠杆越大，同样风险对应的名义额越大。',
@@ -7455,6 +7629,56 @@ function createStore(initial) {
       'settings.poolCollapse': 'Collapse',
       'settings.poolSelectFiltered': 'Select all shown',
       'settings.poolNoMatch': 'No matching symbols',
+      'settings.control.title': 'Classic × model control',
+      'settings.control.hint': 'How classic strategies and the quant model jointly decide direction/sizing. Legacy engine / primary / advisory semantics apply when off.',
+      'settings.control.modeLabel': 'Control mode',
+      'settings.control.mode.legacy': 'Legacy (off)',
+      'settings.control.mode.classic_only': 'Classic only (model observes)',
+      'settings.control.mode.model_only': 'Model only (covered)',
+      'settings.control.mode.model_primary': 'Model primary (fallback)',
+      'settings.control.mode.model_primary_classic_aux': 'Model primary + classic aux',
+      'settings.control.mode.classic_primary_model_aux': 'Classic primary + model aux',
+      'settings.control.mode.blend': 'Weighted blend',
+      'settings.control.mode.shadow_model': 'Shadow model (classic executes)',
+      'settings.control.mode.shadow_classic': 'Shadow classic (model executes)',
+      'settings.control.modeDesc.legacy': 'Off: legacy engine / primary / advisory / autoFallback / stalePolicy semantics, unchanged field by field.',
+      'settings.control.modeDesc.classic_only': 'Classic decides every symbol; covered model signals are observation only and never affect direction or size.',
+      'settings.control.modeDesc.model_only': 'Covered symbols use the model only (invalid/low-confidence/stale → flat + stalePolicy); non-covered default to classic.',
+      'settings.control.modeDesc.model_primary': 'Model first; with no valid model signal use the fallback (classic or flat).',
+      'settings.control.modeDesc.model_primary_classic_aux': 'Model first; classic agrees → boost, strong opposite → conflict action; classic flat → model unchanged.',
+      'settings.control.modeDesc.classic_primary_model_aux': 'Classic first; strong model agrees → boost, strong opposite → veto/reduce; model leads on classic flat only if enabled.',
+      'settings.control.modeDesc.blend': 'Weighted score: model signed×weight + classic net×weight; |score| below threshold → flat; weights can resolve conflicts.',
+      'settings.control.modeDesc.shadow_model': 'Classic executes; the model is recorded as a shadow observation only.',
+      'settings.control.modeDesc.shadow_classic': 'Model executes (model-only semantics); classic is recorded as a shadow observation, no classic fallback.',
+      'settings.control.legacyNote': 'Control off: legacy engine / primary / advisory semantics apply.',
+      'settings.control.shadowNote': 'shadow observation only',
+      'settings.control.effective': 'Effective now',
+      'settings.control.weights': 'Weights (model/classic)',
+      'settings.control.modelWeight': 'Model weight',
+      'settings.control.classicWeight': 'Classic weight',
+      'settings.control.blendThreshold': 'Blend threshold',
+      'settings.control.agreeBoost': 'Agreement boost',
+      'settings.control.conflictAction': 'Conflict action',
+      'settings.control.conflictSize': 'Conflict size factor',
+      'settings.control.classicVetoConviction': 'Classic veto conviction',
+      'settings.control.modelVetoConfidence': 'Model veto confidence',
+      'settings.control.modelPrimaryFallback': 'Model-missing fallback',
+      'settings.control.auxPolicy': 'Aux unavailable',
+      'settings.control.modelLeadOnClassicFlat': 'Let model lead on classic flat',
+      'settings.control.uncoveredPolicy': 'Non-covered symbols',
+      'settings.control.conflict.flat': 'Flat / no entry',
+      'settings.control.conflict.reduce': 'Reduce size',
+      'settings.control.conflict.model': 'Model overrides',
+      'settings.control.conflict.classic': 'Classic overrides',
+      'settings.control.fallback.classic': 'Classic',
+      'settings.control.fallback.flat': 'Flat',
+      'settings.control.aux.ignore': 'Ignore (classic unchanged)',
+      'settings.control.aux.veto': 'Block new entries',
+      'settings.control.uncovered.classic': 'Classic',
+      'settings.control.uncovered.flat': 'Flat',
+      'settings.control.on': 'on',
+      'settings.control.off': 'off',
+      'settings.control.savedHint': 'Takes effect on the next tick after saving.',
       'settings.execTip': 'Whether a stop also flattens positions, plus margin mode and leverage — the last two are pushed to the exchange.',
       'settings.marginTip': 'Isolated keeps each contract separate; cross shares margin across positions and survives deeper drawdowns but risks cascading liquidation.',
       'settings.leverageTip': 'Leverage sets margin usage, not stop distance; stops come from ATR, so higher leverage means bigger notional for the same risk.',

@@ -448,3 +448,44 @@ test('172-symbol full-market pool (collector universe.json shape): all covered, 
   // must stay well inside the 20s tick budget; generous bound to avoid flakes.
   assert.ok(elapsedMs < 2000, `172-target prepare+status took ${elapsedMs.toFixed(1)}ms (expected < 2000ms)`)
 })
+
+test('single-character base OUSDT (172nd fullmarket symbol): defOf/macroTargets/prepareYuanxi cover it (no 171 classic leak)', async () => {
+  // The real collector universe.json contains OUSDT (base "O"). Both the def
+  // regex (engine.defOf) and macro target regex must accept base length 1.
+  const oDef = engine.defOf('OUSDT')
+  assert.ok(oDef, 'engine.defOf(OUSDT) must not drop the 172nd symbol')
+  assert.equal(oDef.key, 'OUSDT')
+  assert.equal(oDef.symbol, 'OUSDT')
+  assert.equal(oDef.label, 'O')
+  assert.equal(oDef.market, 'crypto')
+
+  const oDeploy = { ...FULL_DEPLOY, symbols: [...FULL_DEPLOY.symbols, 'OUSDT'] }
+  const defs = [...DEFS, oDef]
+  assert.deepEqual(macro.macroDeployBases({ symbols: ['OUSDT'] }), ['O'])
+  const targets = macro.macroTargets(defs, { deploy: oDeploy })
+  const oTarget = targets.find(t => t.key === 'OUSDT')
+  assert.ok(oTarget, 'OUSDT is a covered macro target')
+  assert.equal(oTarget.symbol, 'O', 'forecast rows map via normalizeBase -> O')
+  assert.equal(targets.length, 11)
+  assert.equal(targets.filter(t => t.key === 'OUSDT').length, 1, 'one base -> one target')
+
+  // Integration: covered + live signal for OUSDT under a control mode; it is not
+  // in staleKeys/non-covered and would not fall through to classic.
+  seed({ deploy: oDeploy, rows: [...FULL_ROWS, fc({ symbol: 'OUSDT', ts: ISO(TS1), confidence: 0.30, prob: 0.72, direction: 'long' })] })
+  const prep = await provider.prepareYuanxi({ config: config({ controlMode: 'model_only' }), defs, now: NOW })
+  assert.equal(prep.enabled, true)
+  assert.equal(prep.covered.has('OUSDT'), true)
+  assert.equal(prep.covered.size, 11, '10 prior targets + OUSDT')
+  const sig = prep.signals.get('OUSDT')
+  assert.ok(sig, 'OUSDT gets a valid model signal')
+  assert.equal(sig.direction, 'long')
+  assert.equal(sig.predictionId, `macro_4h_${SLOT}_O`)
+  assert.equal(prep.staleKeys.includes('OUSDT'), false)
+  // 172-target shape: 171 prior + OUSDT all covered when deploy lists all 172.
+  const keys172 = ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'OUSDT', ...Array.from({ length: 167 }, (_, i) => `SYM${String(i).padStart(3, '0')}USDT`)]
+  const defs172 = keys172.map(key => engine.defOf(key))
+  assert.equal(defs172.filter(Boolean).length, 172, 'all 172 keys resolve to defs (incl. OUSDT)')
+  const t172 = macro.macroTargets(defs172, { deploy: { symbols: keys172 } })
+  assert.equal(t172.length, 172, 'macroTargets covers all 172 (incl. OUSDT)')
+  assert.ok(t172.some(t => t.key === 'OUSDT' && t.symbol === 'O'))
+})

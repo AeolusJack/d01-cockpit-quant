@@ -3976,6 +3976,14 @@ function createStore(initial) {
       return h('input', { ...shared, defaultValue: value ?? '', onBlur: event => onCommit(event.target.value) })
     }
 
+    // Classic × model control UI: option ids mirror yuanxi/arbitration.js.
+    const CONTROL_UI_MODES = ['', 'classic_only', 'model_only', 'model_primary', 'model_primary_classic_aux', 'classic_primary_model_aux', 'blend', 'shadow_model', 'shadow_classic']
+    const CONTROL_UI_DEFAULTS = {
+      modelWeight: 0.5, classicWeight: 0.5, conflictAction: 'flat', agreeBoost: 1.0, conflictSize: 0.5,
+      classicVetoConviction: 0.5, modelVetoConfidence: 0, modelPrimaryFallback: 'classic', auxPolicy: 'ignore',
+      blendThreshold: null, modelLeadOnClassicFlat: false, uncoveredPolicy: 'classic',
+    }
+
     function SettingsCard({ state, t, embedded = false }) {
       const config = state.config ?? {}
       const open = embedded || Boolean(state.settingsOpen)
@@ -3988,6 +3996,28 @@ function createStore(initial) {
       const risk = config.risk ?? { negative: {}, positive: {} }
       const exitOnStop = config.exitPolicy?.onStop ?? 'keep'
       const active = new Set(config.universe ?? [])
+      // Classic × model control (config.yuanxi.control; absent/invalid mode = legacy).
+      const controlRaw = config.yuanxi?.control && typeof config.yuanxi.control === 'object'
+        ? config.yuanxi.control
+        : (typeof config.yuanxi?.control === 'string' ? { mode: config.yuanxi.control } : {})
+      const controlModeRaw = String(controlRaw.mode ?? config.yuanxi?.controlMode ?? '').trim().toLowerCase()
+      const controlMode = CONTROL_UI_MODES.includes(controlModeRaw) ? controlModeRaw : ''
+      const controlNum = (key, fallback) => (Number.isFinite(Number(controlRaw[key])) ? Number(controlRaw[key]) : fallback)
+      const control = {
+        modelWeight: Math.max(0, Math.min(1, controlNum('modelWeight', CONTROL_UI_DEFAULTS.modelWeight))),
+        classicWeight: Math.max(0, Math.min(1, controlNum('classicWeight', CONTROL_UI_DEFAULTS.classicWeight))),
+        conflictAction: ['flat', 'reduce', 'model', 'classic'].includes(String(controlRaw.conflictAction ?? '')) ? String(controlRaw.conflictAction) : CONTROL_UI_DEFAULTS.conflictAction,
+        agreeBoost: Math.max(1, Math.min(1.5, controlNum('agreeBoost', CONTROL_UI_DEFAULTS.agreeBoost))),
+        conflictSize: Math.max(0.05, Math.min(1, controlNum('conflictSize', CONTROL_UI_DEFAULTS.conflictSize))),
+        classicVetoConviction: Math.max(0, Math.min(1, controlNum('classicVetoConviction', CONTROL_UI_DEFAULTS.classicVetoConviction))),
+        modelVetoConfidence: Math.max(0, Math.min(1, controlNum('modelVetoConfidence', CONTROL_UI_DEFAULTS.modelVetoConfidence))),
+        modelPrimaryFallback: ['classic', 'flat'].includes(String(controlRaw.modelPrimaryFallback ?? '')) ? String(controlRaw.modelPrimaryFallback) : CONTROL_UI_DEFAULTS.modelPrimaryFallback,
+        auxPolicy: ['ignore', 'veto'].includes(String(controlRaw.auxPolicy ?? '')) ? String(controlRaw.auxPolicy) : CONTROL_UI_DEFAULTS.auxPolicy,
+        blendThreshold: controlRaw.blendThreshold == null || controlRaw.blendThreshold === '' ? null : Math.max(0.01, Math.min(1, controlNum('blendThreshold', 0.24))),
+        modelLeadOnClassicFlat: controlRaw.modelLeadOnClassicFlat === true || controlRaw.modelLeadOnClassicFlat === 1 || controlRaw.modelLeadOnClassicFlat === '1' || controlRaw.modelLeadOnClassicFlat === 'true',
+        uncoveredPolicy: ['classic', 'flat'].includes(String(controlRaw.uncoveredPolicy ?? '')) ? String(controlRaw.uncoveredPolicy) : CONTROL_UI_DEFAULTS.uncoveredPolicy,
+      }
+      const saveControl = patch => { void saveSettings(patch, 'control') }
       const capital = config.capital ?? { source: 'manual', venue: 'okx', manualUsd: 100000, useFraction: 1 }
       const current = config
       const venueName = config.trading?.venue === 'binance' ? 'binance' : 'okx'
@@ -4051,6 +4081,79 @@ function createStore(initial) {
         const next = new Set(active)
         next.add(code)
         void saveSettings({ universe: [...next].join(',') }, 'universe')
+      }
+      // Classic × model control helpers (flat control* params -> config/save).
+      const controlSelect = (labelKey, value, param, options) => h(Field, { label: t(labelKey) },
+        h('select', {
+          value,
+          'data-control-param': param,
+          onChange: event => saveControl({ [param]: event.target.value }),
+          style: { fontSize: 10.5, padding: '4px 6px', borderRadius: 6, border: `1px solid ${LINE}`, background: 'transparent', color: INK },
+        }, options.map(([v, labelKey2]) => h('option', { key: `${param}-${v}`, value: v }, t(labelKey2)))))
+      const controlNumber = (labelKey, value, param, { step = 0.05, min = 0, max = 1 } = {}) => h(Field, { label: t(labelKey) },
+        h(NumberInput, {
+          value: value ?? '',
+          step,
+          min,
+          width: 74,
+          onCommit: v => saveControl({ [param]: Math.max(min, Math.min(max, Number(v))) }),
+        }))
+      const controlSummary = (() => {
+        if (!controlMode) return t('settings.control.legacyNote')
+        const parts = [t(`settings.control.mode.${controlMode}`)]
+        if (controlMode === 'model_primary_classic_aux' || controlMode === 'classic_primary_model_aux') {
+          parts.push(`${t('settings.control.agreeBoost')} ×${Number(control.agreeBoost).toFixed(2)}`)
+          parts.push(`${t('settings.control.conflictAction')} ${t(`settings.control.conflict.${control.conflictAction}`)}`)
+        }
+        if (controlMode === 'blend') {
+          parts.push(`${t('settings.control.weights')} ${Number(control.modelWeight).toFixed(2)} / ${Number(control.classicWeight).toFixed(2)}`)
+          parts.push(`${t('settings.control.blendThreshold')} ${(control.blendThreshold ?? 0.24).toFixed(2)}`)
+        }
+        if (['model_primary', 'model_primary_classic_aux', 'blend'].includes(controlMode)) {
+          parts.push(`${t('settings.control.modelPrimaryFallback')} ${t(`settings.control.fallback.${control.modelPrimaryFallback}`)}`)
+        }
+        if (controlMode === 'classic_primary_model_aux' && control.modelLeadOnClassicFlat) parts.push(t('settings.control.modelLeadOnClassicFlat'))
+        if (controlMode === 'shadow_model' || controlMode === 'shadow_classic') parts.push(t('settings.control.shadowNote'))
+        return parts.join(' · ')
+      })()
+      const controlFields = []
+      if (controlMode) {
+        if (controlMode === 'blend') {
+          controlFields.push(
+            controlNumber('settings.control.modelWeight', control.modelWeight, 'controlModelWeight'),
+            controlNumber('settings.control.classicWeight', control.classicWeight, 'controlClassicWeight'),
+            controlNumber('settings.control.blendThreshold', control.blendThreshold ?? 0.24, 'controlBlendThreshold', { step: 0.01, min: 0.01, max: 1 }),
+            controlSelect('settings.control.modelPrimaryFallback', control.modelPrimaryFallback, 'controlModelPrimaryFallback', [['classic', 'settings.control.fallback.classic'], ['flat', 'settings.control.fallback.flat']]),
+          )
+        }
+        if (controlMode === 'model_primary') {
+          controlFields.push(controlSelect('settings.control.modelPrimaryFallback', control.modelPrimaryFallback, 'controlModelPrimaryFallback', [['classic', 'settings.control.fallback.classic'], ['flat', 'settings.control.fallback.flat']]))
+        }
+        if (controlMode === 'model_primary_classic_aux') {
+          controlFields.push(
+            controlNumber('settings.control.agreeBoost', control.agreeBoost, 'controlAgreeBoost', { step: 0.05, min: 1, max: 1.5 }),
+            controlSelect('settings.control.conflictAction', control.conflictAction, 'controlConflictAction', [['flat', 'settings.control.conflict.flat'], ['reduce', 'settings.control.conflict.reduce'], ['model', 'settings.control.conflict.model'], ['classic', 'settings.control.conflict.classic']]),
+            ...(control.conflictAction === 'reduce' ? [controlNumber('settings.control.conflictSize', control.conflictSize, 'controlConflictSize', { step: 0.05, min: 0.05, max: 1 })] : []),
+            controlNumber('settings.control.classicVetoConviction', control.classicVetoConviction, 'controlClassicVetoConviction', { step: 0.05, min: 0, max: 1 }),
+            controlSelect('settings.control.modelPrimaryFallback', control.modelPrimaryFallback, 'controlModelPrimaryFallback', [['classic', 'settings.control.fallback.classic'], ['flat', 'settings.control.fallback.flat']]),
+            controlSelect('settings.control.auxPolicy', control.auxPolicy, 'controlAuxPolicy', [['ignore', 'settings.control.aux.ignore'], ['veto', 'settings.control.aux.veto']]),
+          )
+        }
+        if (controlMode === 'classic_primary_model_aux') {
+          controlFields.push(
+            controlNumber('settings.control.agreeBoost', control.agreeBoost, 'controlAgreeBoost', { step: 0.05, min: 1, max: 1.5 }),
+            controlSelect('settings.control.conflictAction', control.conflictAction, 'controlConflictAction', [['flat', 'settings.control.conflict.flat'], ['reduce', 'settings.control.conflict.reduce'], ['model', 'settings.control.conflict.model'], ['classic', 'settings.control.conflict.classic']]),
+            ...(control.conflictAction === 'reduce' ? [controlNumber('settings.control.conflictSize', control.conflictSize, 'controlConflictSize', { step: 0.05, min: 0.05, max: 1 })] : []),
+            controlNumber('settings.control.modelVetoConfidence', control.modelVetoConfidence, 'controlModelVetoConfidence', { step: 0.05, min: 0, max: 1 }),
+            controlSelect('settings.control.auxPolicy', control.auxPolicy, 'controlAuxPolicy', [['ignore', 'settings.control.aux.ignore'], ['veto', 'settings.control.aux.veto']]),
+            h(Field, { label: t('settings.control.modelLeadOnClassicFlat') },
+              h(Chip, {
+                active: control.modelLeadOnClassicFlat === true,
+                onClick: () => saveControl({ controlModelLeadOnClassicFlat: control.modelLeadOnClassicFlat !== true }),
+              }, control.modelLeadOnClassicFlat === true ? t('settings.control.on') : t('settings.control.off'))),
+          )
+        }
+        controlFields.push(controlSelect('settings.control.uncoveredPolicy', control.uncoveredPolicy, 'controlUncoveredPolicy', [['classic', 'settings.control.uncovered.classic'], ['flat', 'settings.control.uncovered.flat']]))
       }
       const header = embedded ? null : h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
         h('span', { style: { fontSize: 12.5, fontWeight: 650, color: INK } }, t('settings.title')),
@@ -4474,6 +4577,27 @@ function createStore(initial) {
           h('span', { style: { fontSize: 9, color: MUTED } }, t('settings.poolAddHint')),
         ),
         h('span', { style: { fontSize: 9, color: MUTED } }, t('settings.poolHint')),
+      ),
+      // ---- classic × model control (independent section)
+      h('div', { 'data-control-panel': 'true', style: { display: 'flex', flexDirection: 'column', gap: 7, borderTop: `1px dashed ${LINE}`, paddingTop: 8 } },
+        h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' } },
+          h('span', { style: { fontSize: 10.5, fontWeight: 650, color: INK } }, `◆ ${t('settings.control.title')}`),
+          h(Hint, { text: t('settings.control.hint') }),
+          h('span', {
+            'data-control-mode': controlMode || 'legacy',
+            style: { fontSize: 9, fontWeight: 600, padding: '1px 7px', borderRadius: 999, border: `1px solid ${controlMode ? BRAND : LINE}`, color: controlMode ? BRAND : MUTED },
+          }, controlMode ? controlMode : t('settings.control.mode.legacy'))),
+        h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'flex-end' } },
+          h('div', { style: { minWidth: 250, flex: '1 1 280px' } },
+            controlSelect('settings.control.modeLabel', controlMode, 'controlMode', CONTROL_UI_MODES.map(mode => [mode, `settings.control.mode.${mode || 'legacy'}`]))),
+          controlFields),
+        h('span', { style: { fontSize: 9, color: MUTED, lineHeight: 1.55 } }, t(`settings.control.modeDesc.${controlMode || 'legacy'}`)),
+        h('div', {
+          'data-control-summary': controlMode || 'legacy',
+          style: { fontSize: 9.5, color: MUTED, lineHeight: 1.55, border: `1px dashed ${LINE}`, borderRadius: 8, padding: '6px 8px' },
+        },
+        h('span', { style: { fontWeight: 600, color: INK } }, `${t('settings.control.effective')}: `), controlSummary,
+        h('span', null, ` · ${t('settings.control.savedHint')}`)),
       ),
       // ---- archive
       h('div', { style: { display: 'flex', flexDirection: 'column', gap: 5 } },
@@ -8635,6 +8759,56 @@ function createStore(initial) {
       'settings.poolCollapse': '收起',
       'settings.poolSelectFiltered': '全选当前列表',
       'settings.poolNoMatch': '没有匹配的标的',
+      'settings.control.title': '经典 × 模型 协同控制',
+      'settings.control.hint': '决定经典策略和量化模型如何共同决定方向/仓位；未启用时沿用旧 engine / primary / advisory 语义。',
+      'settings.control.modeLabel': '协同模式',
+      'settings.control.mode.legacy': '旧行为（不启用协同控制）',
+      'settings.control.mode.classic_only': '仅经典（模型只观察）',
+      'settings.control.mode.model_only': '仅模型（covered 由模型独占）',
+      'settings.control.mode.model_primary': '模型为主（可回退经典）',
+      'settings.control.mode.model_primary_classic_aux': '模型为主 + 经典辅助',
+      'settings.control.mode.classic_primary_model_aux': '经典为主 + 模型辅助',
+      'settings.control.mode.blend': '加权融合（blend）',
+      'settings.control.mode.shadow_model': '影子模型（经典执行）',
+      'settings.control.mode.shadow_classic': '影子经典（模型执行）',
+      'settings.control.modeDesc.legacy': '未启用协同控制：沿用旧 engine / primary / advisory / autoFallback / stalePolicy 语义，行为逐字段不变。',
+      'settings.control.modeDesc.classic_only': '经典策略决定全部标的；covered 的模型信号仅记录观察，不影响方向与仓位。',
+      'settings.control.modeDesc.model_only': 'covered 标的只用模型（无效/低置信/stale → 空仓 + stalePolicy）；非 covered 默认仍走经典。',
+      'settings.control.modeDesc.model_primary': '模型为主；模型无有效信号时按“模型无效回退”走经典或空仓。',
+      'settings.control.modeDesc.model_primary_classic_aux': '模型为主；经典同向加成、强反向按冲突处理，经典无信号时模型照常。',
+      'settings.control.modeDesc.classic_primary_model_aux': '经典为主；模型同向加成、强反向否决/减仓，经典无信号时默认不允许模型领跑。',
+      'settings.control.modeDesc.blend': '按权重融合：模型签名分×权重 + 经典净分×权重；|score| 低于阈值时空仓，冲突可被权重压平。',
+      'settings.control.modeDesc.shadow_model': '经典执行；模型只记录观察（影子对照），不参与方向与仓位。',
+      'settings.control.modeDesc.shadow_classic': '模型执行（同“仅模型”）；经典只记录观察，不回退经典。',
+      'settings.control.legacyNote': '未启用协同控制：沿用旧 engine / primary / advisory 语义。',
+      'settings.control.shadowNote': '影子对照（不参与执行）',
+      'settings.control.effective': '当前生效',
+      'settings.control.weights': '权重（模型/经典）',
+      'settings.control.modelWeight': '模型权重',
+      'settings.control.classicWeight': '经典权重',
+      'settings.control.blendThreshold': '融合阈值',
+      'settings.control.agreeBoost': '一致加成',
+      'settings.control.conflictAction': '冲突处理',
+      'settings.control.conflictSize': '冲突减仓系数',
+      'settings.control.classicVetoConviction': '经典否决阈值',
+      'settings.control.modelVetoConfidence': '模型否决置信阈值',
+      'settings.control.modelPrimaryFallback': '模型无效回退',
+      'settings.control.auxPolicy': '辅助缺失处理',
+      'settings.control.modelLeadOnClassicFlat': '经典空仓时允许模型领跑',
+      'settings.control.uncoveredPolicy': '非 covered 标的',
+      'settings.control.conflict.flat': '空仓观望',
+      'settings.control.conflict.reduce': '减仓保留',
+      'settings.control.conflict.model': '模型覆盖',
+      'settings.control.conflict.classic': '经典覆盖',
+      'settings.control.fallback.classic': '回退经典',
+      'settings.control.fallback.flat': '空仓',
+      'settings.control.aux.ignore': '忽略（经典不变）',
+      'settings.control.aux.veto': '否决开仓',
+      'settings.control.uncovered.classic': '经典',
+      'settings.control.uncovered.flat': '空仓',
+      'settings.control.on': '开启',
+      'settings.control.off': '关闭',
+      'settings.control.savedHint': '保存后下一 tick 生效。',
       'settings.execTip': '停止量化时是否顺手平掉仓位，以及保证金模式与杠杆：这两项会下发到交易所。',
       'settings.marginTip': '逐仓 = 每个合约独立保证金，最多亏掉这一仓；全仓 = 所有仓位共用保证金，抗回撤但可能被连环爆仓。',
       'settings.leverageTip': '杠杆决定占用多少保证金，不改变止损距离；止损由 ATR 决定，所以杠杆越大，同样风险对应的名义额越大。',
@@ -9185,6 +9359,56 @@ function createStore(initial) {
       'settings.poolCollapse': 'Collapse',
       'settings.poolSelectFiltered': 'Select all shown',
       'settings.poolNoMatch': 'No matching symbols',
+      'settings.control.title': 'Classic × model control',
+      'settings.control.hint': 'How classic strategies and the quant model jointly decide direction/sizing. Legacy engine / primary / advisory semantics apply when off.',
+      'settings.control.modeLabel': 'Control mode',
+      'settings.control.mode.legacy': 'Legacy (off)',
+      'settings.control.mode.classic_only': 'Classic only (model observes)',
+      'settings.control.mode.model_only': 'Model only (covered)',
+      'settings.control.mode.model_primary': 'Model primary (fallback)',
+      'settings.control.mode.model_primary_classic_aux': 'Model primary + classic aux',
+      'settings.control.mode.classic_primary_model_aux': 'Classic primary + model aux',
+      'settings.control.mode.blend': 'Weighted blend',
+      'settings.control.mode.shadow_model': 'Shadow model (classic executes)',
+      'settings.control.mode.shadow_classic': 'Shadow classic (model executes)',
+      'settings.control.modeDesc.legacy': 'Off: legacy engine / primary / advisory / autoFallback / stalePolicy semantics, unchanged field by field.',
+      'settings.control.modeDesc.classic_only': 'Classic decides every symbol; covered model signals are observation only and never affect direction or size.',
+      'settings.control.modeDesc.model_only': 'Covered symbols use the model only (invalid/low-confidence/stale → flat + stalePolicy); non-covered default to classic.',
+      'settings.control.modeDesc.model_primary': 'Model first; with no valid model signal use the fallback (classic or flat).',
+      'settings.control.modeDesc.model_primary_classic_aux': 'Model first; classic agrees → boost, strong opposite → conflict action; classic flat → model unchanged.',
+      'settings.control.modeDesc.classic_primary_model_aux': 'Classic first; strong model agrees → boost, strong opposite → veto/reduce; model leads on classic flat only if enabled.',
+      'settings.control.modeDesc.blend': 'Weighted score: model signed×weight + classic net×weight; |score| below threshold → flat; weights can resolve conflicts.',
+      'settings.control.modeDesc.shadow_model': 'Classic executes; the model is recorded as a shadow observation only.',
+      'settings.control.modeDesc.shadow_classic': 'Model executes (model-only semantics); classic is recorded as a shadow observation, no classic fallback.',
+      'settings.control.legacyNote': 'Control off: legacy engine / primary / advisory semantics apply.',
+      'settings.control.shadowNote': 'shadow observation only',
+      'settings.control.effective': 'Effective now',
+      'settings.control.weights': 'Weights (model/classic)',
+      'settings.control.modelWeight': 'Model weight',
+      'settings.control.classicWeight': 'Classic weight',
+      'settings.control.blendThreshold': 'Blend threshold',
+      'settings.control.agreeBoost': 'Agreement boost',
+      'settings.control.conflictAction': 'Conflict action',
+      'settings.control.conflictSize': 'Conflict size factor',
+      'settings.control.classicVetoConviction': 'Classic veto conviction',
+      'settings.control.modelVetoConfidence': 'Model veto confidence',
+      'settings.control.modelPrimaryFallback': 'Model-missing fallback',
+      'settings.control.auxPolicy': 'Aux unavailable',
+      'settings.control.modelLeadOnClassicFlat': 'Let model lead on classic flat',
+      'settings.control.uncoveredPolicy': 'Non-covered symbols',
+      'settings.control.conflict.flat': 'Flat / no entry',
+      'settings.control.conflict.reduce': 'Reduce size',
+      'settings.control.conflict.model': 'Model overrides',
+      'settings.control.conflict.classic': 'Classic overrides',
+      'settings.control.fallback.classic': 'Classic',
+      'settings.control.fallback.flat': 'Flat',
+      'settings.control.aux.ignore': 'Ignore (classic unchanged)',
+      'settings.control.aux.veto': 'Block new entries',
+      'settings.control.uncovered.classic': 'Classic',
+      'settings.control.uncovered.flat': 'Flat',
+      'settings.control.on': 'on',
+      'settings.control.off': 'off',
+      'settings.control.savedHint': 'Takes effect on the next tick after saving.',
       'settings.execTip': 'Whether a stop also flattens positions, plus margin mode and leverage — the last two are pushed to the exchange.',
       'settings.marginTip': 'Isolated keeps each contract separate; cross shares margin across positions and survives deeper drawdowns but risks cascading liquidation.',
       'settings.leverageTip': 'Leverage sets margin usage, not stop distance; stops come from ATR, so higher leverage means bigger notional for the same risk.',
@@ -9632,6 +9856,90 @@ function createStore(initial) {
       'cockpit.yuanxi.statusDeployInactive': '未上线',
       'cockpit.yuanxi.models': '模型版本',
       'cockpit.yuanxi.models.empty': '暂无模型版本',
+      // 模型与接入（task-47）：训练中 / 已训练隔离模型 → 用于实盘 / 用于模拟盘 + 确认。
+      'cockpit.yuanxi.access.title': '模型与接入',
+      'cockpit.yuanxi.access.subtitle': '训练中的模型、已训练/隔离模型 → 一键「用于实盘 / 用于模拟盘」。切换会停止当前会话与旧 loop、按确认平仓，并改 deploy / universe / trading.mode / controlMode；训练完成不会自动激活或改 deploy。',
+      'cockpit.yuanxi.access.currentTitle': '当前接入',
+      'cockpit.yuanxi.access.currentActive': '当前模型',
+      'cockpit.yuanxi.access.currentNone': '未接入任何模型（deploy 未激活）',
+      'cockpit.yuanxi.access.session': '会话',
+      'cockpit.yuanxi.access.sessionRunning': '运行中',
+      'cockpit.yuanxi.access.sessionStopped': '未运行',
+      'cockpit.yuanxi.access.loop': '推理 loop',
+      'cockpit.yuanxi.access.loopAlive': '运行中',
+      'cockpit.yuanxi.access.loopDown': '未运行',
+      'cockpit.yuanxi.access.trading': '交易模式',
+      'cockpit.yuanxi.access.tradingPaper': '模拟盘 paper',
+      'cockpit.yuanxi.access.tradingLive': '实盘 live',
+      'cockpit.yuanxi.access.liveGate': '实盘条件未满足：',
+      'cockpit.yuanxi.access.controlMode': '控制模式',
+      'cockpit.yuanxi.access.universe': 'universe',
+      'cockpit.yuanxi.access.rollbackBtn': '回滚到上一版本',
+      'cockpit.yuanxi.access.rollbackHint': '回滚会停止当前会话/loop，并把上一版本重新接入（同样需要确认与持仓 flatten）。',
+      'cockpit.yuanxi.access.trainingTitle': '训练中',
+      'cockpit.yuanxi.access.trainingEmpty': '当前没有训练中的任务。训练在隔离区运行，不会自动修改 deploy 或实盘；完成后新模型会出现在下方「已训练 / 隔离模型」。',
+      'cockpit.yuanxi.access.trainingSwitchable': '何时可切：训练完成并出现在模型列表后，由你手动点「用于实盘 / 用于模拟盘」并确认。',
+      'cockpit.yuanxi.access.trainingFailed': '失败',
+      'cockpit.yuanxi.access.trainingEpoch': 'epoch',
+      'cockpit.yuanxi.access.trainingLoss': 'loss',
+      'cockpit.yuanxi.access.trainingEta': '剩余',
+      'cockpit.yuanxi.access.modelsTitle': '已训练 / 隔离模型',
+      'cockpit.yuanxi.access.modelsEmpty': '还没有可接入的模型。先完成训练，或通过 POST /d01/api/yuanxi/models/import 导入隔离 checkpoint。',
+      'cockpit.yuanxi.access.useLive': '用于实盘',
+      'cockpit.yuanxi.access.usePaper': '用于模拟盘',
+      'cockpit.yuanxi.access.paperUnavailable': '模拟盘不可用：',
+      'cockpit.yuanxi.access.liveUnavailable': '实盘不可用：',
+      'cockpit.yuanxi.access.contract': '契约',
+      'cockpit.yuanxi.access.threshold': '阈值',
+      'cockpit.yuanxi.access.imported': '已导入',
+      'cockpit.yuanxi.access.smoke': '试跑',
+      'cockpit.yuanxi.access.archived': '归档',
+      'cockpit.yuanxi.access.ready': '就绪',
+      'cockpit.yuanxi.access.active': '当前生效',
+      'cockpit.yuanxi.access.previous': '上一版本',
+      'cockpit.yuanxi.access.failed': '不可用',
+      'cockpit.yuanxi.access.error.load': '模型目录读取失败',
+      'cockpit.yuanxi.access.error.activate': '模型接入失败',
+      'cockpit.yuanxi.access.error.flattenRequired': '当前有持仓：必须先勾选「确认平仓」才能继续；否则不会切换。',
+      'cockpit.yuanxi.access.notice.done': '已接入 {version} → {target}',
+      'cockpit.yuanxi.access.notice.warnings': '{count} 条提示',
+      'cockpit.yuanxi.access.target.paper': '模拟盘',
+      'cockpit.yuanxi.access.target.live': '实盘',
+      'cockpit.yuanxi.access.confirm.titleLive': '确认：用于实盘',
+      'cockpit.yuanxi.access.confirm.titlePaper': '确认：用于模拟盘',
+      'cockpit.yuanxi.access.confirm.titleRollback': '确认：回滚到上一版本',
+      'cockpit.yuanxi.access.confirm.targetLine': '目标模型：{version}（{target}）',
+      'cockpit.yuanxi.access.confirm.steps': '确认后将执行：',
+      'cockpit.yuanxi.access.confirm.stepStop': '① 停止当前会话（若在运行）与旧推理 loop，确认旧 loop 退出后才继续',
+      'cockpit.yuanxi.access.confirm.stepFlatten': '② 先市价平掉当前持仓（实盘走 reduceOnly 市价单并确认成交），平完才继续；未平完则中止并回滚',
+      'cockpit.yuanxi.access.confirm.stepKeep': '② 未勾选平仓：保留现有 paper 持仓，由新会话继续管理',
+      'cockpit.yuanxi.access.confirm.stepDeploy': '③ 写 deploy：目标模型 / 阈值 / profiles / symbols；旧模型保留可回滚',
+      'cockpit.yuanxi.access.confirm.stepConfig': '④ 写 config：engine=macro、controlMode={mode}、universe={symbols} 个 symbols、trading.mode={target}、liveEnabled={live}、autoFallback/fallback 按安全默认',
+      'cockpit.yuanxi.access.confirm.stepLoop': '⑤ 启动对应推理 loop（旧 macro live.py 或全市场 live.py --loop + refresh）',
+      'cockpit.yuanxi.access.confirm.stepSession': '⑥ 启动新会话并校验 session / trading.mode / deploy / universe / loop（模拟盘默认 7 天 goals + 当前 capital；实盘用现有 venue capital）',
+      'cockpit.yuanxi.access.confirm.stepRollback': '任一步失败 → 停止新 loop、恢复上一版本 deploy/config，并重启旧 loop 与会话；全部写入 audit / execution',
+      'cockpit.yuanxi.access.confirm.positions': '当前持仓',
+      'cockpit.yuanxi.access.confirm.noPositions': '当前没有 D-01 记录的持仓（交易所手动仓位不在检查范围）',
+      'cockpit.yuanxi.access.confirm.flattenLabel': '确认先停止并市价平掉当前 {count} 个持仓',
+      'cockpit.yuanxi.access.confirm.flattenRequired': '目标为实盘（或当前实盘切模拟盘）且有持仓：必须先平仓，该项已锁定。',
+      'cockpit.yuanxi.access.confirm.flattenOptional': '可保留现有 paper 持仓（不勾选），或勾选先平仓。',
+      'cockpit.yuanxi.access.confirm.flattenNone': '无持仓，无需平仓。',
+      'cockpit.yuanxi.access.confirm.flattenFallback': '平仓失败或仍有持仓时会中止并回滚；不会带着未平仓位切换。',
+      'cockpit.yuanxi.access.confirm.liveRisk': '实盘风险：将用真实资金按模型信号自动下单，可能亏损。要求 trading.liveEnabled=true、对应交易所实盘 API key 完整、OKX simulated=false；本操作不会替你打开实盘开关，条件不满足会直接拒绝。',
+      'cockpit.yuanxi.access.confirm.paperNote': '模拟盘不需要交易所密钥。切换后 trading.mode=paper、liveEnabled=false。',
+      'cockpit.yuanxi.access.confirm.rollbackNote': '回滚将重新接入上一版本，并把旧模型的 autoFallback / fallbackEngine / stalePolicy 恢复为接入前的配置。',
+      'cockpit.yuanxi.access.confirm.modeLabel': '控制模式（经典 × 模型）',
+      'cockpit.yuanxi.access.confirm.cancel': '取消',
+      'cockpit.yuanxi.access.confirm.submit': '确认执行',
+      'cockpit.yuanxi.access.confirm.working': '切换中…（停旧会话/loop、平仓、起新 loop/会话、校验）',
+      'cockpit.yuanxi.access.mode.classic_only': 'classic_only · 经典为主，模型仅观察',
+      'cockpit.yuanxi.access.mode.model_only': 'model_only · 覆盖标的只用模型',
+      'cockpit.yuanxi.access.mode.model_primary': 'model_primary · 模型为主（默认）',
+      'cockpit.yuanxi.access.mode.model_primary_classic_aux': 'model_primary_classic_aux · 模型为主，经典辅助加成/否决',
+      'cockpit.yuanxi.access.mode.classic_primary_model_aux': 'classic_primary_model_aux · 经典为主，模型辅助加成/否决',
+      'cockpit.yuanxi.access.mode.blend': 'blend · 经典与模型按权重融合',
+      'cockpit.yuanxi.access.mode.shadow_model': 'shadow_model · 经典执行、模型观察',
+      'cockpit.yuanxi.access.mode.shadow_classic': 'shadow_classic · 模型执行、经典观察',
       'cockpit.yuanxi.model.active': 'active · 生效中',
       'cockpit.yuanxi.model.shadow': 'shadow · 候选',
       'cockpit.yuanxi.model.archived': 'archived · 归档',
@@ -10125,6 +10433,90 @@ function createStore(initial) {
       'cockpit.yuanxi.statusDeployInactive': 'Not deployed',
       'cockpit.yuanxi.models': 'Model versions',
       'cockpit.yuanxi.models.empty': 'No model versions yet',
+      // Model access (task-47): training / isolated trained models -> use for live / paper + confirmation.
+      'cockpit.yuanxi.access.title': 'Models & activation',
+      'cockpit.yuanxi.access.subtitle': 'Models in training and trained/isolated models → one-click “Use for live / Use for paper”. A switch stops the current session and old loop, flattens only when confirmed, and changes deploy / universe / trading.mode / controlMode. Training completion never auto-activates or edits deploy.',
+      'cockpit.yuanxi.access.currentTitle': 'Current activation',
+      'cockpit.yuanxi.access.currentActive': 'Active model',
+      'cockpit.yuanxi.access.currentNone': 'No model activated (deploy inactive)',
+      'cockpit.yuanxi.access.session': 'Session',
+      'cockpit.yuanxi.access.sessionRunning': 'running',
+      'cockpit.yuanxi.access.sessionStopped': 'stopped',
+      'cockpit.yuanxi.access.loop': 'Inference loop',
+      'cockpit.yuanxi.access.loopAlive': 'running',
+      'cockpit.yuanxi.access.loopDown': 'stopped',
+      'cockpit.yuanxi.access.trading': 'Trading mode',
+      'cockpit.yuanxi.access.tradingPaper': 'paper',
+      'cockpit.yuanxi.access.tradingLive': 'live',
+      'cockpit.yuanxi.access.liveGate': 'Live requirements not met: ',
+      'cockpit.yuanxi.access.controlMode': 'Control mode',
+      'cockpit.yuanxi.access.universe': 'universe',
+      'cockpit.yuanxi.access.rollbackBtn': 'Roll back to previous version',
+      'cockpit.yuanxi.access.rollbackHint': 'Rollback stops the current session/loop and re-activates the previous version (confirmation and position flatten still apply).',
+      'cockpit.yuanxi.access.trainingTitle': 'Training',
+      'cockpit.yuanxi.access.trainingEmpty': 'No training job is running. Training runs in an isolated area and never edits deploy or live state; when done the new model appears below under “Trained / isolated models”.',
+      'cockpit.yuanxi.access.trainingSwitchable': 'When can it be used: after training finishes and the version appears in the model list, click “Use for live / Use for paper” and confirm.',
+      'cockpit.yuanxi.access.trainingFailed': 'failed',
+      'cockpit.yuanxi.access.trainingEpoch': 'epoch',
+      'cockpit.yuanxi.access.trainingLoss': 'loss',
+      'cockpit.yuanxi.access.trainingEta': 'ETA',
+      'cockpit.yuanxi.access.modelsTitle': 'Trained / isolated models',
+      'cockpit.yuanxi.access.modelsEmpty': 'No model can be activated yet. Finish a training run, or import an isolated checkpoint via POST /d01/api/yuanxi/models/import.',
+      'cockpit.yuanxi.access.useLive': 'Use for live',
+      'cockpit.yuanxi.access.usePaper': 'Use for paper',
+      'cockpit.yuanxi.access.paperUnavailable': 'Paper unavailable: ',
+      'cockpit.yuanxi.access.liveUnavailable': 'Live unavailable: ',
+      'cockpit.yuanxi.access.contract': 'contract',
+      'cockpit.yuanxi.access.threshold': 'threshold',
+      'cockpit.yuanxi.access.imported': 'imported',
+      'cockpit.yuanxi.access.smoke': 'smoke',
+      'cockpit.yuanxi.access.archived': 'archived',
+      'cockpit.yuanxi.access.ready': 'ready',
+      'cockpit.yuanxi.access.active': 'active',
+      'cockpit.yuanxi.access.previous': 'previous',
+      'cockpit.yuanxi.access.failed': 'unavailable',
+      'cockpit.yuanxi.access.error.load': 'Failed to read model catalog',
+      'cockpit.yuanxi.access.error.activate': 'Model activation failed',
+      'cockpit.yuanxi.access.error.flattenRequired': 'There are open positions: tick “confirm flatten” first, otherwise nothing will switch.',
+      'cockpit.yuanxi.access.notice.done': 'Activated {version} → {target}',
+      'cockpit.yuanxi.access.notice.warnings': '{count} warning(s)',
+      'cockpit.yuanxi.access.target.paper': 'paper',
+      'cockpit.yuanxi.access.target.live': 'live',
+      'cockpit.yuanxi.access.confirm.titleLive': 'Confirm: use for live',
+      'cockpit.yuanxi.access.confirm.titlePaper': 'Confirm: use for paper',
+      'cockpit.yuanxi.access.confirm.titleRollback': 'Confirm: roll back to previous version',
+      'cockpit.yuanxi.access.confirm.targetLine': 'Target model: {version} ({target})',
+      'cockpit.yuanxi.access.confirm.steps': 'What will happen:',
+      'cockpit.yuanxi.access.confirm.stepStop': '1. Stop the current session (if running) and the old inference loop; wait until the old loop has exited',
+      'cockpit.yuanxi.access.confirm.stepFlatten': '2. First close open positions at market (live uses reduceOnly market orders and waits for fills); only then continue — incomplete flatten aborts and rolls back',
+      'cockpit.yuanxi.access.confirm.stepKeep': '2. Flatten not selected: existing paper positions are kept and managed by the new session',
+      'cockpit.yuanxi.access.confirm.stepDeploy': '3. Write deploy: target model / threshold / profiles / symbols; the old model stays available for rollback',
+      'cockpit.yuanxi.access.confirm.stepConfig': '4. Write config: engine=macro, controlMode={mode}, universe={symbols} symbols, trading.mode={target}, liveEnabled={live}, safe autoFallback/fallback defaults',
+      'cockpit.yuanxi.access.confirm.stepLoop': '5. Start the matching inference loop (legacy macro live.py or fullmarket live.py --loop + refresh)',
+      'cockpit.yuanxi.access.confirm.stepSession': '6. Start a new session and verify session / trading.mode / deploy / universe / loop (paper: 7-day goals + current capital plan; live: existing venue capital)',
+      'cockpit.yuanxi.access.confirm.stepRollback': 'Any failure → stop the new loop, restore previous deploy/config, restart the old loop and session; everything is written to audit / execution',
+      'cockpit.yuanxi.access.confirm.positions': 'Open positions',
+      'cockpit.yuanxi.access.confirm.noPositions': 'No D-01-tracked positions (positions opened manually on the exchange are not checked)',
+      'cockpit.yuanxi.access.confirm.flattenLabel': 'Confirm: stop and close the current {count} position(s) at market first',
+      'cockpit.yuanxi.access.confirm.flattenRequired': 'Live target (or live→paper with open positions) requires flattening first; this box is locked on.',
+      'cockpit.yuanxi.access.confirm.flattenOptional': 'Keep existing paper positions (leave unchecked) or flatten first (checked).',
+      'cockpit.yuanxi.access.confirm.flattenNone': 'No open positions — nothing to flatten.',
+      'cockpit.yuanxi.access.confirm.flattenFallback': 'If flattening fails or positions remain, the switch aborts and rolls back; it never switches with unclosed positions.',
+      'cockpit.yuanxi.access.confirm.liveRisk': 'LIVE RISK: real money will be traded automatically from model signals and losses are possible. Requires trading.liveEnabled=true, complete live API keys for the venue, and OKX simulated=false. This action never enables live trading for you; unmet conditions are rejected.',
+      'cockpit.yuanxi.access.confirm.paperNote': 'Paper trading needs no exchange keys. After switching, trading.mode=paper and liveEnabled=false.',
+      'cockpit.yuanxi.access.confirm.rollbackNote': 'Rollback re-activates the previous version and restores its pre-activation autoFallback / fallbackEngine / stalePolicy settings.',
+      'cockpit.yuanxi.access.confirm.modeLabel': 'Control mode (classic × model)',
+      'cockpit.yuanxi.access.confirm.cancel': 'Cancel',
+      'cockpit.yuanxi.access.confirm.submit': 'Confirm',
+      'cockpit.yuanxi.access.confirm.working': 'Switching… (stop old session/loop, flatten, start new loop/session, verify)',
+      'cockpit.yuanxi.access.mode.classic_only': 'classic_only · classic only, model observes',
+      'cockpit.yuanxi.access.mode.model_only': 'model_only · covered symbols use the model only',
+      'cockpit.yuanxi.access.mode.model_primary': 'model_primary · model first (default)',
+      'cockpit.yuanxi.access.mode.model_primary_classic_aux': 'model_primary_classic_aux · model first, classic as aux boost/veto',
+      'cockpit.yuanxi.access.mode.classic_primary_model_aux': 'classic_primary_model_aux · classic first, model as aux boost/veto',
+      'cockpit.yuanxi.access.mode.blend': 'blend · weighted classic + model blend',
+      'cockpit.yuanxi.access.mode.shadow_model': 'shadow_model · classic executes, model observes',
+      'cockpit.yuanxi.access.mode.shadow_classic': 'shadow_classic · model executes, classic observes',
       'cockpit.yuanxi.model.active': 'active · live',
       'cockpit.yuanxi.model.shadow': 'shadow · candidate',
       'cockpit.yuanxi.model.archived': 'archived · inactive',
@@ -11438,6 +11830,16 @@ function createStore(initial) {
       // ≤25 rows (legacy 4-coin) renders exactly as before (no pager, no toggle).
       const [macroForecastPage, setMacroForecastPage] = useState(0)
       const [macroForecastOpen, setMacroForecastOpen] = useState(true)
+      // 模型与接入（task-47）：注册表/训练中/已训练隔离模型 + 一键用于实盘/模拟盘。
+      // 独立目录轮询（5s 热 / 12s 空闲，与 macroPol 的 3s/10s 区分）；失败保留上一份成功目录。
+      const [modelsCatalog, setModelsCatalog] = useState(null)
+      const [modelsError, setModelsError] = useState(null)
+      const [modelsActionError, setModelsActionError] = useState(null)
+      const [modelsNotice, setModelsNotice] = useState(null)
+      const [modelsReload, setModelsReload] = useState(0)
+      const [modelConfirm, setModelConfirm] = useState(null)
+      const [modelBusy, setModelBusy] = useState(null)
+      const YX_ACCESS_MODES = ['classic_only', 'model_only', 'model_primary', 'model_primary_classic_aux', 'classic_primary_model_aux', 'blend', 'shadow_model', 'shadow_classic']
       const macroForecastTotal = Array.isArray(yuanxi?.forecasts) ? yuanxi.forecasts.length : 0
       // The pool size changes when a deploy switches between 4-coin and full
       // market; reset to page 1 so a stale page index can never hide data.
@@ -11673,6 +12075,73 @@ function createStore(initial) {
         setMacroFtResult(result)
         setMacroNotice(t('cockpit.yuanxi.macro.notice.ftDone'))
       }, 'cockpit.yuanxi.macro.error.finetune')
+
+      // 模型与接入：打开确认弹窗 → POST activate|rollback（confirm:true；有持仓时必须 flatten:true）。
+      // 后端仍会独立校验：liveEnabled/keys/simulated、持仓 flatten、loop 依赖、失败回滚；前端只做提示与确认。
+      const modelEntryOf = (version) => (Array.isArray(modelsCatalog?.models) ? modelsCatalog.models : []).find((m) => m && String(m.version) === String(version)) ?? null
+      const modelOpenConfirm = (entry, target, action = 'activate') => {
+        if (!entry || !entry.version || !target) return
+        const posBlock = modelsCatalog?.current?.positions ?? {}
+        const keys = Array.isArray(posBlock.keys) ? posBlock.keys.map(String) : []
+        const positionCount = Number.isFinite(Number(posBlock.count)) ? Number(posBlock.count) : keys.length
+        const armedLive = modelsCatalog?.current?.trading?.armed === true
+        const flattenRequired = positionCount > 0 && (target === 'live' || armedLive)
+        const defaultMode = String(modelsCatalog?.current?.effectiveControlMode ?? modelsCatalog?.current?.controlMode ?? 'model_primary')
+        setModelsActionError(null)
+        setModelsNotice(null)
+        setModelConfirm({
+          action, target, version: String(entry.version), label: entry.label ?? String(entry.version), family: entry.family ?? null,
+          symbolsCount: Number.isFinite(Number(entry.symbolsCount)) ? Number(entry.symbolsCount) : (Array.isArray(entry.symbols) ? entry.symbols.length : null),
+          positionCount, positions: keys, armedLive, flattenRequired, flatten: flattenRequired,
+          controlMode: YX_ACCESS_MODES.includes(defaultMode) ? defaultMode : 'model_primary',
+          controlModeTouched: false,
+          immediateControlMode: String(modelsCatalog?.current?.effectiveControlMode ?? modelsCatalog?.current?.controlMode ?? 'model_primary'),
+        })
+      }
+      const modelOpenRollback = () => {
+        const version = modelsCatalog?.previous
+        if (!version) return
+        const entry = modelEntryOf(version) ?? { version, label: version, family: 'unknown' }
+        const target = modelsCatalog?.registry?.lastActivation?.previousTarget === 'live' ? 'live' : 'paper'
+        modelOpenConfirm(entry, target, 'rollback')
+      }
+      const modelCloseConfirm = () => { if (!modelBusy) setModelConfirm(null) }
+      const modelSubmitConfirm = () => {
+        const c = modelConfirm
+        if (!c || modelBusy) return
+        if (c.flattenRequired === true && c.flatten !== true) {
+          setModelsActionError(t('cockpit.yuanxi.access.error.flattenRequired'))
+          return
+        }
+        const busyKey = c.action === 'rollback' ? 'rollback' : 'activate'
+        setModelBusy(busyKey)
+        setModelsActionError(null)
+        setModelsNotice(null)
+        const suffix = c.action === 'rollback' ? 'rollback' : 'activate'
+        const body = { version: c.version, target: c.target, confirm: true, flatten: c.flatten === true }
+        // Rollback restores the previous activation's control mode/config unless the
+        // operator explicitly picks a different control mode in the dialog.
+        if (c.action !== 'rollback' || c.controlModeTouched === true) body.controlMode = c.controlMode
+        void postJson(`${QUANT_API}/yuanxi/models/${suffix}`, body).then((res) => {
+          if (res && res.ok === false) {
+            const error = new Error(yxErrorText({ payload: res }, t('cockpit.yuanxi.access.error.activate')))
+            error.payload = res
+            throw error
+          }
+          const warnings = Array.isArray(res?.warnings) ? res.warnings : []
+          const targetText = t(c.target === 'live' ? 'cockpit.yuanxi.access.target.live' : 'cockpit.yuanxi.access.target.paper')
+          setModelsNotice(`${t('cockpit.yuanxi.access.notice.done').replace('{version}', String(res?.version ?? c.version)).replace('{target}', targetText)}${res?.loop?.pid ? ` · pid ${res.loop.pid}` : ''}${warnings.length ? ` · ${t('cockpit.yuanxi.access.notice.warnings').replace('{count}', String(warnings.length))}` : ''}`)
+          setModelConfirm(null)
+          return res
+        }).catch((error) => {
+          setModelsActionError(yxErrorText(error, t('cockpit.yuanxi.access.error.activate')))
+        }).finally(() => {
+          setModelBusy(null)
+          setModelsReload((n) => n + 1)
+          loadYuanxi()
+        })
+      }
+
       const macroPhaseIsRunning = (phase) => ['fetching', 'training', 'validating', 'online'].includes(String(phase ?? '').toLowerCase())
       const macroPollIsRunning = (data) => {
         if (!data || typeof data !== 'object') return false
@@ -11705,6 +12174,32 @@ function createStore(initial) {
         poll()
         return () => { alive = false; if (timer) clearTimeout(timer) }
       }, [view, macroReload])
+
+      // 模型与接入目录轮询：仅元始视图激活；热状态（loop 活着 / 会话运行 / 训练中 / 刚切换）5s，空闲 12s。
+      // 与 macroPoll 的 3s/10s 刻意区分；切换视图时 cleanup 清 timer；失败保留上一份成功目录。
+      useEffect(() => {
+        if (view !== 'yuanxi') return
+        let alive = true
+        let timer = null
+        const poll = () => {
+          void readJson(`${QUANT_API}/yuanxi/models`).then((data) => {
+            if (!alive) return
+            if (!data || typeof data !== 'object') throw new Error('invalid models payload')
+            if (data.ok === false) throw new Error(yxErrorText({ payload: data }, 'models unavailable'))
+            setModelsCatalog(data)
+            setModelsError(null)
+            const hot = data.current?.loop?.alive === true || data.current?.session?.status === 'running'
+              || (Array.isArray(data.training) && data.training.some((job) => job && job.state === 'training' && job.running !== false))
+            timer = setTimeout(poll, hot ? 5000 : 12000)
+          }).catch((error) => {
+            if (!alive) return
+            setModelsError(`${t('cockpit.yuanxi.access.error.load')}: ${yxErrorText(error, 'models unavailable')}`)
+            timer = setTimeout(poll, 12000)
+          })
+        }
+        poll()
+        return () => { alive = false; if (timer) clearTimeout(timer) }
+      }, [view, modelsReload])
 
       useEffect(() => {
         let alive = true
@@ -13563,6 +14058,178 @@ function createStore(initial) {
               : h('div', { style: { fontSize: 10.5, color: MUTED, padding: '2px 0' } }, t('cockpit.yuanxi.macro.models.empty')),
             h('div', { style: { fontSize: 10, color: MUTED, lineHeight: 1.55, wordBreak: 'break-word' } }, t('cockpit.yuanxi.macro.models.managed'))))
 
+        // ── 模型与接入（task-47）：训练中 / 已训练/隔离模型 / 当前 active；用于实盘 / 用于模拟盘 + 确认弹窗 ──
+        // 旧「模型版本」卡里的部署/回退按钮保持不变；这里只做注册表展示与一键接入（API 端仍做全部安全校验）。
+        const access = modelsCatalog && typeof modelsCatalog === 'object' ? modelsCatalog : null
+        const accessModels = Array.isArray(access?.models) ? access.models : []
+        const accessTraining = Array.isArray(access?.training) ? access.training : []
+        const accessCurrent = access?.current ?? {}
+        const accessTrading = accessCurrent.trading ?? {}
+        const accessLoop = accessCurrent.loop ?? {}
+        const accessSession = accessCurrent.session ?? {}
+        const accessPrevious = access?.previous ?? null
+        const accessFmtEta = (sec) => {
+          const n = Number(sec)
+          if (!Number.isFinite(n) || n < 0) return '—'
+          if (n >= 3600) return `${Math.floor(n / 3600)}h ${Math.round((n % 3600) / 60)}m`
+          return `${Math.max(1, Math.round(n / 60))}m`
+        }
+        const accessStateKey = (m) => (m?.active === true ? 'active' : m?.previous === true ? 'previous' : m?.state === 'archived' ? 'archived' : m?.state === 'failed' ? 'failed' : 'ready')
+        const accessStateColor = (m) => (m?.active === true ? DOWN : m?.previous === true ? BRAND : m?.state === 'failed' ? WARN : m?.state === 'archived' ? MUTED : INK)
+        const accessStateText = (m) => t(`cockpit.yuanxi.access.${accessStateKey(m)}`)
+        const accessRows = accessModels.map((m, index) => {
+          const version = yxText(m?.version)
+          const paperOk = m?.canActivate?.paper?.ok === true
+          const liveOk = m?.canActivate?.live?.ok === true
+          const paperReasons = Array.isArray(m?.canActivate?.paper?.reasons) ? m.canActivate.paper.reasons : []
+          const liveReasons = (Array.isArray(m?.canActivate?.live?.reasons) ? m.canActivate.live.reasons : []).filter((r) => !paperReasons.includes(r))
+          const contract = m?.featureContract ?? {}
+          const testMetrics = m?.metrics?.test ?? null
+          const metricBits = []
+          if (testMetrics) {
+            if (testMetrics.accuracy != null) metricBits.push(`acc ${mAcc(testMetrics.accuracy)}`)
+            if (testMetrics.highConfAccuracy != null) metricBits.push(`hc ${mAcc(testMetrics.highConfAccuracy)}${testMetrics.highConfCoverage != null ? `@${mAcc(testMetrics.highConfCoverage)}` : ''}`)
+            if (testMetrics.netMean != null) metricBits.push(`net ${mBp(testMetrics.netMean)}`)
+          }
+          const sourcePath = m?.source?.reportPath ?? m?.source?.path ?? m?.ckptPath ?? ''
+          const sourceDir = m?.source?.dir ?? ''
+          const isActive = m?.active === true
+          const useDisabled = Boolean(modelBusy)
+          return h('div', { key: `access-${version}-${index}`, 'data-model-row': version, 'data-model-state': accessStateKey(m), 'data-model-active': isActive ? 'true' : undefined, 'data-model-family': String(m?.family ?? ''), style: { display: 'flex', flexDirection: 'column', gap: 5, padding: '8px 9px', borderRadius: 7, border: `1px solid ${isActive ? DOWN : LINE}`, background: isActive ? 'rgba(48,164,108,0.05)' : 'transparent' } },
+            h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' } },
+              h('span', { style: { fontSize: 11.5, fontWeight: 650, color: INK, fontVariantNumeric: 'tabular-nums', fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace' } }, version),
+              h('span', { title: m?.label ?? version, style: { fontSize: 10.5, color: MUTED, maxWidth: 260, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, yxText(m?.label ?? version)),
+              chip(accessStateText(m), accessStateColor(m), true),
+              chip(yxText(m?.familyLabel ?? m?.family ?? '—'), m?.family === 'fullmarket' ? BRAND : MUTED, true),
+              m?.imported === true ? chip(t('cockpit.yuanxi.access.imported'), BRAND, true) : null,
+              m?.smoke === true ? chip(t('cockpit.yuanxi.access.smoke'), WARN, true) : null,
+              chip(`${t('cockpit.yuanxi.access.contract')} ${yxText(contract?.name ?? m?.featureSet ?? '—')}${contract?.evidenceDim != null ? ` · ev ${mInt(contract.evidenceDim)}` : ''}`, contract?.name === 'all' ? BRAND : MUTED, true),
+              chip(`${mInt(m?.symbolsCount)} symbols`, MUTED, true),
+              m?.threshold != null ? chip(`${t('cockpit.yuanxi.access.threshold')} ${Number(m.threshold).toFixed(4)}`, WARN, true) : null,
+              m?.featureSet ? chip(String(m.featureSet), MUTED, true) : null
+            ),
+            metricBits.length ? h('div', { 'data-model-metrics': 'true', style: { fontSize: 10.5, color: MUTED, fontVariantNumeric: 'tabular-nums', lineHeight: 1.5 } }, metricBits.join(' · ')) : null,
+            h('div', { style: { fontSize: 10, color: MUTED, lineHeight: 1.5, wordBreak: 'break-word' } },
+              `${sourceDir ? `${sourceDir}${sourcePath ? ' · ' : ''}` : ''}${sourcePath || '—'}${m?.ckptBytes != null ? ` · ${(Number(m.ckptBytes) / 1024 / 1024).toFixed(2)} MB` : ''}${m?.source?.sha256 ? ` · sha256 ${String(m.source.sha256).slice(0, 12)}…` : ''}${m?.source?.origin === 'copy' ? ' · copied' : ''}`),
+            paperReasons.length ? h('div', { 'data-model-paper-reasons': 'true', style: { fontSize: 10, color: WARN, lineHeight: 1.55, wordBreak: 'break-word' } }, `${t('cockpit.yuanxi.access.paperUnavailable')}${paperReasons.join('；')}`) : null,
+            liveReasons.length ? h('div', { 'data-model-live-reasons': 'true', style: { fontSize: 10, color: WARN, lineHeight: 1.55, wordBreak: 'break-word' } }, `${t('cockpit.yuanxi.access.liveUnavailable')}${liveReasons.join('；')}`) : null,
+            h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', marginTop: 1 } },
+              isActive ? chip(t('cockpit.yuanxi.access.currentTitle'), DOWN, true) : null,
+              h('div', { style: { marginLeft: 'auto', display: 'flex', gap: 6, flexWrap: 'wrap' } },
+                actionBtn(t('cockpit.yuanxi.access.useLive'), () => modelOpenConfirm(m, 'live'), { disabled: useDisabled || !liveOk, primary: false, title: liveOk ? t('cockpit.yuanxi.access.useLive') : liveReasons.concat(paperReasons).join('；'), attrs: { 'data-model-use': version, 'data-model-target': 'live' } }),
+                actionBtn(t('cockpit.yuanxi.access.usePaper'), () => modelOpenConfirm(m, 'paper'), { disabled: useDisabled || !paperOk, primary: true, title: paperOk ? t('cockpit.yuanxi.access.usePaper') : paperReasons.join('；'), attrs: { 'data-model-use': version, 'data-model-target': 'paper' } })
+              )
+            )
+          )
+        })
+        const accessTrainingRows = accessTraining.map((job, index) => {
+          const p = job?.progress && typeof job.progress === 'object' ? job.progress : {}
+          const pctRaw = Number(p.percent)
+          const pct = Number.isFinite(pctRaw) ? Math.max(0, Math.min(100, pctRaw)) : null
+          const bits = []
+          if (p.epoch != null) bits.push(`${t('cockpit.yuanxi.access.trainingEpoch')} ${mInt(p.epoch)}${p.totalEpochs != null ? ` / ${mInt(p.totalEpochs)}` : ''}`)
+          if (p.loss != null) bits.push(`${t('cockpit.yuanxi.access.trainingLoss')} ${Number(p.loss).toFixed(4)}`)
+          if (p.valAcc != null) bits.push(`val ${mAcc(p.valAcc)}`)
+          if (p.etaSec != null) bits.push(`${t('cockpit.yuanxi.access.trainingEta')} ${accessFmtEta(p.etaSec)}`)
+          if (pct != null) bits.push(`${pct}%`)
+          return h('div', { key: `access-job-${job?.id ?? index}`, 'data-model-training-job': String(job?.id ?? index), 'data-model-training-state': String(job?.state ?? ''), style: { display: 'flex', flexDirection: 'column', gap: 5, padding: '8px 9px', borderRadius: 7, border: `1px solid ${LINE}` } },
+            h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' } },
+              h('span', { style: { fontSize: 11.5, fontWeight: 650, color: INK } }, yxText(job?.label ?? job?.id)),
+              chip(job?.state === 'training' ? t('cockpit.yuanxi.training') : job?.state === 'failed' ? t('cockpit.yuanxi.access.trainingFailed') : yxText(job?.state), job?.state === 'training' ? BRAND : WARN, true),
+              job?.version ? h('span', { style: { fontSize: 10.5, color: MUTED, fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace' } }, yxText(job.version)) : null,
+              job?.family ? chip(String(job.family), MUTED, true) : null,
+              job?.kind === 'external' ? chip('external', MUTED, true) : null
+            ),
+            bits.length ? h('div', { style: { fontSize: 10.5, color: MUTED, fontVariantNumeric: 'tabular-nums', lineHeight: 1.5 } }, bits.join(' · ')) : null,
+            pct != null ? h('div', { style: { height: 5, borderRadius: 3, background: 'var(--dsw-alias-bg-layer-1)', overflow: 'hidden', border: `1px solid ${LINE}` } }, h('div', { style: { width: `${pct}%`, height: '100%', background: BRAND } })) : null,
+            h('div', { style: { fontSize: 10, color: MUTED, lineHeight: 1.55, wordBreak: 'break-word' } }, yxText(job?.note ?? t('cockpit.yuanxi.access.trainingSwitchable'))),
+            job?.error ? h('div', { style: { fontSize: 10, color: WARN, lineHeight: 1.5, wordBreak: 'break-word' } }, yxText(job.error)) : null
+          )
+        })
+        const accessCurrentBlock = access ? h('div', { 'data-model-current': 'true', style: { display: 'flex', flexWrap: 'wrap', gap: 6, alignItems: 'center', padding: '8px 9px', borderRadius: 7, border: `1px solid ${LINE}`, background: 'rgba(48,164,108,0.04)' } },
+          chip(t('cockpit.yuanxi.access.currentTitle'), BRAND, true),
+          h('span', { style: { fontSize: 11, fontWeight: 650, color: INK, fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace' } }, accessCurrent.version ? `${t('cockpit.yuanxi.access.currentActive')}：${yxText(accessCurrent.version)}` : t('cockpit.yuanxi.access.currentNone')),
+          accessCurrent?.activeModel?.label ? h('span', { style: { fontSize: 10.5, color: MUTED } }, yxText(accessCurrent.activeModel.label)) : null,
+          chip(`${t('cockpit.yuanxi.access.session')} ${accessSession.status === 'running' ? t('cockpit.yuanxi.access.sessionRunning') : t('cockpit.yuanxi.access.sessionStopped')}${accessSession.runId ? ` · ${String(accessSession.runId).slice(0, 8)}` : ''}`, accessSession.status === 'running' ? DOWN : MUTED, true),
+          chip(`${t('cockpit.yuanxi.access.loop')} ${accessLoop.alive === true ? `${t('cockpit.yuanxi.access.loopAlive')}${accessLoop.pid ? ` · pid ${accessLoop.pid}` : ''}${accessLoop.kind ? ` · ${accessLoop.kind}` : ''}` : t('cockpit.yuanxi.access.loopDown')}`, accessLoop.alive === true ? DOWN : MUTED, true),
+          chip(`${t('cockpit.yuanxi.access.trading')} ${accessTrading.mode === 'live' ? t('cockpit.yuanxi.access.tradingLive') : t('cockpit.yuanxi.access.tradingPaper')}${accessTrading.liveEnabled === true ? ' · liveEnabled' : ''}`, accessTrading.armed === true ? WARN : MUTED, true),
+          chip(`${t('cockpit.yuanxi.access.controlMode')} ${yxText(accessCurrent.effectiveControlMode ?? accessCurrent.controlMode ?? 'model_primary')}`, BRAND, true),
+          chip(`${t('cockpit.yuanxi.access.universe')} ${mInt(accessCurrent.universeCount ?? 0)}`, MUTED, true),
+          (() => { const n = Number(accessCurrent?.positions?.count ?? 0); return chip(`${t('cockpit.yuanxi.access.confirm.positions')} ${Number.isFinite(n) ? n : 0}`, n > 0 ? WARN : MUTED, true) })(),
+          accessPrevious ? actionBtn(t('cockpit.yuanxi.access.rollbackBtn'), modelOpenRollback, { disabled: Boolean(modelBusy), title: t('cockpit.yuanxi.access.rollbackHint'), attrs: { 'data-model-rollback': 'true' } }) : null,
+          accessTrading.liveReady !== true ? h('div', { 'data-model-live-gate': 'true', style: { width: '100%', fontSize: 10, color: WARN, lineHeight: 1.55, wordBreak: 'break-word' } }, `${t('cockpit.yuanxi.access.liveGate')}${(Array.isArray(accessTrading.reasons) ? accessTrading.reasons : []).join('；') || '—'}`) : null
+        ) : null
+        const accessTrainingBlock = access ? h('div', { 'data-model-training': 'true', style: { display: 'flex', flexDirection: 'column', gap: 6 } },
+          h('div', { style: { display: 'flex', alignItems: 'center', gap: 8 } }, h('span', { style: { fontSize: 11.5, fontWeight: 650, color: INK } }, t('cockpit.yuanxi.access.trainingTitle')), h('span', { style: { fontSize: 10, color: MUTED } }, String(accessTraining.length))),
+          accessTraining.length ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6 } }, accessTrainingRows) : h('div', { 'data-model-training-empty': 'true', style: { fontSize: 10.5, color: MUTED, lineHeight: 1.6 } }, t('cockpit.yuanxi.access.trainingEmpty')),
+          h('div', { style: { fontSize: 10, color: MUTED, lineHeight: 1.55 } }, t('cockpit.yuanxi.access.trainingSwitchable'))
+        ) : null
+        const accessListBlock = access ? h('div', { 'data-model-list': 'true', style: { display: 'flex', flexDirection: 'column', gap: 6 } },
+          h('div', { style: { display: 'flex', alignItems: 'center', gap: 8 } }, h('span', { style: { fontSize: 11.5, fontWeight: 650, color: INK } }, t('cockpit.yuanxi.access.modelsTitle')), h('span', { style: { fontSize: 10, color: MUTED } }, String(accessModels.length))),
+          accessModels.length ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6 } }, accessRows) : h('div', { 'data-model-list-empty': 'true', style: { fontSize: 10.5, color: MUTED, lineHeight: 1.6 } }, t('cockpit.yuanxi.access.modelsEmpty')),
+          Array.isArray(access.limitations) && access.limitations.length ? h('div', { 'data-model-limitations': 'true', style: { fontSize: 10, color: MUTED, lineHeight: 1.55 } }, access.limitations.map((line, i) => h('div', { key: `access-limit-${i}` }, `· ${yxText(line)}`))) : null
+        ) : null
+        const modelAccessCard = h('div', { 'data-model-access': 'true', style: cardStyle },
+          sectionTitle(t('cockpit.yuanxi.access.title'), h('span', { style: { fontSize: 10, color: MUTED } }, `${accessModels.filter((m) => m?.ready === true).length} / ${accessModels.length}`)),
+          h('div', { style: { fontSize: 10.5, color: MUTED, lineHeight: 1.6, wordBreak: 'break-word' } }, t('cockpit.yuanxi.access.subtitle')),
+          modelsError ? h('div', { 'data-model-load-error': 'true', style: { fontSize: 10.5, color: WARN, lineHeight: 1.5, wordBreak: 'break-word' } }, modelsError) : null,
+          modelsNotice ? h('div', { 'data-model-notice': 'true', style: { fontSize: 10.5, color: DOWN, lineHeight: 1.5, wordBreak: 'break-word' } }, modelsNotice) : null,
+          modelsActionError && !modelConfirm ? h('div', { 'data-model-error': 'true', style: { fontSize: 10.5, color: DOWN, lineHeight: 1.5, whiteSpace: 'pre-wrap', wordBreak: 'break-word' } }, modelsActionError) : null,
+          !access ? h('div', { 'data-model-loading': 'true', style: { fontSize: 10.5, color: MUTED, padding: '4px 0' } }, modelsError ? t('cockpit.yuanxi.access.error.load') : '…') : accessCurrentBlock,
+          accessTrainingBlock,
+          accessListBlock
+        )
+        const accessConfirm = modelConfirm ? (() => {
+          const c = modelConfirm
+          const target = c.target === 'live' ? 'live' : 'paper'
+          const targetText = t(target === 'live' ? 'cockpit.yuanxi.access.target.live' : 'cockpit.yuanxi.access.target.paper')
+          const confirmBusy = modelBusy != null
+          const flattenChecked = c.flattenRequired === true ? true : c.flatten === true
+          const title = c.action === 'rollback'
+            ? t('cockpit.yuanxi.access.confirm.titleRollback')
+            : (target === 'live' ? t('cockpit.yuanxi.access.confirm.titleLive') : t('cockpit.yuanxi.access.confirm.titlePaper'))
+          const stepBits = [
+            t('cockpit.yuanxi.access.confirm.stepStop'),
+            flattenChecked && c.positionCount > 0 ? t('cockpit.yuanxi.access.confirm.stepFlatten') : (c.positionCount > 0 ? t('cockpit.yuanxi.access.confirm.stepKeep') : t('cockpit.yuanxi.access.confirm.flattenNone')),
+            t('cockpit.yuanxi.access.confirm.stepDeploy'),
+            t('cockpit.yuanxi.access.confirm.stepConfig').replace('{mode}', String(c.controlMode)).replace('{symbols}', c.symbolsCount != null ? String(c.symbolsCount) : '—').replace('{target}', targetText).replace('{live}', target === 'live' ? 'true' : 'false'),
+            t('cockpit.yuanxi.access.confirm.stepLoop'),
+            t('cockpit.yuanxi.access.confirm.stepSession'),
+            t('cockpit.yuanxi.access.confirm.stepRollback'),
+          ]
+          return h('div', { 'data-model-confirm': c.action, 'data-model-confirm-target': target, style: { position: 'fixed', inset: 0, zIndex: 10001, background: 'rgba(12,14,18,.5)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 24 }, onClick: modelCloseConfirm },
+            h('div', { onClick: (event) => event.stopPropagation(), style: { width: 'min(700px,94vw)', maxHeight: '88vh', overflowY: 'auto', background: 'var(--dsw-alias-bg-layer-1, #fff)', color: INK, borderRadius: 14, border: `1px solid ${LINE}`, boxShadow: '0 24px 80px rgba(0,0,0,.35)', padding: 16, display: 'flex', flexDirection: 'column', gap: 10 } },
+              h('div', { style: { display: 'flex', alignItems: 'center', gap: 8 } },
+                h('span', { style: { fontSize: 14, fontWeight: 700 } }, title),
+                h('div', { style: { marginLeft: 'auto' } }, h('button', { type: 'button', 'data-model-confirm-close': 'true', onClick: modelCloseConfirm, disabled: confirmBusy, style: { border: 'none', background: 'transparent', color: MUTED, fontSize: 18, cursor: confirmBusy ? 'default' : 'pointer' } }, '×'))),
+              h('div', { style: { fontSize: 11.5, color: INK, fontWeight: 600, wordBreak: 'break-word' } }, t('cockpit.yuanxi.access.confirm.targetLine').replace('{version}', String(c.version)).replace('{target}', targetText)),
+              h('div', { style: { fontSize: 10.5, color: MUTED, lineHeight: 1.55, wordBreak: 'break-word' } }, `${c.label}${c.family ? ` · ${c.family}` : ''}`),
+              target === 'live' ? h('div', { 'data-model-risk': 'true', style: { fontSize: 10.5, color: WARN, lineHeight: 1.6, border: `1px solid ${WARN}`, borderRadius: 7, padding: '8px 9px', background: 'rgba(217,166,54,0.08)', wordBreak: 'break-word' } }, t('cockpit.yuanxi.access.confirm.liveRisk')) : h('div', { style: { fontSize: 10.5, color: MUTED, lineHeight: 1.6 } }, t('cockpit.yuanxi.access.confirm.paperNote')),
+              c.action === 'rollback' ? h('div', { style: { fontSize: 10.5, color: MUTED, lineHeight: 1.6 } }, t('cockpit.yuanxi.access.confirm.rollbackNote')) : null,
+              h('div', { 'data-model-confirm-positions': 'true', style: { fontSize: 10.5, color: INK, lineHeight: 1.6, wordBreak: 'break-word' } },
+                c.positionCount > 0
+                  ? `${t('cockpit.yuanxi.access.confirm.positions')}：${c.positionCount}（${(c.positions ?? []).slice(0, 8).join(', ')}${c.positionCount > 8 ? '…' : ''}）· ${c.flattenRequired === true ? t('cockpit.yuanxi.access.confirm.flattenRequired') : t('cockpit.yuanxi.access.confirm.flattenOptional')}`
+                  : t('cockpit.yuanxi.access.confirm.noPositions')),
+              c.positionCount > 0 ? h('label', { 'data-model-flatten-label': 'true', style: { display: 'flex', gap: 6, alignItems: 'center', fontSize: 11, color: c.flattenRequired === true ? WARN : INK, fontWeight: c.flattenRequired === true ? 650 : 500 } },
+                h('input', { type: 'checkbox', checked: flattenChecked, disabled: c.flattenRequired === true || confirmBusy, 'data-model-confirm-flatten': 'true', onChange: (event) => { const checked = event?.target?.checked === true; setModelConfirm((prev) => (prev ? { ...prev, flatten: checked } : prev)) } }),
+                t('cockpit.yuanxi.access.confirm.flattenLabel').replace('{count}', String(c.positionCount))) : null,
+              c.positionCount > 0 ? h('div', { style: { fontSize: 10, color: MUTED, lineHeight: 1.55 } }, t('cockpit.yuanxi.access.confirm.flattenFallback')) : null,
+              h('label', { style: { display: 'flex', gap: 8, alignItems: 'center', fontSize: 11, color: INK, flexWrap: 'wrap' } },
+                t('cockpit.yuanxi.access.confirm.modeLabel'),
+                h('select', { 'data-model-confirm-mode': 'true', value: c.controlMode, disabled: confirmBusy, onChange: (event) => { const value = event?.target?.value; if (YX_ACCESS_MODES.includes(value)) setModelConfirm((prev) => (prev ? { ...prev, controlMode: value, controlModeTouched: true } : prev)) }, style: { fontSize: 11, padding: '4px 6px', borderRadius: 6, border: `1px solid ${LINE}`, background: 'var(--dsw-alias-bg-layer-2)', color: INK } },
+                  YX_ACCESS_MODES.map((mode) => h('option', { key: mode, value: mode }, t(`cockpit.yuanxi.access.mode.${mode}`))))),
+              h('div', { style: { fontSize: 10.5, color: MUTED, lineHeight: 1.6 } }, t('cockpit.yuanxi.access.confirm.steps')),
+              h('div', { 'data-model-confirm-steps': 'true', style: { display: 'flex', flexDirection: 'column', gap: 4, padding: '8px 9px', borderRadius: 7, border: `1px solid ${LINE}`, background: 'var(--dsw-alias-bg-layer-2)' } },
+                stepBits.map((line, i) => h('div', { key: `access-step-${i}`, style: { fontSize: 10.5, color: INK, lineHeight: 1.55, wordBreak: 'break-word' } }, line))),
+              confirmBusy ? h('div', { 'data-model-confirm-busy': 'true', style: { fontSize: 10.5, color: BRAND, lineHeight: 1.55 } }, t('cockpit.yuanxi.access.confirm.working')) : null,
+              modelsActionError ? h('div', { 'data-model-error': 'true', style: { fontSize: 10.5, color: DOWN, lineHeight: 1.55, whiteSpace: 'pre-wrap', wordBreak: 'break-word' } }, modelsActionError) : null,
+              h('div', { style: { display: 'flex', justifyContent: 'flex-end', gap: 8, marginTop: 2 } },
+                h('button', { type: 'button', 'data-model-confirm-cancel': 'true', onClick: modelCloseConfirm, disabled: confirmBusy, style: { cursor: confirmBusy ? 'not-allowed' : 'pointer', border: `1px solid ${LINE}`, background: 'transparent', color: INK, borderRadius: 6, padding: '6px 12px', fontSize: 11, opacity: confirmBusy ? 0.5 : 1 } }, t('cockpit.yuanxi.access.confirm.cancel')),
+                h('button', { type: 'button', 'data-model-confirm-submit': 'true', onClick: modelSubmitConfirm, disabled: confirmBusy || (c.flattenRequired === true && flattenChecked !== true), style: { cursor: confirmBusy ? 'not-allowed' : 'pointer', border: `1px solid ${BRAND}`, background: BRAND, color: '#fff', borderRadius: 6, padding: '6px 14px', fontSize: 11, fontWeight: 650, opacity: confirmBusy ? 0.6 : 1 } }, confirmBusy ? t('cockpit.yuanxi.access.confirm.working') : t('cockpit.yuanxi.access.confirm.submit')))
+            )
+          )
+        })() : null
+
         const jobsCard = h('div', { style: cardStyle },
           h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
             h('span', { style: { fontSize: 11.5, fontWeight: 650, color: INK } }, t('cockpit.yuanxi.jobs')),
@@ -13588,7 +14255,7 @@ function createStore(initial) {
             : h('div', { style: { fontSize: 11, color: MUTED, padding: '4px 0' } }, t('cockpit.yuanxi.jobs.empty')))
 
         body = h('div', { style: { flex: 1, minHeight: 0, overflow: 'auto', padding: 16, display: 'flex', flexDirection: 'column', gap: 14 } },
-          statusCard, runBanner, unifiedCard, macroCard, runCard, configCard, forecastCard, modelCard, jobsCard)
+          statusCard, runBanner, unifiedCard, macroCard, runCard, configCard, forecastCard, modelCard, modelAccessCard, jobsCard, accessConfirm)
       } else if (view === 'market') {
         body = h('div', { style: { flex: 1, minHeight: 0, height: '100%', overflow: 'hidden' } },
           h(marketPanel, { t: marketT, locale }))

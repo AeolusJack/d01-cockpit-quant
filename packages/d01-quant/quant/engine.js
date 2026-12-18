@@ -48,6 +48,7 @@ import { modelRiskBias } from './yuanxi/protocol.js'
 import { composeEntryDecision, yuanxiInstrumentInfo, modelUpdatePolicy } from './yuanxi/decision.js'
 import { classifyBase, fullmarketDefs, FULLMARKET_SAMPLE } from './yuanxi/market.js'
 import { envInt, mapSettledLimit } from './yuanxi/concurrency.js'
+import { controlEntryThreshold, controlModelExecutes, controlNeedsClassic } from './yuanxi/arbitration.js'
 
 export function recoveryStatus() {
   const pending = pendingOrders()
@@ -106,7 +107,10 @@ export function defOf(key) {
   const wanted = String(key ?? '').trim().toUpperCase()
   const known = UNIVERSE.find(def => def.key === wanted)
   if (known) return known
-  const usdt = /^([A-Z0-9]{2,24})USDT$/.exec(wanted)
+  // Base length 1 is allowed for the fullmarket `OUSDT` (base `O`) — otherwise
+  // buildSnapshot drops OUSDT from `defs` before evaluation even if the
+  // collector's universe/config includes it (172 -> 171 gap).
+  const usdt = /^([A-Z0-9]{1,24})USDT$/.exec(wanted)
   if (usdt) {
     const base = usdt[1]
     const classified = classifyBase(base)
@@ -295,16 +299,30 @@ function regimeSpecificGateKeys() {
  * and `modelUpdatePolicy` applies stalePolicy — the classic score can never
  * open a covered position on the fast path.
  */
-export function modelFastPathEligible({ yuanxi, def, setting = modelFastPathMode(), gateKeys = null } = {}) {
-  if (!yuanxi || yuanxi.enabled !== true || yuanxi.mode !== 'primary') return false
+export function modelFastPathEligible({ yuanxi, def, setting = modelFastPathMode(), gateKeys = null, control = null } = {}) {
+  if (!yuanxi || yuanxi.enabled !== true) return false
   if (!(yuanxi.engine === 'macro' || yuanxi.status?.engine === 'macro')) return false
   if (!def || def.kind === 'index' || def.market === 'cn') return false
   if (typeof yuanxi.covered?.has !== 'function' || !yuanxi.covered.has(def.key)) return false
   if (typeof yuanxi.signals?.has !== 'function') return false
-  if (setting !== true && setting !== 'auto') return false
-  // Legacy 4-coin coverage: default keeps the complete classic evaluate (and
-  // its classic contributions/regime display) unless D01_MODEL_FAST_PATH=1.
-  if (setting === 'auto' && (yuanxi.covered?.size ?? 0) <= 4) return false
+  const controlMode = control?.mode ?? null
+  if (controlMode) {
+    // "Classic × model" control: modes that need the classic evaluation must
+    // never use the 1h-only fast path. model_primary with fallback=classic may
+    // fast-path only the symbols that actually have a valid model signal; stale
+    // covered symbols need the classic fallback. shadow/model_only never need
+    // classic, so all covered symbols can use the fast path (even stale: the
+    // model-only flat + stalePolicy semantics apply).
+    if (setting === false) return false
+    if (controlNeedsClassic(control, { hasModelSignal: yuanxi.signals.has(def.key) })) return false
+  } else {
+    // Legacy (no control mode): original behaviour, unchanged.
+    if (yuanxi.mode !== 'primary') return false
+    if (setting !== true && setting !== 'auto') return false
+    // Legacy 4-coin coverage: default keeps the complete classic evaluate (and
+    // its classic contributions/regime display) unless D01_MODEL_FAST_PATH=1.
+    if (setting === 'auto' && (yuanxi.covered?.size ?? 0) <= 4) return false
+  }
   if (gateKeys && typeof gateKeys.has === 'function' && gateKeys.has(def.key)) return false
   return true
 }
@@ -325,6 +343,10 @@ export async function evaluate(def, deriv, extra = [], overlay = null, tuning = 
   // hourlyReturns for correlations). options.loadBars is a test hook; production
   // always goes through bars.js (and its concurrency limiter/cache).
   const fastModel = options?.fastModel === true && def.market !== 'cn'
+  // "Classic × model" control (only when a valid yuanxi.control.mode is set).
+  // evaluate() receives it via market.control from buildSnapshot; tests may
+  // pass it directly. null => legacy primary/advisory decision path.
+  const control = market.control && market.control.mode ? market.control : null
   let fast
   let slow
   if (typeof options?.loadBars === 'function') {
@@ -382,6 +404,7 @@ export async function evaluate(def, deriv, extra = [], overlay = null, tuning = 
     yx: market.yuanxi ?? null,
     features,
     planTuning,
+    control,
   })
   const {
     net,
@@ -447,12 +470,14 @@ export async function evaluate(def, deriv, extra = [], overlay = null, tuning = 
       modelVersion: decision.modelVersion ?? null,
       modelSize: decision.modelSize ?? null,
       modelNet: decision.modelNet ?? null,
+      ...(decision.control ? { control: decision.control } : {}),
       contributions: shaped.contributions ?? combined.contributions,
       weightedTotal: combined.weightedTotal,
       weightTotal: combined.weightTotal,
       affinity: combined.affinity,
     },
-    yuanxi: yuanxiInstrumentInfo({ yx: market.yuanxi ?? null, yxCovered, yxSignal, yxValid, yxPrimary }),
+    yuanxi: yuanxiInstrumentInfo({ yx: market.yuanxi ?? null, yxCovered, yxSignal, yxValid, yxPrimary, control: decision.control ?? null }),
+    ...(decision.control ? { control: decision.control } : {}),
     plan,
     reference,
     chan: chan ? {
@@ -709,10 +734,15 @@ async function buildSnapshot({ tick = false } = {}) {
   // actual HTTP requests (so cache hits / disk reads do not consume a slot).
   const evalConcurrency = envInt('D01_EVAL_CONCURRENCY', 8, { min: 1, max: 32 })
   const fastSetting = modelFastPathMode()
-  const macroPrimary = yuanxi?.enabled === true && yuanxi?.mode === 'primary'
-    && (yuanxi?.engine === 'macro' || yuanxi?.status?.engine === 'macro')
+  // "Classic × model" control: a valid control mode overrides the legacy
+  // primary/advisory switch for arbitration. No control mode => exact old rules.
+  const yxCfg = resolveYuanxiConfig(config)
+  const control = yxCfg.control ?? null
+  const controlMode = control?.mode ?? null
+  const macroEngine = yuanxi?.enabled === true && (yuanxi?.engine === 'macro' || yuanxi?.status?.engine === 'macro')
+  const macroPrimary = macroEngine && (controlMode ? true : yuanxi?.mode === 'primary')
   const wantsFast = macroPrimary && fastSetting !== false
-    && (fastSetting === true || (yuanxi?.covered?.size ?? 0) > 4)
+    && (controlMode ? true : (fastSetting === true || (yuanxi?.covered?.size ?? 0) > 4))
   // A regime-specific core cell needs the full classic regime (1d clock) for
   // that symbol; an unreadable DB => disable fast path this tick.
   const gateKeys = wantsFast ? regimeSpecificGateKeys() : null
@@ -728,18 +758,21 @@ async function buildSnapshot({ tick = false } = {}) {
   const fastAllowed = wantsFast && protectedKeys !== null
   let fastCount = 0
   const settled = await mapSettledLimit(defs, evalConcurrency, def => {
-    const fastModel = fastAllowed && modelFastPathEligible({ yuanxi, def, setting: fastSetting, gateKeys: protectedKeys })
+    const fastModel = fastAllowed && modelFastPathEligible({ yuanxi, def, setting: fastSetting, gateKeys: protectedKeys, control })
     if (fastModel) fastCount += 1
     return evaluate(def, deriv, user.list, overlay, config.strategies, {
-      ...market, events: eventByKey.get(def.key) ?? null, yuanxi,
+      ...market, events: eventByKey.get(def.key) ?? null, yuanxi, control,
     }, { fastModel })
   })
   const fastPathInfo = {
     setting: fastSetting === true ? 'on' : fastSetting === false ? 'off' : 'auto',
-    enabled: fastAllowed,
+    // enabled = the fast path actually ran for at least one symbol this tick
+    // (classic-needed control modes / all-stale fallback => false).
+    enabled: fastAllowed && fastCount > 0,
     fast: fastCount,
     classic: defs.length - fastCount,
     evalConcurrency,
+    ...(controlMode ? { controlMode } : {}),
   }
   const instruments = []
   const failures = []
@@ -785,8 +818,9 @@ async function buildSnapshot({ tick = false } = {}) {
 
   if (tick && live && instruments.length) {
     const frozen = Date.now() < frozenUntil || Date.now() < brainFrozenUntil
-    const yxCfg = resolveYuanxiConfig(config)
-    const yxPrimaryActive = Boolean(yuanxi?.enabled && yuanxi?.mode === 'primary')
+    // Control modes override the legacy primary/advisory switch: a mode lets
+    // the model execute only when it is one of MODEL_EXECUTION_MODES.
+    const yxPrimaryActive = Boolean(yuanxi?.enabled && (controlMode ? controlModelExecutes(control) : yuanxi?.mode === 'primary'))
     const updates = instruments
       .filter(item => item.kind !== 'index' && item.market !== 'cn')
       .map(item => {
@@ -826,7 +860,8 @@ async function buildSnapshot({ tick = false } = {}) {
           closeReason: policy.closeReason,
           signalAt: item.yuanxi?.entryMs ?? null,
           modelVersion: item.yuanxi?.modelVersion ?? null,
-          modelSize: item.yuanxi?.size ?? null,
+          // Control modes may boost/reduce the effective size; legacy has no item.control.
+          modelSize: item.control?.effectiveSize ?? item.yuanxi?.size ?? null,
           dataQuality: usableMark(item, venue) ? 'live' : 'degraded',
           ...exitPlanFor(item.plan, item.price, raw, direction),
           fundingApr: item.extras?.fundingApr ?? null,
@@ -878,12 +913,29 @@ async function buildSnapshot({ tick = false } = {}) {
         if (bias > 0) sizing.bias[item.key] = Number(((sizing.bias[item.key] ?? 1) * bias).toFixed(6))
       }
     }
+    // "Classic × model" control: agreeBoost / conflictSize / blend score /
+    // model-lead sizing map to a risk-budget multiplier. For model-executing
+    // modes this multiplies on top of modelRiskBias; for classic-executing modes
+    // it multiplies the base bias (classic positions are otherwise flat-size).
+    // The platform risk kernel / caps still apply afterwards; legacy items have
+    // no item.control, so nothing changes for the old modes.
+    for (const item of instruments) {
+      const mult = Number(item.control?.riskMultiplier)
+      if (!Number.isFinite(mult) || mult <= 0 || mult === 1) continue
+      const clamped = Math.max(0.05, Math.min(1.5, mult))
+      sizing.bias[item.key] = Number(((sizing.bias[item.key] ?? 1) * clamped).toFixed(6))
+    }
     const worldBlock = Boolean(profile?.blockOpen) || strategicScale(worldScore).block
     const fastTraining = Boolean(loadConfig().training?.fast)
     // Model conviction is mapped so any non-flat model position clears the
     // base 0.24 entry bar. Keep that bar stable in primary mode; the model's
     // own threshold/cost filter already decided whether the edge is tradable.
-    const entryThreshold = yxPrimaryActive ? 0.24 : Number(profile?.threshold ?? 0.24) - (fastTraining ? 0.02 : 0)
+    const classicEntryThreshold = Number(profile?.threshold ?? 0.24) - (fastTraining ? 0.02 : 0)
+    // Control modes use their own bar: model-executing 0.24, blend = blendThreshold,
+    // classic-executing = the classic threshold (legacy path identical).
+    const entryThreshold = controlMode
+      ? controlEntryThreshold(control, classicEntryThreshold)
+      : (yxPrimaryActive ? 0.24 : classicEntryThreshold)
     coreSummary = { ...coreSummary, world: worldScore, worldScale, worldBlock, sessionRisk, sniperRisk, sniperScale, portfolio, profile: profile ? { mode: profile.mode, direction: profile.direction, threshold: profile.threshold, weights: profile.weights, reliability: profile.reliability } : null }
     if (venue.live && (reconcileState.accountFingerprint !== venueInfo().accountFingerprint || recovery.blocked || Date.now() - (reconcileState.checkedAt ?? 0) > 60000)) {
       try {
@@ -1378,6 +1430,9 @@ async function buildSnapshot({ tick = false } = {}) {
       neverSeen: [...(yuanxi.neverSeen ?? [])],
       error: yuanxi.error ?? null,
       status: yuanxi.status ?? null,
+      // Effective "classic × model" control config (absent for legacy, so the
+      // old snapshot shape is unchanged without control mode).
+      ...(controlMode ? { control } : {}),
       signals: [...(yuanxi.signals?.entries?.() ?? [])].map(([key, signal]) => ({
         key,
         direction: signal.direction,

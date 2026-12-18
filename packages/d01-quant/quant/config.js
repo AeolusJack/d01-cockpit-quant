@@ -9,6 +9,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from '
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { stateDir } from './paths.js'
+import { resolveControlConfig, toStoredControlConfig } from './yuanxi/arbitration.js'
 
 const STATE_DIR = stateDir()
 const FILE = join(STATE_DIR, 'config.json')
@@ -400,7 +401,39 @@ export function saveSizing(sizing) {
 }
 
 export function saveConfig(patch) {
-  const next = deepMerge(loadConfig(), guardChannelKeys(guardSecrets(patch)))
+  const guarded = guardChannelKeys(guardSecrets(patch))
+  // "Classic × model" control: clamp/validate on every write path (UI route,
+  // /yuanxi/config, scripts, direct saveConfig). Legacy: mode '' / absent.
+  // The flat `controlMode` alias is folded into `control.mode` and cleared to
+  // '' so a stale flat alias can never override a later control-object save.
+  if (guarded && typeof guarded === 'object' && guarded.yuanxi && typeof guarded.yuanxi === 'object') {
+    const yx = guarded.yuanxi
+    const hasControl = yx.control !== undefined && yx.control !== null
+    const flatMode = yx.controlMode !== undefined ? yx.controlMode : yx.control_mode
+    const hasFlat = flatMode !== undefined
+    if (hasControl || hasFlat) {
+      const incoming = hasControl
+        ? (typeof yx.control === 'object' && !Array.isArray(yx.control)
+          ? yx.control
+          : (typeof yx.control === 'string' ? { mode: yx.control } : {}))
+        : {}
+      const merged = {
+        ...resolveControlConfig(loadConfig().yuanxi ?? {}),
+        ...incoming,
+        // A non-empty flat controlMode overrides the nested mode (activation
+        // writes both with the same value). An empty flat value with a non-empty
+        // nested mode (rollback restore: controlMode:'' + control.mode:<old>)
+        // must not wipe the restored nested mode; only a bare controlMode:''
+        // (no nested mode) clears control to legacy.
+        ...(hasFlat && !(
+          (flatMode === null || flatMode === undefined || String(flatMode).trim() === '')
+          && typeof incoming.mode === 'string' && incoming.mode.trim() !== ''
+        ) ? { mode: flatMode === null || flatMode === undefined ? '' : flatMode } : {}),
+      }
+      guarded.yuanxi = { ...yx, control: toStoredControlConfig({ control: merged }), controlMode: '', control_mode: '' }
+    }
+  }
+  const next = deepMerge(loadConfig(), guarded)
   return writeRaw(next)
 }
 

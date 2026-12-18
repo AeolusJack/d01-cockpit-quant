@@ -2,7 +2,7 @@
 
 > 2026-12-18 · 顶层设计 + 现状审计 + 落地路线。相关：[YUANSHI-ALL.md](YUANSHI-ALL.md)（v2 全量模型）· [fullmarket_REPORT.md](../data/yuanxi-macro/research/fullmarket_REPORT.md)（172 全市场首版）· [YUANSHI-MACRO-LIVE.md](YUANSHI-MACRO-LIVE.md) · [RELEASE-NOTES-v1.0.61.md](RELEASE-NOTES-v1.0.61.md)。
 >
-> **状态声明**：2026-12-18 18:45 本地。全市场 v2（172 标的、1,673,224 行 1h、FullMarketNet 516,484 参数）已训练并诚实评估（test overall 0.5050，hc20 0.5121@25.6%，65% 未达，跑输 alwaysDown 0.5286）；D-01 provider 已通用化（deploy.symbols 172）；**尚未把全市场模型切到用户实盘**。统一证据层（Evidence Fabric）、全证据 v3 模型、自进化 v2 正在实现（task-43/44/45），本文是设计与审计基线，不是“已完成”的宣称。
+> **状态声明**：2026-12-18 18:45 本地。全市场 v2（172 标的、1,673,224 行 1h、FullMarketNet 516,484 参数）已训练并诚实评估（test overall 0.5050，hc20 0.5187@25.6%，65% 未达，跑输 alwaysDown 0.5286）；D-01 provider 已通用化（deploy.symbols 172）；**尚未把全市场模型切到用户实盘**。统一证据层（Evidence Fabric）、全证据 v3 模型、自进化 v2 正在实现（task-43/44/45），本文是设计与审计基线，不是“已完成”的宣称。
 
 ## 1. 先说审计：事件、全球、命中/未命中，现在到底用了没有
 
@@ -55,7 +55,7 @@ L0 原始数据        行情/宏观/链上/事件/场景/记忆DB/archive/notes
 4. **Missingness is honest**：稀疏/缺失 → 0 + mask + coverage 报告；小样本收缩（如事件命中率按层/actor/来源向 0.5 收缩）；不伪造历史、不把 1 条 hit 当统计证据。
 5. **Learn → gate → deploy → observe → rollback**：自进化候选只有在**未见未来窗口**多指标（准确率、高置信净收益、校准、回撤/稳定性、样本量）达标才晋升；否则拒绝并保留；每个版本写 lineage 与可回滚。
 6. **Complexity budget（系统工程）**：模型/特征/数据/算子/门控各自可单测；一个模块一个职责；默认保守失败（缺失用 mask、断网用缓存、异常不阻塞交易/平仓）；所有参数/阈值/数据版本可追溯；不在实盘路径上做研究性重计算。
-7. **No guarantee, measurable claims**：目标是“越来越准、越来越稳”，但只能以滚动 OOS + 校准 + 真实成交滑点/费用 + 稳定性来验证；当前 v2 结果弱（overall .5050、hc20 .5121@25.6%、netMean −0.00194、65% 未达），不会凭空变强。
+7. **No guarantee, measurable claims**：目标是“越来越准、越来越稳”，但只能以滚动 OOS + 校准 + 真实成交滑点/费用 + 稳定性来验证；当前 v2 结果弱（overall .5050、hc20 .5187@25.6%、netMean −0.00194、65% 未达），不会凭空变强。
 
 ### 2.2 统一抽象（Evidence Fabric，task-43 落地）
 
@@ -148,3 +148,52 @@ L0 原始数据        行情/宏观/链上/事件/场景/记忆DB/archive/notes
 - **经验云/轨迹/笔记/方法/策略/历史/演化/真实成交**：**全量模型都没用**；部分 classic 用 memory_core；真实成交未回灌。
 - **正在做的统一方案**：Evidence Fabric（统一证据/因果/算子/Registry）→ 全证据 v3（一个模型含全市场+中国术数+证据+跨资产 attention）→ 自进化 v2（全数据+真实成交+命中校准+walk-forward 门控）→ 全市场 live 接入；**尚未完成，不夸大**。
 - **你现在可以做的**：继续使用/积累事件、场景 hit/miss、笔记、经验、真实成交；这些会被 Evidence Fabric 以 mask/coverage 方式承接；数据越多，模型/自进化的样本与校准才越有意义。实盘仍按你已开启的 1.0.61（4 币旧 full + 16 classic、AMZN 10x、约 6U）运行，未切换到全市场模型。
+
+## 7. 2026-12-18 18:52 更新：v3 首轮 + evidence 覆盖 + v2 HC 更正
+
+### 7.1 v2 fullmarket 高置信指标更正（重要）
+
+`fullmarket/eval.py::tiers_report` 旧实现高置信子集 acc/netMean 用了常数 `pup=0.75`（假设全做多），当高置信含做空时错误；已修为实际方向 `pup=P(up)+0.5P(flat)`。**overall acc / netMean / hit / 3类 / per-profile / per-kind / per-asset / byMonth / 基线不变**，仅高置信数字更正：
+
+| v2 fullmarket (172, corrected) | 旧错误值 | 更正 |
+| --- | --- | --- |
+| overall acc | 0.505028 | 0.505028（不变） |
+| netMean | −0.001937 | −0.001937（不变） |
+| hc20 | 0.512081@25.60% | **0.518696@25.60%** |
+| hc10 | 0.517988@13.20% | **0.536681@13.20%** |
+| hc30 | 0.505162@36.21% | **0.511550@36.21%** |
+
+`fullmarket_report.json` / ckpt metrics / REPORT.md / data 副本已重写并追加更正说明；本文其它处旧数字以本节为准（文本替换只覆盖了主要处）。
+
+### 7.2 v3 首轮（真实 172，同 split/test 96,848；3 seeds；`v3_*` 报告）
+
+| run | features | params | overall acc | netMean | hc10 | hc20 | hc30 | 预测分布 |
+| --- | --- | ---: | ---: | ---: | --- | --- | --- | --- |
+| v2 fullmarket (corrected) | 361 | 516,484 | 0.505028 | −0.001937 | 0.536681@13.20% | 0.518696@25.60% | 0.511550@36.21% | long 68,232 / short 28,616 |
+| **v3_noev**（attention 消融，无 evidence） | 361 | 747,060 | 0.528612 | −0.000515 | 0.537437@15.65% | 0.538604@30.04% | 0.537392@43.15% | **0 long / 96,848 short（全部做空）** |
+| **v3_ALL**（ALL+attention+evidence 73） | **434** | **765,780** | **0.530636** | **−0.000563** | **0.535553@13.00%** | **0.536218@26.63%** | **0.536003@40.58%** | 9,984 long / 86,864 short（90.3% 空） |
+
+- v3_ALL：version `ys-macro-v3_all-20261218-104323`，3 seeds，146.06s（data 13.86s、train 126.87s）；**65% overall/hc 均未达**；acc3 0.4831；baselines alwaysDown 0.528612/−0.000515、alwaysUp 0.471388、mom4 0.481156。
+- v3_ALL byKind：crypto 0.549884 / stock 0.506256 / etf 0.516301 / commodity 0.509994；4 币子集 0.536155（n=2,268）；8h 0.5368 / 12h 0.5315 / 24h 0.5257 / 4h 0.5281。
+- **诚实解读**：v3_ALL 相对 alwaysDown overall +0.20pp，但 netMean 略差于 alwaysDown、hc20 低于 v3_noev；本 test 期普跌，v3_noev 学成 **100% 做空**、v3_ALL 90.3% 做空 → 所谓“提升”很大程度是方向混合比例变化（0%→10.3% 做多）+ 参数/正则，**不能归因于 evidence 信息有效**。v3 相比 v2 overall +2.56pp，主要来自 attention/新模型容量与做空偏置；**仍无稳定 edge**；不能宣称赚钱或较准。
+- **cross-asset attention 真实现**：same-entry block attention（token=asset-CNN+symbol/kind+evidence；2 层 TransformerEncoder、4 heads、d_model128、FFN256、pre-padding mask；训练 K=24 tokens/group，评估每组全部有效标的，test 96,848/96,848 覆盖；所有 token 监督）；**不是全局 172 节点图、不是跨时间/跨市场图**；v2 横截面/市场状态仍保留。
+- 消融（v3_all_noattn / v3_all_nochinese）服务侧追加中；报告 `v3_ABLATION.md`。
+- **Evidence 实际覆盖**（audit 10:48Z；`data/yuanxi-macro/evidence/audit.json`）：全 4h 网格 4311×172 中仅 **82 个边界（2026-12-04 20:00Z→12-18 08:00Z）**有 evidence；train/val 实际 test 前全为 0+mask0；test 尾段 calibration 14,104 cells（28.8% test 边界行）、event 41、memory 16、history/evolution 各 688；**global / narrative / fills 0**（global 首快照 10:34:38Z、fill 最早 09:48Z 都晚于 test 末边界 08:00Z）。v3_ALL 的 73 维 evidence **train/val 全 0**、test 仅尾段 → **当前不足以验证 evidence 的预测增量**；只能证明“列+mask+contract 已承接、不静默丢组、缺失不造假、不泄漏”。事件 proxy 仅 3 resolved（全 intraday 4h，shrunk≈0.714，不能宣传 71% 准确率）；scenario 1 hit/0 miss；notes 0；experiences 3；fills 3；这些是冷启动事实，随积累增长。
+- **v3 未被激活**：`activation` 运行时探测 v3 缺 `live_v3.py`（当前 fullmarket live.py 只支持 v2 的 361 维），故 v3（ALL/noev/smoke）仅登记展示、`canActivate=false`，不会假切；v2 (172的 361 维) 支持「用于实盘/用于模拟盘」（全市场刷新/loop + 激活流程 task-47/48）；v3 的 live 推理待下一步接入（需要 v3 contract/evidence 特征 + ckpt 的 inference loop）。
+- **下一步**：task-45 自进化 v2（真实成交反馈/事件命中校准/全数据回放/walk-forward 门控/lineage）；v3 live 推理（evidence 特征实时构建 + ALL ckpt + 激活）；等数据积累（事件/场景结果/笔记/经验/真实成交/全局快照）后再评估增量；不要用“v3 ALL 比 alwaysDown +0.2pp”宣传有效。
+
+### 7.3 v3 消融（task-44 完成；`data/yuanxi-macro/research/v3_ABLATION.md`）
+
+| run | features | params | overall acc | netMean | hc10 | hc20 | hc30 | long/short | 耗时 |
+| --- | --- | ---: | ---: | ---: | --- | --- | --- | --- | ---: |
+| v2 fullmarket (corrected) | 361 | 516,484 | 0.505028 | −0.001937 | 0.536681@13.20% | 0.518696@25.60% | 0.511550@36.21% | 68,232/28,616 | — |
+| v3_noev | 361 | 747,060 | 0.528612 | −0.000515 | 0.537437@15.65% | 0.538604@30.04% | 0.537392@43.15% | 0/96,848（全空） | 109.8s |
+| **v3_ALL** | 434 | 765,780 | **0.530636** | −0.000563 | 0.535553@13.00% | 0.536218@26.63% | 0.536003@40.58% | 9,984/86,864（90.3%空） | 146.1s |
+| v3_ALL no-attention | 434 | 500,820 | 0.529448 | −0.000572 | **0.551985@10.50%** | **0.540817@28.93%** | 0.536903@43.42% | 8,705/88,143 | 112.7s |
+| v3_ALL no-chinese | 434 | 765,780 | 0.527683 | −0.000561 | 0.528636@15.67% | 0.531653@29.13% | 0.532543@41.20% | 6,298/90,550 | 138.1s |
+
+- 所有 run 均远未达 65%；**没有任何 run 在净收益上稳定超过 alwaysDown（0.528612 / netMean −0.000515）**：ALL overall +0.20pp 但 netMean 更差；no-attention hc10/hc20 最高（.5520@10.5% / .5408@28.9%）但 overall/netMean 更低、参数仅 500k（attention 增益未被净收益证实，差异噪声级）；no-chinese overall 最低但 netMean 接近 → 不能强结论“chinese 有效/无效”。
+- **方向混合主导**：本 test 期普跌；noev 100% 空（=alwaysDown）；ALL 90.3% 空；noattn 91.0% 空；nochinese 93.5% 空；v2 70.5% 多。各 run overall 差异主要来自做空比例与少数做多样本，不是已证实的 alpha。
+- **evidence 增量不可验证**：train/val 0；test 尾段仅 calibration 28.8% 边界行、event/memory/history/evolution 最后 4 边界、global/narrative/fills 0；不能归因 evidence。**不宣称“越来越准/稳”**；多窗口验证见 task-45 自进化（如实报告；已有数据大概率无显著改进）。
+- **v3 live 推理未接**：activation 探测到无 `live_v3.py`，v3 仅登记展示、不可激活（不假切）；全市场 v2（361 维）可激活（激活/刷新/loop 已具备）；v3 的 inference（434 维/evidence 实时构建）待下一步；旧 full 4 币/全市场 v2 仍可按按钮切换（默认实盘未动）。
+- 训练/测试：v3 测试 11 条 + tail 6 条 + eval 回归；Python 全量 **201 tests OK（57s）**；Node 557/556/1（旧 Windows symlink）由 task-46 报；task-45 自进化 v2 进行中（真实成交/事件命中校准/walk-forward 门控/lineage/真实回放；不保证提升）。

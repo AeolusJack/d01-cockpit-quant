@@ -11,6 +11,7 @@
  */
 import { snapshot as quantSnapshot, setError as setQuantError, catalogOf, recoveryStatus, recoverExecution, closePaper, lastGood, resumeIfNeeded, resetReconcile, UNIVERSE, defOf, libraryDefinitions } from './quant/engine.js'
 import { normalizeUniverseKeys } from './quant/yuanxi/market.js'
+import { resolveControlConfig, toStoredControlConfig } from './quant/yuanxi/arbitration.js'
 import { backtest as runBacktestSeries } from './quant/backtest.js'
 import { ashareBars, cryptoBars, flowWindows, perpBars } from './quant/bars.js'
 import { PAPER_DEFAULTS, canInitializeCapital, loadState, resetState as resetPaperState, summarise } from './quant/paper.js'
@@ -103,6 +104,22 @@ import {
   stopLiveMacro,
   finetuneMacro,
 } from '../../scripts/yuanshi-macro-train.mjs'
+// Model registry + one-click "用于实盘 / 用于模拟盘" activation (task-47).
+// All paths are stateRoot-scoped; importing/activating never happens at module
+// load, only on an explicit POST from the operator's confirm dialog.
+import { buildModelCatalog } from './quant/models/catalog.mjs'
+import { importModel, registerArtifact, appendModelAudit, readRegistry, saveLastActivation } from './quant/models/registry.mjs'
+import { activateModel, rollbackModel } from './quant/models/activation.mjs'
+import {
+  readDeployRaw,
+  writeDeployRaw,
+  restoreDeployRaw,
+  deployFullmarketModel,
+  startModelLoop,
+  stopModelLoop,
+  readLoopState,
+  waitFor as waitModelLoop,
+} from './quant/models/loops.mjs'
 
 const BASE = '/d01/api'
 const listPlanHistory = limit => listSizingPlans(limit)
@@ -221,6 +238,42 @@ const CAPABILITIES = {
   },
 }
 
+// "Classic × model" control: flat API/UI param -> control field names.
+// `controlMode` (and every other control* param) is accepted on /config/save
+// and as `body.control` on /yuanxi/config; server-side resolveControlConfig
+// clamps numbers/enums and an empty mode means legacy (`mode:''` is stored
+// because deepMerge cannot clear a key with null).
+const CONTROL_PARAMS = Object.freeze({
+  controlMode: 'mode',
+  controlModelWeight: 'modelWeight',
+  controlClassicWeight: 'classicWeight',
+  controlConflictAction: 'conflictAction',
+  controlAgreeBoost: 'agreeBoost',
+  controlConflictSize: 'conflictSize',
+  controlClassicVetoConviction: 'classicVetoConviction',
+  controlModelVetoConfidence: 'modelVetoConfidence',
+  controlModelPrimaryFallback: 'modelPrimaryFallback',
+  controlAuxPolicy: 'auxPolicy',
+  controlBlendThreshold: 'blendThreshold',
+  controlModelLeadOnClassicFlat: 'modelLeadOnClassicFlat',
+  controlUncoveredPolicy: 'uncoveredPolicy',
+})
+function controlPatchFromParams(params, current = {}) {
+  const patch = {}
+  let touched = false
+  for (const [param, key] of Object.entries(CONTROL_PARAMS)) {
+    if (!params.has(param)) continue
+    touched = true
+    const raw = params.get(param)
+    patch[key] = raw === '' ? null : raw
+  }
+  if (!touched) return null
+  // `current` is the raw yuanxi config (may use flat controlMode / no control
+  // object yet) — normalise it first so editing one field never drops the mode.
+  const merged = { ...resolveControlConfig(current), ...patch }
+  return toStoredControlConfig({ control: merged })
+}
+
 async function runBacktest(key, limit, step, transformMode) {
   // defOf knows the curated universe, every *USDT perp (crypto/stock/ETF/
   // commodity) and A-share codes; UNIVERSE alone only had the curated 22.
@@ -251,7 +304,7 @@ function buildBacktest(def, config, bars, step, transformMode) {
 
 const readOnlyViews = new Set(['health', 'about', 'capabilities', 'session', 'capital', 'knowledge', 'config', 'defaults', 'catalog',
   'snapshot', 'execution', 'archive', 'archive/session', 'archive/trades', 'messages', 'notes', 'memory/summary', 'autotrain/status', 'yuanxi/status',
-  'yuanxi/macro/status'])
+  'yuanxi/macro/status', 'yuanxi/models'])
 
 function readOnlyRoute(suffix, url) {
   if (suffix === 'config') return !url.search
@@ -921,6 +974,12 @@ export function apply(ctx) {
         // Full-market pool (~172 OKX USDT perps incl. stocks/ETFs/commodities).
         // 300 is the hard bound; the old 40 silently dropped most of the pool.
         patch.universe = normalizeUniverseKeys(list)
+      }
+      if (Object.keys(CONTROL_PARAMS).some(key => params.has(key))) {
+        // Classic × model arbitration config (see yuanxi/arbitration.js).
+        // Empty controlMode => legacy (stored as mode:'' so deepMerge can clear).
+        const control = controlPatchFromParams(params, loadConfig().yuanxi ?? {})
+        if (control) patch.yuanxi = { ...(patch.yuanxi ?? {}), control }
       }
       if (params.has('venue') || params.has('okxSimulated') || params.has('testnet') || params.has('liveEnabled')) {
         const current = loadConfig().trading
@@ -2091,6 +2150,21 @@ export function apply(ctx) {
       if ('requestTimeoutMs' in body) patch.requestTimeoutMs = Math.max(1000, Math.min(60000, Number(body.requestTimeoutMs) || 7000))
       if ('minAbsSize' in body) patch.minAbsSize = Math.max(0, Math.min(0.6, Number(body.minAbsSize) || 0))
       if ('allowLateResearch' in body) patch.allowLateResearch = body.allowLateResearch === true
+      // Classic × model control (object or flat control* fields). Empty/absent
+      // mode means legacy; clamping/enum validation lives in arbitration.js.
+      if ('control' in body || Object.keys(CONTROL_PARAMS).some(key => key in body)) {
+        const flat = {}
+        for (const [param, key] of Object.entries(CONTROL_PARAMS)) {
+          if (param in body) flat[key] = body[param] === '' || body[param] === null ? null : body[param]
+        }
+        if (body.control === '' || body.control === null) flat.mode = null
+        if (typeof body.control === 'string' && body.control !== '') flat.mode = body.control
+        const incoming = body.control && typeof body.control === 'object' && !Array.isArray(body.control) ? body.control : {}
+        // Start from the resolved current config (supports flat controlMode and
+        // avoids dropping the mode when only one field is patched).
+        const merged = { ...resolveControlConfig(loadConfig().yuanxi ?? {}), ...incoming, ...flat }
+        patch.control = toStoredControlConfig({ control: merged })
+      }
       if (typeof body.token === 'string') patch.token = body.token
       if (!Object.keys(patch).length) return { ok: false, error: '没有可保存的 YUANSHI 配置' }
       saveConfig({ yuanxi: patch })
@@ -2411,6 +2485,212 @@ export function apply(ctx) {
       } catch (error) {
         logEvent({ kind: 'yuanxi', action: 'macro-finetune', status: 'error', note: String(error?.message ?? error).slice(0, 160) })
         return { ok: false, code: 'macro_finetune_failed', error: String(error?.message ?? error) }
+      }
+    }, 'POST')
+
+    // ── 模型与接入 (task-47): 注册表 / 导入 / 登记 / 一键用于实盘·模拟盘 / 回滚 ──
+    // GET yuanxi/models is read-only (catalog + training + active + reasons).
+    // POST activate/rollback are the ONLY paths that switch deploy / loop /
+    // session / trading.mode; they require confirm:true, write audit + execution
+    // events, and roll back previous state on failure. Nothing here runs at
+    // plugin load; the live default state is only touched if the operator
+    // explicitly calls activate (we never do that in development/tests).
+    const modelCatalogNow = () => buildModelCatalog({
+      stateRoot: stateRoot(),
+      env: process.env,
+      config: loadConfig(),
+      deploy: readDeployRaw(stateRoot()),
+      session: getSession(),
+      loop: readLoopState(stateRoot()),
+    })
+
+    // Real dependencies for the activation orchestrator (all closures over the
+    // same D-01 primitives the Start/Stop/Close routes already use). Tests drive
+    // activateModel() directly with mocks, never through this closure.
+    const modelActivationDeps = () => ({
+      getConfig: () => loadConfig(),
+      saveConfig: patch => saveConfig(patch),
+      getSession: () => getSession(),
+      getPositions: () => {
+        const st = loadState()
+        return Object.entries(st?.positions ?? {}).map(([key, p]) => ({ key, side: p?.side ?? null, qty: Number(p?.qty ?? 0), label: p?.label ?? key }))
+      },
+      // Stop the current run WITHOUT closing positions; flatten is a separate,
+      // explicitly confirmed step below so a failed stop can never close by accident.
+      stopSession: async ({ reason } = {}) => {
+        const { equity } = equityNow()
+        const result = stopSession(reason ?? 'model-activation', equity)
+        if (result?.stopped) {
+          try { captureSession('stop', result.session, { reason: reason ?? 'model-activation', equity }) } catch { /* never block */ }
+        }
+        return result
+      },
+      // Mirrors POST /start (capital plan, paper-book resize, session start,
+      // live leverage apply, memory capture, execution event) so the activated
+      // model really runs under the same session machinery.
+      startSession: async ({ goals, target } = {}) => {
+        resetReconcile()
+        const plan = await capitalPlan({ force: false })
+        const paper = loadState()
+        if (getSession().status !== 'running' && canInitializeCapital(paper, plan) && !pendingOrders().length) {
+          resetPaperState(plan.equity)
+        }
+        const { equity } = equityNow()
+        const result = startSession({
+          profitPct: goals?.profitPct,
+          lossPct: goals?.lossPct,
+          hours: goals?.hours,
+          maxTrades: goals?.maxTrades,
+          equity,
+          extreme: false,
+        })
+        if (result?.ok) {
+          const config = loadConfig()
+          if (config.margin && venueInfo().live) {
+            const symbols = universeOf(config).filter(key => {
+              const def = defOf(key)
+              return Boolean(def && def.kind !== 'index' && def.market !== 'cn')
+            })
+            const apply = venueInfo().venue === 'okx' ? okxApplySettings : applySettings
+            apply(symbols, config).catch(() => null)
+          }
+          try {
+            captureSession('start', result.session, {
+              configHash: configFingerprint(config),
+              transform: config.strategy_runtime?.transform_mode ?? 'normal',
+              live: venueInfo().live === true,
+              activation: true,
+            })
+          } catch { /* memory capture must not block an activation */ }
+          logEvent({
+            kind: 'session', action: 'start', status: 'running',
+            note: `模型接入（${target === 'live' ? '实盘' : '模拟盘'}）· 止盈 ${result.session?.goals?.profitPct ?? '—'}% · 止损 ${result.session?.goals?.lossPct ?? '—'}% · 周期 ${result.session?.goals?.hours ?? '—'}h · 最多 ${result.session?.goals?.maxTrades ?? '—'} 笔`,
+          })
+        }
+        return result
+      },
+      // Flatten tracked positions using the existing close path: paper positions
+      // close in the paper book; when the venue is armed live, closePaper submits
+      // reduceOnly market orders through the normal order-settlement pipeline.
+      // Live fills can settle asynchronously: replay pending orders for a bounded
+      // window and report whatever is still open (activation then refuses/rolls back).
+      flattenPositions: async ({ reason } = {}) => {
+        const st = loadState()
+        if (!Object.keys(st?.positions ?? {}).length) return { ok: true, closed: [] }
+        try {
+          const closed = await closePaper(['all'], reason ?? 'model-activation')
+          const waitMs = Math.max(0, Math.min(60000, Number(process.env.D01_MODEL_ACTIVATION_FLATTEN_WAIT_MS ?? 10000) || 0))
+          const deadline = Date.now() + waitMs
+          while (Date.now() < deadline && Object.keys(loadState()?.positions ?? {}).length) {
+            await new Promise(resolve => setTimeout(resolve, 350))
+            try { await recoverExecution() } catch { /* pending close may still settle next poll */ }
+          }
+          const remaining = Object.keys(loadState()?.positions ?? {})
+          return {
+            ok: remaining.length === 0,
+            closed: (closed ?? []).map(t => ({ key: t?.key ?? null, qty: t?.qty ?? null, price: t?.exit ?? null, pnl: t?.pnl ?? null, venue: t?.venue ?? null })),
+            remaining,
+            error: remaining.length ? `平仓后仍有 ${remaining.length} 个持仓未确认平掉（${remaining.slice(0, 6).join(', ')}）；请检查交易所订单` : undefined,
+          }
+        } catch (error) {
+          return { ok: false, error: String(error?.message ?? error), closed: [] }
+        }
+      },
+      readLoop: () => readLoopState(stateRoot()),
+      stopLoop: () => stopModelLoop({ stateRoot: stateRoot(), env: process.env }),
+      startLoop: (entry, opts) => startModelLoop(entry, { stateRoot: stateRoot(), env: process.env, ...opts }),
+      deployMacro: opts => deployMacro({ stateRoot: stateRoot(), env: process.env, ...opts }),
+      deployFullmarket: (entry, opts) => deployFullmarketModel({ stateRoot: stateRoot(), env: process.env, ...opts }),
+      readDeploy: () => readDeployRaw(stateRoot()),
+      // Used to strip stale fullmarket fields (symbols/modelFamily/liveLoop/...)
+      // after deployMacro preserves unknown keys of a previous fullmarket deploy.
+      writeDeploy: deploy => writeDeployRaw(stateRoot(), deploy),
+      restoreDeploy: previous => restoreDeployRaw(stateRoot(), previous),
+      appendAudit: record => appendModelAudit(stateRoot(), record),
+      saveLastActivation: value => saveLastActivation(stateRoot(), value),
+      readRegistry: () => readRegistry(stateRoot()),
+      logEvent: event => logEvent(event),
+      now: () => Date.now(),
+      waitFor: (predicate, opts) => waitModelLoop(predicate, opts),
+      verifyTimeoutMs: 8000,
+      verifyIntervalMs: 150,
+    })
+
+    endpoint('yuanxi/models', async () => {
+      try {
+        return { ok: true, ...modelCatalogNow() }
+      } catch (error) {
+        return { ok: false, code: 'models_failed', error: String(error?.message ?? error) }
+      }
+    })
+
+    endpoint('yuanxi/models/import', async (_url, req) => {
+      const body = await readJson(req).catch(() => ({}))
+      const payload = body && typeof body === 'object' && !Array.isArray(body) ? body : {}
+      try {
+        const result = importModel({ stateRoot: stateRoot(), env: process.env, body: payload })
+        logEvent({
+          kind: 'yuanxi', action: 'model-import',
+          status: result.ok ? 'ok' : 'warn',
+          note: result.ok
+            ? `${result.version} ${result.already_registered ? 'already-registered' : 'imported'} (${result.origin ?? 'copy'}) sha=${String(result.sha256 ?? '').slice(0, 12)}…${result.copied ? ' copied' : ' reference'}`
+            : `${result.code ?? 'error'} ${String(result.error ?? '').slice(0, 110)}`,
+        })
+        return result
+      } catch (error) {
+        logEvent({ kind: 'yuanxi', action: 'model-import', status: 'error', note: String(error?.message ?? error).slice(0, 160) })
+        return { ok: false, code: 'model_import_failed', error: String(error?.message ?? error) }
+      }
+    }, 'POST')
+
+    endpoint('yuanxi/models/register', async (_url, req) => {
+      const body = await readJson(req).catch(() => ({}))
+      const payload = body && typeof body === 'object' && !Array.isArray(body) ? body : {}
+      try {
+        const result = registerArtifact({ stateRoot: stateRoot(), env: process.env, body: payload })
+        logEvent({
+          kind: 'yuanxi', action: 'model-register',
+          status: result.ok ? 'ok' : 'warn',
+          note: result.ok
+            ? `${result.registered ?? 'artifact'} ${result.id ?? ''} ${result.version ?? ''}${result.sha256 ? ` sha=${String(result.sha256).slice(0, 12)}…` : ''}`.trim()
+            : `${result.code ?? 'error'} ${String(result.error ?? '').slice(0, 110)}`,
+        })
+        return result
+      } catch (error) {
+        logEvent({ kind: 'yuanxi', action: 'model-register', status: 'error', note: String(error?.message ?? error).slice(0, 160) })
+        return { ok: false, code: 'model_register_failed', error: String(error?.message ?? error) }
+      }
+    }, 'POST')
+
+    endpoint('yuanxi/models/activate', async (_url, req) => {
+      const body = await readJson(req).catch(() => ({}))
+      const payload = body && typeof body === 'object' && !Array.isArray(body) ? body : {}
+      try {
+        return await activateModel({
+          stateRoot: stateRoot(), env: process.env, deps: modelActivationDeps(),
+          version: payload.version, target: payload.target, confirm: payload.confirm === true,
+          flatten: payload.flatten === true, controlMode: payload.controlMode,
+          goals: payload.goals, days: payload.days,
+        })
+      } catch (error) {
+        logEvent({ kind: 'yuanxi', action: 'model-activate', status: 'error', note: String(error?.message ?? error).slice(0, 160) })
+        return { ok: false, code: 'model_activate_failed', error: String(error?.message ?? error) }
+      }
+    }, 'POST')
+
+    endpoint('yuanxi/models/rollback', async (_url, req) => {
+      const body = await readJson(req).catch(() => ({}))
+      const payload = body && typeof body === 'object' && !Array.isArray(body) ? body : {}
+      try {
+        return await rollbackModel({
+          stateRoot: stateRoot(), env: process.env, deps: modelActivationDeps(),
+          confirm: payload.confirm === true, flatten: payload.flatten === true,
+          controlMode: payload.controlMode, goals: payload.goals, days: payload.days,
+          target: payload.target, version: payload.version,
+        })
+      } catch (error) {
+        logEvent({ kind: 'yuanxi', action: 'model-rollback', status: 'error', note: String(error?.message ?? error).slice(0, 160) })
+        return { ok: false, code: 'model_rollback_failed', error: String(error?.message ?? error) }
       }
     }, 'POST')
 

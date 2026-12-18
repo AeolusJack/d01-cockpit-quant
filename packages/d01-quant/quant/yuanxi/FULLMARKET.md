@@ -27,6 +27,7 @@
 - `deploy.symbols` 为空/全是非法值/缺失 → 回退 `MTF_SYMBOLS`（旧行为）。
 - **covered = deploy.symbols ∩ 当前 D-01 配置池的 defs**；不在 D-01 池里的模型标的不会交易，也不出现在 `covered`/状态里。
 - 因此要让全市场模型参与全部 172 个标的：① deploy 写入 172 个 key（或 base）；② D-01 `config.universe` 为这 172 个 key（`/config/save` 上限 300；`scripts/yuanshi-control.mjs start-paper` 现在也会从 deploy/全市场池取池子，见 §4）。
+- 真实 172 池含单字符 base `OUSDT`（base `O`）：`normalizeBase` 本来就允许 1..24 位，`macro.js` 的 `TARGET_SYMBOL_RE` 与 `engine.js defOf` 也已统一为 `{1,24}`；否则 `OUSDT` 会被 `defs`/`macroTargets` 丢掉（171 缺口，control 下落到非 covered/经典）。`OUSDT` 的 `predictionId=macro_<tf>_<slot>_O`，forecast 行按 `normalizeBase` 映射到 `O`。
 
 ### 1.2 `live/forecasts.jsonl`
 
@@ -47,7 +48,7 @@
 | covered + 无合格信号（stale/lowConf/expired/version/awaiting/no row） | 不新开仓；`stalePolicy='flatten'` 时平已有仓（`model-unavailable`）；`hold` 时保留；经典不接管 |
 | 非 covered | 经典 D-01 combiner 照常（`engine='classic'`），`yuanxi` 信息为 null，`modelUpdatePolicy` 放行 |
 | covered + 模型信号有效 + 非 covered 经典信号 | 同一 tick 共存（各走各的） |
-| `autoFallback=true` 且**全部** covered 无信号（signals=0） | 旧回退语义保留：`rules` 接管全部（enabled=false, covered 空）；`flat` 保持 covered 由 stalePolicy 管。全市场运行若要求“模型永远不让位经典”，请设 `autoFallback=false`（旧 4 币同样适用） |
+| `autoFallback=true` 且**全部** covered 无信号（signals=0） | 旧回退语义保留：`rules` 接管全部（enabled=false, covered 空）；`flat` 保持 covered 由 stalePolicy 管。全市场运行若要求“模型永远不让位经典”，请设 `autoFallback=false`（旧 4 币同样适用）。**仅未配置 `yuanxi.control.mode` 时**；配置协同控制模式后 provider 自动按 `autoFallback=false` 处理（否则 `model_only` 等无法在零信号时保留 covered），见 `CONTROL-MODES.md` §3.3 |
 | `engine=rules` / `yuanxi` / `mtf` / `ys` | 不变；全市场覆盖只接在 `engine=macro` |
 
 ## 2. 审计：原“只 4 币 / 只 20 品种 / 硬编码 universe”点

@@ -408,6 +408,18 @@ function createCockpitHarness() {
   let macroPayload = { ok: true, running: false, pid: null, macro: { progress: null, report: null, online: null, run: null, logTail: [], logLines: 0 } }
   let macroFinetuneResponse = { ok: true, accepted: true, round: { accepted: true, reason: 'holdout improved' }, evolution: {} }
   let macroDeployResponse = { ok: true, pid: 4321 }
+  // 模型与接入（task-47）fixtures：目录、activate/rollback 响应。默认空目录 + 成功响应。
+  let modelsPayload = {
+    ok: true, models: [], training: [], previous: null, active: null,
+    current: {
+      version: null, active: null, previous: null,
+      session: { status: 'idle', runId: null }, loop: { alive: false, pid: null, kind: null },
+      trading: { mode: 'paper', liveEnabled: false, armed: false, liveReady: false, reasons: ['逐笔实盘未启用'] },
+      positions: { count: 0, keys: [] }, effectiveControlMode: 'model_primary', controlMode: null, universeCount: 0,
+    },
+    registry: { lastActivation: null }, limitations: [],
+  }
+  let modelActivateResponse = { ok: true, version: 'ys-macro-fullmarket-test', target: 'paper', loop: { pid: 6123, kind: 'fullmarket' }, session: { runId: 'run-model-new', status: 'running' }, warnings: [] }
   const jsonResponse = (status, payload) => ({
     ok: status >= 200 && status < 300,
     status,
@@ -426,6 +438,9 @@ function createCockpitHarness() {
     if (route === '/d01/api/yuanxi/macro/stop' && method === 'POST') return jsonResponse(200, { ok: true, stopped: true })
     if (route === '/d01/api/yuanxi/macro/finetune' && method === 'POST') return jsonResponse(200, macroFinetuneResponse)
     if (route === '/d01/api/yuanxi/macro/deploy' && method === 'POST') return jsonResponse(200, macroDeployResponse)
+    if (route === '/d01/api/yuanxi/models' && method === 'GET') return jsonResponse(200, modelsPayload ?? { ok: false, error: 'models not configured' })
+    if (route === '/d01/api/yuanxi/models/activate' && method === 'POST') return jsonResponse(200, modelActivateResponse)
+    if (route === '/d01/api/yuanxi/models/rollback' && method === 'POST') return jsonResponse(200, { ...modelActivateResponse, rollback: true })
     if (route === '/d01/api/yuanxi/config' && method === 'POST') return jsonResponse(200, { ok: true, config: statusPayload.config })
     if (route === '/d01/api/config') return jsonResponse(200, { config: { ui: { mode: 'pro' } } })
     if (route === '/d01/api/snapshot') return jsonResponse(200, { session: { status: 'running' }, venue: { mode: 'paper' }, instruments: [] })
@@ -482,6 +497,13 @@ function createCockpitHarness() {
     timer.fn()
     await settle()
   }
+  async function modelsPoll() {
+    const timer = [...timeouts].reverse().find((item) => !item.cleared && (item.ms === 5000 || item.ms === 12000))
+    assert.ok(timer, 'a models poll timeout (5s hot / 12s idle) should be scheduled')
+    timer.cleared = true
+    timer.fn()
+    await settle()
+  }
   function dispatchView(target) {
     windowObj.dispatchEvent({ type: 'd01:view', detail: { view: target } })
   }
@@ -502,11 +524,13 @@ function createCockpitHarness() {
     return out
   }
   return {
-    rt, boot, refresh, settle, requests, timeouts, macroPoll, dispatchView, dispatchEvent, renderSettings, elementsIn,
+    rt, boot, refresh, settle, requests, timeouts, macroPoll, modelsPoll, dispatchView, dispatchEvent, renderSettings, elementsIn,
     setStatus(payload) { statusPayload = payload },
     setMacroStatus(payload) { macroPayload = payload },
     setMacroFinetuneResponse(payload) { macroFinetuneResponse = payload },
     setMacroDeployResponse(payload) { macroDeployResponse = payload },
+    setModelsCatalog(payload) { modelsPayload = payload },
+    setModelActivateResponse(payload) { modelActivateResponse = payload },
     pageText, textOf, elementsOf, buttons, rowByKey,
   }
 }
@@ -2097,4 +2121,483 @@ test('全市场 macro forecasts（渲染）：172 行按 25/页分页、summary 
   assert.equal(app.buttons().filter((b) => b.props['data-macro-forecast-toggle'] === 'true').length, 0, 'no collapse toggle for <=25 rows')
   assert.ok(!forecastText(), 'no paged summary for <=25 rows')
   assert.deepEqual(rowKeys(), ['SYM000USDT', 'SYM001USDT', 'SYM002USDT', 'SYM003USDT'])
+})
+
+// ── 模型与接入（task-47）fixtures + 渲染测试 ──────────────────────────────────
+const ACCESS_FM = 'ys-macro-fullmarket-20261218-102343'
+const ACCESS_MACRO = 'ys-macro-20261218-081830'
+const ACCESS_V3 = 'ys-macro-v3_all-20261218-104323'
+const ACCESS_SMOKE = 'ys-macro-fmsmoke-20261218-101158'
+const ACCESS_LIVE_REASONS = [
+  '逐笔实盘未启用：请先在「设置 → 交易」开启 liveEnabled',
+  'OKX 实盘 API key 不完整（缺少 apiKey / apiSecret / passphrase）',
+  'OKX 仍为模拟盘环境（trading.okx.simulated !== false）',
+]
+const accessFm = (over = {}) => ({
+  version: ACCESS_FM, family: 'fullmarket', familyLabel: 'fullmarket', modelKind: 'fullmarket',
+  label: '全市场统一模型 · test', state: 'ready', ready: true, active: false, previous: false,
+  symbolsCount: 172, threshold: 0.14326604, featureSet: 'market',
+  featureContract: { name: 'market', hash: '067539ef', featureSet: 'market', evidenceDim: null },
+  metrics: { test: { accuracy: 0.505028, netMean: -0.00193745, highConfAccuracy: 0.512081, highConfCoverage: 0.255978 } },
+  ckptPath: 'C:\\deepseek-harness\\fullmarket-state\\research\\fullmarket_ckpt.pt', ckptBytes: 6259080, smoke: false, imported: false,
+  source: { kind: 'fullmarket-research', dir: 'C:\\deepseek-harness\\fullmarket-state\\research', reportPath: 'C:\\deepseek-harness\\fullmarket-state\\research\\fullmarket_report.json', sha256: 'abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789', origin: 'isolated-research' },
+  canActivate: { paper: { ok: true, reasons: [] }, live: { ok: false, reasons: [...ACCESS_LIVE_REASONS] } },
+  ...over,
+})
+const accessMacro = (over = {}) => ({
+  version: ACCESS_MACRO, family: 'macro', familyLabel: 'macro', modelKind: 'macro',
+  label: '全量模型 v2 · 含中国术数', state: 'ready', ready: true, active: true, previous: false,
+  symbolsCount: 4, threshold: 0.20618413, featureSet: 'full',
+  featureContract: { name: 'full' },
+  metrics: { test: { accuracy: 0.519307, netMean: -0.00186361, highConfAccuracy: 0.540974, highConfCoverage: 0.287954 } },
+  ckptPath: 'C:\\Users\\test\\.dsh\\d01-quant\\state\\yuanxi\\macro\\models\\ys-macro-20261218-081830.pt', ckptBytes: 5319970, smoke: false, imported: false,
+  source: { kind: 'macro-sidecar', dir: 'C:\\Users\\test\\.dsh\\d01-quant\\state\\yuanxi\\macro\\models', path: 'ys-macro-20261218-081830.json', sha256: '1111111111111111111111111111111111111111111111111111111111111111' },
+  canActivate: { paper: { ok: true, reasons: [] }, live: { ok: false, reasons: [...ACCESS_LIVE_REASONS] } },
+  ...over,
+})
+const accessV3 = (over = {}) => ({
+  version: ACCESS_V3, family: 'fullmarket', familyLabel: 'fullmarket_v3', modelKind: 'fullmarket_v3',
+  label: `全市场 v3 统一模型 · ${ACCESS_V3}`, state: 'ready', ready: true, active: false, previous: false,
+  symbolsCount: 172, threshold: 0.02777398, featureSet: 'market',
+  featureContract: { name: 'all', hash: '76e5b8d1', evidenceDim: 73 },
+  metrics: { test: { accuracy: 0.501, netMean: -0.0015, highConfAccuracy: 0.505, highConfCoverage: 0.25 } },
+  ckptPath: 'C:\\deepseek-harness\\fullmarket-state\\research\\v3all_ckpt.pt', ckptBytes: 9000000, smoke: false, imported: false,
+  source: { kind: 'fullmarket-research', dir: 'C:\\deepseek-harness\\fullmarket-state\\research', reportPath: 'C:\\deepseek-harness\\fullmarket-state\\research\\v3_all_report.json', sha256: '2222222222222222222222222222222222222222222222222222222222222222' },
+  canActivate: {
+    paper: { ok: false, reasons: ['v3 全证据模型的 live 推理循环未就绪：缺少 live_v3.py（当前 fullmarket/live.py 仅支持 v2 全市场 ckpt）'] },
+    live: { ok: false, reasons: ['v3 全证据模型的 live 推理循环未就绪：缺少 live_v3.py（当前 fullmarket/live.py 仅支持 v2 全市场 ckpt）', ...ACCESS_LIVE_REASONS] },
+  },
+  ...over,
+})
+const accessSmoke = (over = {}) => ({
+  version: ACCESS_SMOKE, family: 'fullmarket', familyLabel: 'fullmarket', modelKind: 'fullmarket',
+  label: `全市场统一模型 · ${ACCESS_SMOKE}`, state: 'ready', ready: true, active: false, previous: false,
+  symbolsCount: 43, threshold: 0.03946411, featureSet: 'market', featureContract: { name: 'market', hash: '067539ef' },
+  metrics: { test: { accuracy: 0.483778, netMean: -0.00115928, highConfAccuracy: 0.492545, highConfCoverage: 0.316353 } },
+  ckptPath: 'C:\\deepseek-harness\\fullmarket-state\\research\\fmsmoke_ckpt.pt', ckptBytes: 2088240, smoke: true, imported: false,
+  source: { kind: 'fullmarket-research', dir: 'C:\\deepseek-harness\\fullmarket-state\\research', reportPath: 'C:\\deepseek-harness\\fullmarket-state\\research\\fmsmoke_report.json', sha256: '3333333333333333333333333333333333333333333333333333333333333333' },
+  canActivate: {
+    paper: { ok: false, reasons: ['试跑模型（smoke）不用于接入：symbols=43，全市场需要 172 个标的'] },
+    live: { ok: false, reasons: ['试跑模型（smoke）不用于接入：symbols=43，全市场需要 172 个标的', ...ACCESS_LIVE_REASONS] },
+  },
+  ...over,
+})
+const accessTrainingJob = (over = {}) => ({
+  id: 'macro:training', kind: 'macro', family: 'macro', label: '元始宏观训练', version: 'ys-macro-20261218-110000',
+  state: 'training', status: 'training', running: true, switchable: false, canActivate: false,
+  progress: { epoch: 12, totalEpochs: 80, percent: 15, loss: 0.4321, valAcc: 0.531, etaSec: 3600 },
+  note: '训练中：不会自动激活、不会改 deploy；完成后新版本出现在模型列表，需手动确认「用于实盘/用于模拟盘」',
+  error: null, ...over,
+})
+const accessCurrent = (over = {}) => ({
+  version: ACCESS_MACRO, active: ACCESS_MACRO, previous: null,
+  activeModel: { version: ACCESS_MACRO, family: 'macro', label: '全量模型 v2 · 含中国术数' },
+  deploy: { exists: true, active: true, version: ACCESS_MACRO, symbolsCount: 4 },
+  session: { status: 'running', runId: 'run-current-1234', goals: { profitPct: 3, lossPct: 2, hours: 168, maxTrades: 40 } },
+  loop: { alive: true, pid: 40192, kind: 'macro', modelVersion: ACCESS_MACRO },
+  trading: { mode: 'paper', liveEnabled: false, armed: false, liveReady: false, reasons: [...ACCESS_LIVE_REASONS] },
+  engine: 'macro', controlMode: 'model_primary', effectiveControlMode: 'model_primary', universeCount: 4,
+  positions: { count: 0, keys: [] },
+  ...over,
+})
+const accessCatalog = (over = {}) => {
+  const models = over.models ?? [accessMacro(), accessFm(), accessV3(), accessSmoke()]
+  const current = over.current ?? accessCurrent()
+  return {
+    ok: true, catalogVersion: 1, active: current.version ?? null, previous: current.previous ?? null,
+    models, catalog: models, training: over.training ?? [accessTrainingJob()], current,
+    registry: { dir: 'C:\\Users\\test\\.dsh\\d01-quant\\state\\yuanxi\\model-registry', lastActivation: over.lastActivation ?? null },
+    limitations: ['训练中的模型不会自动激活、不会改 deploy 或交易模式；只有你点「用于实盘 / 用于模拟盘」并确认后才会切换。', '全市场模型依赖 live.py + refresh.py + 种子数据 + checkpoint；缺任一项时 canActivate=false 并给出原因，接口不会假切。'],
+    ...over,
+  }
+}
+const accessBtn = (app, version, target) => app.buttons().find((b) => b.props['data-model-use'] === version && b.props['data-model-target'] === target)
+const accessByData = (app, name, value) => app.elementsOf('div').find((el) => el.props[name] === value)
+
+test('模型与接入（渲染）：训练中 + 已训练隔离模型 + 当前 active；不可用原因/172/空态；旧模型版本区保留', async () => {
+  const app = createCockpitHarness()
+  app.setModelsCatalog(accessCatalog())
+  await app.boot()
+  assertRenderClean(app.rt)
+  const text = app.pageText()
+  const has = (needle) => assert.ok(text.includes(needle), `missing ${JSON.stringify(needle)}\n--- page ---\n${text.slice(0, 7000)}`)
+  has('模型与接入')
+  has('当前接入')
+  has('当前模型：ys-macro-20261218-081830')
+  has('会话 运行中')
+  has('推理 loop 运行中 · pid 40192')
+  has('交易模式 模拟盘 paper')
+  has('控制模式 model_primary')
+  has('universe 4')
+  has('实盘条件未满足：逐笔实盘未启用')
+  // training in progress: progress/loss/val/ETA + explicit "never auto-activates / when switchable"
+  has('训练中')
+  has('元始宏观训练')
+  has('epoch 12 / 80')
+  has('loss 0.4321')
+  has('val 53.1%')
+  has('15%')
+  has('剩余 1h 0m')
+  has('何时可切')
+  has('不会自动激活')
+  // trained/isolated models: family, contract, symbols, threshold, test metrics, source, state badge
+  has('已训练 / 隔离模型')
+  has(ACCESS_FM)
+  has('全市场统一模型 · test')
+  has('172 symbols')
+  has('阈值 0.1433')
+  has('acc 50.5%')
+  has('hc 51.2%@25.6%')
+  has('契约 market')
+  has('契约 all · ev 73')
+  has('试跑')
+  has('全市场 v3 统一模型')
+  has('实盘不可用：逐笔实盘未启用')
+  has('v3 全证据模型的 live 推理循环未就绪')
+  has('试跑模型（smoke）不用于接入')
+  has('fullmarket-state')
+  has('sha256 abcdef012345')
+  assert.ok(accessByData(app, 'data-model-row', ACCESS_FM), 'fullmarket row rendered')
+  assert.ok(accessByData(app, 'data-model-row', ACCESS_MACRO), 'macro row rendered')
+  assert.equal(accessByData(app, 'data-model-row', ACCESS_MACRO).props['data-model-active'], 'true')
+  assert.equal(accessByData(app, 'data-model-row', ACCESS_V3).props['data-model-state'], 'ready')
+  // ready model has both buttons; live disabled with reasons title; blocked v3/smoke disabled
+  const fmPaper = accessBtn(app, ACCESS_FM, 'paper')
+  const fmLive = accessBtn(app, ACCESS_FM, 'live')
+  assert.ok(fmPaper && fmLive, 'fullmarket v2 has 用于实盘 + 用于模拟盘 buttons')
+  assert.equal(fmPaper.props.disabled, false)
+  assert.equal(fmLive.props.disabled, true)
+  assert.match(fmLive.props.title, /liveEnabled/)
+  assert.equal(accessBtn(app, ACCESS_MACRO, 'paper').props.disabled, false)
+  assert.equal(accessBtn(app, ACCESS_MACRO, 'live').props.disabled, true)
+  assert.equal(accessBtn(app, ACCESS_V3, 'paper').props.disabled, true)
+  assert.equal(accessBtn(app, ACCESS_V3, 'live').props.disabled, true)
+  assert.equal(accessBtn(app, ACCESS_SMOKE, 'paper').props.disabled, true)
+  // no previous -> no rollback button
+  assert.equal(app.buttons().filter((b) => b.props['data-model-rollback'] === 'true').length, 0)
+  // old "模型版本" card (with legacy deploy button) is untouched and still rendered
+  assert.ok(accessByData(app, 'data-macro-models', 'true'), 'legacy 模型版本/宏观模型区 preserved')
+})
+
+test('模型与接入（确认弹窗·模拟盘）：展示停会话/loop、universe、controlMode；改控制模式后 POST activate {confirm:true,flatten:false,controlMode}；成功提示并刷新', async () => {
+  const app = createCockpitHarness()
+  app.setModelsCatalog(accessCatalog())
+  app.setModelActivateResponse({ ok: true, version: ACCESS_FM, target: 'paper', loop: { pid: 6123, kind: 'fullmarket' }, session: { runId: 'run-model-new', status: 'running' }, warnings: [] })
+  await app.boot()
+  assertRenderClean(app.rt)
+  const paperBtn = accessBtn(app, ACCESS_FM, 'paper')
+  assert.ok(paperBtn, 'paper button present')
+  await paperBtn.props.onClick({ preventDefault() {}, stopPropagation() {} })
+  await app.settle()
+  assertRenderClean(app.rt)
+  let text = app.pageText()
+  const has = (needle) => assert.ok(text.includes(needle), `missing ${JSON.stringify(needle)}\n--- page ---\n${text.slice(0, 8000)}`)
+  has('确认：用于模拟盘')
+  has(`目标模型：${ACCESS_FM}（模拟盘）`)
+  has('停止当前会话')
+  has('旧推理 loop')
+  has('写 deploy')
+  has('controlMode=model_primary')
+  has('universe=172 个 symbols')
+  has('trading.mode=模拟盘')
+  has('liveEnabled=false')
+  has('启动对应推理 loop')
+  has('启动新会话并校验')
+  has('停止新 loop、恢复上一版本 deploy/config')
+  has('模拟盘不需要交易所密钥')
+  assert.ok(!text.includes('实盘风险'), 'paper confirmation must not show the live risk block')
+  assert.equal(app.elementsOf('input').filter((el) => el.props['data-model-confirm-flatten'] === 'true').length, 0, 'no flatten checkbox when there are no positions')
+  assert.ok(accessByData(app, 'data-model-confirm', 'activate'), 'activate confirm dialog open')
+  assert.equal(accessByData(app, 'data-model-confirm', 'activate').props['data-model-confirm-target'], 'paper')
+
+  // change control mode -> the config step text updates and the POST body carries it
+  const modeSelect = app.elementsOf('select').find((el) => el.props['data-model-confirm-mode'] === 'true')
+  assert.ok(modeSelect, 'control-mode select present')
+  assert.equal(modeSelect.props.value, 'model_primary')
+  assert.equal(modeSelect.props.children.length, 8, 'all 8 task-46 control modes offered')
+  modeSelect.props.onChange({ target: { value: 'blend' } })
+  await app.settle()
+  assertRenderClean(app.rt)
+  text = app.pageText()
+  has('controlMode=blend')
+
+  const before = app.requests.length
+  const submit = app.buttons().find((b) => b.props['data-model-confirm-submit'] === 'true')
+  assert.ok(submit, 'confirm submit button present')
+  assert.equal(submit.props.disabled, false)
+  await submit.props.onClick({ preventDefault() {}, stopPropagation() {} })
+  await app.settle()
+  assertRenderClean(app.rt)
+  const after = app.requests.slice(before)
+  const posts = after.filter((r) => r.method === 'POST' && r.route === '/d01/api/yuanxi/models/activate')
+  assert.equal(posts.length, 1, 'one activate POST')
+  assert.deepEqual(posts[0].body, { version: ACCESS_FM, target: 'paper', confirm: true, flatten: false, controlMode: 'blend' }, 'activate body: confirm + flatten + chosen controlMode')
+  assert.ok(after.some((r) => r.method === 'GET' && r.route === '/d01/api/yuanxi/models'), 'catalog reloaded after activation')
+  assert.ok(after.some((r) => r.method === 'GET' && r.route === '/d01/api/yuanxi/status'), 'yuanxi status reloaded after activation')
+  assert.ok(!accessByData(app, 'data-model-confirm', 'activate'), 'dialog closes on success')
+  text = app.pageText()
+  has(`已接入 ${ACCESS_FM} → 模拟盘`)
+  has('pid 6123')
+  assert.ok(accessByData(app, 'data-model-notice', 'true'), 'success notice shown')
+})
+
+test('模型与接入（确认弹窗·实盘/持仓）：live 显示风险；有持仓时 flatten 勾选锁定并发送 flatten:true；实盘→模拟盘同样要求平仓', async () => {
+  const app = createCockpitHarness()
+  const armedCurrent = accessCurrent({
+    version: ACCESS_FM, active: ACCESS_FM, previous: ACCESS_MACRO,
+    activeModel: { version: ACCESS_FM, family: 'fullmarket', label: '全市场统一模型 · test' },
+    trading: { mode: 'live', liveEnabled: true, armed: true, liveReady: true, reasons: [] },
+    positions: { count: 2, keys: ['AMZNUSDT', 'BTCUSDT'] }, universeCount: 172,
+  })
+  const fm = accessFm({ canActivate: { paper: { ok: true, reasons: [] }, live: { ok: true, reasons: [] } } })
+  const macro = accessMacro({ active: false, canActivate: { paper: { ok: true, reasons: [] }, live: { ok: true, reasons: [] } } })
+  app.setModelsCatalog(accessCatalog({ models: [fm, macro], current: armedCurrent, active: ACCESS_FM, previous: ACCESS_MACRO, lastActivation: { version: ACCESS_FM, previousVersion: ACCESS_MACRO, target: 'live', previousTarget: 'paper' } }))
+  app.setModelActivateResponse({ ok: true, version: ACCESS_FM, target: 'live', loop: { pid: 6123, kind: 'fullmarket' }, session: { runId: 'run-live-new' }, warnings: [] })
+  await app.boot()
+  assertRenderClean(app.rt)
+  let text = app.pageText()
+  const has = (needle) => assert.ok(text.includes(needle), `missing ${JSON.stringify(needle)}\n--- page ---\n${text.slice(0, 8000)}`)
+  has('当前持仓')
+  // --- live target, 2 positions: flatten required, locked on ---
+  const liveBtn = accessBtn(app, ACCESS_FM, 'live')
+  assert.ok(liveBtn && liveBtn.props.disabled === false, 'live button enabled when gate is ok')
+  await liveBtn.props.onClick({ preventDefault() {}, stopPropagation() {} })
+  await app.settle()
+  assertRenderClean(app.rt)
+  text = app.pageText()
+  has('确认：用于实盘')
+  has('实盘风险')
+  has('要求 trading.liveEnabled=true')
+  has('OKX simulated=false')
+  has('本操作不会替你打开实盘开关')
+  has('当前持仓：2（AMZNUSDT, BTCUSDT）')
+  has('必须先平仓')
+  has('确认先停止并市价平掉当前 2 个持仓')
+  assert.ok(accessByData(app, 'data-model-risk', 'true'), 'live risk block rendered')
+  const flatten = app.elementsOf('input').find((el) => el.props['data-model-confirm-flatten'] === 'true')
+  assert.ok(flatten, 'flatten checkbox present')
+  assert.equal(flatten.props.checked, true, 'flatten checked by default for live with positions')
+  assert.equal(flatten.props.disabled, true, 'flatten locked on (cannot uncheck) when required')
+  const submit = app.buttons().find((b) => b.props['data-model-confirm-submit'] === 'true')
+  assert.equal(submit.props.disabled, false)
+  let before = app.requests.length
+  await submit.props.onClick({ preventDefault() {}, stopPropagation() {} })
+  await app.settle()
+  assertRenderClean(app.rt)
+  let posts = app.requests.slice(before).filter((r) => r.method === 'POST' && r.route === '/d01/api/yuanxi/models/activate')
+  assert.equal(posts.length, 1)
+  assert.deepEqual(posts[0].body, { version: ACCESS_FM, target: 'live', confirm: true, flatten: true, controlMode: 'model_primary' })
+  text = app.pageText()
+  has(`已接入 ${ACCESS_FM} → 实盘`)
+  assert.ok(!accessByData(app, 'data-model-confirm', 'activate'), 'dialog closed after live activation')
+
+  // --- paper target from an armed-live session with positions: flatten still required ---
+  text = app.pageText()
+  assert.ok(text.includes('已接入'), 'notice still shown')
+  const paperBtn = accessBtn(app, ACCESS_FM, 'paper')
+  assert.ok(paperBtn)
+  await paperBtn.props.onClick({ preventDefault() {}, stopPropagation() {} })
+  await app.settle()
+  assertRenderClean(app.rt)
+  text = app.pageText()
+  has('确认：用于模拟盘')
+  has('必须先平仓')
+  has('模拟盘不需要交易所密钥')
+  assert.ok(!accessByData(app, 'data-model-risk', 'true'), 'paper target has no live risk block even when flipping from live')
+  const flattenPaper = app.elementsOf('input').find((el) => el.props['data-model-confirm-flatten'] === 'true')
+  assert.equal(flattenPaper.props.checked, true)
+  assert.equal(flattenPaper.props.disabled, true, 'live→paper with live positions requires flatten (no orphaned exchange position)')
+  before = app.requests.length
+  await app.buttons().find((b) => b.props['data-model-confirm-submit'] === 'true').props.onClick({ preventDefault() {}, stopPropagation() {} })
+  await app.settle()
+  assertRenderClean(app.rt)
+  posts = app.requests.slice(before).filter((r) => r.method === 'POST' && r.route === '/d01/api/yuanxi/models/activate')
+  assert.equal(posts.length, 1)
+  assert.deepEqual(posts[0].body, { version: ACCESS_FM, target: 'paper', confirm: true, flatten: true, controlMode: 'model_primary' })
+})
+
+test('模型与接入（确认弹窗·paper 持仓可留可平）：默认不勾选 flatten；勾选后发送 flatten:true', async () => {
+  const app = createCockpitHarness()
+  const paperCurrent = accessCurrent({
+    version: ACCESS_FM, active: ACCESS_FM, previous: null,
+    activeModel: { version: ACCESS_FM, family: 'fullmarket', label: '全市场统一模型 · test' },
+    trading: { mode: 'paper', liveEnabled: false, armed: false, liveReady: false, reasons: [...ACCESS_LIVE_REASONS] },
+    positions: { count: 1, keys: ['BTCUSDT'] }, universeCount: 172,
+  })
+  const fm = accessFm({ active: true, canActivate: { paper: { ok: true, reasons: [] }, live: { ok: false, reasons: [...ACCESS_LIVE_REASONS] } } })
+  app.setModelsCatalog(accessCatalog({ models: [fm], current: paperCurrent, active: ACCESS_FM }))
+  app.setModelActivateResponse({ ok: true, version: ACCESS_FM, target: 'paper', loop: { pid: 6123, kind: 'fullmarket' }, session: { runId: 'run-new' }, warnings: ['保留现有 1 个持仓（BTCUSDT），新会话继续管理'] })
+  await app.boot()
+  assertRenderClean(app.rt)
+  await accessBtn(app, ACCESS_FM, 'paper').props.onClick({ preventDefault() {}, stopPropagation() {} })
+  await app.settle()
+  assertRenderClean(app.rt)
+  let text = app.pageText()
+  assert.ok(text.includes('当前持仓：1（BTCUSDT）'))
+  assert.ok(text.includes('可保留现有 paper 持仓'))
+  let flatten = app.elementsOf('input').find((el) => el.props['data-model-confirm-flatten'] === 'true')
+  assert.equal(flatten.props.checked, false, 'paper positions kept by default')
+  assert.equal(flatten.props.disabled, false, 'paper flatten is optional')
+  // submit without flatten -> flatten:false
+  let before = app.requests.length
+  await app.buttons().find((b) => b.props['data-model-confirm-submit'] === 'true').props.onClick({ preventDefault() {}, stopPropagation() {} })
+  await app.settle()
+  assertRenderClean(app.rt)
+  let posts = app.requests.slice(before).filter((r) => r.method === 'POST' && r.route === '/d01/api/yuanxi/models/activate')
+  assert.equal(posts.length, 1)
+  assert.deepEqual(posts[0].body, { version: ACCESS_FM, target: 'paper', confirm: true, flatten: false, controlMode: 'model_primary' })
+  text = app.pageText()
+  assert.ok(text.includes('1 条提示'), 'warnings from the API are surfaced')
+
+  // reopen, tick flatten -> flatten:true
+  await accessBtn(app, ACCESS_FM, 'paper').props.onClick({ preventDefault() {}, stopPropagation() {} })
+  await app.settle()
+  flatten = app.elementsOf('input').find((el) => el.props['data-model-confirm-flatten'] === 'true')
+  flatten.props.onChange({ target: { checked: true } })
+  await app.settle()
+  assertRenderClean(app.rt)
+  assert.ok(app.pageText().includes('先市价平掉当前持仓'), 'step text switches to flatten when ticked')
+  before = app.requests.length
+  await app.buttons().find((b) => b.props['data-model-confirm-submit'] === 'true').props.onClick({ preventDefault() {}, stopPropagation() {} })
+  await app.settle()
+  assertRenderClean(app.rt)
+  posts = app.requests.slice(before).filter((r) => r.method === 'POST' && r.route === '/d01/api/yuanxi/models/activate')
+  assert.equal(posts.length, 1)
+  assert.equal(posts[0].body.flatten, true)
+})
+
+test('模型与接入（回滚 + 实盘不可用）：live 按钮禁用并显示原因；上一版本存在时显示回滚按钮 → 确认弹窗 → POST rollback（实盘目标带风险）', async () => {
+  const app = createCockpitHarness()
+  const fmActive = accessFm({ active: true })
+  const macroPrev = accessMacro({ active: false, previous: true, state: 'ready' })
+  const current = accessCurrent({
+    version: ACCESS_FM, active: ACCESS_FM, previous: ACCESS_MACRO,
+    activeModel: { version: ACCESS_FM, family: 'fullmarket', label: '全市场统一模型 · test' },
+    trading: { mode: 'paper', liveEnabled: false, armed: false, liveReady: false, reasons: [...ACCESS_LIVE_REASONS] },
+    universeCount: 172,
+  })
+  app.setModelsCatalog(accessCatalog({
+    models: [fmActive, macroPrev], current, active: ACCESS_FM, previous: ACCESS_MACRO,
+    lastActivation: { version: ACCESS_FM, previousVersion: ACCESS_MACRO, target: 'paper', previousTarget: 'live' },
+  }))
+  app.setModelActivateResponse({ ok: true, version: ACCESS_MACRO, target: 'live', rollback: true, loop: { pid: 7007, kind: 'macro' }, warnings: ['保留现有 0 个持仓'] })
+  await app.boot()
+  assertRenderClean(app.rt)
+  let text = app.pageText()
+  const has = (needle) => assert.ok(text.includes(needle), `missing ${JSON.stringify(needle)}\n--- page ---\n${text.slice(0, 8000)}`)
+  has('实盘不可用：逐笔实盘未启用')
+  const fmLive = accessBtn(app, ACCESS_FM, 'live')
+  assert.equal(fmLive.props.disabled, true)
+  assert.match(fmLive.props.title, /liveEnabled/)
+  const rollbackBtn = app.buttons().find((b) => b.props['data-model-rollback'] === 'true')
+  assert.ok(rollbackBtn, 'rollback button shown when previous exists')
+  assert.equal(rollbackBtn.props.title.includes('回滚'), true)
+  await rollbackBtn.props.onClick({ preventDefault() {}, stopPropagation() {} })
+  await app.settle()
+  assertRenderClean(app.rt)
+  text = app.pageText()
+  has('确认：回滚到上一版本')
+  has(`目标模型：${ACCESS_MACRO}（实盘）`)
+  has('实盘风险')
+  has('回滚将重新接入上一版本')
+  has('autoFallback / fallbackEngine / stalePolicy')
+  assert.equal(accessByData(app, 'data-model-confirm', 'rollback').props['data-model-confirm-target'], 'live')
+  // the dialog still shows the current effective control mode; changing it would be sent explicitly
+  const rbMode = app.elementsOf('select').find((el) => el.props['data-model-confirm-mode'] === 'true')
+  assert.ok(rbMode && rbMode.props.value === 'model_primary', 'control mode shown in rollback dialog')
+  const before = app.requests.length
+  await app.buttons().find((b) => b.props['data-model-confirm-submit'] === 'true').props.onClick({ preventDefault() {}, stopPropagation() {} })
+  await app.settle()
+  assertRenderClean(app.rt)
+  const after = app.requests.slice(before)
+  const posts = after.filter((r) => r.method === 'POST' && r.route === '/d01/api/yuanxi/models/rollback')
+  assert.equal(posts.length, 1, 'one rollback POST')
+  // Untouched control mode is omitted on rollback so the server restores the
+  // previous activation's control object/mode (legacy old-macro included).
+  assert.deepEqual(posts[0].body, { version: ACCESS_MACRO, target: 'live', confirm: true, flatten: false })
+  assert.equal(app.elementsOf('select').some((el) => el.props['data-model-confirm-mode'] === 'true'), false, 'dialog closed')
+  assert.ok(after.some((r) => r.method === 'GET' && r.route === '/d01/api/yuanxi/models'), 'catalog reloaded after rollback')
+  text = app.pageText()
+  has(`已接入 ${ACCESS_MACRO} → 实盘`)
+  has('pid 7007')
+  has('1 条提示')
+  assert.ok(!accessByData(app, 'data-model-confirm', 'rollback'), 'dialog closed after rollback')
+})
+
+test('模型与接入（空态/读取失败/轮询清理）：无训练无模型空态；失败保留上一份目录；离开元始视图清理 timer', async () => {
+  const app = createCockpitHarness()
+  app.setModelsCatalog(accessCatalog({
+    models: [], training: [], active: null, previous: null,
+    current: accessCurrent({
+      version: null, active: null, previous: null, activeModel: null,
+      session: { status: 'idle', runId: null }, loop: { alive: false, pid: null, kind: null },
+      trading: { mode: 'paper', liveEnabled: false, armed: false, liveReady: false, reasons: ['逐笔实盘未启用'] },
+      universeCount: 0, positions: { count: 0, keys: [] },
+    }),
+  }))
+  await app.boot()
+  assertRenderClean(app.rt)
+  let text = app.pageText()
+  const has = (needle) => assert.ok(text.includes(needle), `missing ${JSON.stringify(needle)}\n--- page ---\n${text.slice(0, 7000)}`)
+  has('当前没有训练中的任务')
+  has('还没有可接入的模型')
+  has('未接入任何模型（deploy 未激活）')
+  has('何时可切')
+  assert.equal(app.buttons().filter((b) => b.props['data-model-use']).length, 0, 'no use buttons when no models')
+  assert.ok(app.timeouts.some((t) => !t.cleared && t.ms === 12000), 'idle catalog polls every 12s')
+
+  // failed read: show error, keep the previous catalog (no blank state)
+  app.setModelsCatalog(null)
+  await app.modelsPoll()
+  assertRenderClean(app.rt)
+  text = app.pageText()
+  has('模型目录读取失败')
+  has('当前没有训练中的任务')
+  has('还没有可接入的模型')
+  assert.ok(app.timeouts.some((t) => !t.cleared && t.ms === 12000), 'failed catalog poll retries at 12s')
+
+  // leaving the view clears the catalog timer too; no more requests while away
+  app.dispatchView('market')
+  await app.settle()
+  assert.ok(app.timeouts.every((t) => t.cleared), 'all poll timers (macro + models) cleared when leaving yuanxi')
+  const before = app.requests.length
+  await app.settle()
+  assert.ok(!app.requests.slice(before).some((r) => r.route === '/d01/api/yuanxi/models'), 'no catalog requests while outside yuanxi')
+  app.dispatchView('yuanxi')
+  await app.settle()
+  assertRenderClean(app.rt)
+  assert.ok(app.timeouts.some((t) => !t.cleared && (t.ms === 5000 || t.ms === 12000)), 'catalog timer re-armed on return')
+  // restore a good payload and verify hot cadence (running session/loop -> 5s)
+  app.setModelsCatalog(accessCatalog())
+  await app.modelsPoll()
+  assertRenderClean(app.rt)
+  assert.ok(app.timeouts.some((t) => !t.cleared && t.ms === 5000), 'running session/loop polls the catalog every 5s')
+})
+
+test('模型与接入（动作失败）：API ok:false → 弹窗保留并显示错误，不显示成功提示', async () => {
+  const app = createCockpitHarness()
+  app.setModelsCatalog(accessCatalog())
+  app.setModelActivateResponse({ ok: false, code: 'model_unavailable', error: '模型当前不能用于模拟盘：mock refusal from API', reasons: ['mock refusal from API'] })
+  await app.boot()
+  assertRenderClean(app.rt)
+  await accessBtn(app, ACCESS_FM, 'paper').props.onClick({ preventDefault() {}, stopPropagation() {} })
+  await app.settle()
+  const before = app.requests.length
+  await app.buttons().find((b) => b.props['data-model-confirm-submit'] === 'true').props.onClick({ preventDefault() {}, stopPropagation() {} })
+  await app.settle()
+  assertRenderClean(app.rt)
+  const posts = app.requests.slice(before).filter((r) => r.method === 'POST' && r.route === '/d01/api/yuanxi/models/activate')
+  assert.equal(posts.length, 1)
+  const text = app.pageText()
+  assert.ok(text.includes('mock refusal from API'), `API error surfaced:\n${text.slice(0, 6000)}`)
+  assert.ok(accessByData(app, 'data-model-confirm', 'activate'), 'dialog stays open on failure')
+  assert.ok(accessByData(app, 'data-model-error', 'true'), 'inline error shown in dialog')
+  assert.ok(!text.includes('已接入 '), 'no success notice on failure')
+  const submit = app.buttons().find((b) => b.props['data-model-confirm-submit'] === 'true')
+  assert.equal(submit.props.disabled, false, 'submit re-enabled after failure')
+  // cancel closes the dialog
+  await app.buttons().find((b) => b.props['data-model-confirm-cancel'] === 'true').props.onClick({ preventDefault() {}, stopPropagation() {} })
+  await app.settle()
+  assertRenderClean(app.rt)
+  assert.ok(!accessByData(app, 'data-model-confirm', 'activate'), 'cancel closes the dialog')
 })

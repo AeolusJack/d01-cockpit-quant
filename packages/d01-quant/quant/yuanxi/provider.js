@@ -44,6 +44,7 @@ import {
 } from './mtf.js'
 import { trainUnified, activateUnified, unifiedClient } from './unified.js'
 import { prepareMacro, macroStatusView } from './macro.js'
+import { resolveControlConfig } from './arbitration.js'
 import { MTF_TIMEFRAMES } from './mtf-collector.js'
 
 const STATE_VERSION = 1
@@ -158,6 +159,16 @@ export function resolveYuanxiConfig(config) {
   const raw = config?.yuanxi ?? {}
   let baseUrl = DEFAULT_YUANXI_BASE_URL
   try { baseUrl = normalizeBaseUrl(raw.baseUrl) } catch { baseUrl = String(raw.baseUrl ?? '').trim() || DEFAULT_YUANXI_BASE_URL }
+  // "Classic × model" control (classic_only/model_only/.../blend/shadow).
+  // mode:null (no yuanxi.control / yuanxi.controlMode) = legacy primary/advisory.
+  // When a control mode is set, the legacy provider-level autoFallback handover
+  // is disabled: otherwise a zero-signal tick would set enabled=false/covered=[]
+  // and the control mode could no longer decide between model/classic per
+  // symbol (model_only would silently become "classic owns all"). Each mode's
+  // own fallback rules (modelPrimaryFallback/uncoveredPolicy/classic fallback)
+  // take over instead. Legacy (no control mode) autoFallback is unchanged.
+  const control = resolveControlConfig(raw)
+  const controlActive = Boolean(control.mode)
   return {
     enabled: Boolean(raw.enabled),
     mode: raw.mode === 'advisory' ? 'advisory' : 'primary',
@@ -173,7 +184,7 @@ export function resolveYuanxiConfig(config) {
     // No valid signal from a model engine -> 'rules' hands control back to the
     // classic D-01 combiner; 'flat' keeps the bridge in charge under
     // stalePolicy. CPU-only service is NOT a fallback reason.
-    autoFallback: raw.autoFallback !== false,
+    autoFallback: raw.autoFallback !== false && !controlActive,
     fallbackEngine: raw.fallbackEngine === 'flat' ? 'flat' : 'rules',
     timeframe: MTF_TIMEFRAMES[raw.timeframe] ? raw.timeframe : '12h',
     horizonBars: clamp(raw.horizonBars, 1, 24, 1),
@@ -194,6 +205,7 @@ export function resolveYuanxiConfig(config) {
     // separate model process).
     autoTrainEnabled: raw.autoTrainEnabled === true ? true : raw.autoTrainEnabled === false ? false : null,
     autoPromote: raw.autoPromote === true ? true : raw.autoPromote === false ? false : null,
+    control,
   }
 }
 
@@ -346,6 +358,8 @@ function publicConfigView(cfg) {
     autoTrainEnabled: cfg.autoTrainEnabled,
     autoPromote: cfg.autoPromote,
     hasToken: Boolean(cfg.token),
+    // Only when a control mode is configured; legacy status config keeps its shape.
+    ...(cfg.control?.mode ? { control: cfg.control } : {}),
   }
 }
 

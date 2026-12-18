@@ -32,6 +32,7 @@ const macro = await import('../packages/d01-quant/quant/yuanxi/macro.js')
 const { modelUpdatePolicy } = await import('../packages/d01-quant/quant/yuanxi/decision.js')
 const { convictionFromSize } = await import('../packages/d01-quant/quant/yuanxi/protocol.js')
 const concurrency = await import('../packages/d01-quant/quant/yuanxi/concurrency.js')
+const { resolveControlConfig } = await import('../packages/d01-quant/quant/yuanxi/arbitration.js')
 
 const H = 3600_000
 const DAY = 86400_000
@@ -457,4 +458,179 @@ test('full-market covered stale: fast path stays model-owned -> flat + modelUpda
   const nvda = await run(engine.defOf('NVDAUSDT'), yx, { fastModel: false })
   assert.equal(nvda.signal.engine, 'classic')
   assert.equal(nvda.yuanxi, null)
+})
+
+// ---------------------------------------------------------------------------
+// "Classic × model" control modes: fastPath eligibility + engine evaluate
+// ---------------------------------------------------------------------------
+const controlOf = (mode, over = {}) => resolveControlConfig({ control: { mode, ...over } })
+
+test('control modes: fastPath eligibility — classic-needed modes never fast; model_only/shadow_classic fast even stale; model_primary fallback=classic fast only for valid model; old modes unchanged', () => {
+  const rklb = engine.defOf('RKLBUSDT')
+  const btc = engine.defOf('BTCUSDT')
+  const eth = engine.defOf('ETHUSDT')
+  const nvda = engine.defOf('NVDAUSDT')
+  const yx = {
+    enabled: true, mode: 'primary', engine: 'macro',
+    covered: new Set(['BTCUSDT', 'ETHUSDT', 'RKLBUSDT']), // size 3 (<4) to prove control modes ignore the legacy >4 auto rule
+    signals: new Map([['BTCUSDT', { direction: 'long' }], ['RKLBUSDT', { direction: 'short' }]]),
+    staleKeys: ['ETHUSDT'], neverSeen: new Set(),
+  }
+  const elig = (def, control, setting = 'auto') => engine.modelFastPathEligible({ yuanxi: yx, def, setting, control })
+
+  // Modes that need classic evaluation: never fast (even with a valid model / forced setting).
+  for (const mode of ['classic_only', 'model_primary_classic_aux', 'classic_primary_model_aux', 'blend', 'shadow_model']) {
+    const control = controlOf(mode)
+    assert.equal(elig(rklb, control), false, `${mode} valid model not fast`)
+    assert.equal(elig(rklb, control, true), false, `${mode} cannot be forced fast`)
+    assert.equal(elig(eth, control, true), false, `${mode} stale not fast`)
+  }
+  // model_only / shadow_classic: covered fast regardless of signal validity; non-covered/index excluded.
+  for (const mode of ['model_only', 'shadow_classic']) {
+    const control = controlOf(mode)
+    assert.equal(elig(rklb, control), true, `${mode} valid covered fast (control overrides legacy <=4 auto rule)`)
+    assert.equal(elig(eth, control), true, `${mode} stale covered fast (flat/stalePolicy, no classic needed)`)
+    assert.equal(elig(nvda, control), false, `${mode} non-covered never fast`)
+    assert.equal(elig(rklb, control, false), false, `${mode} D01_MODEL_FAST_PATH=0 disables`)
+    assert.equal(elig(engine.defOf('SH000001'), control), false, `${mode} index excluded`)
+  }
+  // model_primary: fallback=classic -> fast only for symbols with a valid model signal; fallback=flat -> stale also fast.
+  const mpClassic = controlOf('model_primary')
+  assert.equal(elig(rklb, mpClassic), true)
+  assert.equal(elig(btc, mpClassic), true)
+  assert.equal(elig(eth, mpClassic), false, 'stale covered needs classic fallback')
+  const mpFlat = controlOf('model_primary', { modelPrimaryFallback: 'flat' })
+  assert.equal(elig(eth, mpFlat), true, 'fallback=flat needs no classic for stale')
+  // Legacy (no control): unchanged auto rule for <=4 covered; advisory stays off.
+  assert.equal(elig(rklb, null), false)
+  assert.equal(elig(rklb, null, true), true)
+  assert.equal(engine.modelFastPathEligible({ yuanxi: { ...yx, mode: 'advisory' }, def: rklb, setting: 'auto', control: null }), false)
+})
+
+test('control modes through evaluate(): classic_only engine=classic; model_only/shadow_classic engine=yuanxi; stale covered stays model-owned; fallback classic; blend score; control audit attached only in control modes', async () => {
+  seed(DEPLOY_FULL, ROWS_FULL)
+  const yx = await provider.prepareYuanxi({ config: config(), defs: DEFS, now: NOW })
+  assert.equal(yx.covered.size, 5)
+  assert.equal(yx.signals.has('ETHUSDT'), false, 'ETH is covered but stale')
+  const rklb = engine.defOf('RKLBUSDT')
+  const eth = engine.defOf('ETHUSDT')
+  const runC = (def, mode, over = {}, { fastModel = false, overlay = null } = {}) => engine.evaluate(
+    def, deriv(), [], overlay, null, { yuanxi: yx, control: controlOf(mode, over) }, { fastModel, loadBars },
+  )
+
+  // Legacy evaluate (no control): no `control` field added; unchanged.
+  const legacy = await run(rklb, yx, { fastModel: false })
+  assert.equal('control' in legacy, false)
+  assert.equal('control' in legacy.signal, false)
+  assert.equal(legacy.yuanxi.control, undefined)
+  assert.equal(legacy.signal.engine, 'yuanxi')
+  assert.equal(legacy.signal.direction, 'short')
+
+  // classic_only: covered RKLB ignores the short model, classic mock tape decides; classic ATR plan.
+  const classicOnly = await runC(rklb, 'classic_only', {}, { fastModel: false })
+  assert.equal(classicOnly.signal.engine, 'classic')
+  assert.equal(classicOnly.control.mode, 'classic_only')
+  assert.ok(['classic', 'flat'].includes(classicOnly.control.driver), 'driver is classic (or flat when the classic tape has no entry)')
+  assert.equal(classicOnly.signal.control.mode, 'classic_only')
+  assert.equal(classicOnly.yuanxi.control.mode, 'classic_only')
+  assert.equal(classicOnly.signal.contributions.some(row => row.id === 'yuanshi'), false)
+  assert.equal(classicOnly.signal.direction, classicOnly.control.classicDirection)
+  if (classicOnly.signal.direction === 'flat') {
+    assert.equal(classicOnly.plan, null, 'classic tape has no entry -> flat/no plan')
+    assert.equal(classicOnly.control.classicNet >= -0.24 && classicOnly.control.classicNet <= 0.24, true)
+  } else {
+    assert.ok(classicOnly.plan, 'classic plan exists')
+    const sign = classicOnly.signal.direction === 'long' ? 1 : -1
+    assert.ok(Math.abs(classicOnly.plan.stop - (classicOnly.price - sign * classicOnly.features.atr * 1.35)) < 1e-6, 'classic ATR plan geometry, not model forecast geometry')
+  }
+  // model stale (ETH) still classic in classic_only.
+  const classicStale = await runC(eth, 'classic_only', {}, { fastModel: false })
+  assert.equal(classicStale.signal.engine, 'classic')
+  assert.equal(classicStale.signal.direction, classicStale.control.classicDirection)
+  assert.equal(classicStale.fastPath, false)
+
+  // model_only: RKLB short model wins (fast path, 1h only); model plan, model engine.
+  const modelOnly = await runC(rklb, 'model_only', {}, { fastModel: true })
+  assert.equal(modelOnly.fastPath, true)
+  assert.equal(modelOnly.signal.engine, 'yuanxi')
+  assert.equal(modelOnly.signal.direction, 'short')
+  assert.equal(modelOnly.control.mode, 'model_only')
+  assert.equal(modelOnly.control.driver, 'model')
+  assert.equal(modelOnly.control.classicUsed, false)
+  assert.equal(modelOnly.plan.direction, 'short')
+  assert.equal(modelOnly.plan.stop, Number((modelOnly.price * 1.2).toFixed(8)), 'model plan: short risk=clamp(up=.70, max .20) -> stop = price*1.20')
+  assert.equal(modelOnly.signal.modelSize, -0.48, 'RKLB conf .30 -> size .48 (short)')
+  assert.equal(modelOnly.yuanxi.size, -0.48)
+  assert.equal(modelOnly.signal.contributions[0].id, 'yuanshi')
+  // model_only stale ETH: fast model-owned flat, stalePolicy closes an existing position.
+  const modelStale = await runC(eth, 'model_only', {}, { fastModel: true })
+  assert.equal(modelStale.fastPath, true)
+  assert.equal(modelStale.signal.engine, 'yuanxi')
+  assert.equal(modelStale.signal.direction, 'flat')
+  assert.equal(modelStale.plan, null)
+  assert.equal(modelStale.yuanxi.valid, false)
+  assert.equal(modelStale.control.fallback, 'stale')
+  assert.deepEqual(modelUpdatePolicy({ info: modelStale.yuanxi, signal: modelStale.signal, direction: null, hasPosition: true, neverSeen: false, stalePolicy: 'flatten' }), { direction: null, closeOnly: true, closeReason: 'model-unavailable' })
+
+  // shadow_classic: same model execution as model_only (fast path allowed); classic is only observed.
+  const shadowClassic = await runC(rklb, 'shadow_classic', {}, { fastModel: true })
+  assert.equal(shadowClassic.signal.engine, 'yuanxi')
+  assert.equal(shadowClassic.signal.direction, 'short')
+  assert.equal(shadowClassic.control.mode, 'shadow_classic')
+  assert.equal(shadowClassic.control.classicUsed, false)
+  assert.equal(shadowClassic.fastPath, true)
+
+  // shadow_model: classic mock tape executes (fast path not allowed; full classic eval with mock slow).
+  const shadowModel = await runC(rklb, 'shadow_model', {}, { fastModel: false })
+  assert.equal(shadowModel.signal.engine, 'classic')
+  assert.equal(shadowModel.control.mode, 'shadow_model')
+  assert.equal(shadowModel.signal.contributions.some(row => row.id === 'yuanshi'), false)
+  assert.equal(shadowModel.signal.direction, shadowModel.control.classicDirection)
+
+  // model_primary: valid RKLB model wins; stale ETH falls back to classic (engine classic, classic direction/plan).
+  const mpValid = await runC(rklb, 'model_primary', {}, { fastModel: true })
+  assert.equal(mpValid.signal.engine, 'yuanxi')
+  assert.equal(mpValid.signal.direction, 'short')
+  const mpStale = await runC(eth, 'model_primary', {}, { fastModel: false })
+  assert.equal(mpStale.signal.engine, 'classic')
+  assert.equal(mpStale.control.fallback, 'classic')
+  assert.equal(mpStale.signal.direction, mpStale.control.classicDirection)
+  assert.equal(mpStale.fastPath, false)
+  const mpStaleFlat = await runC(eth, 'model_primary', { modelPrimaryFallback: 'flat' }, { fastModel: true })
+  assert.equal(mpStaleFlat.signal.engine, 'yuanxi')
+  assert.equal(mpStaleFlat.signal.direction, 'flat')
+  assert.equal(mpStaleFlat.control.fallback, 'flat')
+  assert.equal(mpStaleFlat.fastPath, true)
+
+  // blend: score = .5*modelSigned + .5*classicNet; classic is evaluated (no fast path); audit score/weights exposed.
+  const blend = await runC(rklb, 'blend', {}, { fastModel: false })
+  const modelSigned = blend.control.modelSigned
+  const classicNet = blend.control.classicNet
+  assert.equal(blend.fastPath, false)
+  assert.equal(blend.control.mode, 'blend')
+  assert.ok(Math.abs(blend.control.score - Number((0.5 * modelSigned + 0.5 * classicNet).toFixed(4))) < 1e-9, 'blend score = wm*modelSigned + wc*classicNet')
+  assert.deepEqual(blend.control.weights, { model: 0.5, classic: 0.5 })
+  assert.equal(blend.control.classicUsed, true)
+  assert.equal(blend.signal.contributions[0].id, 'yuanshi')
+  assert.equal(blend.signal.contributions.some(row => row.id === 'trend'), true, 'blend carries both sides')
+
+  // model_primary_classic_aux needs classic -> full evaluate (fastPath false); audit says classic was used.
+  const aux = await runC(rklb, 'model_primary_classic_aux', {}, { fastModel: false })
+  assert.equal(aux.fastPath, false)
+  assert.equal(aux.control.mode, 'model_primary_classic_aux')
+  assert.equal(typeof aux.control.classicDirection, 'string', 'classic was evaluated for the aux decision')
+  assert.equal(aux.signal.engine, 'yuanxi', 'model executes unless conflictAction=classic/flat')
+  assert.ok(['none', 'weak', 'strong', 'aux_unavailable'].includes(aux.control.conflict))
+  // classic_primary_model_aux: classic engine unless model overrides/leads.
+  const cpu = await runC(rklb, 'classic_primary_model_aux', {}, { fastModel: false })
+  assert.equal(cpu.fastPath, false)
+  assert.equal(cpu.control.mode, 'classic_primary_model_aux')
+  assert.ok(['classic', 'yuanxi'].includes(cpu.signal.engine))
+  assert.ok(['none', 'weak', 'strong', 'aux_unavailable'].includes(cpu.control.conflict))
+  // Veto in a control mode: flat, no plan, control.vetoed.
+  const vetoed = await runC(rklb, 'model_only', {}, { fastModel: true, overlay: { veto: ['RKLBUSDT'] } })
+  assert.equal(vetoed.signal.direction, 'flat')
+  assert.equal(vetoed.plan, null)
+  assert.equal(vetoed.control.vetoed, true)
+  assert.equal(vetoed.control.conflict, 'veto')
 })
