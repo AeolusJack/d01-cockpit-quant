@@ -1,3 +1,7 @@
+# D-01 Cockpit v1.0.62（已撤回，请用 1.0.63）
+
+> **此版本安装后无法启动**：waitFor 导入错误 + 安装版路径探测问题；已撤回，见 [RELEASE-NOTES-v1.0.63.md](RELEASE-NOTES-v1.0.63.md)。
+
 # D-01 Cockpit v1.0.62
 
 2026-12-18 · Windows x64 安装版 · **经典×模型可配置协同控制 + 隔离训练/模型注册表 + 一键“用于实盘/用于模拟盘” + 全证据 v3 / Evidence Fabric**

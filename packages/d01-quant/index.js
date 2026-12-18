@@ -118,8 +118,8 @@ import {
   startModelLoop,
   stopModelLoop,
   readLoopState,
-  waitFor as waitModelLoop,
 } from './quant/models/loops.mjs'
+import { waitFor as waitModelLoop } from './quant/models/util.mjs'
 
 const BASE = '/d01/api'
 const listPlanHistory = limit => listSizingPlans(limit)

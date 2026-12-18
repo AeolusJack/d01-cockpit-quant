@@ -8,16 +8,42 @@
  */
 import { createHash } from 'node:crypto'
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 /** packages/d01-quant/quant/models -> repo root */
 export const REPO_ROOT = resolve(HERE, '..', '..', '..', '..')
-/** C:\deepseek-harness (sibling of repos/) */
-export const HARNESS_ROOT = resolve(REPO_ROOT, '..', '..')
-/** C:\deepseek-harness\repos\Project-YUANSHI */
-export const PROJECT_YUANSHI_ROOT = resolve(REPO_ROOT, '..', 'Project-YUANSHI')
+// The installed desktop app runs the packages from
+// `<resources>/app/runtime/packages/...` (or the standalone runtime folder), so
+// the dev-relative `../..` is NOT C:\deepseek-harness there. Resolve by what
+// actually exists: env override -> dev sibling -> known harness checkout ->
+// runtime folder that ships tools/yuanshi_macro.
+const nativeHarness = resolve(REPO_ROOT, '..', '..')
+const harnessCandidates = [
+  process.env?.D01_HARNESS_ROOT,
+  process.env?.YUANSHI_HARNESS_ROOT,
+  nativeHarness,
+  'C:\\deepseek-harness',
+  join(homedir(), 'deepseek-harness'),
+].map(value => String(value ?? '').trim()).filter(Boolean)
+/** C:\deepseek-harness (where fullmarket-state / fullmarket-data live) */
+export const HARNESS_ROOT = harnessCandidates.find(candidate =>
+  existsSync(join(candidate, 'fullmarket-state')) || existsSync(join(candidate, 'fullmarket-data')) || existsSync(join(candidate, 'repos'))) || nativeHarness
+const projectCandidates = [
+  process.env?.D01_PROJECT_YUANSHI,
+  process.env?.YUANSHI_REPO,
+  process.env?.YUANSHI_PROJECT_ROOT,
+  join(HARNESS_ROOT, 'repos', 'Project-YUANSHI'),
+  resolve(REPO_ROOT, '..', 'Project-YUANSHI'),
+  REPO_ROOT,
+  'C:\\deepseek-harness\\repos\\Project-YUANSHI',
+].map(value => String(value ?? '').trim()).filter(Boolean)
+const hasYuanxiTools = candidate =>
+  existsSync(join(candidate, 'tools', 'yuanshi_macro', 'live.py')) || existsSync(join(candidate, 'tools', 'yuanshi_macro', 'fullmarket', 'live.py'))
+/** Repo checkout OR the bundled runtime folder that ships tools/yuanshi_macro. */
+export const PROJECT_YUANSHI_ROOT = projectCandidates.find(hasYuanxiTools) || resolve(REPO_ROOT, '..', 'Project-YUANSHI')
 
 export const MAX_IMPORT_BYTES = 2 * 1024 * 1024 * 1024
 export const VERSION_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,119}$/

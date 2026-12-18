@@ -1,3 +1,7 @@
+# 1.0.63
+
+- **1.0.62 启动/安装路径热修**：修 waitFor 错误导入（loops.mjs→util.mjs）；修安装版 HARNESS_ROOT/PROJECT_YUANSHI_ROOT 探测（环境变量/开发 sibling/C:\\deepseek-harness/安装包 runtime tools）→ 安装版 catalog 正常（11 模型、全市场 v2 paper/live 可切、v3 缺 live_v3 不可切、refresh capability ok）。1.0.62 撤回；其它同 1.0.62（协同控制/模型注册/一键接入/Evidence Fabric/v3/自进化全拒绝/refresh）。
+
 # 1.0.62
 
 - **经典×模型协同控制**：8 模式 + legacy（未配置旧行为不变）：classic_only/model_only/model_primary/model_primary_classic_aux/classic_primary_model_aux/blend/shadow_model/shadow_classic；权重/agreeBoost/否决/冲突/回退/blendThreshold/modelLead 可配；UI 设置；需要经典的模式禁 fastPath；风控/ATR/止损/结算保留。
