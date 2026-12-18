@@ -35,3 +35,10 @@
 latest.yml sha512 `Sr/akV9crDD0hVQkfRUdwVllc/bJ4cxTrMEYu8xMk3tP7vdnpbdNwdjws0K+wAaX9SFE7EeJLcWhFvHLiZ/Xig==`，size 115535462，releaseDate `2026-12-18T09:29:32.696Z`。桌面/下载放最终 1.0.60；v1.0.59/v1.0.58 保留。
 
 测试：`node --check` venue-okx/client 通过；`order-settlement` + `quant-toolbar` 10/10。`venue/apply` 真实 20/20 成功；开仓前同步需下一笔实际开仓验证（本版只改代码+下发，未额外下测试单）。
+
+## 追加：用户决定保留 20 品种，默认杠杆改为 10x（2026-12-18 17:43 本地 / 09:43Z）
+
+- 用户明确：**量化池保留 20 个品种**；**默认杠杆改为 10x**。已将 `margin={mode:'isolated', leverage:10}` 写入 config（universe 仍 20 个：BTC/ETH/SOL/BNB + NVDA/TSLA/SPCX/AAPL/META/MU/MSFT/GOOGL/AMD/AVGO/COIN/QQQ/PLTR/MSTR/AMZN/SPY）；随后 `/d01/api/venue/apply` → **20/20 个品种 `ok=true, leverage=10`**（含 AMZN）；`venue/positions` 的 AMZN 仓位 `leverage` 字段显示 10。
+- **旧 AMZN 仓保证金仍不追溯**：`available` 仍 3.3808 U、强平 175.71（约 2.6 U 保证金，按 7.8/3）→ 经济上仍 3x；要真正 10x 需平掉重开（新开仓会走 1.0.60 开仓前 `setLeverage`，按 10x）。用户未明确要求平掉重开，因此**未平仓**。
+- **20 品种 + 约 6 U 小账户的现实**：17:38–17:39 经典规则对 AVGO 连续尝试开仓 0.00301918 AVGO，被 OKX 以「最小 0.01 张（约 0.01 AVGO）当前分配不足」拒绝（非杠杆问题）；`orderCount` 增至 37，主要是被拒尝试，未成交/未扣保证金。当前仍只有 AMZN 一笔持仓。B 账户小，20 品种按风险预算/总敞口上限分配后，AVGO 等较大名义的最小张数不满足；要 20 品种都覆盖需入金或降低品种数/风险分散。D-01 当前会对被拒标的在后续 tick 重试（日志会看到重复 intent/sent/rejected），尚未加拒单冷却。
+- 当前：实盘会话 `runId=47df0075…` running；权益约 5.980 U、可用 3.3808；AMZN long 0.03 @260.13、mark≈260.31、未实现约 +0.005 U；`opens=1/trades=0`；下一 full macro live 12:00Z（本地 20:00，grace→12:03Z）仍只覆盖 4 个币；额外 16 个走经典规则。
