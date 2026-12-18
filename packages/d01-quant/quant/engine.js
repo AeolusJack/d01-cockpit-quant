@@ -21,6 +21,7 @@ import { PERP_DEFAULTS, describeBook } from './portfolio.js'
 import { applySizingPolicy } from './sizing-policy.js'
 import { evaluatePlaybook } from './playbook.js'
 import { evaluateBalance } from './balance.js'
+import { applyTrendAlign } from './trend-align.js'
 import { logDecision, logEvent, recentEvents, venueInfo, pendingOrders } from './execution.js'
 import { userStrategies } from './user.js'
 import { buildReview, getSession, markEquity, noteOpen, noteOpens, notePartial, noteTrade, noteTrades, progressOf, resume as resumeSession, saveReview, sessionView, setPartial, setTrades, stop as stopSession, syncOpens, syncTrades } from './session.js'
@@ -1052,6 +1053,14 @@ async function buildSnapshot({ tick = false } = {}) {
     else failures.push({ key: defs[index].key, error: String(result.reason?.message ?? result.reason) })
   })
 
+  // Stage/trend direction alignment: trendUp → long, trendDown → short (with
+  // classicNet confirmation); non-trend/uncertain → flat/观望. This is the
+  // explicit fix for "上升趋势也显示做空 / 全是空或空仓": model_primary's 12h
+  // macro batch stays bearish while short-term stage is trendUp. Mutates the
+  // instrument signals/plans BEFORE updates/snapshot so the signal table and
+  // entry execution agree. Existing positions are NOT auto-reversed.
+  let trendAlign = applyTrendAlign({ instruments, now: Date.now(), config })
+
   const state = paper.loadState()
   const venue = venueInfo()
   const armed = venue.live
@@ -1148,6 +1157,34 @@ async function buildSnapshot({ tick = false } = {}) {
           fundingApr: item.extras?.fundingApr ?? null,
         }
       })
+    // Apply the trend-aligned direction/plan to the execution updates. Without
+    // this, model_primary's policy.direction (model short / stale flat) would
+    // keep overriding the stage direction for entries.
+    for (const update of updates) {
+      const t = trendAlign?.byKey?.[update.key]
+      if (!t) continue
+      if (t.action === 'align') {
+        update.direction = t.direction
+        update.signalDirection = t.direction
+        update.conviction = t.conviction
+        update.closeOnly = false
+        update.closeReason = null
+        update.stop = t.stop
+        update.stopDistance = t.stopDistance
+        update.target1 = t.target1
+        update.target2 = t.target2
+        update.modelVersion = 'trend-align'
+        update.planId = `trend-align-${update.key}`
+        update.decisionId = `trend-align-${update.key}`
+      } else {
+        // 观望：no new entry; existing positions are still managed by their stops/targets.
+        update.direction = null
+        update.signalDirection = null
+        update.conviction = 0
+        update.closeOnly = false
+        update.closeReason = null
+      }
+    }
     // Time / pattern auxiliary playbook (advisory): US premarket/open high-vol
     // window (smaller size, higher bar, wider stop, chase guard), weekend range
     // reversion (crypto RSI extremes), 1h volume-spike + pullback-hold. It only
@@ -1926,6 +1963,7 @@ async function buildSnapshot({ tick = false } = {}) {
     risk,
     playbook,
     balance,
+    trendAlign: trendAlign ? { ...trendAlign, byKey: undefined } : null,
     core: coreSummary ?? lastCoreSummary,
     decision: summarizeDecision({
       instruments,

@@ -1816,7 +1816,7 @@ export function apply(ctx) {
     }
     endpoint('controls', async () => {
       const c = loadConfig()
-      return { ok: true, risk: c.risk ?? {}, sizing: c.sizing ?? {}, playbook: c.playbook ?? {}, balance: c.balance ?? {}, leverage: Number(c.margin?.leverage ?? 1),
+      return { ok: true, risk: c.risk ?? {}, sizing: c.sizing ?? {}, playbook: c.playbook ?? {}, balance: c.balance ?? {}, trendAlign: c.trendAlign ?? {}, leverage: Number(c.margin?.leverage ?? 1),
         entryThreshold: Number(c.yuanxi?.control?.entryThreshold ?? 0.24), recommended: CONTROLS_RECOMMENDED,
         effective: 'next_tick', tickMs: 60000 }
     })
@@ -1963,10 +1963,25 @@ export function apply(ctx) {
         balancePatch = { balance: b }
       }
       saveConfig({ risk, ...(leverage !== undefined ? { margin: { ...(current.margin ?? {}), leverage: Math.max(1, Math.min(20, leverage)) } } : {}), ...playbookPatch, ...balancePatch })
+      // 阶段趋势对齐（trendUp→多 / trendDown→空；经典净分同向确认）。
+      let trendPatch = {}
+      if (body?.trendAlign && typeof body.trendAlign === 'object') {
+        const t = { ...(current.trendAlign ?? {}) }
+        const bt = body.trendAlign
+        if (bt.enabled !== undefined) t.enabled = bt.enabled === true || bt.enabled === 'on' || bt.enabled === 'true'
+        if (num(bt.minClassic) !== undefined) t.minClassic = clamp(bt.minClassic, 0, 0.5, 0.08)
+        if (bt.flatNonTrend !== undefined) t.flatNonTrend = bt.flatNonTrend === true || bt.flatNonTrend === 'on' || bt.flatNonTrend === 'true'
+        if (num(bt.stopAtrMult) !== undefined) t.stopAtrMult = clamp(bt.stopAtrMult, 0.5, 3, 1.2)
+        if (num(bt.target1R) !== undefined) t.target1R = clamp(bt.target1R, 0.8, 4, 1.5)
+        if (num(bt.target2R) !== undefined) t.target2R = clamp(bt.target2R, 0.8, 6, 2.2)
+        if (num(t.target2R) < num(t.target1R)) t.target2R = Math.min(6, num(t.target1R) + 0.5)
+        trendPatch = { trendAlign: t }
+      }
+      if (Object.keys(trendPatch).length) saveConfig(trendPatch)
       saveSizing(sizing)
       const fresh = loadConfig()
       logEvent({ kind: 'controls', action: 'apply', status: 'ok', note: `风控拨盘更新：maxPositions=${fresh.risk?.maxPositions} maxHeatPct=${fresh.risk?.maxHeatPct}% maxPortfolioNotionalPct=${fresh.risk?.maxPortfolioNotionalPct}% minPositionPct=${Number((fresh.sizing?.minPositionPct ?? 0.05) * 100).toFixed(1)}% leverage=${fresh.margin?.leverage} entryThreshold=${fresh.yuanxi?.control?.entryThreshold ?? 0.24}` })
-      return { ok: true, risk: fresh.risk, sizing: fresh.sizing, playbook: fresh.playbook, balance: fresh.balance, leverage: fresh.margin?.leverage ?? 1,
+      return { ok: true, risk: fresh.risk, sizing: fresh.sizing, playbook: fresh.playbook, balance: fresh.balance, trendAlign: fresh.trendAlign, leverage: fresh.margin?.leverage ?? 1,
         entryThreshold: Number(fresh.yuanxi?.control?.entryThreshold ?? 0.24), appliedAt: Date.now(), effective: 'next_tick', tickMs: 60000 }
     }, 'POST')
 

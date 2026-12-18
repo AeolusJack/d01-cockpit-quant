@@ -64,6 +64,8 @@ export const CONFIG_DEFAULTS = {
     cryptoWeight: 1, usWeight: 1.1, otherWeight: 0.9,
     cryptoMaxSharePct: 70, usMaxSharePct: 70, otherMaxSharePct: 40,
   },
+  // Stage/trend direction alignment (trendUp→long, trendDown→short; classicNet confirmation).
+  trendAlign: { enabled: true, minClassic: 0.08, flatNonTrend: true, stopAtrMult: 1.2, target1R: 1.5, target2R: 2.2 },
   // Rule library tuning: which built-in rules are off, and per-rule weight nudges.
   strategies: {
     disabled: [],

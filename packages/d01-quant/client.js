@@ -6369,6 +6369,7 @@ function TacticalPanel({ state, t, compact = false }) {
       { id: 'sizing', title: '单标的 / 风险预算（配合上方「仓位拨盘」）' },
       { id: 'playbook', title: '时段与形态辅助（美股盘前/开盘、周末区间、1h 放量回踩）' },
       { id: 'allocation', title: '多空均衡 / 对冲 & 市场权重（加密 vs 美股）& 固定名义' },
+      { id: 'trend', title: '阶段趋势对齐（上升趋势→多 / 下降趋势→空，经典净分确认）' },
     ]
     const RISK_DIAL_ROWS = [
       { id: 'maxPositions', group: 'portfolio', path: ['risk', 'maxPositions'], label: '最大同时持仓数', unit: '个', min: 1, max: 20, step: 1, scale: 1, rec: 6,
@@ -6501,6 +6502,18 @@ function TacticalPanel({ state, t, compact = false }) {
         hint: '其它市场最大占比（商品等）；防止冷门品种过度集中。', example: '40%×6=2：最多 2 个其它市场新仓；推荐 40%。' },
       { id: 'manualNotionalUsd', group: 'allocation', path: ['sizing', 'manualNotionalUsd'], label: '固定单笔名义（0=按百分比）', unit: 'U', min: 0, max: 1000000, step: 100, rec: 0,
         hint: '>0：新开目标名义 = 此 U 数（再乘市场/时段/对冲乘数），忽略上方 auto/手动%目标；适合面值从几 U 到几百 U、几千 U、几万 U 的不同资金规模。仍受单标的/总敞口/流动性/最小名义约束，自动/手动均可生效；0=按上方拨盘。', example: '0=按 30% 目标；50→每笔目标 50U（1000U 账户）；5000→每笔 5000U（10万U 账户）；50000→每笔 5万U（需相应权益/流动性/上限；会受 maxSymbolPct/maxGrossPct/流动性上限约束）。' },
+      { id: 'trendAlignEnabled', group: 'trend', path: ['trendAlign', 'enabled'], label: '阶段趋势对齐（上升→多 / 下降→空）', kind: 'select', bool: true, options: ['on', 'off'], rec: 'on',
+        hint: '开启后覆盖 model_primary 的 12h 宏观方向：trendUp→做多、trendDown→做空（仍需经典净分 classicNet 同向且 ≥ 阈值）；趋势但经典未确认→观望；非趋势（shock/range/squeeze）默认观望。只影响新开，旧仓不自动反手。', example: '趋势上涨：若经典净分为正且≥0.08 → 做多（如 LDO +0.218、FLOKI +0.204）；不再因为 12h 模型空而显示/做空。趋势下跌：经典净分≤-0.08 → 做空（BTC -0.195、INJ -0.153）。推荐开启。' },
+      { id: 'trendMinClassic', group: 'trend', path: ['trendAlign', 'minClassic'], label: '趋势对齐 · 经典净分门槛', unit: '|net|', min: 0, max: 0.5, step: 0.01, rec: 0.08,
+        hint: '趋势方向 + 经典净分（classicNet）同向且绝对值 ≥ 此值，才给出趋势方向；低于此值 → 空仓观望（不逆势做空）。', example: '0.08：LDO +0.218/FLOKI +0.204/TAO +0.169 → 做多；BTC -0.195/INJ -0.153 → 做空；|classicNet| <0.08 → 观望。门槛越低方向越多、越激进；推荐 0.08。' },
+      { id: 'trendFlatNonTrend', group: 'trend', path: ['trendAlign', 'flatNonTrend'], label: '非趋势阶段 · 观望（不逆势/不追震荡）', kind: 'select', bool: true, options: ['on', 'off'], rec: 'on',
+        hint: 'on：shock/range/squeeze 阶段不给新方向（观望）；off：保留模型/经典原方向。趋势阶段不受此项影响。', example: 'on：EIGEN 处于 shock → 观望，不再显示做空；off：保留模型方向（可能仍空）。推荐 on。' },
+      { id: 'trendStopAtrMult', group: 'trend', path: ['trendAlign', 'stopAtrMult'], label: '趋势对齐 · 止损 ATR 倍数', unit: '×ATR', min: 0.5, max: 3, step: 0.1, rec: 1.2,
+        hint: '趋势对齐新开的止损距离 = ATR × 此值；目标按 R 倍数。', example: '1.2×ATR：常规给趋势回踩留空间；高波动可调 1.5；推荐 1.2。' },
+      { id: 'trendTarget1R', group: 'trend', path: ['trendAlign', 'target1R'], label: '趋势对齐 · 目标1（R 倍数）', unit: 'R', min: 0.8, max: 4, step: 0.1, rec: 1.5,
+        hint: '目标1 = 入场 ± 止损距离 × 此 R；目标2 另设。', example: '1.5R：止损 1.2×ATR → 目标1 1.8×ATR；推荐 1.5。' },
+      { id: 'trendTarget2R', group: 'trend', path: ['trendAlign', 'target2R'], label: '趋势对齐 · 目标2（R 倍数）', unit: 'R', min: 0.8, max: 6, step: 0.1, rec: 2.2,
+        hint: '目标2 = 入场 ± 止损距离 × 此 R；应 ≥ 目标1。', example: '2.2R：目标2 2.64×ATR；推荐 2.2。' },
     ]
     const riskDialRead = (obj, path) => path.reduce((o, k) => (o == null ? undefined : o[k]), obj)
     const riskDialWrite = (obj, path, value) => {
@@ -6769,21 +6782,28 @@ function TacticalPanel({ state, t, compact = false }) {
         : (posCount === 0
           ? `当前持仓 0（本轮新开 ${opens} · 继承 ${inherited}）；没有触发最大限制（限额见上），不是被仓位/多空/市场配额拦住。0 笔通常是本轮尚无合格信号 / 新 run 首个 tick 还没完成 / 信号未达门槛，或冷却、风控、热度等其它闸门；等下一 tick 或看诊断。`
           : `这 ${posCount} 笔里本轮新开 ${opens} 笔、继承上一轮 ${inherited} 笔；旧仓不自动平/反手；当前没有触发最大限制，是否继续新开看信号与其它闸门。`)
-      // 方向判定可见性：区分“模型空/多/无有效预测(空仓)”与“均衡/限制层”。
+      // 方向判定：模型原始方向 vs 阶段趋势对齐后的实际方向。
       const inst = snap.instruments ?? []
       const dc = { long: 0, short: 0, flat: 0, other: 0 }
+      const rawDc = { long: 0, short: 0, flat: 0, other: 0 }
       let validModels = 0, noForecast = 0
       for (const i of inst) {
         const d = i.signal?.direction
         if (dc[d] !== undefined) dc[d] += 1; else dc.other += 1
+        const rd = i.control?.originalModelDirection ?? i.control?.modelDirection ?? i.signal?.originalDirection ?? 'flat'
+        if (rawDc[rd] !== undefined) rawDc[rd] += 1; else rawDc.other += 1
         if (i.yuanxi?.valid === true) validModels += 1
         else if (i.yuanxi?.covered === true || i.yuanxi?.reason === 'no_valid_forecast') noForecast += 1
       }
+      const ta = snap.trendAlign ?? null
       const activeSignals = inst.filter(i => ['long', 'short'].includes(i.signal?.direction)).sort((x, y) => Number(y.signal?.conviction ?? 0) - Number(x.signal?.conviction ?? 0))
-      const us = activeSignals[0]?.yuanxi ?? {}
+      const us = activeSignals[0]?.yuanxi ?? inst.find(i => i.yuanxi?.entryMs)?.yuanxi ?? {}
       const fmtBatch = ms => Number.isFinite(Number(ms)) && Number(ms) > 0 ? new Date(Number(ms)).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }) : '—'
       const ctlMode = inst.find(i => i.control?.mode)?.control?.mode ?? 'model_primary'
-      const conflicts = activeSignals.filter(i => (i.signal?.direction === 'short' && ((i.regime?.id === 'trendUp') || Number(i.features?.ret24 ?? 0) > 0)) || (i.signal?.direction === 'long' && ((i.regime?.id === 'trendDown') || Number(i.features?.ret24 ?? 0) < 0)))
+      const rawConflicts = inst.filter(i => {
+        const md = i.control?.originalModelDirection ?? i.control?.modelDirection ?? i.signal?.originalDirection
+        return (md === 'short' && i.regime?.id === 'trendUp') || (md === 'long' && i.regime?.id === 'trendDown')
+      })
       const proxyRate = inst.length ? Math.round((inst.filter(i => i.fastPath).length / inst.length) * 100) : 0
       return h('div', { 'data-limits': 'true', style: { marginTop: 2, border: `1px solid ${WARN}`, borderRadius: 10, background: 'var(--dsw-alias-bg-layer-1)', padding: '8px 10px', display: 'flex', flexDirection: 'column', gap: 5 } },
         h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
@@ -6794,13 +6814,15 @@ function TacticalPanel({ state, t, compact = false }) {
             : h('span', { 'data-limit-status': 'ok', style: { fontSize: 9.5, color: DOWN, fontWeight: 650, marginLeft: 'auto' } }, '未触发最大限制（是否开还要看信号/其它闸门）')),
         balStale ? h('div', { 'data-limits-stale': 'true', style: { fontSize: 9.2, color: WARN, lineHeight: 1.55 } }, `多空统计同步中：实时持仓 ${livePos.length} 与旧均衡统计 ${balRaw.total} 不一致（旧快照），已忽略旧的多空/市场配额拦截，不再显示幽灵限制；下一 tick 或 /playbook 刷新后重算。`) : null,
         h('div', { 'data-direction': 'true', style: { fontSize: 9.2, color: MUTED, lineHeight: 1.6, padding: '5px 7px', borderRadius: 7, border: `1px solid ${LINE}` } },
-          h('b', { style: { color: INK } }, `方向判定（control=${ctlMode}，模型 12h 宏观）：`),
-          `模型有效 ${validModels}/${inst.length} · 多 ${dc.long} / 空 ${dc.short} / 空仓 ${dc.flat}（其中无有效预测 ${noForecast}）· 预测批次 ${fmtBatch(us.entryMs)} → 有效至 ${fmtBatch(us.validUntilMs)}（12h 窗口，非实时翻转）· 本轮 fastPath ${proxyRate}%。`,
+          h('b', { style: { color: INK } }, `方向判定（阶段趋势对齐 ${ta?.enabled ? 'ON' : 'OFF'} · control=${ctlMode}）：`),
+          `模型原始 ${validModels}/${inst.length} 有效：多 ${rawDc.long} / 空 ${rawDc.short} / 无有效 ${noForecast}（空仓）；趋势对齐后实际：多 ${dc.long} / 空 ${dc.short} / 空仓 ${dc.flat}${ta?.enabled ? `（覆盖模型 ${ta.overrides} 个）` : ''} · 预测批次 ${fmtBatch(us.entryMs)} → 有效至 ${fmtBatch(us.validUntilMs)}（12h）· fastPath ${proxyRate}%。`,
           h('div', { style: { marginTop: 2 } }, activeSignals.length
-            ? `有效方向 Top：${activeSignals.slice(0, 6).map(i => `${i.key.replace('USDT', '')} ${i.signal.direction === 'short' ? '空' : '多'} ${i.yuanxi?.up != null ? `${(Number(i.yuanxi.up) * 100).toFixed(1)}%↑/${(Number(i.yuanxi.down) * 100).toFixed(1)}%↓` : ''} · 短线${i.regime?.id ?? '—'} ${Number(i.features?.ret24 ?? 0).toFixed(1)}%`).join('；')}`
-            : '当前没有多/空有效方向（全部空仓）。'),
-          h('div', { style: { marginTop: 2 } }, `为什么“全是空/空仓”：空仓 ${dc.flat} 个多数是模型无有效预测（no_valid_forecast，reason 字段）→ flat；有效 ${validModels} 个里 多 ${dc.long}/空 ${dc.short}，空来自模型 down 概率 > up（不是均衡/净敞口/单边占比改的方向）。playbook/balance 只做拦截、信心/仓位/止损的辅助，不会把空改成多；没有多头模型输出就不会开多。`),
-          conflicts.length ? h('div', { style: { marginTop: 2, color: WARN } }, `短线涨/模型空（或短线跌/模型多）冲突 ${conflicts.length} 个：${conflicts.slice(0, 8).map(i => i.key.replace('USDT', '')).join('、')}${conflicts.length > 8 ? '…' : ''}。这是 12h 宏观预测 vs 短周期 regime 的窗口差异（例：EIGEN 12h 模型空 67.3%↓，但短线 ret24 +7.7%、RSI 69.6）；不是方向算错。想按短线趋势/经典信号，请把 control 从 model_primary 切到 blend/classic，或等 12h 预测刷新。`) : null,
+            ? `当前有效方向 Top：${activeSignals.slice(0, 8).map(i => { const t = i.trendAlign; if (t?.action === 'align') return `${i.key.replace('USDT', '')} ${t.direction === 'long' ? '多' : '空'} · 趋势对齐(经典净分 ${t.classicNet >= 0 ? '+' : ''}${t.classicNet} · ADX ${t.adx}) · ${t.regime} ret24 ${Number(t.ret24 ?? 0).toFixed(1)}%`; return `${i.key.replace('USDT', '')} ${i.signal.direction === 'short' ? '空' : '多'} ${i.yuanxi?.up != null ? `${(Number(i.yuanxi.up) * 100).toFixed(1)}%↑/${(Number(i.yuanxi.down) * 100).toFixed(1)}%↓` : ''} · 短线${i.regime?.id ?? '—'} ${Number(i.features?.ret24 ?? 0).toFixed(1)}%` }).join('；')}`
+            : '当前没有多/空有效方向（全部观望/空仓）。'),
+          ta?.enabled
+            ? h('div', { style: { marginTop: 2 } }, `阶段规则：trendUp→做多、trendDown→做空（需经典净分同向且≥${ta.minClassic}）；趋势但经典未确认→观望；非趋势→${ta.flatNonTrend ? '观望' : '保留模型'}。模型原始 ${validModels} 个有效里 多 ${rawDc.long}/空 ${rawDc.short}，无有效预测 ${noForecast} 个→空仓；趋势对齐后：做多 ${dc.long} / 做空 ${dc.short} / 观望 ${dc.flat}。上升趋势不再显示做空，下降趋势显示做空；无同向确认/非趋势→空仓。旧仓不自动反手；playbook/balance 只拦/调仓，不改方向。`)
+            : h('div', { style: { marginTop: 2 } }, `趋势对齐关闭：方向来自 control=${ctlMode} 的 12h 模型；有效 ${validModels} 个里 多 ${rawDc.long}/空 ${rawDc.short}，无有效预测 ${noForecast} 个→空仓；playbook/balance 不会改方向。`),
+          rawConflicts.length ? h('div', { style: { marginTop: 2, color: WARN } }, `模型原始与短线冲突 ${rawConflicts.length} 个：${rawConflicts.slice(0, 10).map(i => i.key.replace('USDT', '')).join('、')}${rawConflicts.length > 10 ? '…' : ''}。${ta?.enabled ? `其中符合“阶段+经典净分”的已对齐为趋势方向（覆盖 ${ta.overrides} 个），其余观望；不再按 12h 空头逆势做空。` : '想按短线趋势请开启趋势对齐或切 blend/classic。'}【模型空≠趋势空：EIGEN 12h 空 67.3%↓，但短线 ret24 约 +7%、RSI≈69】`) : null,
         ),
         h('div', { style: { fontSize: 9.3, color: MUTED, lineHeight: 1.6 } },
           `限额一览：最大持仓 ${posCount}/${maxPositions} · 组合热度 ${heatPct.toFixed(2)}%/${maxHeat}% · 净敞口 ${Math.abs(Number(b.netExposurePct ?? 0)).toFixed(1)}%/${b.maxNetExposurePct ?? bcfg.maxNetExposurePct ?? '—'}% · 单边占比 ${b.sideSharePct ? `${b.sideSharePct.long ?? 0}%多 / ${b.sideSharePct.short ?? 0}%空` : '—'}/${b.maxSideSharePct ?? bcfg.maxSideSharePct ?? '—'}%（净敞口/单边均 ≥${b.minBalancePositions ?? bcfg.minBalancePositions ?? '—'} 仓后生效，建仓期不拦）· 市场 crypto ${b.marketCounts?.crypto ?? 0}/${b.marketCaps?.crypto ?? '—'} · us ${b.marketCounts?.us ?? 0}/${b.marketCaps?.us ?? '—'} · other ${b.marketCounts?.other ?? 0}/${b.marketCaps?.other ?? '—'} · 同向最大 ${maxSameSide} · 单市场最大 ${maxPerMarket} · 固定名义 ${Number(siz.manualNotionalUsd ?? 0) > 0 ? `${siz.manualNotionalUsd}U` : '关（按百分比）'} · 权重 crypto ${w.crypto ?? '—'} / us ${w.us ?? '—'} / other ${w.other ?? '—'} · 对冲 +${hedgeBoost}/100、仓位×${hedgeMult / 100}。`),
