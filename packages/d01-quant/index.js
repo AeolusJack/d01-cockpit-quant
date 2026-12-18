@@ -1826,14 +1826,35 @@ export function apply(ctx) {
       const config = loadConfig()
       const playbook = evaluatePlaybook({ now: Date.now(), instruments: snap.instruments ?? [], config })
       const inst = snap.instruments ?? []
-      const prices = Object.fromEntries(inst.map(i => [i.key, i.price]))
-      const openPositions = (snap.stats?.openPositions?.length ? snap.stats.openPositions : (snap.stats?.book?.positions?.length ? snap.stats.book.positions : (snap.stats?.openPositions ?? [])))
+      // 关键：多空均衡必须按“此刻交易所真实持仓/权益”计算，不能再用旧快照。
+      // 平掉所有仓后旧快照仍可能是 6 笔 → 会出现“持仓 0 但净敞口 82.7%/crypto 6/1”的幽灵限制。
+      let liveNow = null
+      try {
+        const info = venueInfo()
+        if (info.live) {
+          const [wallet, rows] = info.venue === 'okx'
+            ? await Promise.all([okxBalance(), okxPositions()])
+            : await Promise.all([venueBalance(), venuePositions()])
+          const mkt = new Map(inst.map(i => [i.key, i.market]))
+          liveNow = {
+            equity: Number.isFinite(wallet?.balance) ? Number(wallet.balance) : Number(wallet?.available ?? 0),
+            positions: (Array.isArray(rows) ? rows : []).map(row => {
+              const key = String(row.key ?? row.symbol ?? '')
+              return { key, side: row.side, qty: row.baseQty ?? Math.abs(row.amt ?? row.qty ?? 0), entry: row.entryPrice ?? row.entry ?? 0, price: row.markPrice ?? row.price ?? 0, market: mkt.get(key) ?? 'other' }
+            }).filter(p => p.key),
+          }
+        }
+      } catch { liveNow = null }
+      const prices = { ...Object.fromEntries(inst.map(i => [i.key, i.price])), ...Object.fromEntries((liveNow?.positions ?? []).map(p => [p.key, p.price])) }
+      const openPositions = liveNow ? liveNow.positions : (snap.stats?.openPositions?.length ? snap.stats.openPositions : (snap.stats?.book?.positions?.length ? snap.stats.book.positions : (snap.stats?.openPositions ?? [])))
+      const equityNow = liveNow && Number.isFinite(liveNow.equity) ? liveNow.equity : Number(snap.stats?.equity ?? snap.reconcile?.equity ?? 0)
       const balance = evaluateBalance({
         updates: inst.map(i => ({ key: i.key, direction: i.signal?.direction, market: i.market, conviction: i.signal?.conviction, price: i.price })),
-        openPositions, prices, equity: Number(snap.stats?.equity ?? snap.reconcile?.equity ?? 0), config,
+        openPositions, prices, equity: equityNow, config,
       })
       const session = getSession()
       return { ok: true, playbook, balance, asOf: Date.now(), session: session.status, stopReason: session.stopReason ?? null,
+        balanceSource: liveNow ? 'live' : 'snapshot', liveEquity: liveNow?.equity ?? null,
         note: session.status === 'running' ? 'next tick applies' : 'session not running: advisory estimate only; restart a run to apply' }
     })
     endpoint('controls/apply', async (_url, req) => {

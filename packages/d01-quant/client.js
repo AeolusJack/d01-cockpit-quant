@@ -6699,13 +6699,18 @@ function TacticalPanel({ state, t, compact = false }) {
       const risk = c.risk ?? snap.config?.risk ?? {}
       const bcfg = c.balance ?? snap.config?.balance ?? {}
       const siz = c.sizing ?? snap.config?.sizing ?? {}
-      const bal = play?.balance ?? snap.balance
       const positions = snap.stats?.openPositions?.length ? snap.stats.openPositions : (snap.stats?.book?.positions ?? [])
       const livePos = Array.isArray(live?.positions) ? live.positions : []
-      const posCount = livePos.length || positions.length
+      const liveKnown = Boolean(live && Array.isArray(live.positions))
+      // 实时持仓与旧均衡统计不一致时（如刚平光/重启、旧快照还是 6 笔），忽略旧
+      // 多空统计，避免把“幽灵 6 仓”的 82.7%/crypto 6/1 当成当前限制。
+      const balRaw = play?.balance ?? snap.balance
+      const balStale = Boolean(balRaw && liveKnown && Number(balRaw.total ?? -1) !== livePos.length)
+      const bal = balStale ? null : balRaw
+      const posCount = liveKnown ? livePos.length : positions.length
       const equity = Number(live?.equity ?? snap.reconcile?.equity ?? snap.stats?.equity ?? 0)
       const livePx = Object.fromEntries(livePos.map(p => [String(p.key ?? ''), Number(p.price)]))
-      const heat = positions.reduce((sum, p) => {
+      const heat = liveKnown && livePos.length === 0 ? 0 : positions.reduce((sum, p) => {
         const qty = Math.abs(Number(p.qty) || 0)
         const px = Number(livePx[p.key] ?? p.price ?? p.entry) || 0
         const stop = Number(p.stop)
@@ -6753,6 +6758,12 @@ function TacticalPanel({ state, t, compact = false }) {
       const hedgeBoost = Number(b.hedgeBoostPct ?? bcfg.hedgeBoostPct ?? 5)
       const hedgeMult = Number(b.hedgeSizeMultPct ?? bcfg.hedgeSizeMultPct ?? 100)
       const w = b.weights ?? { crypto: bcfg.cryptoWeight, us: bcfg.usWeight, other: bcfg.otherWeight }
+      const whyHead = posCount === 0 ? '为什么现在 0 笔（还没新开）' : `为什么还是 ${posCount} 笔`
+      const whyBody = blockers.length
+        ? `这 ${posCount} 笔里本轮新开 ${opens} 笔、继承上一轮 ${inherited} 笔；旧仓不自动平/反手。当前“同向新开”被上面限制拦住；反向（对冲）新开不拦净敞口/单边占比/市场配额，只要仓位 < 最大持仓且组合热度未超限、且有合格反向信号：最多还可开 ${maxNew} 笔对冲。`
+        : (posCount === 0
+          ? `当前持仓 0（本轮新开 ${opens} · 继承 ${inherited}）；没有触发最大限制（限额见上），不是被仓位/多空/市场配额拦住。0 笔通常是本轮尚无合格信号 / 新 run 首个 tick 还没完成 / 信号未达门槛，或冷却、风控、热度等其它闸门；等下一 tick 或看诊断。`
+          : `这 ${posCount} 笔里本轮新开 ${opens} 笔、继承上一轮 ${inherited} 笔；旧仓不自动平/反手；当前没有触发最大限制，是否继续新开看信号与其它闸门。`)
       return h('div', { 'data-limits': 'true', style: { marginTop: 2, border: `1px solid ${WARN}`, borderRadius: 10, background: 'var(--dsw-alias-bg-layer-1)', padding: '8px 10px', display: 'flex', flexDirection: 'column', gap: 5 } },
         h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
           h('span', { style: { fontSize: 11.5, fontWeight: 700, color: INK } }, '当前限制 / 为什么没新开 / 要放开调什么'),
@@ -6760,6 +6771,7 @@ function TacticalPanel({ state, t, compact = false }) {
           blockers.length
             ? h('span', { 'data-limit-status': 'blocked', style: { fontSize: 9.5, color: UP, fontWeight: 650, marginLeft: 'auto' } }, `当前同向新开被 ${blockers.length} 项限制拦住`)
             : h('span', { 'data-limit-status': 'ok', style: { fontSize: 9.5, color: DOWN, fontWeight: 650, marginLeft: 'auto' } }, '未触发最大限制（是否开还要看信号/其它闸门）')),
+        balStale ? h('div', { 'data-limits-stale': 'true', style: { fontSize: 9.2, color: WARN, lineHeight: 1.55 } }, `多空统计同步中：实时持仓 ${livePos.length} 与旧均衡统计 ${balRaw.total} 不一致（旧快照），已忽略旧的多空/市场配额拦截，不再显示幽灵限制；下一 tick 或 /playbook 刷新后重算。`) : null,
         h('div', { style: { fontSize: 9.3, color: MUTED, lineHeight: 1.6 } },
           `限额一览：最大持仓 ${posCount}/${maxPositions} · 组合热度 ${heatPct.toFixed(2)}%/${maxHeat}% · 净敞口 ${Math.abs(Number(b.netExposurePct ?? 0)).toFixed(1)}%/${b.maxNetExposurePct ?? bcfg.maxNetExposurePct ?? '—'}% · 单边占比 ${b.sideSharePct ? `${b.sideSharePct.long ?? 0}%多 / ${b.sideSharePct.short ?? 0}%空` : '—'}/${b.maxSideSharePct ?? bcfg.maxSideSharePct ?? '—'}%（≥${b.minBalancePositions ?? bcfg.minBalancePositions ?? '—'} 仓生效）· 市场 crypto ${b.marketCounts?.crypto ?? 0}/${b.marketCaps?.crypto ?? '—'} · us ${b.marketCounts?.us ?? 0}/${b.marketCaps?.us ?? '—'} · other ${b.marketCounts?.other ?? 0}/${b.marketCaps?.other ?? '—'} · 同向最大 ${maxSameSide} · 单市场最大 ${maxPerMarket} · 固定名义 ${Number(siz.manualNotionalUsd ?? 0) > 0 ? `${siz.manualNotionalUsd}U` : '关（按百分比）'} · 权重 crypto ${w.crypto ?? '—'} / us ${w.us ?? '—'} / other ${w.other ?? '—'} · 对冲 +${hedgeBoost}/100、仓位×${hedgeMult / 100}。`),
         blockers.length
@@ -6771,8 +6783,8 @@ function TacticalPanel({ state, t, compact = false }) {
           )
           : null,
         h('div', { style: { fontSize: 9.2, color: MUTED, lineHeight: 1.6 } },
-          `为什么还是 ${posCount} 笔：这 ${posCount} 笔里本轮新开 ${opens} 笔、继承上一轮 ${inherited} 笔；旧仓不自动平/反手。当前“同向新开”被上面限制拦住；反向（对冲）新开不拦净敞口/单边占比/市场配额，只要仓位 < 最大持仓且组合热度未超限、且有合格反向信号：最多还可开 ${maxNew} 笔对冲。`,
-          `当前没有合格多头/反向信号（BTC/AAPL 等 conviction=0 时不会凭均衡层硬开多）；且你对冲相关拨盘是 hedgeBoostPct=${hedgeBoost}、hedgeSizeMultPct=${hedgeMult}、cryptoWeight=${w.crypto ?? '—'}、usWeight=${w.us ?? '—'}：若想更快形成对冲，建议把 hedgeBoostPct 调回 5、hedgeSizeMultPct 100、usWeight 1.1、cryptoWeight 1，并同时提高净敞口/单边占比/加密配额到能放行的值（或直接手动平/减部分空仓）；等有多头信号时，对冲候选会获得加分并优先排序。`),
+          `${whyHead}：${whyBody}`,
+          `若当前没有合格多头/反向信号（例如快照中 BTC/AAPL conviction=0），均衡层不会凭空空开多；当前对冲相关拨盘是 hedgeBoostPct=${hedgeBoost}、hedgeSizeMultPct=${hedgeMult}、cryptoWeight=${w.crypto ?? '—'}、usWeight=${w.us ?? '—'}。若想更快形成对冲，建议把 hedgeBoostPct 调回 5、hedgeSizeMultPct 100、usWeight 1.1、cryptoWeight 1；若现在 0 仓，多空/配额限制本来就不应生效，等合格信号即可（权重会决定先开谁）。`),
       )
     }
 
