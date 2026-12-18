@@ -1,3 +1,7 @@
+# 1.0.59
+
+- **主动数据刷新（full）**：每个边界刷新 1h perp+spot 上下文；macro/aux/policy/full_extra 任一缺失或 >6h 自动重建（19 基础 Yahoo/FNG/稳定币/hashrate/FR → 额外 10 Yahoo + OI/多空/taker/DVOL）；force 传递；失败非致命旧缓存继续。实测 warmup ull_refresh：刷新 daily+full，但 4 个 1h perp 批内失败（429/超时，下一边界重试），首轮重建+warmup 约 4 分钟；macro_daily 17:04:44、full_extra 17:06:28 更新。loop 新 run pid 40192（09:02:13Z→12-25 09:02:13Z），warmup 656/176/eq 100,886.86/acc 59.15%/hc 66.39%@36.74%（历史回放，非样本外/非 65%）；实盘会话 runId 47df… 未变、0 订单。首次自动微调约 24 个新 outcomes 后（约 12-19 中午，状态驱动）；真实成交/滑点/手续费仍未回灌；7 天不自动续跑。
+
 # 1.0.58 · 2026-12-18（全量模型 v2 / 手动部署回退 / 设置入口 / 版本清理）
 
 - **实盘启用（2026-12-18 16:35Z，用户配置 OKX 实盘密钥后）**：`venue/test` ok/env=live/simulated=false；OKX 实盘权益 5.9788 USDT、0 持仓；`capital.source=venue`、`trading.mode=live`、`liveEnabled=true`、`okx.simulated=false`、`shadow=false`、`engine=macro`；主纸面（runId 8c2c4dfb…，100,000 U、0 交易）16:35Z 手动停止并备份 `C:\deepseek-harness\pre-live-20261218`；**实盘会话 runId=47df0075-1b3c-416f-9c9d-9163cf1962a8 running**，goals `{profitPct:999, lossPct:50, hours:168, maxTrades:99999}`、baselineEquity 5.98、2x isolated、risk derisk；首 tick reconcile.ok=true/recovery.blocked=false、0 订单/0 交易/0 持仓；截至 16:37Z 无真实订单（full loop 新 run 08:25:39Z，下一 live 4h/8h 12:00Z 本地 20:00，grace→约 12:03Z；仅高置信 .20618413 才可能开仓）；小账户约 5.98 U，OKX 最小名义 BTC 4.46/ETH 1.43/SOL 0.55/BNB 4.32 U，BTC/BNB 可能被跳过/拒单；可能亏损全部，不保证盈利；实盘成交未回灌 experience。截图 27/28。
