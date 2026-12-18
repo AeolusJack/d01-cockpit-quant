@@ -1,6 +1,7 @@
 # D-01 Cockpit v1.0.56
 
 > **2026-12-18 后续修复**：首轮 7 天 loop 的 live 边界时间差 1ms 导致 live 预测为 0；`finetune-once` 覆盖 `run.json`；旧 refresh warning 不清除。已修复并重启 7 天 run（06:44:22Z 起，ends 2026-12-25T06:44:22Z）。原因、验证与新的 warmup 数字见 [INCIDENT-2026-12-18-MACRO-LIVE.md](INCIDENT-2026-12-18-MACRO-LIVE.md)。
+> 修复后的 `live.py` 已同版本重建进 1.0.56 安装包（最终 exe **115,495,479 字节 / SHA-256 `6D219D50…9300`**、blockmap 121,379、latest.yml sha512 `9AlGb5JP…`、releaseDate `2026-12-18T06:46:54.269Z`）；桌面/下载/Release 三资产与本机已替换并静默重装。旧的 `B202F376… / 115,492,059` 是修复前构建，仅出现在本段历史说明里。
 
 2026-12-18 · Windows x64 安装版（应用内更新）
 
@@ -15,11 +16,11 @@
 
 | 资产 | 大小（字节） | SHA-256 |
 | --- | ---: | --- |
-| `D-01-Cockpit-Setup-1.0.56.exe` | 115,492,059 | `B202F376979DFDF485F178E6D4B370435E5E716035319F4DF93CFFEF6962C5DE` |
-| `D-01-Cockpit-Setup-1.0.56.exe.blockmap` | 121,381 | `8D121AC2159CDDEFF752074134F1F5C326408F2441F4DCD214AF308A440DA80C` |
-| `latest.yml` | 356 | `D649922873112624D58C3800F3E865F25CE44DC71EFBA8D204917C2DDA6AFDE8` |
+| `D-01-Cockpit-Setup-1.0.56.exe` | 115,495,479 | `6D219D5019B4CC8FDCC31E972AB5B4DAED14958067ABA4BEB59D2D78D33F9300` |
+| `D-01-Cockpit-Setup-1.0.56.exe.blockmap` | 121,381 | `39D29EE768E13526174B3EA6C7A19FC34AAF8FCDC771CC777662BACE1CFB9277` |
+| `latest.yml` | 356 | `E374C75FC50055F4E1A3EC682537DCE434CE5AC8296CCE12E8D45AF1B813124C` |
 
-`latest.yml`：`version: 1.0.56`、`size: 115492059`、`releaseDate: 2026-12-17T19:15:51.306Z`、`sha512: vSdZ+bVvZNSshw1vyTdTzhDbUkeRwpKa8nqjgxxvRGqP3+hAkuvgso/QA46yWNmZUuHjv1herBVwUemjckpgyw==`、`path: D-01-Cockpit-Setup-1.0.56.exe`。
+`latest.yml`：`version: 1.0.56`、`size: 115492059`、`releaseDate: 2026-12-18T06:46:54.269Z`、`sha512: 9AlGb5JPHrj6PbZLnfV55GXl3ro1gBtryJfsNFmM+bLHcOka0MahYcvMemlFX39FUKwPYGN/7cQMqZd8bX3Cew==`、`path: D-01-Cockpit-Setup-1.0.56.exe`。
 
 ## 本版改动
 

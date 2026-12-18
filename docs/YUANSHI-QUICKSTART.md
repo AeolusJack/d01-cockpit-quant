@@ -131,7 +131,7 @@ legacy 入口（可选，用于对比/回退）：逐周期 MTF 用 `.\scripts\y
 
 ## Windows 桌面应用（可选）
 
-**安装版（推荐）**：`D-01-Cockpit-Setup-1.0.56.exe`（当前版本；115,492,059 字节，SHA-256 `B202F376979DFDF485F178E6D4B370435E5E716035319F4DF93CFFEF6962C5DE`；见 [v1.0.56 Release](https://github.com/AeolusJack/d01-cockpit-quant/releases/tag/v1.0.56) 与 [RELEASE-NOTES-v1.0.56.md](RELEASE-NOTES-v1.0.55.md)）。已装 1.0.55 可在标题栏更新（已实测）；新装用 Setup。按用户安装到 `%LOCALAPPDATA%\Programs\`，无需管理员，创建桌面/开始菜单快捷方式。上一版 [v1.0.55 Release](https://github.com/AeolusJack/d01-cockpit-quant/releases/tag/v1.0.55)（以及 v1.0.54）保留供手动重装。完整说明见 [WINDOWS-APP.md](WINDOWS-APP.md) 第 11–14 节与 [RELEASING.md](RELEASING.md)。
+**安装版（推荐）**：`D-01-Cockpit-Setup-1.0.56.exe`（当前版本；115,495,479 字节，SHA-256 `6D219D5019B4CC8FDCC31E972AB5B4DAED14958067ABA4BEB59D2D78D33F9300`；见 [v1.0.56 Release](https://github.com/AeolusJack/d01-cockpit-quant/releases/tag/v1.0.56) 与 [RELEASE-NOTES-v1.0.56.md](RELEASE-NOTES-v1.0.55.md)）。已装 1.0.55 可在标题栏更新（已实测）；新装用 Setup。按用户安装到 `%LOCALAPPDATA%\Programs\`，无需管理员，创建桌面/开始菜单快捷方式。上一版 [v1.0.55 Release](https://github.com/AeolusJack/d01-cockpit-quant/releases/tag/v1.0.55)（以及 v1.0.54）保留供手动重装。完整说明见 [WINDOWS-APP.md](WINDOWS-APP.md) 第 11–14 节与 [RELEASING.md](RELEASING.md)。
 
 1. 运行 `D-01-Cockpit-Setup-1.0.56.exe`（静默安装可加 `/S`）；安装完成后双击桌面「D-01 Cockpit」或应用内自动启动。已装 1.0.55 则等标题栏更新 pill，点更新后自动下载并重启安装（1.0.55 → 1.0.56 已实测：19:16:51 下载 100% → 19:16:53 安装 → 重启 1.0.56，PID 9500 / 重启后 18656；`/health` cuda/171257 保留，7 天 live 继续；见 [RELEASE-NOTES-v1.0.56.md](RELEASE-NOTES-v1.0.56.md)）。
 2. 应用会自动探测/复用 `http://127.0.0.1:8787` 的 YUANSHI 服务；没有则用本机带 `torch`/`numpy` 的 Python 在后台启动（`--no-auto-train --no-auto-promote`，只启动服务，不改 D-01 配置）。找不到 Python 时窗口仍可打开，「元始」显示服务未连接。

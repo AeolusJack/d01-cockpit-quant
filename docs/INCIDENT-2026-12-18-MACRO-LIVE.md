@@ -42,4 +42,4 @@ node scripts\yuanshi-macro-train.mjs live-status --json
 Get-Content C:\Users\peng\.dsh\d01-quant\state\yuanxi\macro\live\log.jsonl -Tail 20
 ```
 
-修复提交：D-01 `c2d2c5e` 之后的 live 修复 commit + YS `d61988d` 之后的 `live.py` 修复 commit（见 git log）。
+修复提交：D-01 `0807729`（事故记录/文档）、YS `78764d3`（`live.py` 修复）；此前基础功能为 D-01 `c2d2c5e` / YS `d61988d`。修复后的 `live.py` 已同版本重建进 1.0.56 安装包（最终 exe 115,495,479 字节 / SHA-256 `6D219D50…9300`），桌面/下载/Release 已替换、本机已静默重装；旧构建 `B202F376… / 115,492,059` 仅保留在历史说明。

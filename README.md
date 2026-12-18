@@ -70,7 +70,7 @@ npm run dmg         # universal .app + DMG
 
 ## Windows 桌面应用
 
-**安装版（推荐）**：`D-01-Cockpit-Setup-1.0.56.exe`（当前版本；115,492,059 字节，SHA-256 `B202F376979DFDF485F178E6D4B370435E5E716035319F4DF93CFFEF6962C5DE`；见 [v1.0.56 Release](https://github.com/AeolusJack/d01-cockpit-quant/releases/tag/v1.0.56) 与 [RELEASE-NOTES-v1.0.56.md](docs/RELEASE-NOTES-v1.0.56.md)）。按用户安装到 `%LOCALAPPDATA%\Programs\`，无需管理员，创建桌面/开始菜单快捷方式。上一版 [v1.0.55 Release](https://github.com/AeolusJack/d01-cockpit-quant/releases/tag/v1.0.55)（以及 v1.0.54）保留，供手动重装/回滚。
+**安装版（推荐）**：`D-01-Cockpit-Setup-1.0.56.exe`（当前版本；115,495,479 字节，SHA-256 `6D219D5019B4CC8FDCC31E972AB5B4DAED14958067ABA4BEB59D2D78D33F9300`；见 [v1.0.56 Release](https://github.com/AeolusJack/d01-cockpit-quant/releases/tag/v1.0.56) 与 [RELEASE-NOTES-v1.0.56.md](docs/RELEASE-NOTES-v1.0.56.md)）。按用户安装到 `%LOCALAPPDATA%\Programs\`，无需管理员，创建桌面/开始菜单快捷方式。上一版 [v1.0.55 Release](https://github.com/AeolusJack/d01-cockpit-quant/releases/tag/v1.0.55)（以及 v1.0.54）保留，供手动重装/回滚。
 
 - **应用内更新**：安装一次后，标题栏右上角的更新按钮会显示 `v1.0.56 · 已是最新` / `发现新版本 vX · 点击更新` / `正在下载 xx%` / `重启安装`；点击后自动下载并重启安装，不需要再下载 zip/解压。已装 1.0.55 可直接更新到 1.0.56（已实测：19:16:51 下载 100% → 19:16:53 安装 → 重启 1.0.56，PID 9500 / 重启后 18656；`/health` 的 `device=cuda`、171257 保留，7 天 live 进程继续；详见 [RELEASE-NOTES-v1.0.56.md](docs/RELEASE-NOTES-v1.0.56.md)）；已装 1.0.54/1.0.53 也可经更新通道到 1.0.56。升级保留状态目录里的模型、缓存、纸面账本与配置。
 - 旧版 Windows x64 便携包仍在 `apps/desktop/dist/`（`D-01 Cockpit-win32-x64/`、`D-01 Cockpit-1.0.51-win32-x64.zip`，约 144 MiB）；便携包不参与应用内更新。
