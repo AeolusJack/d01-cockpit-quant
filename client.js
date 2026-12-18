@@ -3209,25 +3209,24 @@ function createStore(initial) {
             h('div', null, h('div', { style: { fontSize: 9.5, color: MUTED } }, '持仓'), h('div', { style: { fontSize: 16, fontWeight: 600 } }, `${livePositions.length} 笔`)),
           ),
           livePositions.length
-            ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 3, marginTop: 6, overflowX: 'auto' } },
-              h('div', { style: { display: 'grid', gridTemplateColumns: '1.2fr 36px 76px 76px 76px 64px 76px 84px 44px 66px', gap: 6, fontSize: 8.5, color: MUTED, padding: '0 4px', minWidth: 720 } },
-                ['标的', '方向', '数量', '开仓价', '现价', '杠杆', '保证金', '浮动盈亏', '盈亏%', '强平价'].map(label => h('span', { key: label }, label))),
+            ? h('div', { 'data-live-positions': 'true', style: { display: 'flex', flexDirection: 'column', gap: 3, marginTop: 6, overflowX: 'auto' } },
+              h('div', { style: { display: 'grid', gridTemplateColumns: 'minmax(66px,1.1fr) 26px 64px 66px 66px 40px 58px 98px 34px', gap: 5, fontSize: 8.5, color: MUTED, padding: '0 4px' } },
+                [['标的', 'left'], ['方向', 'center'], ['数量', 'right'], ['开仓价', 'right'], ['现价', 'right'], ['杠杆', 'right'], ['保证金', 'right'], ['浮动盈亏', 'right'], ['操作', 'center']].map(([label, align]) => h('span', { key: label, style: { textAlign: align } }, label))),
               livePositions.map(row => {
                 const bp = bookByKey.get(String(row.key ?? '')) ?? {}
                 const lev = Number(row.leverage ?? bp.leverage)
                 const margin = Number(row.margin ?? bp.margin)
                 const pnlPct = Number(row.unrealisedPct ?? bp.unrealisedPct)
                 const liq = row.liquidation ?? bp.liquidation
-                return h('div', { key: row.key, style: { display: 'grid', gridTemplateColumns: '1.2fr 36px 76px 76px 76px 64px 76px 84px 44px 66px', gap: 6, fontSize: 9.5, padding: '4px', borderTop: `1px solid ${LINE}`, minWidth: 720, alignItems: 'center' } },
-                h('b', null, row.key), h('span', { style: { color: row.side === 'long' ? UP : DOWN } }, row.side === 'long' ? '多' : '空'),
+                return h('div', { key: row.key, style: { display: 'grid', gridTemplateColumns: 'minmax(66px,1.1fr) 26px 64px 66px 66px 40px 58px 98px 34px', gap: 5, fontSize: 9.5, padding: '4px', borderTop: `1px solid ${LINE}`, alignItems: 'center' } },
+                h('b', { style: { textAlign: 'left', minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, row.key), h('span', { style: { color: row.side === 'long' ? UP : DOWN, textAlign: 'center' } }, row.side === 'long' ? '多' : '空'),
                 h('span', { style: { textAlign: 'right', fontVariantNumeric: 'tabular-nums' } }, Number(row.qty ?? 0).toLocaleString('en-US', { maximumFractionDigits: 4 })),
                 h('span', { style: { textAlign: 'right', fontVariantNumeric: 'tabular-nums' } }, fmtPrice(row.entry)),
                 h('span', { style: { textAlign: 'right', fontVariantNumeric: 'tabular-nums' } }, fmtPrice(row.price ?? bp.price)),
                 h('span', { style: { textAlign: 'right', fontVariantNumeric: 'tabular-nums' } }, Number.isFinite(lev) && lev > 0 ? `${lev}x` : '—'),
                 h('span', { style: { textAlign: 'right', fontVariantNumeric: 'tabular-nums' } }, Number.isFinite(margin) ? (Math.abs(margin) < 0.01 ? margin.toFixed(4) : fmtMoney(margin)) : '—'),
-                h('span', { style: { textAlign: 'right', color: pctColor(row.unrealised), fontVariantNumeric: 'tabular-nums' } }, fmtMoney(row.unrealised ?? 0)),
-                h('span', { style: { textAlign: 'right', color: pctColor(pnlPct), fontVariantNumeric: 'tabular-nums' } }, Number.isFinite(pnlPct) ? `${pnlPct >= 0 ? '+' : ''}${pnlPct}%` : '—'),
-                h('span', { style: { textAlign: 'right', color: MUTED, fontVariantNumeric: 'tabular-nums' } }, liq == null ? '—' : fmtPrice(liq)))
+                h('span', { style: { textAlign: 'right', color: pctColor(row.unrealised), fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' } }, `${fmtMoney(row.unrealised ?? 0)}${Number.isFinite(pnlPct) ? ` (${pnlPct >= 0 ? '+' : ''}${pnlPct}%)` : ''}`),
+                h('span', { style: { textAlign: 'center' } }, h('button', { type: 'button', 'data-live-close': row.key, title: `手动平掉 ${row.key}（实盘 reduceOnly；只平该标的）`, onClick: () => { void closePositions(row.key) }, style: { fontSize: 9, padding: '1px 6px', borderRadius: 6, cursor: 'pointer', border: `1px solid ${LINE}`, background: 'transparent', color: INK } }, '平')))
               })
             )
             : h('div', { style: { fontSize: 10, color: MUTED, padding: '8px 0 2px' } }, '交易所当前没有合约持仓。'),
@@ -3301,7 +3300,7 @@ function createStore(initial) {
               },
             },
             h('span', null, '标的'),
-            h('span', null, '方向'),
+            h('span', { style: { textAlign: 'center' } }, '方向'),
             h('span', { style: { textAlign: 'right' } }, '数量'),
             h('span', { style: { textAlign: 'right' } }, '杠杆'),
             h('span', { style: { textAlign: 'right' } }, '保证金'),
@@ -3310,7 +3309,7 @@ function createStore(initial) {
             h('span', { style: { textAlign: 'right' } }, '浮动盈亏'),
             h('span', { style: { textAlign: 'right' } }, '止损'),
             h('span', { style: { textAlign: 'right' } }, '止盈'),
-            h('span', null, '操作')),
+            h('span', { style: { textAlign: 'center' } }, '操作')),
             open.map(position => {
               const long = position.side === 'long'
               const liqNear = position.liquidationPct != null && position.liquidationPct < 8
@@ -3328,7 +3327,7 @@ function createStore(initial) {
               },
               h('div', { style: { display: 'grid', alignItems: 'center', gap: 6, gridTemplateColumns: cols, fontSize: 10.5 } },
                 h('span', { style: { fontWeight: 620, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }, title: position.key }, position.label ?? position.key),
-                h('span', { style: { color: long ? UP : DOWN, fontSize: 9.5 } }, long ? '多' : '空'),
+                h('span', { style: { color: long ? UP : DOWN, fontSize: 9.5, textAlign: 'center' } }, long ? '多' : '空'),
                 h('span', { style: num, title: '持仓数量' }, qtyText),
                 h('span', { style: num, title: '杠杆倍数' }, Number.isFinite(lev) && lev > 0 ? `${lev}x` : '—'),
                 h('span', { style: num, title: '占用保证金' }, Number.isFinite(margin) ? (Math.abs(margin) < 0.01 ? margin.toFixed(4) : fmtMoney(margin)) : (lev > 0 ? (notional / lev).toFixed(4) : '—')),
@@ -3341,7 +3340,7 @@ function createStore(initial) {
                 h('button', {
                   type: 'button',
                   onClick: () => { void closePositions(position.key) },
-                  style: { fontSize: 9, padding: '1px 6px', borderRadius: 6, cursor: 'pointer', border: `1px solid ${LINE}`, background: 'transparent', color: MUTED },
+                  style: { fontSize: 9, padding: '1px 6px', borderRadius: 6, cursor: 'pointer', border: `1px solid ${LINE}`, background: 'transparent', color: MUTED, justifySelf: 'center' },
                 }, '平'),
               ),
               position.planExplain
@@ -8144,6 +8143,12 @@ function TacticalPanel({ state, t, compact = false }) {
         hint: '自动推荐目标的上限；手动拨盘独立（5–40%，不受此上限）。', example: '现 30%；当前 15% 目标未触顶；调到 10% → 自动目标最多 10%（约 0.6U）。推荐 30%。' },
       { id: 'maxVolumeParticipationPct', group: 'sizing', path: ['sizing', 'maxVolumeParticipationPct'], label: '最大 24h 成交额参与比例', unit: '%', min: 0.01, max: 1, step: 0.01, scale: 100, rec: 0.05,
         hint: '单笔名义 ≤ 24h 成交额×此比例；若上限 < 权益×minPositionPct → 跳过该标的（liquidity-too-low）。', example: '6U 无影响；10万U 账户遇 300万U 成交额×0.05%=1500U<5000U→跳过。调到 0.2%→6000U，可进但滑点风险↑。推荐 0.05%。' },
+      { id: 'profitLockEnabled', group: 'sizing', path: ['sizing', 'profitLockEnabled'], label: '单标的自动锁盈', kind: 'select', bool: true, options: ['on', 'off'], scale: 1, rec: 'on',
+        hint: '单标的盈利达到阈值后自动把止损抬到“锁定利润”的位置；只抬不降（空单只下移），不会放宽原止损；达到后若回撤就打止损保住锁定的盈利。', example: '开启：EIGEN 空单入场 .07328，10x；价格跌到 .07181（实际有利 2%×10x=20% 保证金）→ 触发；锁一半 → 止损从 .09007 下移到 .07255（锁定约 10% 保证金≈0.018U 于该仓）。关闭→不自动锁。推荐开启。' },
+      { id: 'profitLockTriggerPct', group: 'sizing', path: ['sizing', 'profitLockTriggerPct'], label: '锁盈触发（保证金收益 %）', unit: '%保证金', min: 5, max: 100, step: 1, scale: 1, rec: 20,
+        hint: '触发=有利价格幅度×杠杆（保证金收益率）；杠杆越大，同样价格幅度放大越多→越早达到阈值。只影响有利方向的持仓；亏损仓不触发。', example: '10x：价格有利 2% = 20% 保证金→触发；20x：价格有利 1% 就=20%→更早触发；同一实际 2% 幅度在 20x 是 40% 保证金，锁定利润也翻倍。推荐 20%。' },
+      { id: 'profitLockRatioPct', group: 'sizing', path: ['sizing', 'profitLockRatioPct'], label: '锁盈比例（峰值保证金盈利）', unit: '%峰值', min: 10, max: 100, step: 5, scale: 1, rec: 50,
+        hint: '达到阈值后锁定“峰值保证金盈利×此比例”；止损只朝有利方向移动（棘轮），峰值继续增长会继续抬止损；锁得越多越稳但越容易被回撤扫掉。', example: '峰 20% 保证金 × 50% → 锁 10% 保证金：10x 止损抬到价格 +1%（空单下移 1%）；峰涨到 30% → 锁 15% → 止损抬到价格 +1.5%；不会倒退。推荐 50%。' },
     ]
     const riskDialRead = (obj, path) => path.reduce((o, k) => (o == null ? undefined : o[k]), obj)
     const riskDialWrite = (obj, path, value) => {
@@ -8171,7 +8176,7 @@ function TacticalPanel({ state, t, compact = false }) {
         const d = {}
         for (const row of RISK_DIAL_ROWS) {
           const raw = riskDialRead(c ?? {}, row.path)
-          if (row.kind === 'select') d[row.id] = raw ?? row.rec
+          if (row.kind === 'select') d[row.id] = row.bool ? (raw === true || raw === 'on' ? 'on' : 'off') : (raw ?? row.rec)
           else if (raw === undefined || raw === null || !Number.isFinite(Number(raw))) d[row.id] = row.rec
           else d[row.id] = Number((Number(raw) * row.scale).toFixed(row.step < 0.01 ? 4 : row.step < 0.1 ? 2 : row.step < 1 ? 2 : 1))
         }
@@ -8200,7 +8205,7 @@ function TacticalPanel({ state, t, compact = false }) {
           const payload = { risk: {}, sizing: {} }
           for (const row of RISK_DIAL_ROWS) {
             const v = draft[row.id]
-            const canonical = row.kind === 'select' ? v : Number(v) / (row.scale || 1)
+            const canonical = row.kind === 'select' ? (row.bool ? (v === 'on' || v === true) : v) : Number(v) / (row.scale || 1)
             if (row.path[0] === 'risk') riskDialWrite(payload.risk, row.path.slice(1), canonical)
             else if (row.path[0] === 'sizing') riskDialWrite(payload.sizing, row.path.slice(1), canonical)
             else payload[row.path[0]] = canonical
@@ -8236,7 +8241,7 @@ function TacticalPanel({ state, t, compact = false }) {
                 h('span', { style: { marginLeft: 'auto', fontSize: 8.5, color: MUTED } }, row.id)),
               row.kind === 'select'
                 ? h('select', { 'data-control-input': row.id, value: draft[row.id] ?? row.rec, onChange: e => setDraft(p => ({ ...p, [row.id]: e.target.value })), style: { fontSize: 10, padding: '3px 5px', borderRadius: 6, border: `1px solid ${LINE}`, background: 'var(--dsw-alias-bg-base)', color: INK } },
-                  (row.options ?? []).map(o => h('option', { key: o, value: o }, ({ derisk: 'derisk · 每次减半', freeze: 'freeze · 暂停新开', notify: 'notify · 仅提示', stop: 'stop · 停止本轮', lock: 'lock · 锁半仓利润' })[o] ?? o)))
+                  (row.options ?? []).map(o => h('option', { key: o, value: o }, ({ derisk: 'derisk · 每次减半', freeze: 'freeze · 暂停新开', notify: 'notify · 仅提示', stop: 'stop · 停止本轮', lock: 'lock · 锁半仓利润', on: 'on · 开启自动锁盈', off: 'off · 关闭自动锁盈' })[o] ?? o)))
                 : h('div', { style: { display: 'flex', alignItems: 'center', gap: 6 } },
                   h('input', { type: 'range', 'data-control-input': row.id, min: row.min, max: row.max, step: row.step, value: draft[row.id], onChange: e => setDraft(p => ({ ...p, [row.id]: Number(e.target.value) })), style: { flex: 1, minWidth: 80, accentColor: BRAND } }),
                   h('input', { type: 'number', 'data-control-number': row.id, min: row.min, max: row.max, step: row.step, value: draft[row.id], onChange: e => { const v = Number(e.target.value); if (Number.isFinite(v)) setDraft(p => ({ ...p, [row.id]: Math.max(row.min, Math.min(row.max, v)) })) }, style: { width: 58, fontSize: 10, textAlign: 'right', fontVariantNumeric: 'tabular-nums', padding: '2px 4px', borderRadius: 5, border: `1px solid ${LINE}`, background: 'var(--dsw-alias-bg-base)', color: INK } }),

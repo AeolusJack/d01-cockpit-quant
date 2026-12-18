@@ -68,6 +68,11 @@ export function applySizingPolicy(sizing, { config = {}, trades = [] } = {}) {
   sizing.maxPositions = Math.max(1, Math.min(20, Math.round(Number(config?.risk?.maxPositions ?? 6) || 6)))
   sizing.maxLeverage = Math.max(1, Math.min(5, Number(cfg.maxLeverage ?? 1.5) || 1.5))
   sizing.limits = { ...(sizing.limits ?? {}), maxPositions: sizing.maxPositions }
+  sizing.profitLock = {
+    enabled: cfg.profitLockEnabled !== false && cfg.profitLockEnabled !== 'off',
+    triggerPct: Math.max(1, Math.min(300, Number(cfg.profitLockTriggerPct ?? 20) || 20)),
+    ratioPct: Math.max(1, Math.min(100, Number(cfg.profitLockRatioPct ?? 50) || 50)),
+  }
   sizing.liquidity = loadLiquidityMap()
   sizing.performance = performanceFromTrades(trades)
   return sizing

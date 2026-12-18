@@ -16,6 +16,7 @@ import path from 'node:path'
 import { stateDir } from './paths.js'
 import { entryRoom } from './risk.js'
 import { PERP_DEFAULTS, sizeEntry } from './portfolio.js'
+import { profitLockTarget } from './profit-lock.js'
 
 const STATE_DIR = stateDir()
 const STATE_FILE = path.join(STATE_DIR, 'paper.json')
@@ -320,6 +321,34 @@ export function step(state, updates, { threshold = PAPER_DEFAULTS.threshold, ts 
             mode: position.trail,
             price: update.price,
           })
+        }
+      }
+      // Per-symbol auto profit lock: trigger on leveraged/margin return
+      // (favourable price move × leverage); ratchet stop up to lock a ratio of
+      // peak margin profit. Runs after trailing stop; only ever raises (long)
+      // / lowers (short) the stop, never loosens it.
+      const pl = sizing?.profitLock
+      if (pl?.enabled) {
+        const beforeLock = position.stop
+        const lock = profitLockTarget({
+          position, price: update.price, leverage: position.leverage ?? sizing?.perp?.leverage ?? 1,
+          triggerPct: pl.triggerPct, ratioPct: pl.ratioPct,
+        })
+        position.profitLockPeakPct = lock.peakPct
+        if (lock.triggered && lock.targetStop > 0) {
+          position.stop = sign > 0 ? Math.max(position.stop, lock.targetStop) : Math.min(position.stop, lock.targetStop)
+          if (position.stop !== beforeLock) {
+            position.profitLock = 'locked'
+            position.profitLockAt = ts
+            position.profitLockedPct = lock.lockedPct
+            if (!position.trail) position.trail = 'profit-lock'
+            trails.push({
+              key: update.key, label: position.label, side: position.side,
+              from: Number(beforeLock.toFixed(6)), to: Number(position.stop.toFixed(6)),
+              peakR: position.peakR ?? 0, mode: 'profit-lock', price: update.price,
+              peakPct: lock.peakPct, lockedPct: lock.lockedPct, leverage: lock.leverage,
+            })
+          }
         }
       }
       let exit = null

@@ -1272,16 +1272,20 @@ async function buildSnapshot({ tick = false } = {}) {
     paper.saveState(current)
     try { recordAutotrain({ equity: current.equity, closed: result.events ?? [], trades: current.trades ?? [], openPositions: Object.values(current.positions ?? {}), source: venueInfo().simulated ? 'paper' : 'live' }) } catch { /* 训练状态写入失败不影响交易 */ }
     for (const trail of result.trails ?? []) {
+      const trailAction = trail.mode === 'profit-lock' ? 'profit-lock' : trail.mode === 'breakeven' ? 'breakeven' : 'trail'
+      const trailNote = trail.mode === 'profit-lock'
+        ? `锁盈抬止损 ${trail.from} → ${trail.to}（保证金峰值 ${trail.peakPct}% × 锁盈比例 = 锁 ${trail.lockedPct}% 保证金；${trail.leverage}x）`
+        : `止损 ${trail.from} → ${trail.to}（浮盈 ${trail.peakR}R）`
       logEvent({
         kind: 'trail',
-        action: trail.mode === 'breakeven' ? 'breakeven' : 'trail',
+        action: trailAction,
         key: trail.key,
         label: trail.label,
         side: trail.side,
         price: trail.to,
         status: 'moved',
         venue: venueLabel(),
-        note: `止损 ${trail.from} → ${trail.to}（浮盈 ${trail.peakR}R）`,
+        note: trailNote,
       })
     }
     const opened = Object.keys(current.positions).filter(key => !beforeKeys.has(key))

@@ -13,7 +13,7 @@ const CRITICAL = ['maxPositions', 'maxHeatPct', 'maxPortfolioNotionalPct', 'maxP
   'maxSymbolPct', 'maxGrossPct', 'maxLeverage', 'minNotional', 'leverage', 'entryThreshold',
   'negAction', 'negDrawdownPct', 'negVelocityPct', 'negFundingApr', 'negBasisBps', 'posAction', 'posGivebackPct', 'posArmPct',
   'cooldownMinutes', 'freezeMinutes', 'brainFreezeMinutes', 'riskPerTrade', 'smallBookRiskPct', 'mediumBookRiskPct',
-  'riskHardCapMult', 'minPositionPct', 'maxPositionPct', 'maxVolumeParticipationPct']
+  'riskHardCapMult', 'minPositionPct', 'maxPositionPct', 'maxVolumeParticipationPct', 'profitLockEnabled', 'profitLockTriggerPct', 'profitLockRatioPct']
 
 test('risk/sizing control center exposes every limit as a manual dial with recommendation + hint + example', () => {
   for (const id of CRITICAL) assert.match(client, new RegExp("id: '" + id + "'"), `missing dial ${id}`)

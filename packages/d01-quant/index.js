@@ -1862,6 +1862,9 @@ export function apply(ctx) {
       if (num(bs.maxGrossPct) !== undefined) sizing.maxGrossPct = clamp(bs.maxGrossPct, 0.1, 5, 1.5)
       if (num(bs.minNotional) !== undefined) sizing.minNotional = clamp(bs.minNotional, 1, 1000, 25)
       if (num(bs.maxLeverage) !== undefined) sizing.maxLeverage = clamp(bs.maxLeverage, 1, 5, 1.5)
+      if (bs.profitLockEnabled !== undefined) sizing.profitLockEnabled = bs.profitLockEnabled === true || bs.profitLockEnabled === 'on' || bs.profitLockEnabled === 'true'
+      if (num(bs.profitLockTriggerPct) !== undefined) sizing.profitLockTriggerPct = clamp(bs.profitLockTriggerPct, 5, 100, 20)
+      if (num(bs.profitLockRatioPct) !== undefined) sizing.profitLockRatioPct = clamp(bs.profitLockRatioPct, 10, 100, 50)
       if (num(sizing.maxPositionPct) !== undefined && num(sizing.minPositionPct) !== undefined && sizing.maxPositionPct < sizing.minPositionPct) sizing.maxPositionPct = sizing.minPositionPct
       if (num(body?.entryThreshold) !== undefined) {
         const entryThreshold = clamp(body.entryThreshold, 0.05, 0.9, 0.24)
