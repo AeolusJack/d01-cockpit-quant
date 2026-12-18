@@ -78,6 +78,24 @@ export function loadState(account = '') {
   try {
     const raw = fs.readFileSync(fileFor(account), 'utf8')
     const parsed = JSON.parse(raw)
+    // Self-heal a legacy non-finite equity (pre-1.0.72 reconcile close with a
+    // missing feeBps produced pnl/equity NaN → JSON null). Derive from
+    // startEquity + finite realised trade PnL and persist; never brick the loop.
+    if (parsed && typeof parsed.positions === 'object' && parsed.positions && !Number.isFinite(parsed.equity)) {
+      const startEq = Number(parsed.startEquity)
+      if (Number.isFinite(startEq) && startEq > 0) {
+        const realized = (Array.isArray(parsed.trades) ? parsed.trades : []).reduce((sum, trade) => {
+          const pnl = Number(trade?.pnl)
+          return sum + (Number.isFinite(pnl) ? pnl : 0)
+        }, 0)
+        parsed.equity = Number((startEq + realized).toFixed(4))
+        if (!Number.isFinite(Number(parsed.cash))) parsed.cash = parsed.equity
+        parsed.peakEquity = Math.max(parsed.equity, ...(Array.isArray(parsed.curve) ? parsed.curve : []).map(point => Number(point?.equity) || 0), Number(parsed.peakEquity) || 0)
+        parsed.repairedAt = Date.now()
+        parsed.repairReason = 'non-finite equity repaired from startEquity + finite trade pnl (1.0.72)'
+        try { saveState(parsed, account) } catch { /* keep in-memory repair */ }
+      }
+    }
     if (!parsed || typeof parsed.positions !== 'object' || !parsed.positions || !Number.isFinite(parsed.equity)) throw new Error('账本格式异常')
     return {
       ...blankState(),
@@ -140,10 +158,15 @@ export function closePosition(state, key, position, price, reason, ts, costs, po
   const sign = position.side === 'long' ? 1 : -1
   const ratio = Math.min(1, Math.max(0, portion))
   if (!(ratio > 0)) return null
+  // Accept either {feeBps} or {takerBps}; a missing cost key must never turn
+  // pnl/equity into NaN (reconcile closes pass zero costs).
+  const feeBps = Number.isFinite(Number(costs?.feeBps)) ? Number(costs.feeBps) : (Number.isFinite(Number(costs?.takerBps)) ? Number(costs.takerBps) : 0)
+  const slipBps = Number.isFinite(Number(costs?.slippageBps)) ? Number(costs.slippageBps) : 0
+  if (!Number.isFinite(Number(price)) || !Number.isFinite(Number(position.entry)) || !Number.isFinite(Number(position.qty))) return null
   const qty = position.qty * ratio
   const gross = (price - position.entry) * qty * sign
   const notional = Math.abs(price * qty)
-  const exitCost = notional * (costs.feeBps + costs.slippageBps) / 10000
+  const exitCost = notional * (feeBps + slipBps) / 10000
   const funding = (position.accruedFunding ?? 0) * ratio
   const pnl = gross - exitCost + funding
   state.equity += pnl
@@ -153,10 +176,10 @@ export function closePosition(state, key, position, price, reason, ts, costs, po
   // exit fee + slippage and funding settle here, so the complete round-trip net
   // PnL is gross - totalFees + funding (equivalently pnl - entryCost).
   const entryNotional = Math.abs(position.entry * qty)
-  const entryFee = entryNotional * (position.entryRates?.feeBps ?? costs.feeBps) / 10000
-  const entrySlippage = entryNotional * (position.entryRates?.slippageBps ?? costs.slippageBps) / 10000
-  const exitFee = notional * costs.feeBps / 10000
-  const exitSlippage = notional * costs.slippageBps / 10000
+  const entryFee = entryNotional * (position.entryRates?.feeBps ?? feeBps) / 10000
+  const entrySlippage = entryNotional * (position.entryRates?.slippageBps ?? slipBps) / 10000
+  const exitFee = notional * feeBps / 10000
+  const exitSlippage = notional * slipBps / 10000
   const totalFees = entryFee + exitFee + entrySlippage + exitSlippage
   const trade = {
     id: `${key}-${ts}`,
@@ -332,7 +355,7 @@ export function step(state, updates, { threshold = PAPER_DEFAULTS.threshold, ts 
     if (!canExecute(update, update.direction === 'long', true)) continue
     if (!Number.isFinite(state.equity) || state.equity <= 0 || !['long','short'].includes(update.direction) || !Number.isFinite(update.conviction) || update.conviction < threshold) continue
     if (foreignBook || blockAll || blockOpen === true || (blockOpen && blockOpen.has?.(update.key))) continue
-    if (Object.keys(state.positions).length >= PAPER_DEFAULTS.maxPositions) continue
+    if (Object.keys(state.positions).length >= (sizing?.maxPositions ?? PAPER_DEFAULTS.maxPositions)) continue
     if (!(update.stopDistance > 0) || !Number.isFinite(update.price) || update.price <= 0) continue
     const entryPrice = Number(update.price)
     const stopPrice = Number(update.stop)
@@ -356,8 +379,8 @@ export function step(state, updates, { threshold = PAPER_DEFAULTS.threshold, ts 
       grossUsed,
       riskRoom: sizing?.limits ? entryRoom(equity, positions, { ...update, stopDistance }, sizing.limits, sizing.correlations) : Infinity,
       riskPerTrade: override?.riskPerTrade ?? sizing?.riskPerTrade ?? PAPER_DEFAULTS.riskPerTrade,
-      maxPositions: PAPER_DEFAULTS.maxPositions,
-      maxLeverage: PAPER_DEFAULTS.maxLeverage,
+      maxPositions: sizing?.maxPositions ?? PAPER_DEFAULTS.maxPositions,
+      maxLeverage: sizing?.maxLeverage ?? PAPER_DEFAULTS.maxLeverage,
       // Manual / model nudges multiply the risk budget; 1 means untouched.
       bias: (override?.bias ?? 1) * (sizing?.bias?.[update.key] ?? 1),
       source: override ? 'override' : (sizing?.bias?.[update.key] ? 'bias' : 'auto'),

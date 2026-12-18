@@ -1800,6 +1800,82 @@ export function apply(ctx) {
       return { ok: true, sizing: loadConfig().sizing, leverage: loadConfig().margin?.leverage ?? 1 }
     }, 'POST')
 
+    // ── 风控 & 仓位限制拨盘（所有限制可手动；保存后下一 tick 热生效）─────────
+    const CONTROLS_RECOMMENDED = {
+      risk: { maxPositions: 6, maxHeatPct: 8, maxPortfolioNotionalPct: 150, maxPerMarket: 8, maxSameSide: 10, maxFactorHeatPct: 4,
+        cooldownMinutes: 20, freezeMinutes: 45, brainFreezeMinutes: 20,
+        negative: { action: 'derisk', drawdownPct: 2.5, velocityPct: 1.2, fundingApr: 120, basisBps: 45 },
+        positive: { action: 'notify', givebackPct: 1.2, armPct: 1.5 } },
+      sizing: { maxSymbolPct: 0.2, maxGrossPct: 1.5, minNotional: 25, minPositionPct: 0.05, maxPositionPct: 0.30,
+        maxVolumeParticipationPct: 0.0005, riskPerTrade: 0.01, smallBookRiskPct: 0.05, mediumBookRiskPct: 0.02,
+        riskHardCapMult: 2, maxLeverage: 1.5 },
+      leverage: 10, entryThreshold: 0.24,
+    }
+    endpoint('controls', async () => {
+      const c = loadConfig()
+      return { ok: true, risk: c.risk ?? {}, sizing: c.sizing ?? {}, leverage: Number(c.margin?.leverage ?? 1),
+        entryThreshold: Number(c.yuanxi?.control?.entryThreshold ?? 0.24), recommended: CONTROLS_RECOMMENDED,
+        effective: 'next_tick', tickMs: 60000 }
+    })
+    endpoint('controls/apply', async (_url, req) => {
+      const body = await readJson(req)
+      const current = loadConfig()
+      const num = value => (Number.isFinite(Number(value)) ? Number(value) : undefined)
+      const clamp = (v, lo, hi, fb) => { const n = num(v); return n === undefined ? fb : Math.max(lo, Math.min(hi, n)) }
+      const risk = { ...(current.risk ?? {}) }
+      const br = body?.risk && typeof body.risk === 'object' ? body.risk : {}
+      if (num(br.maxPositions) !== undefined) risk.maxPositions = Math.round(clamp(br.maxPositions, 1, 20, 6))
+      if (num(br.maxHeatPct) !== undefined) risk.maxHeatPct = clamp(br.maxHeatPct, 1, 25, 8)
+      if (num(br.maxPortfolioNotionalPct) !== undefined) risk.maxPortfolioNotionalPct = clamp(br.maxPortfolioNotionalPct, 20, 500, 150)
+      if (num(br.maxPerMarket) !== undefined) risk.maxPerMarket = Math.round(clamp(br.maxPerMarket, 1, 30, 8))
+      if (num(br.maxSameSide) !== undefined) risk.maxSameSide = Math.round(clamp(br.maxSameSide, 1, 30, 10))
+      if (num(br.maxFactorHeatPct) !== undefined) risk.maxFactorHeatPct = clamp(br.maxFactorHeatPct, 0.5, 20, 4)
+      if (num(br.cooldownMinutes) !== undefined) risk.cooldownMinutes = clamp(br.cooldownMinutes, 0, 180, 20)
+      if (num(br.freezeMinutes) !== undefined) risk.freezeMinutes = clamp(br.freezeMinutes, 1, 240, 45)
+      if (num(br.brainFreezeMinutes) !== undefined) risk.brainFreezeMinutes = clamp(br.brainFreezeMinutes, 1, 240, 20)
+      const neg = { ...(risk.negative ?? {}) }
+      const bn = br.negative && typeof br.negative === 'object' ? br.negative : {}
+      if (['derisk', 'freeze', 'notify', 'stop'].includes(bn.action)) neg.action = bn.action
+      if (num(bn.drawdownPct) !== undefined) neg.drawdownPct = clamp(bn.drawdownPct, 0.2, 30, 2.5)
+      if (num(bn.velocityPct) !== undefined) neg.velocityPct = clamp(bn.velocityPct, 0.1, 20, 1.2)
+      if (num(bn.fundingApr) !== undefined) neg.fundingApr = clamp(bn.fundingApr, 1, 1000, 120)
+      if (num(bn.basisBps) !== undefined) neg.basisBps = clamp(bn.basisBps, 1, 500, 45)
+      risk.negative = neg
+      const pos = { ...(risk.positive ?? {}) }
+      const bp = br.positive && typeof br.positive === 'object' ? br.positive : {}
+      if (['notify', 'lock', 'freeze', 'stop'].includes(bp.action)) pos.action = bp.action
+      if (num(bp.givebackPct) !== undefined) pos.givebackPct = clamp(bp.givebackPct, 0.1, 20, 1.2)
+      if (num(bp.armPct) !== undefined) pos.armPct = clamp(bp.armPct, 0.1, 30, 1.5)
+      risk.positive = pos
+      const sizing = { ...(current.sizing ?? {}) }
+      const bs = body?.sizing && typeof body.sizing === 'object' ? body.sizing : {}
+      if (bs.positionMode === 'auto' || bs.positionMode === 'manual') sizing.positionMode = bs.positionMode
+      if (num(bs.singlePositionPct) !== undefined) sizing.singlePositionPct = clamp(bs.singlePositionPct, 0.02, 0.5, 0.15)
+      if (num(bs.minPositionPct) !== undefined) sizing.minPositionPct = clamp(bs.minPositionPct, 0.01, 0.3, 0.05)
+      if (num(bs.maxPositionPct) !== undefined) sizing.maxPositionPct = clamp(bs.maxPositionPct, 0.05, 0.6, 0.3)
+      if (num(bs.maxVolumeParticipationPct) !== undefined) sizing.maxVolumeParticipationPct = clamp(bs.maxVolumeParticipationPct, 0.0001, 0.02, 0.0005)
+      if (num(bs.riskPerTrade) !== undefined) sizing.riskPerTrade = clamp(bs.riskPerTrade, 0.001, 0.2, 0.01)
+      if (num(bs.smallBookRiskPct) !== undefined) sizing.smallBookRiskPct = clamp(bs.smallBookRiskPct, 0.001, 0.3, 0.05)
+      if (num(bs.mediumBookRiskPct) !== undefined) sizing.mediumBookRiskPct = clamp(bs.mediumBookRiskPct, 0.001, 0.2, 0.02)
+      if (num(bs.riskHardCapMult) !== undefined) sizing.riskHardCapMult = clamp(bs.riskHardCapMult, 1, 5, 2)
+      if (num(bs.maxSymbolPct) !== undefined) sizing.maxSymbolPct = clamp(bs.maxSymbolPct, 0.01, 1, 0.2)
+      if (num(bs.maxGrossPct) !== undefined) sizing.maxGrossPct = clamp(bs.maxGrossPct, 0.1, 5, 1.5)
+      if (num(bs.minNotional) !== undefined) sizing.minNotional = clamp(bs.minNotional, 1, 1000, 25)
+      if (num(bs.maxLeverage) !== undefined) sizing.maxLeverage = clamp(bs.maxLeverage, 1, 5, 1.5)
+      if (num(sizing.maxPositionPct) !== undefined && num(sizing.minPositionPct) !== undefined && sizing.maxPositionPct < sizing.minPositionPct) sizing.maxPositionPct = sizing.minPositionPct
+      if (num(body?.entryThreshold) !== undefined) {
+        const entryThreshold = clamp(body.entryThreshold, 0.05, 0.9, 0.24)
+        saveConfig({ yuanxi: { control: { ...(current.yuanxi?.control ?? {}), entryThreshold } } })
+      }
+      const leverage = num(body?.margin?.leverage ?? body?.leverage)
+      saveConfig({ risk, ...(leverage !== undefined ? { margin: { ...(current.margin ?? {}), leverage: Math.max(1, Math.min(20, leverage)) } } : {}) })
+      saveSizing(sizing)
+      const fresh = loadConfig()
+      logEvent({ kind: 'controls', action: 'apply', status: 'ok', note: `风控拨盘更新：maxPositions=${fresh.risk?.maxPositions} maxHeatPct=${fresh.risk?.maxHeatPct}% maxPortfolioNotionalPct=${fresh.risk?.maxPortfolioNotionalPct}% minPositionPct=${Number((fresh.sizing?.minPositionPct ?? 0.05) * 100).toFixed(1)}% leverage=${fresh.margin?.leverage} entryThreshold=${fresh.yuanxi?.control?.entryThreshold ?? 0.24}` })
+      return { ok: true, risk: fresh.risk, sizing: fresh.sizing, leverage: fresh.margin?.leverage ?? 1,
+        entryThreshold: Number(fresh.yuanxi?.control?.entryThreshold ?? 0.24), appliedAt: Date.now(), effective: 'next_tick', tickMs: 60000 }
+    }, 'POST')
+
     endpoint('plan/history', async url => {
       const limit = Number(url.searchParams.get('limit') ?? 200)
       return { ok: true, plans: listPlanHistory(Number.isFinite(limit) ? limit : 200) }

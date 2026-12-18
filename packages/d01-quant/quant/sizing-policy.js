@@ -64,6 +64,10 @@ export function applySizingPolicy(sizing, { config = {}, trades = [] } = {}) {
   sizing.minPositionPct = Number.isFinite(Number(cfg.minPositionPct)) ? Number(cfg.minPositionPct) : 0.05
   sizing.maxPositionPct = Number.isFinite(Number(cfg.maxPositionPct)) ? Number(cfg.maxPositionPct) : 0.30
   sizing.maxVolumeParticipationPct = Number.isFinite(Number(cfg.maxVolumeParticipationPct)) ? Number(cfg.maxVolumeParticipationPct) : 0.0005
+  // Risk/portfolio dials shared with the control center (all hot-reloaded each tick).
+  sizing.maxPositions = Math.max(1, Math.min(20, Math.round(Number(config?.risk?.maxPositions ?? 6) || 6)))
+  sizing.maxLeverage = Math.max(1, Math.min(5, Number(cfg.maxLeverage ?? 1.5) || 1.5))
+  sizing.limits = { ...(sizing.limits ?? {}), maxPositions: sizing.maxPositions }
   sizing.liquidity = loadLiquidityMap()
   sizing.performance = performanceFromTrades(trades)
   return sizing

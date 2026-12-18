@@ -776,7 +776,7 @@ export async function runPaperShadowTick({ instruments = [], config = loadConfig
   const sessionRisk = sessionInfo('us').riskMult
   const sniperRisk = lastGood()?.market?.flow?.sniperRisk ?? null
   const sniperScale = sniperRisk === '高' ? 0.7 : 1
-  const portfolio = portfolioRisk({ ...paper.markedBook(state, marks), config })
+  const portfolio = portfolioRisk({ ...paper.markedBook(state, marks), config: { ...config, risk: { ...(config.risk ?? {}), maxPositions: sizing.maxPositions } } })
   sizing.riskPerTrade = Number((sizing.riskPerTrade * worldScale * trainingScale * sessionRisk * sniperScale * portfolio.scale).toFixed(6))
   for (const [key, value] of Object.entries(profile?.symbolBias ?? {})) sizing.bias[key] = Number(((sizing.bias[key] ?? 1) * value).toFixed(6))
   if (yxPrimaryActive) {
@@ -1160,7 +1160,7 @@ async function buildSnapshot({ tick = false } = {}) {
     const sniperScale = sniperRisk === '高' ? 0.7 : 1
     // Account-level kernel: per-trade sizing is not enough when several
     // positions share a market/direction or the book's stop heat is too high.
-    const portfolio = portfolioRisk({ ...paper.markedBook(state, marks), config })
+    const portfolio = portfolioRisk({ ...paper.markedBook(state, marks), config: { ...config, risk: { ...(config.risk ?? {}), maxPositions: sizing.maxPositions } } })
     sizing.riskPerTrade = Number((sizing.riskPerTrade * worldScale * trainingScale * sessionRisk * sniperScale * portfolio.scale).toFixed(6))
     for (const [key, value] of Object.entries(profile?.symbolBias ?? {})) sizing.bias[key] = Number(((sizing.bias[key] ?? 1) * value).toFixed(6))
     // YUANSHI relative size → risk-budget discount. Absolute notional is still
@@ -1214,7 +1214,10 @@ async function buildSnapshot({ tick = false } = {}) {
             // ledger; otherwise the next open would still see a ghost position.
             for (const row of [...(next.missing ?? []), ...(next.flipped ?? [])]) {
               const position = state.positions?.[row.key]
-              if (position) paper.closePosition(state, row.key, position, Number(position.lastPrice ?? position.entry), 'reconcile', ts, { takerBps: 0, slippageBps: 0 })
+      // closePosition expects feeBps/slippageBps. Passing takerBps left feeBps
+      // undefined → pnl/equity NaN → JSON null → "账本格式异常" on the next load.
+      // An exchange-side manual close (reconcile) must not brick the ledger.
+      if (position) paper.closePosition(state, row.key, position, Number(position.lastPrice ?? position.entry), 'reconcile', ts, { feeBps: 0, takerBps: 0, slippageBps: 0 })
             }
             reconcileState = { ...next, autoRepairAt: ts, autoRepairSig: sig, autoRepairActed: acted }
             logEvent({ kind: 'risk', action: 'reconcile', status: 'auto-repaired', venue: venueInfo().venue, reason: '自动对账：平掉多余/反向仓，删除账面缺失仓', acted, missing: next.missing, extra: next.extra, flipped: next.flipped })
@@ -1514,8 +1517,9 @@ async function buildSnapshot({ tick = false } = {}) {
     const lastRiskPartialAt = Math.max(0, ...(current.trades ?? [])
       .filter(trade => ['risk-derisk', 'risk-lock'].includes(String(trade?.reason ?? '')))
       .map(trade => Number(trade?.closedAt) || 0))
+    const cooldownMs = Math.max(0, Math.min(180, Number(config.risk?.cooldownMinutes ?? 20))) * 60000
     const cooling = (act.kind === 'derisk' || act.kind === 'lock')
-      && Date.now() - Math.max(riskActionAt, lastRiskPartialAt) < RISK_COOLDOWN_MS
+      && Date.now() - Math.max(riskActionAt, lastRiskPartialAt) < cooldownMs
     if (act.kind !== 'none' && !cooling) {
       logEvent({ kind: 'risk', action: act.kind, status: risk.group, note: risk.summary, reason: act.reason })
     }
@@ -1560,12 +1564,13 @@ async function buildSnapshot({ tick = false } = {}) {
       summary = paper.summarise(current, marks)
     }
     if (act.kind === 'freeze') {
-      frozenUntil = Math.max(frozenUntil, Date.now() + FREEZE_MS)
+      const freezeMs = Math.max(1, Math.min(240, Number(config.risk?.freezeMinutes ?? 45))) * 60000
+      frozenUntil = Math.max(frozenUntil, Date.now() + freezeMs)
       logEvent({
         kind: 'risk',
         action: 'freeze',
         status: risk.group,
-        note: `${risk.summary} · 暂停开新仓 ${Math.round(FREEZE_MS / 60000)} 分钟，持仓照常按止损/目标退出`,
+        note: `${risk.summary} · 暂停开新仓 ${Math.round(freezeMs / 60000)} 分钟，持仓照常按止损/目标退出`,
         reason: act.reason,
       })
     }
@@ -1574,12 +1579,13 @@ async function buildSnapshot({ tick = false } = {}) {
       // a freeze instead of switching the machine off. Only time (or the hand)
       // ends that kind of run, which is what the mode promises.
       if (getSession().extreme) {
-        frozenUntil = Math.max(frozenUntil, Date.now() + FREEZE_MS)
+        const freezeMs = Math.max(1, Math.min(240, Number(config.risk?.freezeMinutes ?? 45))) * 60000
+        frozenUntil = Math.max(frozenUntil, Date.now() + freezeMs)
         logEvent({
           kind: 'risk',
           action: 'freeze',
           status: risk.group,
-          note: `极端模式：不因风险停机 · ${risk.summary} · 暂停开新仓 ${Math.round(FREEZE_MS / 60000)} 分钟`,
+          note: `极端模式：不因风险停机 · ${risk.summary} · 暂停开新仓 ${Math.round(freezeMs / 60000)} 分钟`,
           reason: act.reason,
         })
       } else {
@@ -1678,9 +1684,10 @@ async function buildSnapshot({ tick = false } = {}) {
           const bits = [`${answer.stance} ${Math.round(answer.conviction * 100)}%`]
           if (answer.gateTweak) bits.push(`门槛 ${answer.gateTweak > 0 ? '+' : ''}${Math.round(answer.gateTweak * 100)}%`)
           if (answer.trailBias !== 'keep') bits.push(answer.trailBias === 'tighten' ? '止损收紧' : '止损放宽')
-          if (answer.riskPosture === 'freeze' && Date.now() >= brainFrozenUntil) {
-            brainFrozenUntil = Date.now() + BRAIN_FREEZE_MS
-            bits.push(`暂停开新仓 ${Math.round(BRAIN_FREEZE_MS / 60000)} 分钟`)
+    if (answer.riskPosture === 'freeze' && Date.now() >= brainFrozenUntil) {
+      const brainFreezeMs = Math.max(1, Math.min(240, Number(config.risk?.brainFreezeMinutes ?? 20))) * 60000
+      brainFrozenUntil = Date.now() + brainFreezeMs
+      bits.push(`暂停开新仓 ${Math.round(brainFreezeMs / 60000)} 分钟`)
           }
           logEvent({ kind: 'llm', action: 'decide', status: 'ok', note: `${bits.join(' · ')}${answer.tape ? ` · ${answer.tape}` : ''}`, latencyMs: answer.latencyMs })
         } else {
@@ -1970,7 +1977,10 @@ export async function askBrainNow(reason = 'manual') {
   if (answer.ok) {
     llmState.last = answer
     llmState.error = null
-    if (answer.riskPosture === 'freeze' && Date.now() >= brainFrozenUntil) brainFrozenUntil = Date.now() + BRAIN_FREEZE_MS
+    if (answer.riskPosture === 'freeze' && Date.now() >= brainFrozenUntil) {
+      const brainFreezeMs = Math.max(1, Math.min(240, Number(loadConfig()?.risk?.brainFreezeMinutes ?? 20))) * 60000
+      brainFrozenUntil = Date.now() + brainFreezeMs
+    }
     logEvent({ kind: 'llm', action: 'decide', status: 'ok', note: `手动 · ${answer.stance} ${Math.round(answer.conviction * 100)}%${answer.tape ? ` · ${answer.tape}` : ''}`, latencyMs: answer.latencyMs })
   } else {
     llmState.error = answer.error

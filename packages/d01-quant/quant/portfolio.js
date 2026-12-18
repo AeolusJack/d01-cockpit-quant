@@ -174,7 +174,8 @@ export function sizeEntry({ equity, price, stopDistance, perp = PERP_DEFAULTS, l
   // Tiny live accounts cannot reach the exchange's minimum contract with a
   // 1% risk budget. Scale risk up only for very small books so one minimum
   // lot is still expressible; normal accounts keep the configured 1%.
-  const smallBookRisk = eq < 20 ? 0.05 : eq < 100 ? 0.02 : 0.01
+  // Book-size risk floors are dials too (defaults preserve the old 5% / 2% / 1%).
+  const smallBookRisk = eq < 20 ? num(perp.smallBookRiskPct, 0.05) : eq < 100 ? num(perp.mediumBookRiskPct, 0.02) : 0.01
   const effectiveRisk = Math.max(num(riskPerTrade, 0.01), smallBookRisk)
   // For a sub-20 U book, riskRoom is itself too small to express one OKX
   // minimum lot. Use the small-book risk budget directly so the order can
@@ -216,7 +217,8 @@ export function sizeEntry({ equity, price, stopDistance, perp = PERP_DEFAULTS, l
       // Auto: the recommended equity % is the target. Only an extreme stop
       // (risk > 2× the effective per-trade risk budget) caps it; liquidity and
       // symbol/gross caps below still apply.
-      const riskHardCapNotional = eq * effectiveRisk * 2 * entry / stop
+      const hardMult = Math.max(1, Math.min(5, num(perp.riskHardCapMult, 2)))
+      const riskHardCapNotional = eq * effectiveRisk * hardMult * entry / stop
       qty = Math.min(targetNotional, riskHardCapNotional) / entry
       if (riskHardCapNotional < targetNotional) cappedByPolicy = 'risk-hard-cap'
     }

@@ -1169,7 +1169,7 @@ function createStore(initial) {
       const shadow = venue.shadow === true
       const liveAccount = live === true
       const equity = liveAccount ? (Number.isFinite(snapshot.reconcile?.equity) ? snapshot.reconcile.equity : (Number.isFinite(snapshot.reconcile?.available) ? snapshot.reconcile.available : (stats.equity ?? session.baselineEquity ?? 0))) : (stats.equity ?? session.baselineEquity ?? 0)
-      const openPositions = liveAccount ? (Array.isArray(snapshot.reconcile?.remotePositions) ? snapshot.reconcile.remotePositions : []) : (stats.book?.positions ?? stats.openPositions ?? [])
+      const openPositions = liveAccount ? (Array.isArray(snapshot.reconcile?.remotePositions) ? snapshot.reconcile.remotePositions : []) : (stats.book?.positions?.length ? stats.book.positions : (stats.openPositions ?? []))
       const base = session.baselineEquity ?? equity
       const runPnl = equity - base
       const runPct = base ? (runPnl / base) * 100 : 0
@@ -1428,7 +1428,7 @@ function createStore(initial) {
       const curve = (stats.curve ?? []).map(point => ({ t: point.ts, v: point.equity }))
       const liveAccount = snapshot.venue?.live === true || liveData?.paper === false
       const livePositions = liveAccount && Array.isArray(remoteData?.positions) ? remoteData.positions : (liveAccount && Array.isArray(remoteData?.remotePositions) ? remoteData.remotePositions : [])
-      const bookPositions = Array.isArray(stats.book?.positions) ? stats.book.positions : (Array.isArray(stats.openPositions) ? stats.openPositions : [])
+      const bookPositions = Array.isArray(stats.book?.positions) && stats.book.positions.length ? stats.book.positions : (Array.isArray(stats.openPositions) ? stats.openPositions : [])
       const bookByKey = new Map(bookPositions.map(p => [String(p.key ?? ''), p]))
       const equity = liveAccount ? (Number.isFinite(remoteData?.equity) ? remoteData.equity : (Number.isFinite(remoteData?.available) ? remoteData.available : (stats.equity ?? 0))) : (stats.equity ?? 0)
       const sizingDial = (() => {
@@ -6347,6 +6347,182 @@ function TacticalPanel({ state, t, compact = false }) {
           h('div', { style: { fontSize: 9.5, color: MUTED, lineHeight: 1.6, wordBreak: 'break-word' } }, [hasTracks ? t('dual.shared') : '', dual && dual.liveReady === false ? t('dual.livePending') : '', dualRunning ? '' : t('dual.autoOff')].filter(Boolean).join(' '))))
     }
 
+    // ── 风控 & 仓位限制拨盘：全部限制可手动、带推荐值/说明/例子、保存后下一 tick 热生效 ──
+    const RISK_DIAL_GROUPS = [
+      { id: 'portfolio', title: '组合闸门（限制新开 / 总风险）' },
+      { id: 'risk', title: '风控触发与动作（负向 / 正向 / 冷却 / 冻结）' },
+      { id: 'sizing', title: '单标的 / 风险预算（配合上方「仓位拨盘」）' },
+    ]
+    const RISK_DIAL_ROWS = [
+      { id: 'maxPositions', group: 'portfolio', path: ['risk', 'maxPositions'], label: '最大同时持仓数', unit: '个', min: 1, max: 20, step: 1, scale: 1, rec: 6,
+        hint: '同时持仓上限（paper 引擎与组合 kernel 共用）；达到后新开被 max-positions 拒绝，不会自动平仓。', example: '现 5 个：调到 6 仍最多 6；调到 8 才允许第 6–8 个（仍受热度等闸门）。推荐 6。' },
+      { id: 'maxHeatPct', group: 'portfolio', path: ['risk', 'maxHeatPct'], label: '组合止损热度上限', unit: '%', min: 2, max: 20, step: 0.5, scale: 1, rec: 8,
+        hint: '组合止损热 = Σ每仓(到止损距离×数量) ÷ 权益；超过 → portfolio.block → 新开全拦；>75%上限还会把风险缩放 0.5。', example: '现 0.49U/5.98=8.2% > 8% 正是它拦新开；调到 9% 本条不拦（仍受其它闸门）；调到 7.5% 更严。推荐 8%。' },
+      { id: 'maxPortfolioNotionalPct', group: 'portfolio', path: ['risk', 'maxPortfolioNotionalPct'], label: '组合总名义上限', unit: '%权益', min: 50, max: 400, step: 10, scale: 1, rec: 150,
+        hint: '组合总名义/权益上限；超过→block 新开；与 maxGrossPct、maxLeverage 取较小值。', example: '现 2.44U/5.98=40.8%；150% 上限≈8.97U。要放到 200% 需同时把 maxGrossPct、maxLeverage 提到 ≥200%/2×。' },
+      { id: 'maxPerMarket', group: 'portfolio', path: ['risk', 'maxPerMarket'], label: '单市场最大持仓数', unit: '个', min: 1, max: 20, step: 1, scale: 1, rec: 8,
+        hint: '同一市场（crypto / us / cn 等）最多持仓数；超过后该市场新开被拒。', example: '现 crypto 5 个；调到 4 → 该市场不再加仓；调到 10 → 允许更多。推荐 8。' },
+      { id: 'maxSameSide', group: 'portfolio', path: ['risk', 'maxSameSide'], label: '同方向最大持仓数', unit: '个', min: 1, max: 20, step: 1, scale: 1, rec: 10,
+        hint: '做多或做空任一侧的最大持仓数；超过后同方向新开被拒（不自动平）。', example: '现空单 5 个；调到 4 → 不能加空；调到 12 → 可加。推荐 10。' },
+      { id: 'maxFactorHeatPct', group: 'portfolio', path: ['risk', 'maxFactorHeatPct'], label: '单因子/相关同向热度上限', unit: '%权益', min: 1, max: 12, step: 0.5, scale: 1, rec: 4,
+        hint: 'entryRoom：同一因子/相关同向共享的止损风险上限；决定单笔新开可用风险额度。', example: '权益 6U×4%=0.24U 共享额度；已用越多，新单 riskRoom 越小；调到 6% 可放宽。推荐 4%。' },
+      { id: 'maxSymbolPct', group: 'portfolio', path: ['sizing', 'maxSymbolPct'], label: '单标的保证金占用上限', unit: '%权益', min: 5, max: 50, step: 1, scale: 100, rec: 20,
+        hint: '单标的保证金占用 ≤ 权益×此%；×逐仓杠杆 = 该标的名义上限。', example: '20%×6U×10x=12U 名义上限；现最大 EIGEN 0.60U，未触发。调到 10%→6U 名义。' },
+      { id: 'maxGrossPct', group: 'portfolio', path: ['sizing', 'maxGrossPct'], label: '最大总敞口（名义/权益）', unit: '%', min: 50, max: 300, step: 10, scale: 100, rec: 150,
+        hint: 'sizeEntry 总名义上限；与 maxPortfolioNotionalPct、maxLeverage 取 min；超过→symbol/gross cap 截断或拒。', example: '150%×6U=8.97U；现 2.44U。调到 200% 需同时提 maxLeverage/组合总名义。' },
+      { id: 'maxLeverage', group: 'portfolio', path: ['sizing', 'maxLeverage'], label: '组合总杠杆上限（名义/权益）', unit: '×', min: 1, max: 5, step: 0.1, scale: 1, rec: 1.5,
+        hint: '组合总杠杆（名义/权益），不是逐仓杠杆；与 maxGrossPct、maxPortfolioNotionalPct 取 min。', example: '1.5×6U=8.97U 名义；调到 2× 且其它上限≥200% 才允许 12U 总名义。推荐 1.5×。' },
+      { id: 'minNotional', group: 'portfolio', path: ['sizing', 'minNotional'], label: '最小下单名义', unit: 'U', min: 1, max: 100, step: 1, scale: 1, rec: 25,
+        hint: '低于此名义→below-min-notional；小账户缩放：<20U 0.25U、20–100U 0.5U、100U+ min(此值,5%权益)。', example: '6U 实际门槛 0.25U；1000U 门槛 25U；把 25 调到 10 → 1000U 可下 10U 单。' },
+      { id: 'leverage', group: 'portfolio', path: ['leverage'], label: '逐仓杠杆倍数', unit: 'x', min: 1, max: 20, step: 1, scale: 1, rec: 10,
+        hint: '逐仓杠杆，只影响新开仓保证金/强平价；已有仓位不重算；越高保证金越少但强平越近。', example: '0.56U 名义 @10x=0.056U 保证金；20x=0.028U，但强平距离约减半。推荐 5–10x。' },
+      { id: 'entryThreshold', group: 'portfolio', path: ['entryThreshold'], label: '模型入场 conviction 阈值', unit: '', min: 0.10, max: 0.80, step: 0.01, scale: 1, rec: 0.24,
+        hint: 'model_primary / blend 的入场门槛；与模型自身高置信阈值(报告自带)是两回事；只影响新开。', example: '现 top conviction .754 > .24 入选；调到 .8 → 被挡；调到 .3 → 更多边际信号入选。推荐 .24。' },
+      { id: 'negAction', group: 'risk', path: ['risk', 'negative', 'action'], label: '负向风险动作', kind: 'select', options: ['derisk', 'freeze', 'notify', 'stop'], scale: 1, rec: 'derisk',
+        hint: '负向触发（回撤/速度/资金费/基差/regimeFlip）时：derisk 每次减半；freeze 暂停新开；notify 仅提示；stop 停本轮。减仓仍受「保留下限」。', example: '现 3 个 regimeFlip → derisk；改成 freeze → 不乱减仓但暂停新开 N 分钟；改成 notify → 只提示不减。推荐 derisk。' },
+      { id: 'negDrawdownPct', group: 'risk', path: ['risk', 'negative', 'drawdownPct'], label: '负向·回撤阈值', unit: '%', min: 0.2, max: 15, step: 0.1, scale: 1, rec: 2.5,
+        hint: '本轮权益从峰值回撤 ≥此% → 负向风险。', example: '现回撤 0.167% 未触发；调到 0.1% → 立刻触发（更敏感）；推荐 2.5%。' },
+      { id: 'negVelocityPct', group: 'risk', path: ['risk', 'negative', 'velocityPct'], label: '负向·3bar 速度阈值', unit: '%', min: 0.1, max: 10, step: 0.1, scale: 1, rec: 1.2,
+        hint: '最近 3 个点权益速度 ≤ −此% → 负向风险。', example: '现 −0.167% 未触发（阈值 −1.2%）；调到 0.1% → 会触发；推荐 1.2%。' },
+      { id: 'negFundingApr', group: 'risk', path: ['risk', 'negative', 'fundingApr'], label: '负向·资金费率阈值', unit: '%APR', min: 10, max: 500, step: 10, scale: 1, rec: 120,
+        hint: '持仓需付资金费且 |APR|≥此值 → 负向风险。', example: '现未触发；调到 10% 更容易减仓；推荐 120%。' },
+      { id: 'negBasisBps', group: 'risk', path: ['risk', 'negative', 'basisBps'], label: '负向·基差阈值', unit: 'bps', min: 5, max: 200, step: 5, scale: 1, rec: 45,
+        hint: '持仓 |基差|≥此 bps → 负向风险。', example: '现未触发；调到 5bps 更敏感；推荐 45bps。' },
+      { id: 'posAction', group: 'risk', path: ['risk', 'positive', 'action'], label: '正向风险动作', kind: 'select', options: ['notify', 'lock', 'freeze', 'stop'], scale: 1, rec: 'notify',
+        hint: '正向触发（利润回吐/衰竭）时：notify 仅提示；lock 锁半仓利润；freeze 暂停新开；stop 停本轮。', example: '现 notify；改 lock → 盈利回吐时自动锁半仓（部分减仓也受保留下限）。推荐 notify。' },
+      { id: 'posGivebackPct', group: 'risk', path: ['risk', 'positive', 'givebackPct'], label: '正向·回吐阈值', unit: '%', min: 0.1, max: 10, step: 0.1, scale: 1, rec: 1.2,
+        hint: '峰值利润回吐 ≥此% → 正向风险。', example: '需先达到 posArmPct 才启用；现未触发；推荐 1.2%。' },
+      { id: 'posArmPct', group: 'risk', path: ['risk', 'positive', 'armPct'], label: '正向·回吐保护启动阈值', unit: '%', min: 0.2, max: 20, step: 0.1, scale: 1, rec: 1.5,
+        hint: '本轮峰值利润 ≥此% 才启用回吐保护。', example: '峰值利润 1.5% 后才看回吐；现未达到；推荐 1.5%。' },
+      { id: 'cooldownMinutes', group: 'risk', path: ['risk', 'cooldownMinutes'], label: '风控减仓冷却', unit: '分钟', min: 0, max: 120, step: 5, scale: 1, rec: 20,
+        hint: 'derisk/lock 后冷却时长；期间不重复部分减仓（重启以账本最近 risk 交易继续计）；0=每个 tick 都可减（危险）。', example: '现 20 分钟；调到 5 → 更频繁减仓；调到 60 → 更少。推荐 20。' },
+      { id: 'freezeMinutes', group: 'risk', path: ['risk', 'freezeMinutes'], label: '风控冻结时长', unit: '分钟', min: 1, max: 240, step: 5, scale: 1, rec: 45,
+        hint: '负向 freeze / 极端模式 freezes 暂停新开时长；从下次触发起，不追溯已开始冻结。', example: '现 45 分钟；调到 10 → 暂停更短；调到 120 → 更长。推荐 45。' },
+      { id: 'brainFreezeMinutes', group: 'risk', path: ['risk', 'brainFreezeMinutes'], label: 'LLM 大脑冻结时长', unit: '分钟', min: 1, max: 240, step: 5, scale: 1, rec: 20,
+        hint: 'LLM overlay 返回 riskPosture=freeze 时暂停新开时长；仅 LLM 启用时；不影响风险冻结。', example: '现 20 分钟；未触发；调到 10 → 更短。推荐 20。' },
+      { id: 'riskPerTrade', group: 'sizing', path: ['sizing', 'riskPerTrade'], label: '基准单笔风险预算', unit: '%', min: 0.1, max: 10, step: 0.1, scale: 100, rec: 1,
+        hint: '有效风险 = max(本值, 小/中账户地板)；风险预算=权益×有效风险×regime×bias；影响风险硬上限/trace，自动目标仓位主要由 15% 目标决定。', example: '6U 时 1% 被 5% 地板盖住（无感）；把地板降到 2% 后本值 1% 仍被 2% 盖；把本值调到 3% 才生效。' },
+      { id: 'smallBookRiskPct', group: 'sizing', path: ['sizing', 'smallBookRiskPct'], label: '小账户(<20U)风险地板', unit: '%', min: 0, max: 20, step: 0.5, scale: 100, rec: 5,
+        hint: '权益<20U 时的风险预算地板；与 riskPerTrade 取 max。', example: '现 5%×6U=0.30U 风险预算；调到 3% → 0.18U（若基准≤3%）；影响硬上限/预算，不直接改 0.9U 目标名义。' },
+      { id: 'mediumBookRiskPct', group: 'sizing', path: ['sizing', 'mediumBookRiskPct'], label: '中账户(20–100U)风险地板', unit: '%', min: 0, max: 10, step: 0.5, scale: 100, rec: 2,
+        hint: '权益 20–100U 时的风险预算地板；与 riskPerTrade 取 max；当前 6U 不适用。', example: '50U 账户现按 2% 地板；调到 3% → 风险预算从 1U 变 1.5U（若基准≤3%）。推荐 2%。' },
+      { id: 'riskHardCapMult', group: 'sizing', path: ['sizing', 'riskHardCapMult'], label: '极端止损风险硬上限倍数', unit: '×有效风险', min: 1, max: 5, step: 0.5, scale: 1, rec: 2,
+        hint: '自动目标名义 ≤ 权益×有效风险×此倍数×entry/stopDistance；只压极宽止损，不常触发。', example: '6U×5%×2=0.60U 风险；20% 止损→名义≤3.0U；现目标 0.9U 不触发；调到 1× → 上限 1.5U 仍不触发。' },
+      { id: 'minPositionPct', group: 'sizing', path: ['sizing', 'minPositionPct'], label: '风控减仓保留下限', unit: '%权益', min: 1, max: 20, step: 1, scale: 100, rec: 5,
+        hint: '部分减仓后剩余名义 < max(0.1U, 权益×此值) → 跳过该次 derisk/lock；也是自动仓位下限与流动性不足跳过阈值。', example: '现 5%×5.98=0.30U；DOT 减半剩 0.28U<0.30 → 跳过（当前）；调到 4%→0.24U→允许减半，但仓位更小；调到 8%→0.48U→更早停止减仓。' },
+      { id: 'maxPositionPct', group: 'sizing', path: ['sizing', 'maxPositionPct'], label: '自动仓位目标上限', unit: '%权益', min: 10, max: 60, step: 1, scale: 100, rec: 30,
+        hint: '自动推荐目标的上限；手动拨盘独立（5–40%，不受此上限）。', example: '现 30%；当前 15% 目标未触顶；调到 10% → 自动目标最多 10%（约 0.6U）。推荐 30%。' },
+      { id: 'maxVolumeParticipationPct', group: 'sizing', path: ['sizing', 'maxVolumeParticipationPct'], label: '最大 24h 成交额参与比例', unit: '%', min: 0.01, max: 1, step: 0.01, scale: 100, rec: 0.05,
+        hint: '单笔名义 ≤ 24h 成交额×此比例；若上限 < 权益×minPositionPct → 跳过该标的（liquidity-too-low）。', example: '6U 无影响；10万U 账户遇 300万U 成交额×0.05%=1500U<5000U→跳过。调到 0.2%→6000U，可进但滑点风险↑。推荐 0.05%。' },
+    ]
+    const riskDialRead = (obj, path) => path.reduce((o, k) => (o == null ? undefined : o[k]), obj)
+    const riskDialWrite = (obj, path, value) => {
+      let cur = obj
+      for (let i = 0; i < path.length - 1; i++) { cur[path[i]] = cur[path[i]] && typeof cur[path[i]] === 'object' ? cur[path[i]] : {}; cur = cur[path[i]] }
+      cur[path[path.length - 1]] = value
+    }
+    function RiskControlsPanel({ state }) {
+      const snap = state.snapshot ?? {}
+      const stats = snap.stats ?? {}
+      const live = Boolean(snap.venue?.live)
+      const eqNow = live ? Number(snap.reconcile?.equity ?? stats.equity ?? 0) : Number(stats.equity ?? 0)
+      const totals = stats.book?.totals ?? {}
+      // Live book.positions can be empty while real OKX positions are still open
+      // (live state is remote-authoritative). Fall back to stats.openPositions /
+      // reconcile.remotePositions so the control center shows real count + heat.
+      const panelBook = Array.isArray(stats.book?.positions) && stats.book.positions.length ? stats.book.positions : (Array.isArray(stats.openPositions) ? stats.openPositions : [])
+      const liveRemoteCount = live && Array.isArray(snap.reconcile?.remotePositions) ? snap.reconcile.remotePositions.length : 0
+      const [controls, setControls] = React.useState(null)
+      const [draft, setDraft] = React.useState(null)
+      const [busy, setBusy] = React.useState(false)
+      const [msg, setMsg] = React.useState('')
+      const [err, setErr] = React.useState('')
+      const toDraft = (c) => {
+        const d = {}
+        for (const row of RISK_DIAL_ROWS) {
+          const raw = riskDialRead(c ?? {}, row.path)
+          if (row.kind === 'select') d[row.id] = raw ?? row.rec
+          else if (raw === undefined || raw === null || !Number.isFinite(Number(raw))) d[row.id] = row.rec
+          else d[row.id] = Number((Number(raw) * row.scale).toFixed(row.step < 0.01 ? 4 : row.step < 0.1 ? 2 : row.step < 1 ? 2 : 1))
+        }
+        return d
+      }
+      React.useEffect(() => {
+        let stop = false
+        readJson(`${API}/controls`).then(next => { if (!stop && next?.ok) { setControls(next); setDraft(toDraft(next)); } })
+          .catch(e => { if (!stop) setErr(String(e?.message ?? e)) })
+        return () => { stop = true }
+      }, [])
+      if (!draft) return h('div', { 'data-risk-controls': 'true', style: { fontSize: 10, color: MUTED, padding: '8px 10px', border: `1px dashed ${LINE}`, borderRadius: 9 } }, err ? `风控拨盘加载失败：${err}` : '风控 & 仓位限制拨盘加载中…（不阻塞其它页签）')
+      const maxHeat = Number(draft.maxHeatPct ?? 8)
+      const computedHeat = panelBook.reduce((sum, p) => {
+        const qty = Math.abs(Number(p.qty) || 0)
+        const px = Number(p.price ?? p.mark ?? p.entry) || 0
+        const stop = Number(p.stop)
+        if (!(qty > 0 && px > 0 && stop > 0)) return sum
+        return sum + Math.max(0, p.side === 'long' ? px - stop : stop - px) * qty
+      }, 0)
+      const heatPct = Number.isFinite(Number(totals.riskAtStopPct)) ? Number(totals.riskAtStopPct) : (eqNow > 0 ? computedHeat / eqNow * 100 : 0)
+      const openCount = live ? Math.max(liveRemoteCount, panelBook.length) : panelBook.length
+      const save = async () => {
+        setBusy(true); setMsg(''); setErr('')
+        try {
+          const payload = { risk: {}, sizing: {} }
+          for (const row of RISK_DIAL_ROWS) {
+            const v = draft[row.id]
+            const canonical = row.kind === 'select' ? v : Number(v) / (row.scale || 1)
+            if (row.path[0] === 'risk') riskDialWrite(payload.risk, row.path.slice(1), canonical)
+            else if (row.path[0] === 'sizing') riskDialWrite(payload.sizing, row.path.slice(1), canonical)
+            else payload[row.path[0]] = canonical
+          }
+          const res = await postJson('controls/apply', payload, 20000)
+          if (!res?.ok) throw new Error(res?.error ?? '保存失败')
+          setControls(res); setDraft(toDraft(res))
+          setMsg('已保存并热生效：下一 tick（≤约60秒）重新 loadConfig 后按新值计算；无需重启/重开仓；已有持仓不重算。')
+        } catch (e) { setErr(String(e?.message ?? e)) } finally { setBusy(false) }
+      }
+      const resetRec = () => {
+        const d = {}
+        for (const row of RISK_DIAL_ROWS) d[row.id] = row.kind === 'select' ? row.rec : row.rec
+        setDraft(d); setMsg('已填入推荐值（尚未保存；点“保存并热生效”才写入）。')
+      }
+      return h('details', { 'data-risk-controls': 'true', open: true, style: { marginTop: 2, border: `1px solid ${LINE}`, borderRadius: 10, background: 'var(--dsw-alias-bg-layer-1)', padding: '8px 10px' } },
+        h('summary', { style: { cursor: 'pointer', fontSize: 11.5, fontWeight: 700, color: INK } }, '风控 & 仓位限制拨盘 — 全部可手动（推荐值 + 说明 + 例子；保存后下一 tick 热生效，无需重启）'),
+        h('div', { style: { fontSize: 9.5, color: MUTED, lineHeight: 1.65, margin: '6px 0' } },
+          `当前 ${live ? '实盘' : '纸面'}权益 ${fmtMoney(eqNow)} U · 持仓 ${openCount} / ${draft.maxPositions} · 组合止损热 ${heatPct.toFixed(2)}% / 上限 ${maxHeat}% · `,
+          heatPct > maxHeat
+            ? h('b', { 'data-heat-block': 'true', style: { color: UP } }, `超限 → 新开仓会被 portfolio_block 拦住；调到 >${heatPct.toFixed(2)}% 或先降低热度才可开新仓。`)
+            : h('b', { 'data-heat-ok': 'true', style: { color: DOWN } }, '未超组合热度上限（仍可能受其它闸门/信号限制）。'),
+          h('div', { style: { marginTop: 4 } }, '每一项都能手动改：滑块 / 数字框 → 保存并热生效。默认值/推荐值只是建议，不是强制；调大额度或调低阈值会更激进，自己决定。保存后引擎在下一 tick（≤约60秒）重新读取 config；不自动平仓/不加仓已有持仓；冻结/冷却从下次触发起用新时长（已开始的倒计时不追溯）。'),
+          h('div', { style: { marginTop: 3 } }, '范围：组合闸门、风控触发/动作/冷却/冻结、单标的仓位与风险预算、逐仓杠杆、模型入场 conviction 阈值。模型自身高置信阈值（12h ≈0.1433，随模型/周期）来自模型报告，是另一回事；单标的 auto/手动目标仍用上方「仓位拨盘」。'),
+        ),
+        RISK_DIAL_GROUPS.map(g => h('div', { key: g.id, style: { marginTop: 8 } },
+          h('div', { style: { fontSize: 10.5, fontWeight: 700, color: BRAND, padding: '3px 0' } }, g.title),
+          h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(260px,1fr))', gap: 7 } },
+            RISK_DIAL_ROWS.filter(r => r.group === g.id).map(row => h('div', { key: row.id, 'data-control-row': row.id, style: { border: `1px solid ${LINE}`, borderRadius: 8, padding: '6px 8px', display: 'flex', flexDirection: 'column', gap: 4 } },
+              h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' } },
+                h('span', { style: { fontSize: 10, fontWeight: 650, color: INK } }, row.label),
+                h('span', { style: { fontSize: 8.5, color: MUTED } }, `推荐 ${row.rec}${row.unit ? ' ' + row.unit : ''}`),
+                h('span', { style: { marginLeft: 'auto', fontSize: 8.5, color: MUTED } }, row.id)),
+              row.kind === 'select'
+                ? h('select', { 'data-control-input': row.id, value: draft[row.id] ?? row.rec, onChange: e => setDraft(p => ({ ...p, [row.id]: e.target.value })), style: { fontSize: 10, padding: '3px 5px', borderRadius: 6, border: `1px solid ${LINE}`, background: 'var(--dsw-alias-bg-base)', color: INK } },
+                  (row.options ?? []).map(o => h('option', { key: o, value: o }, ({ derisk: 'derisk · 每次减半', freeze: 'freeze · 暂停新开', notify: 'notify · 仅提示', stop: 'stop · 停止本轮', lock: 'lock · 锁半仓利润' })[o] ?? o)))
+                : h('div', { style: { display: 'flex', alignItems: 'center', gap: 6 } },
+                  h('input', { type: 'range', 'data-control-input': row.id, min: row.min, max: row.max, step: row.step, value: draft[row.id], onChange: e => setDraft(p => ({ ...p, [row.id]: Number(e.target.value) })), style: { flex: 1, minWidth: 80, accentColor: BRAND } }),
+                  h('input', { type: 'number', 'data-control-number': row.id, min: row.min, max: row.max, step: row.step, value: draft[row.id], onChange: e => { const v = Number(e.target.value); if (Number.isFinite(v)) setDraft(p => ({ ...p, [row.id]: Math.max(row.min, Math.min(row.max, v)) })) }, style: { width: 58, fontSize: 10, textAlign: 'right', fontVariantNumeric: 'tabular-nums', padding: '2px 4px', borderRadius: 5, border: `1px solid ${LINE}`, background: 'var(--dsw-alias-bg-base)', color: INK } }),
+                  h('span', { style: { fontSize: 8.5, color: MUTED, minWidth: 26 } }, row.unit)),
+              h('div', { style: { fontSize: 8.7, color: MUTED, lineHeight: 1.5 } }, `影响：${row.hint}`),
+              h('div', { style: { fontSize: 8.7, color: MUTED, lineHeight: 1.5 } }, `例：${row.example}`),
+            ))))),
+        h('div', { style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', marginTop: 9 } },
+          h('button', { type: 'button', 'data-risk-controls-save': 'true', disabled: busy, onClick: () => { void save() }, style: { fontSize: 10.5, fontWeight: 650, padding: '5px 13px', borderRadius: 7, border: `1px solid ${BRAND}`, background: busy ? MUTED : BRAND, color: '#fff', cursor: busy ? 'wait' : 'pointer' } }, busy ? '保存中…' : '保存并热生效'),
+          h('button', { type: 'button', 'data-risk-controls-recommend': 'true', onClick: resetRec, style: { fontSize: 10, padding: '5px 10px', borderRadius: 7, border: `1px solid ${LINE}`, background: 'transparent', color: MUTED, cursor: 'pointer' } }, '填入推荐值（不自动保存）'),
+          h('span', { style: { fontSize: 9, color: MUTED } }, `改动后实时生效 = 下一 tick 生效；当前已有 ${openCount} 个${live ? '实盘' : '纸面'}仓不会被重算/重开。`),
+          msg ? h('span', { 'data-risk-controls-msg': 'true', style: { fontSize: 9.5, color: DOWN } }, msg) : null,
+          err ? h('span', { 'data-risk-controls-err': 'true', style: { fontSize: 9.5, color: UP } }, `失败：${err}`) : null),
+      )
+    }
+
     function DeskView({ state, t, running }) {
       const [tab, setTab] = useState('desk')
       return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
@@ -6366,6 +6542,7 @@ function TacticalPanel({ state, t, compact = false }) {
               h(AccountCard, { state, t }),
               state.review && !state.venue?.live ? h(ReviewCard, { review: state.review, t }) : h(SignalTable, { state, t })),
             state.review ? h(SignalTable, { state, t }) : null,
+            h(RiskControlsPanel, { state }),
             h('div', { style: { fontSize: 9.5, color: MUTED, border: `1px dashed ${LINE}`, borderRadius: 8, padding: '7px 9px' } }, '设置已移到右上角齿轮：菜单、专业/极简、AI 模型、交易所和交易参数都在那里。'),
             h(ExecutionTable, { state, t }),
             h(StrategyCard, { state, t })))

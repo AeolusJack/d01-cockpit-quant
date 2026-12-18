@@ -146,8 +146,13 @@ export function controlNeedsClassic(control, { hasModelSignal = false } = {}) {
 export function controlEntryThreshold(control, classicThreshold = 0.24) {
   const mode = control?.mode ?? null
   if (!mode) return classicThreshold
-  if (mode === 'blend') return control.blendThreshold ?? 0.24
-  if (MODEL_EXECUTION_MODES.has(mode)) return 0.24
+  // Human-tunable model conviction bar (control center dial). Keep the
+  // historical 0.24 when unset; blend keeps its own blendThreshold unless an
+  // explicit entryThreshold is configured.
+  const configured = Number(control?.entryThreshold)
+  const entryThreshold = Number.isFinite(configured) && configured >= 0.05 && configured <= 0.9 ? configured : null
+  if (mode === 'blend') return entryThreshold ?? control.blendThreshold ?? 0.24
+  if (MODEL_EXECUTION_MODES.has(mode)) return entryThreshold ?? 0.24
   return classicThreshold
 }
 

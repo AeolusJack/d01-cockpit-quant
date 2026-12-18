@@ -42,9 +42,11 @@ export const CONFIG_DEFAULTS = {
   // Position sizing envelope. `margin.leverage` decides the multiplier; these
   // cap how much one symbol and the whole book may occupy. The engine scales
   // the risk budget by the tape's regime before applying them.
-  sizing: { maxSymbolPct: 0.2, maxGrossPct: 1.5, minNotional: 25, maintenanceMarginRate: 0.005 },
+  sizing: { maxSymbolPct: 0.2, maxGrossPct: 1.5, minNotional: 25, maintenanceMarginRate: 0.005, positionMode: 'auto', singlePositionPct: 0.15, minPositionPct: 0.05, maxPositionPct: 0.30, maxVolumeParticipationPct: 0.0005, riskPerTrade: 0.01, smallBookRiskPct: 0.05, mediumBookRiskPct: 0.02, riskHardCapMult: 2, maxLeverage: 1.5 },
   fees: { takerBps: 4, slippageBps: 2, fundingAware: true },
   risk: {
+    maxPositions: 6, maxHeatPct: 8, maxPortfolioNotionalPct: 150, maxPerMarket: 8, maxSameSide: 10, maxFactorHeatPct: 4,
+    cooldownMinutes: 20, freezeMinutes: 45, brainFreezeMinutes: 20,
     negative: { action: 'derisk', drawdownPct: 2.5, velocityPct: 1.2, fundingApr: 120, basisBps: 45 },
     positive: { action: 'notify', givebackPct: 1.2, armPct: 1.5 },
   },
