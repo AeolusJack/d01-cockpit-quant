@@ -129,3 +129,9 @@ Invoke-WebRequest http://127.0.0.1:8787/health -UseBasicParsing
 - [YUANSHI-MACRO.md](YUANSHI-MACRO.md)、[RELEASE-NOTES-v1.0.55.md](RELEASE-NOTES-v1.0.55.md)：1.0.55 的元始训练室（宏观增强研究模型；65% 未达到，不改变线上 171257、不参与 paper）与发版说明。
 - [YUANSHI-MACRO-LIVE.md](YUANSHI-MACRO-LIVE.md)、[RELEASE-NOTES-v1.0.56.md](RELEASE-NOTES-v1.0.56.md)：1.0.56 的「上线与 7 天模拟盘」（独立研究账户、门控微调；warmup 为历史回放、当前 −6.59%、7 天最终结果未知；不改变主 D-01 paper/171257）与发版说明。
 - 1.0.56 上线/模拟盘截图：docs/demo/19-macro-live-7days.png（已上线 t-20261217-191516、阈值 0.1928419、权益 93,410.26/−6.59%、acc 52.1%、hc 52.0%@31.1%/204、自进化 1 accepted、round 54.7%→69.5%、holdout 128；截图是 1.0.56 最终版前后真实 run 画面，非收盘/最终成绩）。
+
+## 8. 1.0.57 更新：主引擎 engine=macro 与模型版本区
+
+1.0.57 起，元始宏观模型接成 D-01 主引擎 **engine=macro**：当前主 config 已切到 engine=macro, timeframe=4h, mode=primary, autoFallback=false, fallbackEngine=flat, stalePolicy=flatten，universe 只保留 BTC/ETH/SOL/BNB 四个宏观覆盖品种；主纸面已 reset 为 100,000、无仓无交易并 running（约 07:06Z→12-25 07:06Z；goals 999/999/168h/99999）。主引擎只吃 source='live' 的宏观 live 预测（warmup 永不进主交易信号），仅高置信（highConf && confidence>=0.1928419）且 deploy.active 才生成信号；下一 4h/8h 边界 2026-12-18T08:00Z（本地 16:00，grace→约 08:03Z），主纸面下一 tick 起使用，实际以 state 为准；截至 07:07Z 主纸面 signals/trades 仍为 0。**这是主纸面，不是实盘；实盘未启用**（无交易所密钥、	rading.mode=paper、无真实下单；同一 engine=macro 实盘路径已接，但不能写成“已实盘/已赚钱”）。
+
+模型版本区现在分两组：统一 3 个 ys-unified-*（171257 仍是 unified active，但主 config 已不是 yuanshi，切回才用 171257）与宏观组（当前部署 ys-macro-ft-20261218-064452 active；baseline 191405、历史 t-191516 archived；无统一 promote 按钮，由 deploy/微调门控管理）；engine=macro 时统一效果卡隐藏。截图：docs/demo/21-macro-main-engine-models.png（模型版本区）、docs/demo/22-macro-main-paper-running.png（主纸面运行，随后补）。独立元始宏观模拟盘仍在跑（pid 12580、warmup 656/656/96、eq 99,691.57/−0.31%、acc 56.10%、hc 57.76%@17.68%/116、经验 656）；它是独立 experiment/experience 账户，与主 paper 两本账；微调晋升→deploy 更新→主引擎下一 tick 用新版本；主纸面/实盘真实成交未回灌 experience；65% 仍未达；warmup 是历史回放，7 天最终未知。详见 [YUANSHI-MACRO-LIVE.md](YUANSHI-MACRO-LIVE.md)、[RELEASE-NOTES-v1.0.57.md](RELEASE-NOTES-v1.0.57.md)。

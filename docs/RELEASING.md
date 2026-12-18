@@ -1,6 +1,6 @@
 # 发版手册
 
-> 面向维护者。当前桌面安装版是 **1.0.56**（2026-12-18 发布，latest）；1.0.55、1.0.54、1.0.53 的安装包与更新说明保留作对照。1.0.56 的构建数字、实测与上线/模拟盘说明见 `docs/RELEASE-NOTES-v1.0.56.md` 与 [GitHub Release v1.0.56](https://github.com/AeolusJack/d01-cockpit-quant/releases/tag/v1.0.56)；`1.0.55` 见 [RELEASE-NOTES-v1.0.55.md](RELEASE-NOTES-v1.0.55.md)，`1.0.54` 见 [RELEASE-NOTES-v1.0.54.md](RELEASE-NOTES-v1.0.54.md)。
+> 面向维护者。当前桌面安装版是 **1.0.57**（2026-12-18 发布，latest）；1.0.56、1.0.55、1.0.54、1.0.53 的安装包与更新说明保留作对照。1.0.57 的构建数字、实测与主引擎 `engine=macro` 说明见 `docs/RELEASE-NOTES-v1.0.57.md` 与 [GitHub Release v1.0.57](https://github.com/AeolusJack/d01-cockpit-quant/releases/tag/v1.0.57)；`1.0.56` 见 [RELEASE-NOTES-v1.0.56.md](RELEASE-NOTES-v1.0.56.md)，`1.0.55` 见 [RELEASE-NOTES-v1.0.55.md](RELEASE-NOTES-v1.0.55.md)，`1.0.54` 见 [RELEASE-NOTES-v1.0.54.md](RELEASE-NOTES-v1.0.54.md)。
 > 桌面安装、更新状态机、代理、Release 资产实测细节见 [WINDOWS-APP.md](WINDOWS-APP.md) 第 11–14 节；运行环境与回退说明见 [RUNTIME-COMPATIBILITY.md](RUNTIME-COMPATIBILITY.md)。
 
 ## 1. 版本和名字
@@ -118,7 +118,14 @@
 
 ## 7. 发布记录
 
-### 1.0.56（当前 latest）
+### 1.0.57（当前 latest）
+
+- 交付安装包：`D-01-Cockpit-Setup-1.0.57.exe`，**115,505,805 字节**，SHA-256 `C4BA2B6C3B4F5F6DA45AFFC070F8C6458DEC4AE624A7A1F07725D3AB85850E8A`；blockmap 121,356 字节 / `EBABEA31BEF9BC58502A92CFDCD4510688D6D5E2C543BC77576A8E238728193D`；`latest.yml` 356 字节 / `0E1844B97729CC00256809BED072DDECECE6F040F218A4263826D1A5E79425FF`、sha512 `V1vgO5J8PzXKbsJgYPHgt0JNJtDKlbK6MXopGwcgqQI79JuWXorX7LddsPy19xtDSUg6JAVPW2+rRTmM39xCMQ==`、`size 115505805`、`releaseDate 2026-12-18T07:04:09.139Z`。Release `v1.0.57` 为 latest（非 draft、非 prerelease；当前已上传三个安装资产，文档/截图由 lead 补）；`v1.0.56` Release 保留。桌面/下载已放最终 1.0.57（旧 1.0.56 从这两处移除）。
+- **1.0.56 → 1.0.57 应用内更新（已实测）**：07:05:30–07:05:41 下载 100% → 07:05:42 installing → 07:05:52 `updater ready: current=1.0.57`；新 PID 33504，随后 CDG 重启 38268；CUDA、`/health`、7 天 live 未中断。
+- 1.0.57 内容：主引擎 `engine=macro` 接入（只吃 `source='live'` 高置信宏观 live 预测；warmup 不进主交易信号；覆盖 BTC/ETH/SOL/BNB）；模型版本区显示统一 3 个 + 宏观组（当前部署 `ys-macro-ft-20261218-064452`；baseline `191405`、历史 `ft-191516` archived；无统一 promote 按钮）；主 D-01 纸面已切 macro 并运行（`4h`、4 品种、`paper`、100,000、无仓无交易；goals 999/999/168h/99999；07:06:30Z→约 12-25 07:06Z；07:07:17 tick signals 0）；**实盘未启用**（无交易所密钥、paper、无真实下单；同一 `engine=macro` 实盘路径已接）；独立宏观模拟盘仍跑（pid 12580、ticks 48+、warmup 656/656/96、eq 99,691.57/−0.31%、acc 56.10%、hc 57.76%@17.68%/116）；下一 4h/8h 边界 08:00Z（本地 16:00，grace→约 08:03Z）；65% 未达、warmup 为历史回放、7 天最终未知。详见 [RELEASE-NOTES-v1.0.57.md](RELEASE-NOTES-v1.0.57.md) 与 [YUANSHI-MACRO-LIVE.md](YUANSHI-MACRO-LIVE.md)。
+- 验证（lead 口径，以最终测试/CI 为准）：`yuanxi-macro-engine` 7/7、`yuanxi-ui` 27/27、`yuanxi-scripts` 6/6、`yuanxi-macro-platform` 12/12、key suite 68/68；全量 Node 约 455/454 pass/1 fail（旧 Windows symlink 环境用例）；macro Python 20/20；`client.js` bundle `--check` up to date。截图 `docs/demo/21-macro-main-engine-models.png`（宏观组/当前部署）、`22-macro-main-paper-running.png`。`WINDOWS-APP.md` 仍为 1.0.56 时期内容，本轮未改（desktop-dev 负责）。
+
+### 1.0.56（上一版）
 
 - 交付安装包：`D-01-Cockpit-Setup-1.0.56.exe`，**115,495,479 字节**，SHA-256 `6D219D5019B4CC8FDCC31E972AB5B4DAED14958067ABA4BEB59D2D78D33F9300`；blockmap 121,381 字节 / `39D29EE768E13526174B3EA6C7A19FC34AAF8FCDC771CC777662BACE1CFB9277`；`latest.yml` 356 字节 / `E374C75FC50055F4E1A3EC682537DCE434CE5AC8296CCE12E8D45AF1B813124C`、sha512 `9AlGb5JPHrj6PbZLnfV55GXl3ro1gBtryJfsNFmM+bLHcOka0MahYcvMemlFX39FUKwPYGN/7cQMqZd8bX3Cew==`、`size 115492059`、`releaseDate 2026-12-18T06:46:54.269Z`。Release `v1.0.56` 为 latest（非 draft、非 prerelease）；`v1.0.55` 保留。桌面/下载最终为 1.0.56（旧 1.0.55 移除）。
 - **1.0.55 → 1.0.56 应用内更新（已实测）**：19:16:51 下载 100% → 19:16:53 安装 → 重启为 1.0.56（PID 9500 / 重启后 18656）；`/health` 的 `device=cuda`、171257 保留；7 天 live 进程继续运行。

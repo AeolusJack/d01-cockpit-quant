@@ -37,7 +37,7 @@
 - 之前元始页「模型版本」只显示 unified registry 的 `ys-unified-*`；1.0.57 起 `yuanxi.models`/`macroModels` 同时包含宏观版本，分两组显示：统一模型（3 个 `ys-unified-*`）与**宏观模型**（`kind:'macro'`，标题“宏观研究模型 · 主引擎当前部署”）。
 - 当前宏观组：`ys-macro-ft-20261218-064452`（active·当前部署）、`ys-macro-20261217-191405`（baseline，archived）、`ys-macro-ft-20261217-191516`（archived）；显示父版本/创建时间/profiles/门控。`engine=macro` 时统一效果卡隐藏；模型版本卡仍显示统一列表（3 个）+ 宏观组。
 - 宏观版本**没有**统一的晋升/回退/拒绝按钮：部署与晋升由训练室「上线/微调」+ 独立 holdout 门控管理（`deploy.json`/`evolution.json`）；`manual refresh`/`start training`/`promote`/`reject` 对 macro 结构化拒绝（macro 版本由 deploy/微调门控管理）。
-- 截图：`docs/demo/21-macro-main-engine-models.png`（模型版本区：统一 3 个 + 宏观组/当前部署）；`docs/demo/22-macro-main-paper-running.png` 随后补（lead 提供）。
+- 截图：`docs/demo/21-macro-main-engine-models.png`（模型版本区：统一 3 个 + 宏观组/当前部署）；`docs/demo/22-macro-main-paper-running.png`（lead 提供）。
 
 ## 3. 实盘：同 `engine=macro` 已接，但目前没有真实下单
 
@@ -71,13 +71,13 @@
 - 路由：`GET /d01/api/yuanxi/macro/status`；`POST /d01/api/yuanxi/macro/{deploy,live/start,live/stop,finetune}`；`POST /d01/api/yuanxi/config` 接受 `engine:'macro'`。`yuanxi` 状态里 `engine`、`macro`（部署/目标/预测覆盖等）随 `engine=macro` 更新。
 - 脚本：`scripts/start-yuanshi-paper.ps1 -Engine macro`（ValidateSet 已加 macro；保留 UTF-8 BOM；仍拒绝 `trading.mode=live`，实盘走 app 原流程，同一 `engine=macro` 自动生效）；`yuanshi-control.mjs --engine macro` 分支不训练/不刷新/不启动 `yuanxi_service`；`rules` 仍跳过；`.sh` 透传；`yuanshi-paper-runner.mjs` macro tick 20s；`start-yuanshi-paper.ps1 -Engine macro` 默认 timeframe/horizon 按 `config`（当前 4h）。
 - 状态文件：主 config `state/config.json`、主纸面 `state/paper.json`；宏观 `state/yuanxi/macro/{deploy.json,report.json,evolution.json,models/,live/{status.json,run.json,stop.flag,log.jsonl,forecasts.jsonl,outcomes.jsonl,ledger.json,state.json},experience/}`；统一 `state/yuanxi/service/unified/`。快照 `data/yuanxi-macro/live_snapshot/`。
-- 截图：`docs/demo/21-macro-main-engine-models.png`（宏观组 + 主引擎当前部署）；`docs/demo/22-macro-main-paper-running.png` 随后补。19/20 是 1.0.56 独立模拟盘时期截图，历史保留。
+- 截图：`docs/demo/21-macro-main-engine-models.png`（宏观组 + 主引擎当前部署）；`docs/demo/22-macro-main-paper-running.png`。19/20 是 1.0.56 独立模拟盘时期截图，历史保留。
 
 ## 7. 与统一模型/171257 的边界（1.0.57）
 
 - `ys-unified-20261217-171257` 仍是 unified registry 的 active（171127/171221 archived；active map `4h|1/8h|1/12h|1` 未变）；当前主 config `engine=macro`，所以主纸面/实盘不再用 171257，改用 deploy 指向的宏观模型（当前 `ys-macro-ft-20261218-064452`）。切回 `engine=yuanshi` 时 171257 仍可用；`engine=macro` 下统一效果卡隐藏、统一模型不参与主决策。
 - 主纸面使用宏观预测的 `highConf` 高置信子集；仍走 D-01 的风险、仓位、止盈/止损/时长/最多笔数与账本；`universe` 只 4 个 macro 覆盖品种。当前目标 `profitPct:999/lossPct:999/hours:168/maxTrades:99999` 表示约 7 天持续运行、不设小额止盈止损；风控层仍在。
-- 独立模拟盘不写主 `paper.json`；主纸面不读独立 `ledger.json` 下单；两套账本不要混用/相加。宏观模拟盘的经历/回放结果不等于主纸面或实盘成绩。
+- 独立模拟盘不写主 `paper.json`；主纸面不读独立 `ledger.json` 下单；两套账本不要混用/相加。宏观模拟盘的经验/回放结果不等于主纸面或实盘成绩。
 - 实盘路径与纸面同一 `engine=macro`，但未配置密钥/未切 live；**没有真实成交**。主纸面/实盘真实成交未回灌 experience；“实盘反馈闭环已完成”不成立。
 
 ## 8. 验证与复现（截至 2026-12-18 07:0xZ；UTC 时间）
@@ -85,6 +85,6 @@
 - 1.0.57 已于 07:04Z 发布为 latest；1.0.56→1.0.57 应用内更新已实测（07:05:30–07:05:41 下载 100% → 07:05:42 installing → 07:05:52 `updater ready: current=1.0.57`；PID 33504，随后 CDG 重启 38268；CUDA/health/7 天 live 未中断）。资产/哈希见 [RELEASE-NOTES-v1.0.57.md](RELEASE-NOTES-v1.0.57.md)。
 - 主纸面：07:06:30Z 启动，`runId=8c2c4dfb-d119-4b9f-adf8-55439c1a8dd9`、`status=running`、equity 100,000、无仓无交易；07:07:17 tick `engine=macro`、signals=0；下一 live 边界 08:00Z，主纸面下一 tick 起使用（实际结果以 state 为准）。
 - 独立 loop：pid 12580、running、ticks 48+、`lastError=null`、deploy `ys-macro-ft-20261218-064452`；当前 warmup 656/656/96、eq 99,691.57（−0.31%）、acc 56.10%、hc 57.76%@17.68%（116）、经验 656。
-- 测试（lead 口径，以最终测试/CI 为准）：`tests/yuanxi-macro-engine.test.mjs` 7/7、`yuanxi-ui.test.mjs` 27/27、`yuanxi-scripts` 6/6、`yuanxi-macro-platform` 12/12、key suite 68/68；全量非 UI yuanxi 118/118；全量 Node 约 448/446 pass/2 fail（1 个旧 Windows symlink 环境失败；最终以 lead 最终全量/CI 为准）；macro Python 20/20（macro 10 + live 10）。bundle `client.js` `--check` up to date。
+- 测试（lead 口径，以最终测试/CI 为准）：`tests/yuanxi-macro-engine.test.mjs` 7/7、`yuanxi-ui.test.mjs` 27/27、`yuanxi-scripts` 6/6、`yuanxi-macro-platform` 12/12、key suite 68/68；全量非 UI yuanxi 118/118；全量 Node 约 455/454 pass/1 fail（1 个旧 Windows symlink 环境失败；最终以 lead 最终全量/CI 为准）；macro Python 20/20（macro 10 + live 10）。bundle `client.js` `--check` up to date。
 - 复现/检查：`node scripts/yuanshi-macro-train.mjs status|live-status`；`python tools/yuanshi_macro/live.py status --json`；`GET /d01/api/yuanxi/status` 看 `engine=macro`、macro 覆盖与 signals；看 `state/paper.json`、`state/yuanxi/macro/live/{forecasts,outcomes,ledger}`。1.0.56 事故与修复见 [INCIDENT-2026-12-18-MACRO-LIVE.md](INCIDENT-2026-12-18-MACRO-LIVE.md)。
 - 1.0.57 的安装包/更新与限制见 [RELEASE-NOTES-v1.0.57.md](RELEASE-NOTES-v1.0.57.md)；发版流程见 [RELEASING.md](RELEASING.md)；无 GPU/CPU/回退见 [RUNTIME-COMPATIBILITY.md](RUNTIME-COMPATIBILITY.md)。

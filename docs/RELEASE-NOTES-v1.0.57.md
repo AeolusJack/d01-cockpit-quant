@@ -32,7 +32,7 @@
 **模型版本区：统一 + 宏观两组**
 
 - 之前元始页只显示 unified registry 的 3 个 `ys-unified-*`；1.0.57 起 `yuanxi.models`/`macroModels` 同时包含宏观版本，`kind:'macro'`，标题“宏观研究模型 · 主引擎当前部署”。当前宏观组：`ys-macro-ft-20261218-064452`（active·当前部署）、`ys-macro-20261217-191405`（baseline archived）、`ys-macro-ft-20261217-191516`（archived）；显示父版本/创建时间/profiles/门控。**没有统一的晋升/回退/拒绝按钮**；`engine=macro` 时统一效果卡隐藏，统一模型列表（3 个）仍显示。
-- 统一模型 `ys-unified-20261217-171257` 仍是 unified active（171127/171221 archived）；但当前主 config 已不在 `yuanshi`（见下），主引擎使用 deploy 指向的宏观模型。切回 `engine=yuanshi` 时 171257 仍可用。截图 `docs/demo/21-macro-main-engine-models.png`；`22-macro-main-paper-running.png` 随后补。
+- 统一模型 `ys-unified-20261217-171257` 仍是 unified active（171127/171221 archived）；但当前主 config 已不在 `yuanshi`（见下），主引擎使用 deploy 指向的宏观模型。切回 `engine=yuanshi` 时 171257 仍可用。截图 `docs/demo/21-macro-main-engine-models.png`；`22-macro-main-paper-running.png`。
 
 **当前运行状态（2026-12-18 07:06Z 左右）**
 
@@ -54,8 +54,8 @@
 ## 验证
 
 - **1.0.56 → 1.0.57 应用内更新（已实测）**：07:05:30–07:05:41 下载 100% → 07:05:42 installing → 07:05:52 `updater ready: current=1.0.57`；新 PID 33504，随后 CDG 重启 38268；CUDA、`/health`、7 天 live 未中断。
-- 测试（lead 口径，以最终测试/CI 为准）：`tests/yuanxi-macro-engine.test.mjs` 7/7、`tests/yuanxi-ui.test.mjs` 27/27、`yuanxi-scripts` 6/6、`yuanxi-macro-platform` 12/12、key suite 68/68；全量非 UI yuanxi 118/118；全量 Node 约 **448/446 pass/2 fail**（1 个旧 Windows symlink 环境失败；最终以 lead 最终全量/CI 为准）；macro Python 20/20（macro 10 + live 10）；`client.js` bundle `--check` up to date（901,648 字节 / 851,163 chars）。
-- 真实状态：主纸面 100,000 无仓、07:07:17 tick signals 0；独立 loop pid 12580 / ticks 48+ / eq 99,691.57 / acc 56.10% / hc 57.76%@17.68%（116）；均见 `state/` 与 `data/yuanxi-macro/LIVE.md`；截图 21、22（22 随后补）。
+- 测试（lead 口径，以最终测试/CI 为准）：`tests/yuanxi-macro-engine.test.mjs` 7/7、`tests/yuanxi-ui.test.mjs` 27/27、`yuanxi-scripts` 6/6、`yuanxi-macro-platform` 12/12、key suite 68/68；全量非 UI yuanxi 118/118；全量 Node 约 **455/454 pass/1 fail**（1 个旧 Windows symlink 环境失败；最终以 lead 最终全量/CI 为准）；macro Python 20/20（macro 10 + live 10）；`client.js` bundle `--check` up to date（901,648 字节 / 851,163 chars）。
+- 真实状态：主纸面 100,000 无仓、07:07:17 tick signals 0；独立 loop pid 12580 / ticks 48+ / eq 99,691.57 / acc 56.10% / hc 57.76%@17.68%（116）；均见 `state/` 与 `data/yuanxi-macro/LIVE.md`；截图 21、22。
 
 ## 已知限制
 

@@ -347,12 +347,12 @@ node scripts\yuanshi-control.mjs train-unified --timeframes 3m,15m,1h,12h --hori
 
 | 项 | 值 | 说明 |
 | --- | --- | --- |
-| 引擎（`yuanxi.engine`） | `yuanshi`、`mtf`、`ys`、`rules` | `yuanshi` 是统一模型，当前默认；`mtf`/`ys` 是旧模型；`rules` 是 D-01 经典规则策略，不调用模型 |
+| 引擎（`yuanxi.engine`） | `yuanshi`、`mtf`、`ys`、`rules`、`macro` | `yuanshi` 是统一模型（出厂默认）；`mtf`/`ys` 是旧模型；`rules` 是 D-01 经典规则策略，不调用模型；`macro` 是元始宏观模型（1.0.57 新增；当前主 config 已由 `yuanshi` 切到 `macro`） |
 | 旧引擎别名 | `unified` | 旧配置/旧脚本里的 `engine=unified` 仍可读，归一化为 `yuanshi`；新文档与新配置写 `yuanshi` |
 | 统一模型版本 | `ys-unified-YYYYMMDD-HHMMSS`（如 `ys-unified-20261217-171257`） | 模型家族/训练版本前缀，不改；注册表仍在 `<home>/unified/` |
 | 模型 API 与类型 | `/v1/unified/*`、`kind:"unified"`、`unified_active` | 指模型家族/接口，不改；`unified_active` 是 active profile 数 |
 | 训练命令/脚本 | `yuanshi-unified-train.ps1`、`train-unified`、`POST /d01/api/yuanxi/unified/train` | 命名词干是模型家族，不改 |
-| 出厂默认 | `yuanxi.enabled=false`、`engine=yuanshi`、`autoFallback=true`、`fallbackEngine=rules` | 1.0.54 起 `engine` 默认由 `ys` 改为 `yuanshi`；`enabled` 仍默认关闭，启用后才生效 |
+| 出厂默认 | `yuanxi.enabled=false`、`engine=yuanshi`、`autoFallback=true`、`fallbackEngine=rules` | 1.0.54 起 `engine` 默认由 `ys` 改为 `yuanshi`；`enabled` 仍默认关闭。**1.0.57 当前主 config 已实际切到 `engine=macro`（主纸面采用宏观模型）；出厂默认值与当前运行配置是两回事** |
 
 - 元始页会把“引擎 `yuanshi`”和“统一模型版本 `ys-unified-…`”分开展示，不再出现两个 `unified` 并列。训练脚本/`yuanshi-control` 写配置时写 `engine=yuanshi`；`start-yuanshi-paper.ps1` 默认 `-Engine yuanshi`（旧 `-Engine unified` 作为别名仍接受）。
 - `engine=unified` 的历史 config、`engine=unified` 的旧说明/旧脚本调用不用手改；D-01 读入后按 `yuanshi` 运行。旧 `ys`、`mtf` 配置不变。
@@ -388,3 +388,11 @@ node scripts\yuanshi-control.mjs train-unified --timeframes 3m,15m,1h,12h --hori
 ## 17. 上线与 7 天宏观模拟盘（1.0.56）
 
 1.0.56 的元始训练室新增「上线与 7 天模拟盘」：把宏观研究模型部署到它**自己的独立模拟账户**并跑 7 天 UTC 边界模拟盘，支持手动/自动门控微调。它使用 state/yuanxi/macro/live/ledger.json、orecasts.jsonl、outcomes.jsonl、experience/、evolution.json；**不与主 D-01 state/paper.json 混用、不真实下单、不改变线上 171257/active map/主纸面**；“上线”只是让宏观模拟盘使用部署的 MacroCNN。真实 run 的 warmup 回放为 656 预测/149 笔模拟交易、权益 100,000→93,410.26（−6.59%）、acc 52.13%、高置信 51.96%@31.10%；首轮门控微调 ACCEPTED（holdout 128；0.5469→0.6953），部署切到 ys-macro-ft-20261217-191516；warmup 是历史回放，live 交易到 19:16Z 为 0，7 天最终结果未知，65% 目标未达。进程不保活、7 天后需重新上线/启动。详见 [YUANSHI-MACRO-LIVE.md](YUANSHI-MACRO-LIVE.md) 与 [RELEASE-NOTES-v1.0.56.md](RELEASE-NOTES-v1.0.56.md)。
+## 18. 主引擎 engine=macro 与模型版本（1.0.57）
+
+1.0.57 起元始宏观模型接成 D-01 主引擎 **engine=macro**。engine=macro 时主 D-01 的纸面/实盘路径使用 state/yuanxi/macro/deploy.json 指向的宏观模型（当前 ys-macro-ft-20261218-064452），**只吃 source='live' 的宏观 live 预测**；warmup 永不进主交易信号；只覆盖 BTC/ETH/SOL/BNB；仅 highConf===true && confidence>=deploy.threshold（0.1928419）且 deploy.active 时生成信号；size=sign×clamp(0.30+0.60×confidence,0.30,0.60)，entryMs=slot（宏观预测 slot−1ms），alidUntilMs=slot+span+grace。无 live/非高置信 → covered 4、无 signal、stalePolicy=flatten；当前 utoFallback=false/allbackEngine=flat，不回退 ules；engine=macro 不启动 yuanxi_service、不训练/刷新该服务。
+
+- **当前主 config**：enabled=true, engine=macro, timeframe=4h, horizonBars=1, mode=primary, autoFallback=false, fallbackEngine=flat, stalePolicy=flatten；universe=[BTCUSDT,ETHUSDT,SOLUSDT,BNBUSDT]；	rading.mode=paper；主 paper 已 reset 为 100,000、无仓无交易，session running（约 07:06Z→12-25 07:06Z，goals 999/999/168h/99999）。**这是主纸面，不是实盘；实盘尚未启用**（无交易所密钥、paper、无真实下单；同一 engine=macro 的实盘路径已接，但不能写成“已实盘/已赚钱”）。下一 live 4h/8h 边界 2026-12-18T08:00Z（本地 16:00，grace→约 08:03Z），主纸面下一 tick 起使用；实际以 state 为准。
+- **统一模型 171257 仍是 unified active**（171127/171221 archived；active map 4h|1/8h|1/12h|1 未变）；但当前主 config 已不在 yuanshi，主引擎使用 deploy 指向的宏观模型。切回 engine=yuanshi 时 171257 仍可用；engine=macro 时统一效果卡隐藏，统一模型不参与主决策。
+- **模型版本区**：yuanxi.models/macroModels 现同时包含宏观版本（kind:'macro'）：当前部署 ys-macro-ft-20261218-064452（active）、baseline ys-macro-20261217-191405（archived）、历史 ys-macro-ft-20261217-191516（archived）；显示父版本/创建时间/profiles/门控。宏观版本**没有统一的晋升/回退/拒绝按钮**；由 deploy/evolution.json 与微调 holdout 门控管理（manual refresh/start training/promote/eject 对 macro 拒绝）。engine=macro 下统一列表（3 个 ys-unified-*）仍显示，另有“宏观研究模型 · 主引擎当前部署”组。
+- 独立元始宏观模拟盘仍跑（pid 12580；deploy t-20261218-064452；当前快照 warmup 656/656/96 trades、eq 99,691.57（−0.31%）、acc 56.10%、hc 57.76%@17.68%（116）、经验 656；下一 live 边界 08:00Z）；它是独立 experiment/experience 账户，与主 state/paper.json 两本账。微调晋升 → deploy 更新 → 主引擎下一 tick 用新版本；**主纸面/实盘真实成交、滑点、手续费未回灌 experience**（当前经验为独立 loop 同信号固定 1-bar 结果），真实反馈闭环未完成。**65% 仍未达**；warmup 是历史回放、独立模拟当前为负收益；7 天最终未知；不保证盈利/越用越强。详见 [YUANSHI-MACRO-LIVE.md](YUANSHI-MACRO-LIVE.md)、[RELEASE-NOTES-v1.0.57.md](RELEASE-NOTES-v1.0.57.md)。
