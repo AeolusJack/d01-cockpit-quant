@@ -42,7 +42,7 @@ export const CONFIG_DEFAULTS = {
   // Position sizing envelope. `margin.leverage` decides the multiplier; these
   // cap how much one symbol and the whole book may occupy. The engine scales
   // the risk budget by the tape's regime before applying them.
-  sizing: { maxSymbolPct: 0.2, maxGrossPct: 1.5, minNotional: 25, maintenanceMarginRate: 0.005, positionMode: 'auto', singlePositionPct: 0.15, minPositionPct: 0.05, maxPositionPct: 0.30, maxVolumeParticipationPct: 0.0005, riskPerTrade: 0.01, smallBookRiskPct: 0.05, mediumBookRiskPct: 0.02, riskHardCapMult: 2, maxLeverage: 1.5, profitLockEnabled: true, profitLockTriggerPct: 20, profitLockRatioPct: 50 },
+  sizing: { maxSymbolPct: 0.2, maxGrossPct: 1.5, minNotional: 25, maintenanceMarginRate: 0.005, positionMode: 'auto', singlePositionPct: 0.15, minPositionPct: 0.05, maxPositionPct: 0.30, maxVolumeParticipationPct: 0.0005, riskPerTrade: 0.01, smallBookRiskPct: 0.05, mediumBookRiskPct: 0.02, riskHardCapMult: 2, maxLeverage: 1.5, profitLockEnabled: true, profitLockTriggerPct: 20, profitLockRatioPct: 50, manualNotionalUsd: 0 },
   fees: { takerBps: 4, slippageBps: 2, fundingAware: true },
   risk: {
     maxPositions: 6, maxHeatPct: 8, maxPortfolioNotionalPct: 150, maxPerMarket: 8, maxSameSide: 10, maxFactorHeatPct: 4,
@@ -56,6 +56,13 @@ export const CONFIG_DEFAULTS = {
     usSizeMult: 0.7, usThresholdAddPct: 3, usStopWidenPct: 120, usChaseGuardAtr: 2,
     weekendModeEnabled: true, weekendSizeMult: 0.85, weekendRsiLow: 32, weekendRsiHigh: 68, weekendBoostPct: 5,
     volumeRetestEnabled: true, volumeSpikeMult: 1.8, volumeProxyAtr: 1.6, volumeRetestMinPct: 0.15, volumeRetestMaxPct: 1.2, volumeRetestBoostPct: 5,
+  },
+  // Long/short balance + hedge tilt + market allocation (crypto vs US/other).
+  balance: {
+    enabled: true, maxSideSharePct: 70, maxNetExposurePct: 60, minBalancePositions: 4,
+    hedgeBoostPct: 5, hedgeSizeMultPct: 100,
+    cryptoWeight: 1, usWeight: 1.1, otherWeight: 0.9,
+    cryptoMaxSharePct: 70, usMaxSharePct: 70, otherMaxSharePct: 40,
   },
   // Rule library tuning: which built-in rules are off, and per-rule weight nudges.
   strategies: {

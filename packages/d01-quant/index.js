@@ -12,6 +12,7 @@
 import { snapshot as quantSnapshot, setError as setQuantError, catalogOf, recoveryStatus, recoverExecution, closePaper, closePaperShadow, stopPaperShadow, lastGood, runControlView as engineRunControlView, resumeIfNeeded, resetReconcile, UNIVERSE, defOf, libraryDefinitions } from './quant/engine.js'
 import { normalizeUniverseKeys } from './quant/yuanxi/market.js'
 import { evaluatePlaybook } from './quant/playbook.js'
+import { evaluateBalance } from './quant/balance.js'
 import { buildDualView, dualEnabled, migratePaperToShadow, shadowFiles, PAPER_SESSION_FILE } from './quant/dual.js'
 import { liveTradingReadiness } from './quant/models/contracts.mjs'
 import { resolveControlConfig, toStoredControlConfig } from './quant/yuanxi/arbitration.js'
@@ -1814,7 +1815,7 @@ export function apply(ctx) {
     }
     endpoint('controls', async () => {
       const c = loadConfig()
-      return { ok: true, risk: c.risk ?? {}, sizing: c.sizing ?? {}, playbook: c.playbook ?? {}, leverage: Number(c.margin?.leverage ?? 1),
+      return { ok: true, risk: c.risk ?? {}, sizing: c.sizing ?? {}, playbook: c.playbook ?? {}, balance: c.balance ?? {}, leverage: Number(c.margin?.leverage ?? 1),
         entryThreshold: Number(c.yuanxi?.control?.entryThreshold ?? 0.24), recommended: CONTROLS_RECOMMENDED,
         effective: 'next_tick', tickMs: 60000 }
     })
@@ -1824,8 +1825,15 @@ export function apply(ctx) {
       const snap = lastGood({ fromDisk: true }) || lastGood() || {}
       const config = loadConfig()
       const playbook = evaluatePlaybook({ now: Date.now(), instruments: snap.instruments ?? [], config })
+      const inst = snap.instruments ?? []
+      const prices = Object.fromEntries(inst.map(i => [i.key, i.price]))
+      const openPositions = (snap.stats?.openPositions?.length ? snap.stats.openPositions : (snap.stats?.book?.positions?.length ? snap.stats.book.positions : (snap.stats?.openPositions ?? [])))
+      const balance = evaluateBalance({
+        updates: inst.map(i => ({ key: i.key, direction: i.signal?.direction, market: i.market, conviction: i.signal?.conviction, price: i.price })),
+        openPositions, prices, equity: Number(snap.stats?.equity ?? snap.reconcile?.equity ?? 0), config,
+      })
       const session = getSession()
-      return { ok: true, playbook, asOf: Date.now(), session: session.status, stopReason: session.stopReason ?? null,
+      return { ok: true, playbook, balance, asOf: Date.now(), session: session.status, stopReason: session.stopReason ?? null,
         note: session.status === 'running' ? 'next tick applies' : 'session not running: advisory estimate only; restart a run to apply' }
     })
     endpoint('controls/apply', async (_url, req) => {
@@ -1876,6 +1884,7 @@ export function apply(ctx) {
       if (bs.profitLockEnabled !== undefined) sizing.profitLockEnabled = bs.profitLockEnabled === true || bs.profitLockEnabled === 'on' || bs.profitLockEnabled === 'true'
       if (num(bs.profitLockTriggerPct) !== undefined) sizing.profitLockTriggerPct = clamp(bs.profitLockTriggerPct, 5, 100, 20)
       if (num(bs.profitLockRatioPct) !== undefined) sizing.profitLockRatioPct = clamp(bs.profitLockRatioPct, 10, 100, 50)
+      if (num(bs.manualNotionalUsd) !== undefined) sizing.manualNotionalUsd = clamp(bs.manualNotionalUsd, 0, 1000000, 0)
       if (num(sizing.maxPositionPct) !== undefined && num(sizing.minPositionPct) !== undefined && sizing.maxPositionPct < sizing.minPositionPct) sizing.maxPositionPct = sizing.minPositionPct
       if (num(body?.entryThreshold) !== undefined) {
         const entryThreshold = clamp(body.entryThreshold, 0.05, 0.9, 0.24)
@@ -1912,11 +1921,30 @@ export function apply(ctx) {
         if (num(bp.volumeRetestBoostPct) !== undefined) book.volumeRetestBoostPct = clamp(bp.volumeRetestBoostPct, 0, 20, 5)
         playbookPatch = { playbook: book }
       }
-      saveConfig({ risk, ...(leverage !== undefined ? { margin: { ...(current.margin ?? {}), leverage: Math.max(1, Math.min(20, leverage)) } } : {}), ...playbookPatch })
+      // 多空均衡 / 对冲 & 市场权重 / 市场配额（加密 vs 美股/其它）。
+      let balancePatch = {}
+      if (body?.balance && typeof body.balance === 'object') {
+        const b = { ...(current.balance ?? {}) }
+        const bb = body.balance
+        if (bb.enabled !== undefined) b.enabled = bb.enabled === true || bb.enabled === 'on' || bb.enabled === 'true'
+        if (num(bb.maxSideSharePct) !== undefined) b.maxSideSharePct = clamp(bb.maxSideSharePct, 30, 100, 70)
+        if (num(bb.maxNetExposurePct) !== undefined) b.maxNetExposurePct = clamp(bb.maxNetExposurePct, 10, 300, 60)
+        if (num(bb.minBalancePositions) !== undefined) b.minBalancePositions = Math.round(clamp(bb.minBalancePositions, 2, 20, 4))
+        if (num(bb.hedgeBoostPct) !== undefined) b.hedgeBoostPct = clamp(bb.hedgeBoostPct, 0, 30, 5)
+        if (num(bb.hedgeSizeMultPct) !== undefined) b.hedgeSizeMultPct = clamp(bb.hedgeSizeMultPct, 30, 200, 100)
+        if (num(bb.cryptoWeight) !== undefined) b.cryptoWeight = clamp(bb.cryptoWeight, 0.1, 3, 1)
+        if (num(bb.usWeight) !== undefined) b.usWeight = clamp(bb.usWeight, 0.1, 3, 1.1)
+        if (num(bb.otherWeight) !== undefined) b.otherWeight = clamp(bb.otherWeight, 0.1, 3, 0.9)
+        if (num(bb.cryptoMaxSharePct) !== undefined) b.cryptoMaxSharePct = clamp(bb.cryptoMaxSharePct, 5, 100, 70)
+        if (num(bb.usMaxSharePct) !== undefined) b.usMaxSharePct = clamp(bb.usMaxSharePct, 5, 100, 70)
+        if (num(bb.otherMaxSharePct) !== undefined) b.otherMaxSharePct = clamp(bb.otherMaxSharePct, 5, 100, 40)
+        balancePatch = { balance: b }
+      }
+      saveConfig({ risk, ...(leverage !== undefined ? { margin: { ...(current.margin ?? {}), leverage: Math.max(1, Math.min(20, leverage)) } } : {}), ...playbookPatch, ...balancePatch })
       saveSizing(sizing)
       const fresh = loadConfig()
       logEvent({ kind: 'controls', action: 'apply', status: 'ok', note: `风控拨盘更新：maxPositions=${fresh.risk?.maxPositions} maxHeatPct=${fresh.risk?.maxHeatPct}% maxPortfolioNotionalPct=${fresh.risk?.maxPortfolioNotionalPct}% minPositionPct=${Number((fresh.sizing?.minPositionPct ?? 0.05) * 100).toFixed(1)}% leverage=${fresh.margin?.leverage} entryThreshold=${fresh.yuanxi?.control?.entryThreshold ?? 0.24}` })
-      return { ok: true, risk: fresh.risk, sizing: fresh.sizing, playbook: fresh.playbook, leverage: fresh.margin?.leverage ?? 1,
+      return { ok: true, risk: fresh.risk, sizing: fresh.sizing, playbook: fresh.playbook, balance: fresh.balance, leverage: fresh.margin?.leverage ?? 1,
         entryThreshold: Number(fresh.yuanxi?.control?.entryThreshold ?? 0.24), appliedAt: Date.now(), effective: 'next_tick', tickMs: 60000 }
     }, 'POST')
 

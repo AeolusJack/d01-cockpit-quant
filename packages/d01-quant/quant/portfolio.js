@@ -162,7 +162,7 @@ export function recommendedPositionPct({ equity = 0, liquidityUsd = null, perfor
 }
 
 export function sizeEntry({ equity, price, stopDistance, perp = PERP_DEFAULTS, leverage, regime, openCount = 0, grossUsed = 0, riskPerTrade = 0.01, maxPositions = 6, maxLeverage = 1.5, bias = 1, source = 'auto', riskRoom = Infinity,
-  positionMode = 'risk', singlePositionPct = 0, minPositionPct = 0.05, maxPositionPct = 0.30, liquidityUsd = null, maxVolumeParticipationPct = 0.0005, performance = null, exposureMult = 1 }) {
+  positionMode = 'risk', singlePositionPct = 0, minPositionPct = 0.05, maxPositionPct = 0.30, liquidityUsd = null, maxVolumeParticipationPct = 0.0005, performance = null, exposureMult = 1, manualNotionalUsd = 0 }) {
   const eq = Number(equity)
   const entry = num(price)
   const stop = num(stopDistance)
@@ -188,7 +188,8 @@ export function sizeEntry({ equity, price, stopDistance, perp = PERP_DEFAULTS, l
   // the liquidity cap, symbol cap and gross cap below.
   let positionPolicy = null
   let cappedByPolicy = null
-  if (positionMode === 'auto' || positionMode === 'manual') {
+  const fixedNotional = Math.max(0, Number(manualNotionalUsd) || 0)
+  if (positionMode === 'auto' || positionMode === 'manual' || fixedNotional > 0) {
     const minPct = Math.max(0.02, Math.min(0.30, Number(minPositionPct) || 0.05))
     const maxPct = Math.max(minPct, Math.min(0.60, Number(maxPositionPct) || 0.30))
     let pct
@@ -202,7 +203,7 @@ export function sizeEntry({ equity, price, stopDistance, perp = PERP_DEFAULTS, l
     const liq = Number(liquidityUsd)
     const liquidityCapUsd = liq > 0 ? liq * Math.max(0.0001, Math.min(0.02, Number(maxVolumeParticipationPct) || 0.0005)) : null
     const exposure = Math.max(0.1, Math.min(1.5, num(exposureMult, 1)))
-    let targetNotional = eq * pct * exposure
+    let targetNotional = (fixedNotional > 0 ? fixedNotional : eq * pct) * exposure
     if (liquidityCapUsd != null) {
       if (liquidityCapUsd < eq * minPct) {
         return { qty: 0, reason: 'liquidity-too-low', liquidityUsd: liq, liquidityCapUsd: round(liquidityCapUsd, 2), minLiquidityNeededUsd: round(eq * minPct / Math.max(0.0001, Number(maxVolumeParticipationPct) || 0.0005), 0),
@@ -210,7 +211,7 @@ export function sizeEntry({ equity, price, stopDistance, perp = PERP_DEFAULTS, l
       }
       if (liquidityCapUsd < targetNotional) { targetNotional = liquidityCapUsd; cappedByPolicy = 'liquidity-cap' }
     }
-    if (positionMode === 'manual') {
+    if (positionMode === 'manual' || fixedNotional > 0) {
       // The human dial is authoritative (bounded by liquidity/symbol/gross caps
       // below); 5% gives a deliberately smaller position, 40% a bigger one.
       qty = targetNotional / entry
@@ -224,7 +225,7 @@ export function sizeEntry({ equity, price, stopDistance, perp = PERP_DEFAULTS, l
       if (riskHardCapNotional < targetNotional) cappedByPolicy = 'risk-hard-cap'
     }
     positionPolicy = {
-      mode: positionMode, requestedPct: round(pct, 4), band: [minPct, maxPct],
+      mode: fixedNotional > 0 ? 'fixed' : positionMode, requestedPct: round(pct, 4), band: [minPct, maxPct], manualNotionalUsd: fixedNotional > 0 ? fixedNotional : 0,
       base: rec?.base ?? null, liquidityMult: rec?.liquidityMult ?? null, performanceMult: rec?.performanceMult ?? null,
       samples: rec?.samples ?? 0, winRate: rec?.winRate ?? null,
       targetNotional: round(targetNotional, 2), exposureMult: round(exposure, 2), liquidityUsd: liq > 0 ? liq : null, liquidityCapUsd: liquidityCapUsd == null ? null : round(liquidityCapUsd, 2),

@@ -397,6 +397,36 @@ export function step(state, updates, { threshold = PAPER_DEFAULTS.threshold, ts 
     const override = sizing?.overrides?.[update.key] ?? null
     const perp = { ...PERP_DEFAULTS, ...(sizing?.perp ?? {}), ...(override?.perp ?? {}) }
     const { equity, grossUsed, positions } = markedBook(state, marks)
+    // Intra-tick long/short balance + hedge + market quota: opens are sequential
+    // so re-evaluate against the current book (including positions opened earlier
+    // in this same tick). Opposite-side hedge signals are allowed to exceed a
+    // market cap; same-side crowding is blocked.
+    const balCfg = sizing?.balance
+    if (balCfg?.enabled) {
+      const openNow = Object.values(state.positions)
+      const total = openNow.length
+      if (total > 0) {
+        const markOf = p => Number(marks[p.key] ?? p.lastPrice ?? p.entry) || 0
+        const longCount = openNow.filter(p => p.side === 'long').length
+        const shortCount = openNow.filter(p => p.side === 'short').length
+        const net = openNow.reduce((s, p) => s + (p.side === 'long' ? 1 : -1) * Math.abs(Number(p.qty) || 0) * markOf(p), 0)
+        const netPct = equity > 0 ? Math.abs(net) / equity * 100 : 0
+        const dominant = net > 0 ? 'long' : net < 0 ? 'short' : null
+        const sameDominant = dominant === update.direction
+        const hedge = Boolean(dominant && update.direction !== dominant)
+        const maxNet = Math.max(10, Math.min(300, Number(balCfg.maxNetExposurePct ?? 60)))
+        const maxSideShare = Math.max(30, Math.min(100, Number(balCfg.maxSideSharePct ?? 70)))
+        const minBal = Math.max(2, Math.min(20, Number(balCfg.minBalancePositions ?? 4)))
+        const market = update.market === 'crypto' || update.market === 'us' ? update.market : 'other'
+        const capPct = market === 'crypto' ? Number(balCfg.cryptoMaxSharePct ?? 70) : market === 'us' ? Number(balCfg.usMaxSharePct ?? 70) : Number(balCfg.otherMaxSharePct ?? 40)
+        const maxForMarket = Math.max(1, Math.floor((sizing?.maxPositions ?? PAPER_DEFAULTS.maxPositions) * capPct / 100))
+        const mktCount = openNow.filter(p => (p.market === 'crypto' || p.market === 'us' ? p.market : 'other') === market).length
+        const sameCount = update.direction === 'long' ? longCount : shortCount
+        if (sameDominant && netPct >= maxNet) continue
+        if (total >= minBal && sameCount / total * 100 >= maxSideShare) continue
+        if (!hedge && mktCount >= maxForMarket) continue
+      }
+    }
     const plan = sizeEntry({
       equity,
       price: update.price,
@@ -421,6 +451,7 @@ export function step(state, updates, { threshold = PAPER_DEFAULTS.threshold, ts 
       maxVolumeParticipationPct: sizing?.maxVolumeParticipationPct ?? 0.0005,
       performance: sizing?.performance?.[update.key] ?? null,
       exposureMult: sizing?.exposureMultByKey?.[update.key] ?? sizing?.exposureMult ?? 1,
+      manualNotionalUsd: override?.manualNotionalUsd ?? sizing?.manualNotionalUsd ?? 0,
     })
     const qty = plan.qty
     if (!(qty > 0)) continue

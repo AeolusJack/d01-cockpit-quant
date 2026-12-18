@@ -6352,6 +6352,7 @@ function TacticalPanel({ state, t, compact = false }) {
       { id: 'risk', title: '风控触发与动作（负向 / 正向 / 冷却 / 冻结）' },
       { id: 'sizing', title: '单标的 / 风险预算（配合上方「仓位拨盘」）' },
       { id: 'playbook', title: '时段与形态辅助（美股盘前/开盘、周末区间、1h 放量回踩）' },
+      { id: 'allocation', title: '多空均衡 / 对冲 & 市场权重（加密 vs 美股）& 固定名义' },
     ]
     const RISK_DIAL_ROWS = [
       { id: 'maxPositions', group: 'portfolio', path: ['risk', 'maxPositions'], label: '最大同时持仓数', unit: '个', min: 1, max: 20, step: 1, scale: 1, rec: 6,
@@ -6458,6 +6459,32 @@ function TacticalPanel({ state, t, compact = false }) {
         hint: '回踩超过此% 视为破位/太深，不算“回踩不破”（反成 failed → 不追该方向）。', example: '1.2%：回踩 0.5% 守住 → hold；回踩 2% 破位 → failed，不追。推荐 1.2%。' },
       { id: 'volumeRetestBoostPct', group: 'playbook', path: ['playbook', 'volumeRetestBoostPct'], label: '放量回踩 · 信心补偿', unit: '×0.01', min: 0, max: 20, step: 1, rec: 5,
         hint: '放量回踩不破且模型方向一致 → conviction +此值（按 0.01）；若方向相反 → 减同样分值；假突破 → 拦该方向。', example: '5 → +0.05；推荐 5。' },
+      { id: 'balanceEnabled', group: 'allocation', path: ['balance', 'enabled'], label: '多空均衡 / 对冲辅助', kind: 'select', bool: true, options: ['on', 'off'], rec: 'on',
+        hint: '开启：同向过度集中（单边占比/净敞口超限）→ 拦同向新开；反向（对冲）信号 → conviction 补偿 + 仓位乘数，允许其超出单市场配额；不凭空造反向信号。只影响新开。', example: '现 6 空 crypto：净空>60% → 新空被拦；若出现多头信号 → 获 +0.05 信心 & 对冲仓位×1.0；没有多头信号就停止加空，不硬开多。推荐开启。' },
+      { id: 'maxSideSharePct', group: 'allocation', path: ['balance', 'maxSideSharePct'], label: '单边持仓占比上限', unit: '%', min: 30, max: 100, step: 1, rec: 70,
+        hint: '持仓总数 ≥ minBalancePositions 后，同方向持仓占比 ≥ 此值 → 该方向新开被拦（反向对冲不受限）。', example: '70%：6 仓里同向最多 4 个；5 空 1 多时 83% → 不能再加空；加多（对冲）可。推荐 70%。' },
+      { id: 'maxNetExposurePct', group: 'allocation', path: ['balance', 'maxNetExposurePct'], label: '净敞口上限（净多/净空）', unit: '%权益', min: 10, max: 300, step: 5, rec: 60,
+        hint: '|多名义−空名义| ÷ 权益 ≥ 此值 → 只拦“继续扩大主导方向”的新开；反向对冲/减仓不受限。', example: '60%：权益 6U 净空≥3.6U 后不再加空；多头对冲可开。现 6 空≈80% → 新空被拦。推荐 60%。' },
+      { id: 'minBalancePositions', group: 'allocation', path: ['balance', 'minBalancePositions'], label: '均衡生效最少持仓数', unit: '个', min: 2, max: 20, step: 1, rec: 4,
+        hint: '持仓少于这个数时不按“单边占比”拦同向（允许先建 1–3 仓）；达到后才强制分散。净敞口上限不受此限制。', example: '4：前 3 仓可同向；第 4 仓若仍 100% 同向 → 被拦，等对冲/其它方向。推荐 4。' },
+      { id: 'hedgeBoostPct', group: 'allocation', path: ['balance', 'hedgeBoostPct'], label: '对冲信号 · 信心补偿', unit: '×0.01', min: 0, max: 30, step: 1, rec: 5,
+        hint: '当前净多/净空时，反向候选（对冲）conviction +此值；不改变模型方向，只在有反向信号时加分。', example: '5 → +0.05（0.70→0.75）；现 6 空时，多头候选获加分。推荐 5。' },
+      { id: 'hedgeSizeMultPct', group: 'allocation', path: ['balance', 'hedgeSizeMultPct'], label: '对冲腿 · 仓位乘数', unit: '%', min: 30, max: 200, step: 5, rec: 100,
+        hint: '反向（对冲）候选新开目标仓位 × 此比例；100%=与同向同等规模，<100 更保守，>100 更积极对冲。', example: '100%：多头对冲仓按当前 30% 目标≈1.79U；50%→≈0.9U；推荐 100%。' },
+      { id: 'cryptoWeight', group: 'allocation', path: ['balance', 'cryptoWeight'], label: '加密 · 选择权重', unit: '×', min: 0.1, max: 3, step: 0.05, rec: 1,
+        hint: '候选排序分 = conviction × 市场权重 × 对冲加分；权重只影响“先开谁/选谁”，不是概率也不是收益承诺。', example: 'crypto 1.0 vs us 1.1：同为 conviction 0.70，us 分 0.77 > crypto 0.70 → 美股优先；若美股无有效方向仍开 crypto。推荐 1.0。' },
+      { id: 'usWeight', group: 'allocation', path: ['balance', 'usWeight'], label: '美股/ETF · 选择权重', unit: '×', min: 0.1, max: 3, step: 0.05, rec: 1.1,
+        hint: 'US 股票/ETF（market=us）的市场权重；用于排序分与多空/市场均衡后的优先选择。', example: '1.1：同等 conviction 下优先于 crypto；现持仓全 crypto 时，US 合格信号排序更靠前。推荐 1.1。' },
+      { id: 'otherWeight', group: 'allocation', path: ['balance', 'otherWeight'], label: '其它（商品等）· 选择权重', unit: '×', min: 0.1, max: 3, step: 0.05, rec: 0.9,
+        hint: '非 crypto / 非 us market 的其它标的权重；同样用于排序分。', example: '0.9：同等 conviction 时排在 crypto/us 之后；推荐 0.9。' },
+      { id: 'cryptoMaxSharePct', group: 'allocation', path: ['balance', 'cryptoMaxSharePct'], label: '加密 · 最大持仓占比', unit: '%', min: 5, max: 100, step: 5, rec: 70,
+        hint: '允许的 crypto 新开上限 = floor(maxPositions×此%)；达到后 crypto 同向新开被拦，US/其它仍可；反向对冲可超配额。', example: '70%×6=4：最多 4 个 crypto 新仓（同向）；现在 6 crypto → 新 crypto 同向被 market_quota 拦；多头对冲或 US 可开。推荐 70%。' },
+      { id: 'usMaxSharePct', group: 'allocation', path: ['balance', 'usMaxSharePct'], label: '美股/ETF · 最大持仓占比', unit: '%', min: 5, max: 100, step: 5, rec: 70,
+        hint: '允许的 us 市场新开上限 = floor(maxPositions×此%)；用于防止全押美股。', example: '70%×6=4：最多 4 个 US 同向新仓；超出则 US 新开被 market_quota 拦，crypto/其它可。' },
+      { id: 'otherMaxSharePct', group: 'allocation', path: ['balance', 'otherMaxSharePct'], label: '其它 · 最大持仓占比', unit: '%', min: 5, max: 100, step: 5, rec: 40,
+        hint: '其它市场最大占比（商品等）；防止冷门品种过度集中。', example: '40%×6=2：最多 2 个其它市场新仓；推荐 40%。' },
+      { id: 'manualNotionalUsd', group: 'allocation', path: ['sizing', 'manualNotionalUsd'], label: '固定单笔名义（0=按百分比）', unit: 'U', min: 0, max: 1000000, step: 100, rec: 0,
+        hint: '>0：新开目标名义 = 此 U 数（再乘市场/时段/对冲乘数），忽略上方 auto/手动%目标；适合面值从几 U 到几百 U、几千 U、几万 U 的不同资金规模。仍受单标的/总敞口/流动性/最小名义约束，自动/手动均可生效；0=按上方拨盘。', example: '0=按 30% 目标；50→每笔目标 50U（1000U 账户）；5000→每笔 5000U（10万U 账户）；50000→每笔 5万U（需相应权益/流动性/上限；会受 maxSymbolPct/maxGrossPct/流动性上限约束）。' },
     ]
     const riskDialRead = (obj, path) => path.reduce((o, k) => (o == null ? undefined : o[k]), obj)
     const riskDialWrite = (obj, path, value) => {
@@ -6570,16 +6597,18 @@ function TacticalPanel({ state, t, compact = false }) {
     function PlaybookPanel({ state }) {
       const snap = state.snapshot ?? {}
       const [fallback, setFallback] = React.useState(null)
+      const [fallbackBalance, setFallbackBalance] = React.useState(null)
       React.useEffect(() => {
         if (snap.playbook) return undefined
         let stop = false
-        readJson(`${API}/playbook`).then(r => { if (!stop && r?.ok) setFallback(r.playbook) }).catch(() => {})
+        readJson(`${API}/playbook`).then(r => { if (!stop && r?.ok) { setFallback(r.playbook); setFallbackBalance(r.balance ?? null) } }).catch(() => {})
         return () => { stop = true }
       }, [snap.ts, snap.playbook])
       const pb = snap.playbook ?? fallback
       if (!pb) return h('div', { 'data-playbook': 'true', style: { fontSize: 10, color: MUTED, padding: '7px 9px', border: `1px dashed ${LINE}`, borderRadius: 9 } }, '时段与形态辅助：等待下一 tick 快照…（不影响其它页签）')
       const adHoc = !snap.playbook
       const sessionNow = snap.session ?? {}
+      const bal = snap.balance ?? fallbackBalance
       const us = pb.us ?? {}
       const wk = pb.weekend ?? {}
       const vol = pb.volume ?? {}
@@ -6604,6 +6633,10 @@ function TacticalPanel({ state, t, compact = false }) {
           h('div', null, vol.note ?? '—'),
           h('div', { style: { marginTop: 2 } }, '生效规则：' + (us.active ? `美股窗口内 仓位×${us.sizeMult} / 门槛+${Number(us.thresholdAdd ?? 0).toFixed(2)} / 止损宽×${us.stopWidenMult} / 1h 振幅或延伸≥${us.chaseGuardAtr}×ATR 拦追单；` : '美股窗口未生效；') + (wk.active ? `周末 crypto 仓位×${wk.sizeMult}，RSI≤${wk.rsiLow} 偏多 / ≥${wk.rsiHigh} 偏空，反向追单拦；` : '') + (vol.enabled ? `放量回踩不破同向 +${Number(vol.boost ?? 0).toFixed(2)}、反向 −${Number(vol.boost ?? 0).toFixed(2)}，假回踩拦同向；` : '') + '已有仓按原止损/锁盈管理。'),
         ),
+        bal ? h('div', { 'data-balance': 'true', style: { fontSize: 9.3, color: MUTED, lineHeight: 1.6, padding: '6px 8px', borderRadius: 8, border: `1px solid ${LINE}` } },
+          h('b', { style: { color: INK } }, '多空均衡 / 对冲 / 市场权重：'),
+          `多 ${bal.longCount} / 空 ${bal.shortCount} · 净${bal.netNotional >= 0 ? '多' : '空'} ${Math.abs(Number(bal.netExposurePct ?? 0)).toFixed(1)}%（上限 ${bal.maxNetExposurePct}%）· 同向占比 多${bal.sideSharePct?.long ?? 0}% / 空${bal.sideSharePct?.short ?? 0}%（上限 ${bal.maxSideSharePct}%，≥${bal.minBalancePositions} 仓生效）· 市场 crypto ${bal.marketCounts?.crypto ?? 0}/${bal.marketCaps?.crypto ?? '—'} · us ${bal.marketCounts?.us ?? 0}/${bal.marketCaps?.us ?? '—'} · other ${bal.marketCounts?.other ?? 0}/${bal.marketCaps?.other ?? '—'} · 权重 crypto ${bal.weights?.crypto} / us ${bal.weights?.us} / other ${bal.weights?.other} · 对冲 +${bal.hedgeBoostPct}/100 信心、仓位×${Number(bal.hedgeSizeMultPct ?? 100) / 100}。`,
+          h('div', { style: { marginTop: 2 } }, bal.note ?? '')) : null,
         keys.length
           ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 2, overflowX: 'auto' } },
             h('div', { style: { display: 'grid', gridTemplateColumns: cols, gap: 6, fontSize: 8.2, color: MUTED, padding: '2px 4px', borderBottom: `1px solid ${LINE}`, minWidth: 700 } },
@@ -6613,7 +6646,9 @@ function TacticalPanel({ state, t, compact = false }) {
               const rev = row.reversion ? `${row.reversion.desired === 'long' ? '偏多' : '偏空'}·RSI ${row.reversion.rsi}` : '—'
               const ret = row.retest ? (row.retest.status === 'hold' ? `回踩不破→${row.retest.direction === 'long' ? '偏多' : '偏空'}` : `假回踩/未守住→不追${row.retest.direction === 'long' ? '多' : '空'}`) : '—'
               const app = row.applied
-              const act = app ? `${app.block ? `拦截(${app.block})` : '放行'}${app.convictionDelta ? ` · 信心${app.convictionDelta > 0 ? '+' : ''}${app.convictionDelta}` : ''}${app.stopWidened ? ' · 止损放宽' : ''}` : '—'
+              const bapp = bal?.perSymbol?.[key]?.applied
+              const btext = bapp ? `${bapp.blocked ? ` · 均衡拦(${bapp.blocked})` : ''}${bapp.convictionDelta ? ` · 对冲信心${bapp.convictionDelta > 0 ? '+' : ''}${bapp.convictionDelta}` : ''}${bapp.sizeMult && bapp.sizeMult !== 1 ? ` · 对冲仓×${bapp.sizeMult}` : ''}` : ''
+              const act = (app ? `${app.block ? `拦截(${app.block})` : '放行'}${app.convictionDelta ? ` · 信心${app.convictionDelta > 0 ? '+' : ''}${app.convictionDelta}` : ''}${app.stopWidened ? ' · 止损放宽' : ''}` : '—') + btext
               return h('div', { key, style: { display: 'grid', gridTemplateColumns: cols, gap: 6, fontSize: 9, padding: '3px 4px', borderBottom: `1px solid ${LINE}`, minWidth: 700, alignItems: 'center' } },
                 h('b', { style: { overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, key),
                 h('span', { style: { textAlign: 'right', fontVariantNumeric: 'tabular-nums' } }, num(row.rsi)),

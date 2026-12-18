@@ -20,6 +20,7 @@ import * as paper from './paper.js'
 import { PERP_DEFAULTS, describeBook } from './portfolio.js'
 import { applySizingPolicy } from './sizing-policy.js'
 import { evaluatePlaybook } from './playbook.js'
+import { evaluateBalance } from './balance.js'
 import { logDecision, logEvent, recentEvents, venueInfo, pendingOrders } from './execution.js'
 import { userStrategies } from './user.js'
 import { buildReview, getSession, markEquity, noteOpen, noteOpens, notePartial, noteTrade, noteTrades, progressOf, resume as resumeSession, saveReview, sessionView, setPartial, setTrades, stop as stopSession, syncOpens, syncTrades } from './session.js'
@@ -1175,6 +1176,22 @@ async function buildSnapshot({ tick = false } = {}) {
       if (block) playbookBlocks.add(update.key)
     }
     playbook.blocks = [...playbookBlocks]
+    // Long/short balance + hedge tilt + market allocation (crypto vs US/other).
+    const balance = evaluateBalance({
+      updates, openPositions: Object.values(state.positions ?? {}),
+      prices: Object.fromEntries(updates.map(update => [update.key, update.price])),
+      equity: Number(state.equity) || 0, config,
+    })
+    const balanceBlocks = new Set()
+    for (const update of updates) {
+      const row = balance.perSymbol?.[update.key]
+      if (!row) continue
+      if (row.convictionDelta) update.conviction = Math.max(0, Math.min(1, Number(update.conviction) + row.convictionDelta))
+      if (row.block) balanceBlocks.add(update.key)
+      row.applied = { convictionDelta: row.convictionDelta, sizeMult: row.sizeMult, blocked: row.block }
+    }
+    // Prefer the best weighted probability (conviction × market weight × hedge bonus).
+    updates.sort((a, b) => Number(balance.perSymbol?.[b.key]?.score ?? 0) - Number(balance.perSymbol?.[a.key]?.score ?? 0))
 
     // Structured core: audited evidence can block new entries or halve risk.
     // It never closes a position and never changes exits — only entries/budget.
@@ -1198,11 +1215,15 @@ async function buildSnapshot({ tick = false } = {}) {
       bias: { ...(config.sizing?.bias ?? {}), ...coreGate.bias },
     }
     applySizingPolicy(sizing, { config, trades: state.trades ?? [] })
+    sizing.balance = { ...(config.balance ?? {}) }
+    sizing.manualNotionalUsd = Math.max(0, Number(config.sizing?.manualNotionalUsd ?? 0) || 0)
     sizing.exposureMultByKey = {}
     for (const update of updates) {
       let mult = 1
       if (playbook.us.active) mult *= playbook.us.sizeMult
       if (playbook.weekend.active && update.market === 'crypto') mult *= playbook.weekend.sizeMult
+      const hedgeMult = Number(balance.perSymbol?.[update.key]?.sizeMult)
+      if (Number.isFinite(hedgeMult) && hedgeMult > 0 && hedgeMult !== 1) mult *= hedgeMult
       if (mult !== 1) sizing.exposureMultByKey[update.key] = Number(mult.toFixed(3))
     }
     // 世界分只做“战略闸门”：风险偏好强时略增风险预算，偏弱时减半，
@@ -1291,7 +1312,7 @@ async function buildSnapshot({ tick = false } = {}) {
     }
     const proposals = armed ? [] : null
     const blockAll = !validRun() || worldBlock || portfolio.block || recovery.blocked || (armed && reconcileState.ok !== true)
-    const blockOpenForStep = coreGate.blockOpen === true ? true : new Set([...(coreGate.blockOpen ?? []), ...playbookBlocks])
+    const blockOpenForStep = coreGate.blockOpen === true ? true : new Set([...(coreGate.blockOpen ?? []), ...playbookBlocks, ...balanceBlocks])
     const result = paper.step(state, updates, { threshold: entryThreshold, fees: config.fees, trail: scaleTrail(config.exitPolicy?.trail ?? null, overlay?.trailBias), sizing, blockOpen: blockOpenForStep, blockAll, proposals })
     for (const gate of coreGate.gates) {
       const stamp = `${gate.key}:${gate.action}`
@@ -1897,6 +1918,7 @@ async function buildSnapshot({ tick = false } = {}) {
     config: publicConfig(),
     risk,
     playbook,
+    balance,
     core: coreSummary ?? lastCoreSummary,
     decision: summarizeDecision({
       instruments,
