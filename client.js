@@ -2899,7 +2899,7 @@ function createStore(initial) {
       const shadow = venue.shadow === true
       const liveAccount = live === true
       const equity = liveAccount ? (Number.isFinite(snapshot.reconcile?.equity) ? snapshot.reconcile.equity : (Number.isFinite(snapshot.reconcile?.available) ? snapshot.reconcile.available : (stats.equity ?? session.baselineEquity ?? 0))) : (stats.equity ?? session.baselineEquity ?? 0)
-      const openPositions = liveAccount ? (Array.isArray(snapshot.reconcile?.remotePositions) ? snapshot.reconcile.remotePositions : []) : (stats.openPositions ?? [])
+      const openPositions = liveAccount ? (Array.isArray(snapshot.reconcile?.remotePositions) ? snapshot.reconcile.remotePositions : []) : (stats.book?.positions ?? stats.openPositions ?? [])
       const base = session.baselineEquity ?? equity
       const runPnl = equity - base
       const runPct = base ? (runPnl / base) * 100 : 0
@@ -3149,6 +3149,8 @@ function createStore(initial) {
       const curve = (stats.curve ?? []).map(point => ({ t: point.ts, v: point.equity }))
       const liveAccount = snapshot.venue?.live === true || liveData?.paper === false
       const livePositions = liveAccount && Array.isArray(remoteData?.positions) ? remoteData.positions : (liveAccount && Array.isArray(remoteData?.remotePositions) ? remoteData.remotePositions : [])
+      const bookPositions = Array.isArray(stats.book?.positions) ? stats.book.positions : (Array.isArray(stats.openPositions) ? stats.openPositions : [])
+      const bookByKey = new Map(bookPositions.map(p => [String(p.key ?? ''), p]))
       const equity = liveAccount ? (Number.isFinite(remoteData?.equity) ? remoteData.equity : (Number.isFinite(remoteData?.available) ? remoteData.available : (stats.equity ?? 0))) : (stats.equity ?? 0)
       if (liveAccount) {
         const available = Number.isFinite(remoteData?.available) ? remoteData.available : equity
@@ -3159,20 +3161,33 @@ function createStore(initial) {
             h('div', null, h('div', { style: { fontSize: 9.5, color: MUTED } }, '持仓'), h('div', { style: { fontSize: 16, fontWeight: 600 } }, `${livePositions.length} 笔`)),
           ),
           livePositions.length
-            ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 3, marginTop: 6 } },
-              h('div', { style: { display: 'grid', gridTemplateColumns: '1.2fr 40px 90px 90px 90px 90px', gap: 6, fontSize: 8.5, color: MUTED, padding: '0 4px' } },
-                ['标的', '方向', '数量', '开仓价', '现价', '浮动盈亏'].map(label => h('span', { key: label }, label))),
-              livePositions.map(row => h('div', { key: row.key, style: { display: 'grid', gridTemplateColumns: '1.2fr 40px 90px 90px 90px 90px', gap: 6, fontSize: 9.5, padding: '4px', borderTop: `1px solid ${LINE}` } },
+            ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 3, marginTop: 6, overflowX: 'auto' } },
+              h('div', { style: { display: 'grid', gridTemplateColumns: '1.2fr 36px 76px 76px 76px 64px 76px 84px 44px 66px', gap: 6, fontSize: 8.5, color: MUTED, padding: '0 4px', minWidth: 720 } },
+                ['标的', '方向', '数量', '开仓价', '现价', '杠杆', '保证金', '浮动盈亏', '盈亏%', '强平价'].map(label => h('span', { key: label }, label))),
+              livePositions.map(row => {
+                const bp = bookByKey.get(String(row.key ?? '')) ?? {}
+                const lev = Number(row.leverage ?? bp.leverage)
+                const margin = Number(row.margin ?? bp.margin)
+                const pnlPct = Number(row.unrealisedPct ?? bp.unrealisedPct)
+                const liq = row.liquidation ?? bp.liquidation
+                return h('div', { key: row.key, style: { display: 'grid', gridTemplateColumns: '1.2fr 36px 76px 76px 76px 64px 76px 84px 44px 66px', gap: 6, fontSize: 9.5, padding: '4px', borderTop: `1px solid ${LINE}`, minWidth: 720, alignItems: 'center' } },
                 h('b', null, row.key), h('span', { style: { color: row.side === 'long' ? UP : DOWN } }, row.side === 'long' ? '多' : '空'),
-                h('span', { style: { textAlign: 'right' } }, Number(row.qty ?? 0).toLocaleString('en-US', { maximumFractionDigits: 4 })),
-                h('span', { style: { textAlign: 'right' } }, fmtPrice(row.entry)), h('span', { style: { textAlign: 'right' } }, fmtPrice(row.price)),
-                h('span', { style: { textAlign: 'right', color: pctColor(row.unrealised) } }, fmtMoney(row.unrealised ?? 0)))))
+                h('span', { style: { textAlign: 'right', fontVariantNumeric: 'tabular-nums' } }, Number(row.qty ?? 0).toLocaleString('en-US', { maximumFractionDigits: 4 })),
+                h('span', { style: { textAlign: 'right', fontVariantNumeric: 'tabular-nums' } }, fmtPrice(row.entry)),
+                h('span', { style: { textAlign: 'right', fontVariantNumeric: 'tabular-nums' } }, fmtPrice(row.price ?? bp.price)),
+                h('span', { style: { textAlign: 'right', fontVariantNumeric: 'tabular-nums' } }, Number.isFinite(lev) && lev > 0 ? `${lev}x` : '—'),
+                h('span', { style: { textAlign: 'right', fontVariantNumeric: 'tabular-nums' } }, Number.isFinite(margin) ? (Math.abs(margin) < 0.01 ? margin.toFixed(4) : fmtMoney(margin)) : '—'),
+                h('span', { style: { textAlign: 'right', color: pctColor(row.unrealised), fontVariantNumeric: 'tabular-nums' } }, fmtMoney(row.unrealised ?? 0)),
+                h('span', { style: { textAlign: 'right', color: pctColor(pnlPct), fontVariantNumeric: 'tabular-nums' } }, Number.isFinite(pnlPct) ? `${pnlPct >= 0 ? '+' : ''}${pnlPct}%` : '—'),
+                h('span', { style: { textAlign: 'right', color: MUTED, fontVariantNumeric: 'tabular-nums' } }, liq == null ? '—' : fmtPrice(liq)))
+              })
+            )
             : h('div', { style: { fontSize: 10, color: MUTED, padding: '8px 0 2px' } }, '交易所当前没有合约持仓。'),
         )
       }
       const base = session.baselineEquity ?? equity
       const runPnl = equity - base
-      const open = livePositions ?? stats.book?.positions ?? stats.openPositions ?? []
+      const open = liveAccount ? livePositions : bookPositions
       const totals = liveAccount ? { ...(stats.book?.totals ?? {}), freeMargin: snapshot.reconcile.available ?? equity } : (stats.book?.totals ?? {})
       const unrealised = open.reduce((sum, position) => sum + (position.unrealised ?? 0), 0)
       const cumulative = stats.pnl ?? 0
@@ -3207,7 +3222,7 @@ function createStore(initial) {
           h('span', null, `${t('account.plan')}: ${t('account.perSymbol')} ≤ ${totals.maxSymbolPct ?? 20}% · ${t('account.grossCap')} ≤ ${totals.maxGrossPct ?? 150}%`),
         ),
         open.length
-          ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4, marginTop: 2 } },
+          ? h('div', { 'data-positions-table': 'true', style: { display: 'flex', flexDirection: 'column', gap: 4, marginTop: 2 } },
             h('div', { style: { display: 'flex', alignItems: 'center', gap: 6 } },
               h('span', { style: { fontSize: 9.5, color: MUTED } }, `${t('account.positions')} ${open.length} · ${t('account.longs')} ${totals.longs ?? 0} / ${t('account.shorts')} ${totals.shorts ?? 0} · ${t('account.riskStop')} ${fmtMoney(totals.riskAtStop ?? 0)}`),
               h('span', { style: { marginLeft: 'auto', display: 'flex', gap: 4, alignItems: 'center' } },
@@ -3229,30 +3244,32 @@ function createStore(initial) {
             h('div', {
               style: {
                 display: 'grid', alignItems: 'center', gap: 6, padding: '2px 0 3px',
-                gridTemplateColumns: 'minmax(86px,1.1fr) 34px 70px 76px 76px 80px 82px 82px 76px 94px 42px',
+                gridTemplateColumns: 'minmax(58px,1fr) 26px 60px 36px 52px 64px 64px 98px 64px 64px 28px',
                 fontSize: 8.5, color: MUTED, borderBottom: `1px solid ${LINE}`,
               },
             },
             h('span', null, '标的'),
             h('span', null, '方向'),
             h('span', { style: { textAlign: 'right' } }, '数量'),
+            h('span', { style: { textAlign: 'right' } }, '杠杆'),
+            h('span', { style: { textAlign: 'right' } }, '保证金'),
             h('span', { style: { textAlign: 'right' } }, '开仓价'),
             h('span', { style: { textAlign: 'right' } }, '现价'),
-            h('span', { style: { textAlign: 'right' } }, '市值'),
+            h('span', { style: { textAlign: 'right' } }, '浮动盈亏'),
             h('span', { style: { textAlign: 'right' } }, '止损'),
             h('span', { style: { textAlign: 'right' } }, '止盈'),
-            h('span', { style: { textAlign: 'right' } }, '强平价'),
-            h('span', { style: { textAlign: 'right' } }, '浮动盈亏'),
             h('span', null, '操作')),
             open.map(position => {
               const long = position.side === 'long'
               const liqNear = position.liquidationPct != null && position.liquidationPct < 8
               const rawQty = Number(position.qty)
               const qtyText = !Number.isFinite(rawQty) ? '—' : Math.abs(rawQty) < 0.001 ? rawQty.toExponential(2) : rawQty.toLocaleString('en-US', { maximumFractionDigits: 6 })
-              const cols = 'minmax(86px,1.1fr) 34px 70px 76px 76px 80px 82px 82px 76px 94px 42px'
+              const cols = 'minmax(58px,1fr) 26px 60px 36px 52px 64px 64px 98px 64px 64px 28px'
               const num = { textAlign: 'right', fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' }
               const current = Number(position.price)
               const notional = Number(position.notional) || (Number.isFinite(current) ? Math.abs(rawQty * current) : 0)
+              const lev = Number(position.leverage)
+              const margin = Number(position.margin)
               return h('div', {
                 key: position.key,
                 style: { borderBottom: `1px solid ${LINE}`, padding: '4px 0' },
@@ -3261,14 +3278,14 @@ function createStore(initial) {
                 h('span', { style: { fontWeight: 620, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }, title: position.key }, position.label ?? position.key),
                 h('span', { style: { color: long ? UP : DOWN, fontSize: 9.5 } }, long ? '多' : '空'),
                 h('span', { style: num, title: '持仓数量' }, qtyText),
+                h('span', { style: num, title: '杠杆倍数' }, Number.isFinite(lev) && lev > 0 ? `${lev}x` : '—'),
+                h('span', { style: num, title: '占用保证金' }, Number.isFinite(margin) ? (Math.abs(margin) < 0.01 ? margin.toFixed(4) : fmtMoney(margin)) : (lev > 0 ? (notional / lev).toFixed(4) : '—')),
                 h('span', { style: num, title: '开仓均价' }, fmtPrice(position.entry ?? current)),
                 h('span', { style: num, title: '当前标记价' }, fmtPrice(current)),
-                h('span', { style: num, title: '当前名义市值' }, fmtMoney(notional)),
-                h('span', { style: num }, position.stop == null ? '—' : `${fmtPrice(position.stop)}${position.stopPct != null ? ` (${position.stopPct}%)` : ''}`),
-                h('span', { style: num }, position.takeProfit == null ? '—' : `${fmtPrice(position.takeProfit)}${position.takeProfitPct != null ? ` (${position.takeProfitPct}%)` : ''}`),
-                h('span', { style: { ...num, color: liqNear ? WARN : MUTED } }, position.liquidation == null ? '—' : `${fmtPrice(position.liquidation)}${position.liquidationPct != null ? ` (${position.liquidationPct}%)` : ''}`),
-                h('span', { style: { ...num, color: pctColor(position.unrealised) } },
+                h('span', { style: { ...num, color: pctColor(position.unrealised), fontWeight: 600 }, title: `浮动盈亏（当前名义市值 ${fmtMoney(notional)}）` },
                   `${(position.unrealised ?? 0) >= 0 ? '+' : ''}${fmtMoney(position.unrealised ?? 0)}${position.unrealisedPct != null ? ` (${position.unrealisedPct >= 0 ? '+' : ''}${position.unrealisedPct}%)` : ''}`),
+                h('span', { style: num, title: position.stop == null ? '未设止损' : `止损 ${fmtPrice(position.stop)}${position.stopPct != null ? `（距入场约 ${position.stopPct}%）` : ''}` }, position.stop == null ? '—' : fmtPrice(position.stop)),
+                h('span', { style: num, title: position.takeProfit == null ? '未设止盈' : `止盈 ${fmtPrice(position.takeProfit)}${position.takeProfitPct != null ? `（距入场约 ${position.takeProfitPct}%）` : ''}` }, position.takeProfit == null ? '—' : fmtPrice(position.takeProfit)),
                 h('button', {
                   type: 'button',
                   onClick: () => { void closePositions(position.key) },
