@@ -2285,6 +2285,13 @@ function createStore(initial) {
         const data = await postJson('config/save', Object.fromEntries(query))
         store.patch({ config: data.config ?? null, busy: null, error: null })
         window.dispatchEvent(new Event('d01:config'))
+        // Margin/leverage changes only edit config on the server; push them to
+        // OKX immediately when trading live, otherwise the next order can open
+        // at the exchange's stale/default leverage (e.g. 3x vs configured 20x).
+        const c = data.config
+        if (('leverage' in params || 'margin' in params) && c?.trading?.mode === 'live' && c?.trading?.liveEnabled) {
+          void applyVenue()
+        }
       } catch (error) {
         store.patch({ error: String(error?.message ?? error), busy: null })
       }
@@ -3600,6 +3607,10 @@ function createStore(initial) {
       const side = net >= gate ? '做多' : net <= -gate ? '做空' : '观望'
       const sideColor = net >= gate ? UP : net <= -gate ? DOWN : MUTED
       const gap = Math.abs(net) - gate
+      // YUANSHI primary covers the symbol: direction/size/net come from the model
+      // (on the fullmarket fast path classic contributions are intentionally not
+      // computed), so the classic "Σscore ÷ Σweight" formula below would be 0/0.
+      const modelOwned = signal.engine === 'yuanxi' && (active.yuanxi?.valid === true || active.fastPath === true)
       const check = (ok, text) => h('div', { key: text, style: { display: 'flex', gap: 6, alignItems: 'baseline', fontSize: 9, lineHeight: 1.55 } },
         h('span', { style: { color: ok ? UP : MUTED, width: 10 } }, ok ? '●' : '○'),
         h('span', { style: { color: ok ? INK : MUTED } }, text))
@@ -3649,8 +3660,11 @@ function createStore(initial) {
               h('div', { style: { border: `1px solid ${LINE}`, borderRadius: 8, padding: '7px 9px', display: 'flex', flexDirection: 'column', gap: 3 } },
                 h('div', { style: { fontSize: 9, color: MUTED } }, '本标的的代入'),
                 h('div', { style: { fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: 10, lineHeight: 1.8 } },
-                  `net = ${weighted.toFixed(3)} ÷ ${weightTotal.toFixed(3)} = ${derived.toFixed(3)}`,
-                  h('br'), `${derived.toFixed(3)} ${Math.abs(derived) >= gate ? (derived > 0 ? '≥' : '≤') : '<'} ${Math.abs(derived) >= gate ? (derived > 0 ? '+' : '−') : ''}${gate.toFixed(3)} → ${side}`),
+                  modelOwned
+                    ? [`net = 模型方向(${dirText(signal.direction)}) × conviction = ${net.toFixed(3)}`,
+                      h('br'), `模型 ${signal.modelVersion ?? '—'} · size ${fmtSize(signal.modelSize)} · modelNet ${Number(signal.modelNet ?? 0).toFixed(3)} · 阈值 ${gate.toFixed(3)} → ${side}`]
+                    : [`net = ${weighted.toFixed(3)} ÷ ${weightTotal.toFixed(3)} = ${derived.toFixed(3)}`,
+                      h('br'), `${derived.toFixed(3)} ${Math.abs(derived) >= gate ? (derived > 0 ? '≥' : '≤') : '<'} ${Math.abs(derived) >= gate ? (derived > 0 ? '+' : '−') : ''}${gate.toFixed(3)} → ${side}`]),
                 h('div', { style: { fontSize: 8.8, color: MUTED } },
                   signal.vetoed ? 'AI 覆盖层已否决该标的，净分被强制归零。'
                     : signal.llmAdjust ? `AI 覆盖层微调 ${signal.llmAdjust > 0 ? '+' : ''}${signal.llmAdjust}；基础净分 ${Number(signal.baseNet ?? 0).toFixed(3)}。`
@@ -3667,7 +3681,9 @@ function createStore(initial) {
                       h('div', { style: { width: `${Math.min(100, Math.abs(Number(c.score ?? 0)) / maxAbs * 100)}%`, height: '100%', background: Number(c.score ?? 0) >= 0 ? UP : DOWN } })),
                     h('span', { style: { width: 44, textAlign: 'right', fontVariantNumeric: 'tabular-nums', color: Number(c.score ?? 0) >= 0 ? UP : DOWN } }, `${Number(c.score ?? 0) >= 0 ? '+' : ''}${Number(c.score ?? 0).toFixed(2)}`)))) : h('div', { style: { fontSize: 9, color: MUTED } }, '本轮没有策略给出有效分数。'),
                 h('div', { style: { marginTop: 4, paddingTop: 4, borderTop: `1px dashed ${LINE}`, fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: 8.5, color: MUTED } },
-                  `Σ贡献 = ${weighted.toFixed(3)} · Σ权重 = ${weightTotal.toFixed(3)}`)),
+                  modelOwned
+                    ? '模型主决策：经典策略分不参与（仅保留模型贡献行）'
+                    : `Σ贡献 = ${weighted.toFixed(3)} · Σ权重 = ${weightTotal.toFixed(3)}`)),
               h('div', { style: { border: `1px solid ${LINE}`, borderRadius: 8, padding: '7px 9px', display: 'flex', flexDirection: 'column', gap: 3 } },
                 h('div', { style: { fontSize: 9, color: MUTED } }, '仓位与风控（同一套数字）'),
                 budget
@@ -3979,6 +3995,11 @@ function createStore(initial) {
       // 密钥只在用户真的输入新值时提交：输入框永远留空，已配置只显示掩码，
       // 避免把掩码（或空串）当成新密钥回存，把真密钥覆盖掉。
       const [draft, setDraft] = useState({ okxKey: '', okxSecret: '', okxPassphrase: '', key: '', secret: '' })
+      // Full-market pool (~172 symbols): search + collapse so the settings card
+      // stays usable. <=24 keys (the legacy 4/20 pools) render exactly as before
+      // (no search box, no expand/select controls).
+      const [poolQuery, setPoolQuery] = useState('')
+      const [poolExpanded, setPoolExpanded] = useState(false)
       const updateDraft = (patch) => setDraft(previous => ({ ...previous, ...patch }))
       const saveDraftKeys = async (venueName) => {
         const payload = venueName === 'okx'
@@ -3997,6 +4018,25 @@ function createStore(initial) {
       }
       const library = (state.snapshot?.library ?? []).filter(item => !/^(SH|SZ)?\d{6}$/.test(item.key))
       const allKeys = [...new Set([...active, ...library.map(item => item.key)])].filter(key => !/^(SH|SZ)?\d{6}$/.test(key))
+      const POOL_COLLAPSED_COUNT = 24
+      const poolKeyLabel = key => (key.endsWith('USDT') ? key.slice(0, -4) : key)
+      const poolLibrary = new Map(library.map(item => [item.key, item]))
+      const poolQueryNorm = String(poolQuery ?? '').trim().toUpperCase()
+      const poolMatched = poolQueryNorm
+        ? allKeys.filter(key => {
+          const item = poolLibrary.get(key)
+          return [key, poolKeyLabel(key), item?.label, item?.zh].some(value => String(value ?? '').toUpperCase().includes(poolQueryNorm))
+        })
+        : allKeys
+      const poolLarge = allKeys.length > POOL_COLLAPSED_COUNT
+      const poolVisible = poolLarge && !poolQueryNorm && !poolExpanded ? poolMatched.slice(0, POOL_COLLAPSED_COUNT) : poolMatched
+      const poolSelectable = poolQueryNorm ? poolMatched : poolVisible
+      const selectPoolVisible = () => {
+        const next = new Set(active)
+        for (const key of poolSelectable) next.add(key)
+        if (!next.size) return
+        void saveSettings({ universe: [...next].join(',') }, 'universe')
+      }
       const toggleUniverse = key => {
         const next = new Set(active)
         if (next.has(key)) next.delete(key)
@@ -4392,8 +4432,21 @@ function createStore(initial) {
       h('div', { style: { display: 'flex', flexDirection: 'column', gap: 5 } },
         h('span', { style: { fontSize: 10, fontWeight: 600, color: INK, display: 'flex', alignItems: 'center', gap: 4 } },
           `${t('settings.poolTitle')} · ${active.size}`, h(Hint, { text: t('settings.poolTip') })),
+        poolLarge ? h('div', { 'data-pool-controls': 'true', style: { display: 'flex', gap: 5, alignItems: 'center', flexWrap: 'wrap' } },
+          h(TextInput, {
+            value: poolQuery,
+            onChange: value => setPoolQuery(value),
+            placeholder: t('settings.poolSearch'),
+            width: 160,
+          }),
+          h('span', { 'data-pool-count': 'true', style: { fontSize: 9, color: MUTED } },
+            `${poolVisible.length} / ${allKeys.length}`),
+          h(Chip, { onClick: () => setPoolExpanded(value => !value) }, poolExpanded ? t('settings.poolCollapse') : t('settings.poolExpand')),
+          poolSelectable.length ? h(Chip, { onClick: selectPoolVisible }, `${t('settings.poolSelectFiltered')} (${poolSelectable.length})`) : null,
+          poolQueryNorm && !poolMatched.length ? h('span', { style: { fontSize: 9, color: MUTED } }, t('settings.poolNoMatch')) : null,
+        ) : null,
         h('div', { style: { display: 'flex', gap: 5, flexWrap: 'wrap' } },
-          allKeys.map(key => {
+          poolVisible.map(key => {
             const on = active.has(key)
             const label = key.endsWith('USDT') ? key.slice(0, -4) : key
             return h('span', {
@@ -8577,6 +8630,11 @@ function createStore(initial) {
       'settings.poolTip': '这里决定引擎每轮要评估哪些标的。点名字切换开关，× 从池里移除，下面的输入框可以直接加任何币安/欧易合约符号。',
       'settings.poolRemove': '从量化池移除',
       'settings.poolAddHint': '输入合约符号回车添加，例如 SOLUSDT、NVDAUSDT、DOGEUSDT',
+      'settings.poolSearch': '搜索标的（代码/名称）',
+      'settings.poolExpand': '展开全部',
+      'settings.poolCollapse': '收起',
+      'settings.poolSelectFiltered': '全选当前列表',
+      'settings.poolNoMatch': '没有匹配的标的',
       'settings.execTip': '停止量化时是否顺手平掉仓位，以及保证金模式与杠杆：这两项会下发到交易所。',
       'settings.marginTip': '逐仓 = 每个合约独立保证金，最多亏掉这一仓；全仓 = 所有仓位共用保证金，抗回撤但可能被连环爆仓。',
       'settings.leverageTip': '杠杆决定占用多少保证金，不改变止损距离；止损由 ATR 决定，所以杠杆越大，同样风险对应的名义额越大。',
@@ -9122,6 +9180,11 @@ function createStore(initial) {
       'settings.poolTip': 'Pick what the engine evaluates each round. Click a name to toggle, × removes it, and the box below adds any Binance/OKX contract symbol.',
       'settings.poolRemove': 'remove from pool',
       'settings.poolAddHint': 'Type a contract symbol and press Enter, e.g. SOLUSDT, NVDAUSDT',
+      'settings.poolSearch': 'Search symbols (key/name)',
+      'settings.poolExpand': 'Show all',
+      'settings.poolCollapse': 'Collapse',
+      'settings.poolSelectFiltered': 'Select all shown',
+      'settings.poolNoMatch': 'No matching symbols',
       'settings.execTip': 'Whether a stop also flattens positions, plus margin mode and leverage — the last two are pushed to the exchange.',
       'settings.marginTip': 'Isolated keeps each contract separate; cross shares margin across positions and survives deeper drawdowns but risks cascading liquidation.',
       'settings.leverageTip': 'Leverage sets margin usage, not stop distance; stops come from ATR, so higher leverage means bigger notional for the same risk.',
@@ -9535,6 +9598,13 @@ function createStore(initial) {
       'cockpit.yuanxi.configReadonly': '自动训练 / 自动晋升从配置只读展示；如需调整，请到量化设置的配置或 config.json 修改。',
       'cockpit.yuanxi.forecasts': '当前预测',
       'cockpit.yuanxi.forecasts.empty': '等待预窗口刷新',
+      'cockpit.yuanxi.forecasts.summary': '有效 {valid} / 共 {total} · 版本 {version} · 阈值 {threshold}',
+      'cockpit.yuanxi.forecasts.page': '第 {page} / {pages} 页',
+      'cockpit.yuanxi.forecasts.range': '显示 {from}–{to} / 共 {total}',
+      'cockpit.yuanxi.forecasts.prev': '上一页',
+      'cockpit.yuanxi.forecasts.next': '下一页',
+      'cockpit.yuanxi.forecasts.collapse': '收起',
+      'cockpit.yuanxi.forecasts.expand': '展开',
       'cockpit.yuanxi.col.symbol': '标的',
       'cockpit.yuanxi.col.direction': '方向',
       'cockpit.yuanxi.col.size': '仓位 size',
@@ -10021,6 +10091,13 @@ function createStore(initial) {
       'cockpit.yuanxi.configReadonly': 'Auto-train / auto-promote are read-only here; change them in the quant settings or config.json.',
       'cockpit.yuanxi.forecasts': 'Current forecasts',
       'cockpit.yuanxi.forecasts.empty': 'Waiting for the pre-window refresh',
+      'cockpit.yuanxi.forecasts.summary': 'Valid {valid} / {total} · version {version} · threshold {threshold}',
+      'cockpit.yuanxi.forecasts.page': 'Page {page} / {pages}',
+      'cockpit.yuanxi.forecasts.range': 'Showing {from}–{to} of {total}',
+      'cockpit.yuanxi.forecasts.prev': 'Prev',
+      'cockpit.yuanxi.forecasts.next': 'Next',
+      'cockpit.yuanxi.forecasts.collapse': 'Collapse',
+      'cockpit.yuanxi.forecasts.expand': 'Expand',
       'cockpit.yuanxi.col.symbol': 'Symbol',
       'cockpit.yuanxi.col.direction': 'Direction',
       'cockpit.yuanxi.col.size': 'Size',
@@ -11357,6 +11434,14 @@ function createStore(initial) {
       const [macroLiveBusy, setMacroLiveBusy] = useState(false)
       const [macroFtBusy, setMacroFtBusy] = useState(false)
       const [macroFtResult, setMacroFtResult] = useState(null)
+      // 全市场 macro forecasts (~172 rows): client-side pagination + collapse.
+      // ≤25 rows (legacy 4-coin) renders exactly as before (no pager, no toggle).
+      const [macroForecastPage, setMacroForecastPage] = useState(0)
+      const [macroForecastOpen, setMacroForecastOpen] = useState(true)
+      const macroForecastTotal = Array.isArray(yuanxi?.forecasts) ? yuanxi.forecasts.length : 0
+      // The pool size changes when a deploy switches between 4-coin and full
+      // market; reset to page 1 so a stale page index can never hide data.
+      useEffect(() => { setMacroForecastPage(0) }, [macroForecastTotal])
       const [dragging, setDragging] = useState(false)
       const [narrow, setNarrow] = useState(false)
       const [uiConfig, setUiConfig] = useState(null)
@@ -13281,17 +13366,62 @@ function createStore(initial) {
           mDeploySection,
           mLogsSection)
 
+        // Full-market macro forecasts (~172 rows): 25 per page + collapse. The
+        // legacy 4-coin pool (<=25 rows) renders without pager/toggle, exactly as
+        // before. Paging is display-only: the engine still consumes every row.
+        const MACRO_FORECAST_PAGE_SIZE = 25
+        const forecastPaged = forecasts.length > MACRO_FORECAST_PAGE_SIZE
+        const forecastPages = Math.max(1, Math.ceil(forecasts.length / MACRO_FORECAST_PAGE_SIZE))
+        const forecastPage = Math.min(Math.max(0, Number(macroForecastPage) || 0), forecastPages - 1)
+        const forecastRows = forecastPaged
+          ? forecasts.slice(forecastPage * MACRO_FORECAST_PAGE_SIZE, (forecastPage + 1) * MACRO_FORECAST_PAGE_SIZE)
+          : forecasts
+        const forecastFrom = forecastPaged ? forecastPage * MACRO_FORECAST_PAGE_SIZE + 1 : 1
+        const forecastTo = forecastPaged ? Math.min(forecasts.length, (forecastPage + 1) * MACRO_FORECAST_PAGE_SIZE) : forecasts.length
+        const forecastValidCount = forecasts.filter((f) => f?.valid === true).length
+        const forecastShownCount = forecasts.filter(rowHasData).length
+        const forecastVersion = yxText(svc.activeVersion ?? yuanxi?.activeVersion ?? activeVersion ?? '—')
+        const forecastThresholdRaw = svc.threshold ?? yuanxi?.macro?.threshold ?? yuanxi?.threshold
+        const forecastThreshold = forecastThresholdRaw != null && Number.isFinite(Number(forecastThresholdRaw))
+          ? Number(forecastThresholdRaw).toFixed(3)
+          : '—'
+        const forecastPagerBtn = (label, nav, disabled, onClick) => h('button', {
+          type: 'button', 'data-macro-forecast-nav': nav, disabled, onClick,
+          style: {
+            cursor: disabled ? 'not-allowed' : 'pointer', fontSize: 10, fontWeight: 600,
+            padding: '3px 9px', borderRadius: 6, color: INK,
+            background: 'var(--dsw-alias-bg-layer-2)', border: `1px solid ${LINE}`,
+            opacity: disabled ? 0.45 : 1,
+          },
+        }, label)
         const forecastCard = h('div', { style: cardStyle },
-          sectionTitle(t('cockpit.yuanxi.forecasts'), h('span', { style: { fontSize: 10, color: MUTED } }, String(forecasts.filter(rowHasData).length))),
+          sectionTitle(t('cockpit.yuanxi.forecasts'), h('span', { style: { fontSize: 10, color: MUTED } }, forecastPaged ? `${forecastShownCount} / ${forecasts.length}` : String(forecastShownCount))),
           forecasts.length && hasForecastData
-            ? h('div', { style: { overflowX: 'auto' } },
+            ? [
+              forecastPaged ? h('div', { 'data-macro-forecast-summary': 'true', style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 10, color: MUTED } },
+                h('span', { style: { color: INK, fontWeight: 600 } }, mTpl(t('cockpit.yuanxi.forecasts.summary'), {
+                  valid: forecastValidCount, total: forecasts.length, version: forecastVersion, threshold: forecastThreshold,
+                })),
+                h('button', {
+                  type: 'button', 'data-macro-forecast-toggle': 'true',
+                  onClick: () => setMacroForecastOpen((open) => !open),
+                  style: {
+                    cursor: 'pointer', marginLeft: 'auto', fontSize: 10, fontWeight: 600,
+                    padding: '3px 9px', borderRadius: 6, color: INK,
+                    background: 'var(--dsw-alias-bg-layer-2)', border: `1px solid ${LINE}`,
+                  },
+                }, macroForecastOpen ? t('cockpit.yuanxi.forecasts.collapse') : t('cockpit.yuanxi.forecasts.expand')))
+                : null,
+              forecastPaged && !macroForecastOpen
+                ? null
+                : h('div', { style: { overflowX: 'auto' } },
               h('table', { style: { width: '100%', minWidth: 940, borderCollapse: 'collapse', fontVariantNumeric: 'tabular-nums' } },
                 h('thead', null, h('tr', null,
                   th(t('cockpit.yuanxi.col.symbol')), th(t('cockpit.yuanxi.col.direction')), th(t('cockpit.yuanxi.col.size')),
                   th(t('cockpit.yuanxi.col.net')), th(t('cockpit.yuanxi.col.up')), th(t('cockpit.yuanxi.col.down')),
                   th(t('cockpit.yuanxi.col.entry')), th(t('cockpit.yuanxi.col.valid')), th(t('cockpit.yuanxi.col.age')),
                   th(t('cockpit.yuanxi.col.model')), th(t('cockpit.yuanxi.col.status')))),
-                h('tbody', null, forecasts.map((f, index) => {
+                h('tbody', null, forecastRows.map((f, index) => {
                   const state = forecastState(f)
                   const dirRaw = typeof f?.direction === 'string' ? f.direction.toLowerCase() : f?.direction
                   const ageMin = f?.ageMin != null && Number.isFinite(Number(f.ageMin))
@@ -13306,7 +13436,7 @@ function createStore(initial) {
                     reasonText && state.key === 'error'
                       ? h('div', { style: { fontSize: 9.5, color: MUTED, maxWidth: 160, wordBreak: 'break-word' } }, reasonText)
                       : null)
-                  return h('tr', { key: `${keyText}-${index}` },
+                  return h('tr', { key: `${keyText}-${forecastPage}-${index}`, 'data-macro-forecast-row': keyText },
                     td(h('div', { style: { display: 'flex', flexDirection: 'column', gap: 1 } },
                       h('span', { style: { fontWeight: 600 } }, labelText),
                       labelText !== keyText ? h('span', { style: { fontSize: 9.5, color: MUTED } }, keyText) : null)),
@@ -13322,7 +13452,15 @@ function createStore(initial) {
                     td(statusCell, { whiteSpace: 'normal' }),
                   )
                 }))),
-            )
+                ),
+              forecastPaged && macroForecastOpen
+                ? h('div', { 'data-macro-forecast-pager': 'true', style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 10, color: MUTED } },
+                  forecastPagerBtn(t('cockpit.yuanxi.forecasts.prev'), 'prev', forecastPage <= 0, () => setMacroForecastPage(Math.max(0, forecastPage - 1))),
+                  h('span', { 'data-macro-forecast-page': String(forecastPage + 1) }, mTpl(t('cockpit.yuanxi.forecasts.page'), { page: forecastPage + 1, pages: forecastPages })),
+                  forecastPagerBtn(t('cockpit.yuanxi.forecasts.next'), 'next', forecastPage >= forecastPages - 1, () => setMacroForecastPage(Math.min(forecastPages - 1, forecastPage + 1))),
+                  h('span', { style: { marginLeft: 'auto' } }, mTpl(t('cockpit.yuanxi.forecasts.range'), { from: forecastFrom, to: forecastTo, total: forecasts.length })))
+                : null,
+            ]
             : h('div', { style: { fontSize: 11, color: MUTED, padding: '8px 0' } }, t('cockpit.yuanxi.forecasts.empty')))
 
         const unifiedModelRows = unifiedList.map((m, index) => {

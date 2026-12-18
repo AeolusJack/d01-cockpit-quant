@@ -1985,3 +1985,116 @@ test('宏观模型手动部署（sidecar threshold）：全量归档行 POST 含
   assert.deepEqual(posts2[0].body, { active: true, version: 'ys-macro-ft-20261218-064452', days: 7, startLive: true }, 'old version without threshold omits threshold')
   assert.ok(!('threshold' in posts2[0].body), 'old row body has no threshold key')
 })
+
+// ── 全市场 172 标的：macro forecasts 分页/折叠（style-only，旧 4 币不变） ──────
+const uFullMarketForecast = (i) => {
+  const base = `SYM${String(i).padStart(3, '0')}`
+  const valid = i < 30
+  const long = i % 2 === 0
+  return {
+    key: `${base}USDT`, label: base, venue: 'binance', symbol: base,
+    modelVersion: 'ys-macro-fullmarket-20261218-080000', version: 'ys-macro-fullmarket-20261218-080000',
+    predictionId: `macro_4h_${U_T0}_${base}`, entryMs: U_T0, madeAt: U_T0 - 60_000,
+    validUntilMs: U_T0 + 4 * 60 * U_MIN, late: false,
+    direction: valid ? (long ? 'long' : 'short') : 'flat',
+    size: valid ? (long ? 0.45 : -0.45) : null,
+    net: valid ? (long ? 0.6 : -0.6) : null,
+    up: valid ? (long ? 0.8 : 0.2) : null, down: valid ? (long ? 0.2 : 0.8) : null,
+    conviction: valid ? 0.6 : null, confidence: valid ? 0.3 : null, prob: valid ? (long ? 0.8 : 0.2) : null,
+    highConf: valid, threshold: 0.2, valid, upcoming: false,
+    reason: valid ? null : 'awaiting_live', source: valid ? 'macro_live' : 'macro',
+  }
+}
+const uFullMarketForecasts = () => Array.from({ length: 172 }, (_, i) => uFullMarketForecast(i))
+const uFullMarketStatus = (forecasts = uFullMarketForecasts()) => uMacroEngineStatus({
+  forecasts,
+  coverage: { venue: 'binance', keys: forecasts.map((f) => f.key), covered: forecasts.map((f) => ({ key: f.key, symbol: f.symbol, venue: 'binance' })) },
+  macro: { threshold: 0.2, validSignals: forecasts.filter((f) => f.valid).length, activeVersion: 'ys-macro-fullmarket-20261218-080000', deployed: true },
+  service: { ...uBaseStatus().service, activeVersion: 'ys-macro-fullmarket-20261218-080000', threshold: 0.2 },
+})
+
+test('全市场 macro forecasts（渲染）：172 行按 25/页分页、summary 显示有效数/总数/版本/阈值、可折叠；≤25 行恢复旧渲染', async () => {
+  const app = createCockpitHarness()
+  app.setStatus(uFullMarketStatus())
+  app.setMacroStatus(uMacroLiveStatus())
+  await app.boot()
+  assertRenderClean(app.rt)
+
+  const forecastRows = () => app.elementsOf('tr').filter((el) => el.props['data-macro-forecast-row'])
+  const rowKeys = () => forecastRows().map((el) => el.props['data-macro-forecast-row'])
+  const firstPageKeys = Array.from({ length: 25 }, (_, i) => `SYM${String(i).padStart(3, '0')}USDT`)
+  const nav = (name) => app.buttons().find((b) => b.props['data-macro-forecast-nav'] === name)
+  const pageText = () => {
+    const page = app.elementsOf('span').find((el) => el.props['data-macro-forecast-page'] != null)
+    return page ? page.props['data-macro-forecast-page'] : ''
+  }
+  const forecastText = () => app.elementsOf('div').find((el) => el.props['data-macro-forecast-summary'] === 'true')
+
+  // Page 1: only the first 25 rows are in the DOM, while the summary reports all 172.
+  assert.equal(forecastRows().length, 25, 'first page renders exactly 25 rows')
+  assert.deepEqual(rowKeys(), firstPageKeys, 'page 1 row keys are exactly SYM000..SYM024')
+  let text = app.pageText()
+  assert.ok(!rowKeys().includes('SYM025USDT'), 'rows beyond the first page are not rendered at boot')
+  assert.ok(text.includes('有效 30 / 共 172 · 版本 ys-macro-fullmarket-20261218-080000 · 阈值 0.200'), 'summary shows valid/total/version/threshold')
+  assert.ok(text.includes('第 1 / 7 页'), 'pager reports page 1 of 7')
+  assert.ok(text.includes('显示 1–25 / 共 172'), 'range line reports 1-25 of 172')
+  assert.ok(forecastText(), 'summary bar present for a paged pool')
+
+  // Next page -> rows 26-50; the page indicator/range update.
+  assert.ok(nav('next'), 'next button exists')
+  await nav('next').props.onClick()
+  await app.settle()
+  assertRenderClean(app.rt)
+  assert.equal(forecastRows().length, 25)
+  assert.equal(rowKeys()[0], 'SYM025USDT', 'page 2 starts at SYM025USDT')
+  assert.equal(rowKeys().at(-1), 'SYM049USDT', 'page 2 ends at SYM049USDT')
+  text = app.pageText()
+  assert.ok(!rowKeys().includes('SYM000USDT') && !rowKeys().includes('SYM050USDT'), 'page 1 rows are gone; page 3+ not rendered')
+  assert.equal(pageText(), '2')
+  assert.ok(text.includes('第 2 / 7 页') && text.includes('显示 26–50 / 共 172'))
+
+  // Prev returns to page 1.
+  await nav('prev').props.onClick()
+  await app.settle()
+  assert.equal(pageText(), '1')
+  assert.equal(rowKeys()[0], 'SYM000USDT')
+
+  // Jump to the last page: 172 = 6*25 + 22 rows; next is disabled there.
+  for (let i = 0; i < 6; i += 1) { await nav('next').props.onClick(); await app.settle() }
+  assertRenderClean(app.rt)
+  assert.equal(pageText(), '7')
+  assert.equal(forecastRows().length, 22, 'last page has the remaining 22 rows')
+  assert.equal(rowKeys()[0], 'SYM150USDT')
+  assert.equal(rowKeys().at(-1), 'SYM171USDT')
+  text = app.pageText()
+  assert.ok(text.includes('显示 151–172 / 共 172'))
+  assert.equal(nav('next').props.disabled, true, 'next is disabled on the last page')
+  assert.equal(nav('prev').props.disabled, false)
+
+  // Collapse: table + pager disappear, summary stays; expand brings the same page back.
+  const toggle = app.buttons().find((b) => b.props['data-macro-forecast-toggle'] === 'true')
+  assert.ok(toggle, 'collapse toggle present')
+  await toggle.props.onClick()
+  await app.settle()
+  assertRenderClean(app.rt)
+  assert.equal(forecastRows().length, 0, 'collapsed table renders no forecast rows')
+  assert.equal(app.buttons().filter((b) => b.props['data-macro-forecast-nav']).length, 0, 'pager hidden while collapsed')
+  assert.ok(forecastText(), 'summary stays visible while collapsed')
+  assert.ok(app.pageText().includes('展开'), 'toggle now offers expand')
+  await app.buttons().find((b) => b.props['data-macro-forecast-toggle'] === 'true').props.onClick()
+  await app.settle()
+  assertRenderClean(app.rt)
+  assert.equal(forecastRows().length, 22, 'expand returns to the same last page')
+  assert.equal(pageText(), '7')
+
+  // A smaller payload (legacy 4-coin, <=25 rows) clamps the page and renders the old
+  // table with no pager/summary/toggle — exactly the pre-fullmarket layout.
+  app.setStatus(uFullMarketStatus(uFullMarketForecasts().slice(0, 4)))
+  await app.refresh()
+  assertRenderClean(app.rt)
+  assert.equal(forecastRows().length, 4, 'legacy 4-row pool renders all rows')
+  assert.equal(app.buttons().filter((b) => b.props['data-macro-forecast-nav']).length, 0, 'no pager for <=25 rows')
+  assert.equal(app.buttons().filter((b) => b.props['data-macro-forecast-toggle'] === 'true').length, 0, 'no collapse toggle for <=25 rows')
+  assert.ok(!forecastText(), 'no paged summary for <=25 rows')
+  assert.deepEqual(rowKeys(), ['SYM000USDT', 'SYM001USDT', 'SYM002USDT', 'SYM003USDT'])
+})

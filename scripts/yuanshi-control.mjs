@@ -257,7 +257,14 @@ async function makeClient() {
 
 function parseSymbols(value) {
   if (!value) return undefined
-  return String(value).split(',').map(item => item.trim().toUpperCase().replace(/USDT$/, '')).filter(Boolean)
+  return String(value).split(',').map(item => {
+    let s = item.trim().toUpperCase()
+    // Accept bases (RKLB/ORCL), pool keys (RKLBUSDT) and OKX instIds
+    // (RKLB-USDT-SWAP); all normalise to the base.
+    s = s.replace(/[\/_-]USDT(?:[\/_-]SWAP)?$/, '')
+    if (s.endsWith('USDT') && s.length > 4) s = s.slice(0, -4)
+    return s
+  }).filter(Boolean)
 }
 
 async function trainMtfAction({ configure = !flag('no-configure'), quiet = false } = {}) {
@@ -421,17 +428,28 @@ async function startPaper() {
     hours: positive(opt('hours'), 24),
     maxTrades: Math.round(positive(opt('trades'), 40)),
   }
-  // A one-click paper run trades only the YUANSHI-covered crypto perps. Left on
-  // the full stock universe, the classic combiner would still trade uncovered
-  // symbols while the model owns BTC/ETH/SOL/BNB. Keep execution model-only.
+  // Full-market (engine=macro): --symbols accepts any OKX base/key/instId
+  // (RKLB/ORCL/SOXL/XAU...). Without --symbols the pool comes from the macro
+  // deploy's `symbols` when present, else an existing fullmarket config pool /
+  // collector universe.json; only an old 4-coin deploy with no fullmarket
+  // signal keeps the legacy BTC/ETH/SOL/BNB pool. Other engines keep the old
+  // 4-coin default when --symbols is omitted.
   const explicitSymbols = parseSymbols(opt('symbols'))
-  if (explicitSymbols?.some(base => !normalized.MTF_SYMBOLS.includes(base))) {
-    throw new Error(`--symbols 只支持 ${normalized.MTF_SYMBOLS.join('/')}`)
+  const { fullmarketUniverseKeys, resolveStartPaperUniverse } = await import('../packages/d01-quant/quant/yuanxi/market.js')
+  let macroDeploy = null
+  if (engine === 'macro') {
+    try { macroDeploy = JSON.parse(readFileSync(join(stateRoot, 'state', 'yuanxi', 'macro', 'deploy.json'), 'utf8').replace(/^\uFEFF/, '')) } catch { macroDeploy = null }
   }
-  // Without -Symbols/--symbols the runner covers all four supported crypto
-  // perps (the same set the default MTF model is trained on).
-  const tradeBases = explicitSymbols?.length ? explicitSymbols : [...normalized.MTF_SYMBOLS]
-  const tradeUniverse = tradeBases.map(base => `${base}USDT`)
+  const resolvedUniverse = resolveStartPaperUniverse({
+    engine,
+    explicitBases: explicitSymbols,
+    deploy: macroDeploy,
+    configUniverse: config.universe,
+    fullmarketKeys: fullmarketUniverseKeys(),
+    legacyBases: normalized.MTF_SYMBOLS,
+  })
+  const tradeUniverse = resolvedUniverse.universe
+  const universeSource = resolvedUniverse.source
   if (config.trading?.mode === 'live') {
     throw new Error('当前 config.trading.mode=live；一键纸面脚本不会接管实盘。请先把模式改回 paper，或使用 D-01 面板。')
   }
@@ -555,7 +573,7 @@ async function startPaper() {
     // D-01 reads source='live', high-confidence rows via the macro adapter.
     saveConfig({ universe: tradeUniverse, yuanxi: { enabled: true, engine: 'macro', timeframe, horizonBars, mode: opt('mode', 'primary') === 'advisory' ? 'advisory' : 'primary', baseUrl } })
     const cfgNow = resolveYuanxiConfig(loadConfig())
-    console.log(`配置：engine=macro（元始宏观 live 预测；timeframe=${timeframe} horizonBars=${horizonBars} mode=${cfgNow.mode}）。不训练/不手工刷新：使用已部署的 ys-macro-* 模型与正在运行的 macro live loop；live 只在 UTC 4h/8h/12h/24h 边界写预测。runner 照常启动。`)
+    console.log(`配置：engine=macro（元始宏观 live 预测；timeframe=${timeframe} horizonBars=${horizonBars} mode=${cfgNow.mode}；量化池 ${tradeUniverse.length} 个品种，来源 ${universeSource}）。不训练/不手工刷新：使用已部署的 ys-macro-* 模型与正在运行的 macro live loop；live 只在 UTC 4h/8h/12h/24h 边界写预测。runner 照常启动。`)
   } else {
     saveConfig({ universe: tradeUniverse, yuanxi: { enabled: true, engine: 'ys', mode: opt('mode', 'primary') === 'advisory' ? 'advisory' : 'primary', baseUrl } })
     console.log('配置：engine=ys（1h bar → 8h 持有，43 因子）。runner 会在下一个预窗口产生信号；未到窗口时保持空仓/现有仓位由止损管理。')
@@ -579,6 +597,8 @@ async function startPaper() {
     pid: runner.pid,
     startedAt: new Date().toISOString(),
     engine,
+    universe: tradeUniverse,
+    universeSource,
     timeframe: engine === 'mtf' || engine === 'macro' ? timeframe : null,
     horizonBars: engine === 'mtf' || engine === 'macro' ? horizonBars : 8,
     goals,
@@ -593,7 +613,7 @@ async function startPaper() {
   console.log(`纸面 runner 已启动（pid ${runner.pid}）：目标 +${goals.profitPct}% / -${goals.lossPct}% / ${goals.hours}h / 最多 ${goals.maxTrades} 笔`)
   console.log(`日志：${runnerLog}`)
   console.log(`停止：.\\scripts\\stop-yuanshi-paper.ps1（或 node scripts/yuanshi-control.mjs stop-paper）`)
-  console.log(JSON.stringify({ ok: true, engine, timeframe: engine === 'ys' ? null : timeframe, horizonBars, goals, universe: tradeUniverse, service: baseUrl, runnerPid: runner.pid, log: runnerLog }, null, 2))
+  console.log(JSON.stringify({ ok: true, engine, timeframe: engine === 'ys' ? null : timeframe, horizonBars, goals, universe: tradeUniverse, universeSource, service: baseUrl, runnerPid: runner.pid, log: runnerLog }, null, 2))
 }
 
 async function printStatus() {

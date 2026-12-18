@@ -18,6 +18,11 @@
  *     is high-confidence: `highConf===true` AND `confidence >= deploy.threshold`.
  *   - low-confidence / missing / expired rows produce NO signal (the covered
  *     symbols stay in `staleKeys`; D-01's stalePolicy decides flatten/hold).
+ *   - `covered` = `deploy.symbols` (or `deploy.universe`) ∩ D-01 defs. A
+ *     full-market deploy lists the OKX USDT perps it was trained on
+ *     (RKLBUSDT, ORCLUSDT, SOXLUSDT, XAUUSDT, …); an old 4-coin deploy without
+ *     a list falls back to MTF_SYMBOLS (BTC/ETH/SOL/BNB). Non-covered symbols
+ *     keep the classic D-01 combiner.
  *
  * It never writes macro files and never talks to the model service; the macro
  * loop owns all of them. `models` / `macroModels` are display-only version
@@ -28,9 +33,14 @@ import { join } from 'node:path'
 import { stateDir } from '../paths.js'
 import { convictionFromSize } from './protocol.js'
 import { mtfTimeframeMs, MTF_SYMBOLS } from './mtf-collector.js'
+import { normalizeBase, macroDeployBases } from './market.js'
 
 const BASE_PROFILES = Object.freeze(['4h', '8h', '12h', '24h'])
-const MACRO_BASE = Object.freeze(['BTC', 'ETH', 'SOL', 'BNB'])
+// Legacy macro deploy files carried no symbol list: they covered exactly the
+// four MTF crypto majors. New full-market deploy files write `symbols` (or
+// `universe`); only when neither is present/usable do we fall back to this.
+const LEGACY_MACRO_BASES = Object.freeze([...MTF_SYMBOLS])
+const TARGET_SYMBOL_RE = /^([A-Z0-9]{2,24})USDT$/
 const MAX_MEANINGFUL_ABS_SIZE = 0.6
 
 // Module-level cache of the parsed live forecast rows; keyed by file mtime+size
@@ -127,19 +137,47 @@ function normalizeProfiles(profiles) {
 
 const MTF_TIMEFRAMES_SAFE = Object.freeze(['3m', '5m', '15m', '1h', '4h', '8h', '12h', '24h'])
 
-/** Covered D-01 instruments: BTC/ETH/SOL/BNB perps (same filter as mtfTargets). */
-export function macroTargets(defs = []) {
+// `macroDeployBases` lives in ./market.js (shared with the paper-start control
+// script) and is re-exported here for the macro tests/consumers.
+export { macroDeployBases }
+
+/**
+ * Covered D-01 instruments for the deployed macro model: `deploy.symbols`
+ * (or `deploy.universe`) intersected with the D-01 defs that are about to be
+ * traded. Old deploys without a list keep the original BTC/ETH/SOL/BNB
+ * coverage; any `*USDT` base is allowed (RKLBUSDT, ORCLUSDT, SOXLUSDT, XAUUSDT…).
+ *
+ * `macroTargets(defs)` reads `<stateDir>/yuanxi/macro/deploy.json` itself;
+ * callers that already read the deploy (evaluateMacro) pass `{ deploy }` to
+ * avoid a second file read. An explicit array is accepted as the symbol list.
+ */
+export function macroTargets(defs = [], options = {}) {
+  let deploy
+  if (Array.isArray(options)) deploy = { symbols: options }
+  else if (options && typeof options === 'object' && 'deploy' in options) deploy = options.deploy
+  else if (options && typeof options === 'object' && ('symbols' in options || 'universe' in options)) deploy = options
+  else {
+    try { deploy = readDeploy(macroPaths()) } catch { deploy = null }
+  }
+  const configured = macroDeployBases(deploy)
+  const allowed = new Set(configured ?? LEGACY_MACRO_BASES)
   const out = []
   const seen = new Set()
+  const seenBases = new Set()
   for (const def of defs ?? []) {
     if (!def || def.kind === 'index' || def.market === 'cn') continue
     const symbol = String(def.symbol ?? def.key ?? '').toUpperCase()
-    const match = /^([A-Z0-9]+)USDT$/.exec(symbol)
-    if (!match || !MTF_SYMBOLS.includes(match[1])) continue
+    const match = TARGET_SYMBOL_RE.exec(symbol)
+    if (!match || !allowed.has(match[1])) continue
     const key = String(def.key ?? symbol)
-    if (seen.has(key)) continue
+    const base = match[1]
+    // One base -> one model target/predictionId. Duplicate defs for the same
+    // base would otherwise produce two identical `macro_<tf>_<slot>_<base>`
+    // prediction ids.
+    if (seen.has(key) || seenBases.has(base)) continue
     seen.add(key)
-    out.push({ key, symbol: match[1], label: def.label ?? match[1], venue: 'binance' })
+    seenBases.add(base)
+    out.push({ key, symbol: base, label: def.label ?? base, venue: 'binance' })
   }
   return out
 }
@@ -161,9 +199,13 @@ function errorMessage(code, { tf, H, profileKey, profiles } = {}) {
  */
 function evaluateMacro({ cfg = {}, defs = [], now = Date.now() } = {}) {
   const nowMs = Number.isFinite(Number(now)) ? Number(now) : Date.now()
-  const targets = macroTargets(defs)
-  const covered = new Set(targets.map(t => t.key))
   const paths = macroPaths()
+  // Read the deploy before targets: deploy.symbols is what makes a symbol a
+  // covered target for the full-market model (old deploys -> 4 MTF bases).
+  const deploy = readDeploy(paths)
+  const targets = macroTargets(defs, { deploy })
+  const targetByBase = new Map(targets.map(t => [t.symbol, t]))
+  const covered = new Set(targets.map(t => t.key))
   const tf = String(cfg?.timeframe ?? '12h')
   const H = Number.isFinite(Number(cfg?.horizonBars)) ? Math.max(1, Math.round(Number(cfg.horizonBars))) : 1
   const graceMs = Number.isFinite(Number(cfg?.graceMs)) ? Math.max(0, Number(cfg.graceMs)) : 0
@@ -173,7 +215,6 @@ function evaluateMacro({ cfg = {}, defs = [], now = Date.now() } = {}) {
   const span = tfMs !== null ? tfMs * H : null
   const slot = span !== null ? Math.floor(nowMs / span) * span : null
 
-  const deploy = readDeploy(paths)
   const liveStatus = readLiveStatus(paths)
   const report = readReport(paths)
   const profiles = normalizeProfiles(deploy?.profiles)
@@ -216,9 +257,13 @@ function evaluateMacro({ cfg = {}, defs = [], now = Date.now() } = {}) {
       for (const row of loaded.rows) {
         if (!row || row.source !== 'live') continue
         liveRowCount += 1
-        const rawSymbol = String(row.symbol ?? '').toUpperCase()
-        const base = rawSymbol.replace(/USDT$/, '')
-        if (!MACRO_BASE.includes(base)) continue
+        // Forecast rows carry the asset as a key (`RKLBUSDT`), a base (`RKLB`)
+        // or an OKX instId (`RKLB-USDT-SWAP`); map all of them to the same
+        // target. Rows for symbols outside deploy.symbols are ignored.
+        const rawSymbol = String(row.symbol ?? row.base ?? row.key ?? row.asset ?? '').toUpperCase()
+        const base = normalizeBase(rawSymbol)
+        const target = base ? targetByBase.get(base) : null
+        if (!target) continue
         const rowProfile = String(row.profile ?? '')
         if (!(rowProfile === profileKey || rowProfile === tf)) continue
         const entryMs = Number(row.entryMs)
@@ -227,8 +272,6 @@ function evaluateMacro({ cfg = {}, defs = [], now = Date.now() } = {}) {
         if (!Number.isFinite(tsMs)) continue
         if (entryMs === slot - 1) slotLiveRows += 1
         if (entryMs !== slot - 1) continue
-        const target = targets.find(t => t.symbol === base)
-        if (!target) continue
         const info = analysisFor(target.key)
         const rowVersion = String(row.version ?? row.modelVersion ?? '')
         if (rowVersion !== expectedVersion) { info.mismatchRows += 1; continue }
@@ -250,12 +293,14 @@ function evaluateMacro({ cfg = {}, defs = [], now = Date.now() } = {}) {
           base, tsMs, entryMs, validUntilMs, confidence, prob, direction, version,
           highConf: true, raw: row,
         }
-        const previous = best.get(base)
-        if (!previous || tsMs > previous.tsMs || (tsMs === previous.tsMs && confidence >= previous.confidence)) best.set(base, candidate)
+        // targets are deduped by base, so key and base are 1:1; keying by the
+        // D-01 key keeps the lookup explicit for multi-market pools.
+        const previous = best.get(target.key)
+        if (!previous || tsMs > previous.tsMs || (tsMs === previous.tsMs && confidence >= previous.confidence)) best.set(target.key, candidate)
       }
 
       for (const target of targets) {
-        const c = best.get(target.symbol)
+        const c = best.get(target.key)
         if (!c) continue
         const sign = c.direction === 'long' ? 1 : -1
         // size: 0.30 (barely high-conf) .. 0.60 (confidence 0.50). Model risk
@@ -383,8 +428,10 @@ function evaluateMacro({ cfg = {}, defs = [], now = Date.now() } = {}) {
  *
  * No signal (not deployed / inactive / wrong profile or horizon / low
  * confidence / before `ts` / expired / no live row) => signals empty, all
- * targets in staleKeys; covered still contains all 4 crypto targets so the
- * provider's applySignalFallback + stalePolicy decide what happens.
+ * targets in staleKeys; covered still contains every target from
+ * `deploy.symbols` (old deploys: the 4 MTF crypto majors) so the provider's
+ * applySignalFallback + stalePolicy decide what happens. Non-covered symbols
+ * never enter `covered` and keep the classic D-01 combiner.
  */
 export function prepareMacro({ cfg = {}, defs = [], now = Date.now() } = {}) {
   try {
@@ -802,6 +849,7 @@ export default {
   macroStatusView,
   macroModelsForStatus,
   macroTargets,
+  macroDeployBases,
   macroPaths,
   resetMacroRuntimeForTests,
 }

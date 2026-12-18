@@ -46,6 +46,8 @@ import { pushMessage } from './messages.js'
 import { prepareYuanxi, resolveYuanxiConfig } from './yuanxi/provider.js'
 import { modelRiskBias } from './yuanxi/protocol.js'
 import { composeEntryDecision, yuanxiInstrumentInfo, modelUpdatePolicy } from './yuanxi/decision.js'
+import { classifyBase, fullmarketDefs, FULLMARKET_SAMPLE } from './yuanxi/market.js'
+import { envInt, mapSettledLimit } from './yuanxi/concurrency.js'
 
 export function recoveryStatus() {
   const pending = pendingOrders()
@@ -83,19 +85,34 @@ export const UNIVERSE = [
   { key: '300750', label: '300750', zh: '宁德时代', market: 'cn', kind: 'stock', secid: '0.300750' },
   { key: '000001', label: '000001', zh: '平安银行', market: 'cn', kind: 'stock', secid: '0.000001' },
   { key: 'SH000001', label: 'SH', zh: '上证指数', market: 'cn', kind: 'index', secid: '1.000001' },
+  // Full-market OKX USDT perps (stocks/ETFs/commodities) that the model covers.
+  // The collector's fullmarket-data/universe.json adds the rest dynamically via
+  // defOf/library; this embedded sample keeps the user-required names classed
+  // correctly (market us/commodity, kind stock/etf/commodity) before it exists.
+  ...FULLMARKET_SAMPLE.map(def => ({ ...def })),
 ]
 
 /**
  * Resolve any pool symbol to an instrument definition, so the panel can add
  * contracts that are not in the curated list. USDT perps are derived by
  * stripping the quote; 6-digit codes and SH/SZ prefixed codes are A-shares.
+ *
+ * USDT perps are no longer "crypto by default": the full-market catalog maps
+ * OKX stocks/ETFs/commodities (RKLB/ORCL/SOXL/XAU…) to market us/commodity and
+ * kind stock/etf/commodity. Anything the catalog does not know keeps the old
+ * crypto/perp default, so the legacy 4-coin / 20-symbol behaviour is unchanged.
  */
 export function defOf(key) {
   const wanted = String(key ?? '').trim().toUpperCase()
   const known = UNIVERSE.find(def => def.key === wanted)
   if (known) return known
-  if (/^[A-Z0-9]{2,15}USDT$/.test(wanted)) {
-    const base = wanted.slice(0, -4)
+  const usdt = /^([A-Z0-9]{2,24})USDT$/.exec(wanted)
+  if (usdt) {
+    const base = usdt[1]
+    const classified = classifyBase(base)
+    if (classified) {
+      return { key: wanted, label: base, zh: classified.zh ?? base, market: classified.market, kind: classified.kind, symbol: wanted }
+    }
     return { key: wanted, label: base, zh: base, market: 'crypto', kind: 'perp', symbol: wanted }
   }
   const cnMatch = wanted.match(/^(SH|SZ)?(\d{6})$/)
@@ -112,6 +129,25 @@ export function defOf(key) {
     }
   }
   return null
+}
+
+/**
+ * Pool list shown by the panel: curated UNIVERSE first (labels/zh preserved),
+ * then every additional instrument from the collector's fullmarket universe.json
+ * (or the embedded sample when the file is absent). Read-only + cached by
+ * mtime; a broken file just yields the curated list.
+ */
+export function libraryDefinitions() {
+  const out = UNIVERSE.map(def => ({ ...def }))
+  const seen = new Set(out.map(def => def.key))
+  try {
+    for (const def of fullmarketDefs()) {
+      if (!def?.key || seen.has(def.key)) continue
+      seen.add(def.key)
+      out.push(def)
+    }
+  } catch { /* the fullmarket catalog must never break a snapshot */ }
+  return out
 }
 
 const FAST_INTERVAL = '1h'
@@ -215,6 +251,64 @@ async function barsFor(def) {
   return { fast, slow }
 }
 
+/**
+ * Fast-path switch for macro-covered symbols.
+ *   D01_MODEL_FAST_PATH=0|false|off -> never
+ *   D01_MODEL_FAST_PATH=1|true|on   -> force (also for the legacy 4-coin pool; tests)
+ *   unset|auto                      -> only when covered.size > 4 (full-market
+ *                                      pool). The old 4-coin macro keeps the full
+ *                                      classic evaluate byte-for-byte.
+ */
+export function modelFastPathMode() {
+  const raw = String(process.env.D01_MODEL_FAST_PATH ?? 'auto').trim().toLowerCase()
+  if (['0', 'false', 'off', 'no', 'disabled'].includes(raw)) return false
+  if (['1', 'true', 'on', 'yes', 'force'].includes(raw)) return true
+  return 'auto'
+}
+
+/**
+ * `gateFor()` prefers a symbol's exact-regime cell (`core:<key>:<regime>`) and
+ * falls back to `core:<key>:*`. The fast path derives its regime from 1h bars
+ * only, so its regime id can differ from the classic (1h+1d) one. For any
+ * symbol that has a regime-specific core cell (any quality — an exact `ok`
+ * cell can mask a wildcard `caution`) we fall back to the full classic
+ * evaluate, preserving the exact gate decision. Wildcard-only symbols are
+ * safe either way. Returns null when the memory DB cannot be read (fast path
+ * is then disabled for the tick, not assumed safe).
+ */
+function regimeSpecificGateKeys() {
+  try {
+    const rows = memoryDb()
+      .prepare("SELECT DISTINCT instrument FROM memory_core WHERE regime IS NOT NULL AND regime != '*'")
+      .all()
+    return new Set(rows.map(row => String(row.instrument ?? '')).filter(Boolean))
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Is this symbol eligible for the macro model-only fast path? Exported for
+ * tests/observability; buildSnapshot passes the already-computed gate set.
+ * Covered symbols are model-owned whether or not their live row is valid:
+ * `composeEntryDecision` (primary mode) returns flat when there is no signal
+ * and `modelUpdatePolicy` applies stalePolicy — the classic score can never
+ * open a covered position on the fast path.
+ */
+export function modelFastPathEligible({ yuanxi, def, setting = modelFastPathMode(), gateKeys = null } = {}) {
+  if (!yuanxi || yuanxi.enabled !== true || yuanxi.mode !== 'primary') return false
+  if (!(yuanxi.engine === 'macro' || yuanxi.status?.engine === 'macro')) return false
+  if (!def || def.kind === 'index' || def.market === 'cn') return false
+  if (typeof yuanxi.covered?.has !== 'function' || !yuanxi.covered.has(def.key)) return false
+  if (typeof yuanxi.signals?.has !== 'function') return false
+  if (setting !== true && setting !== 'auto') return false
+  // Legacy 4-coin coverage: default keeps the complete classic evaluate (and
+  // its classic contributions/regime display) unless D01_MODEL_FAST_PATH=1.
+  if (setting === 'auto' && (yuanxi.covered?.size ?? 0) <= 4) return false
+  if (gateKeys && typeof gateKeys.has === 'function' && gateKeys.has(def.key)) return false
+  return true
+}
+
 function sparkline(candles, count = 48) {
   return candles.slice(-count).map(candle => Number(candle[4].toFixed(6)))
 }
@@ -223,10 +317,26 @@ function sparkline(candles, count = 48) {
  * Evaluate one instrument. Returns a compact, UI-ready record plus the fields
  * the paper account needs to size a ticket.
  */
-export async function evaluate(def, deriv, extra = [], overlay = null, tuning = null, market = {}) {
+export async function evaluate(def, deriv, extra = [], overlay = null, tuning = null, market = {}, options = {}) {
   const clock = () => (globalThis.performance?.now?.() ?? Date.now())
   const t0 = clock()
-  const { fast, slow } = await barsFor(def)
+  // options.fastModel: macro-covered symbol in primary mode — the model signal
+  // is the only signal, so only the 1h tape is needed (price/ATR/high/low and
+  // hourlyReturns for correlations). options.loadBars is a test hook; production
+  // always goes through bars.js (and its concurrency limiter/cache).
+  const fastModel = options?.fastModel === true && def.market !== 'cn'
+  let fast
+  let slow
+  if (typeof options?.loadBars === 'function') {
+    const loaded = await options.loadBars(def, { fastOnly: fastModel })
+    fast = loaded?.fast ?? null
+    slow = fastModel ? null : (loaded?.slow ?? null)
+  } else if (fastModel) {
+    fast = await bars.perpBars(def.symbol, FAST_INTERVAL, FAST_LIMIT)
+    slow = null
+  } else {
+    ;({ fast, slow } = await barsFor(def))
+  }
   const tBars = clock()
   if (!fast || fast.length < 40) throw new Error(`not enough bars for ${def.key}`)
   const features = featureSet(fast)
@@ -247,13 +357,19 @@ export async function evaluate(def, deriv, extra = [], overlay = null, tuning = 
   const threshold = (def.market === 'cn' ? 0.18 : 0.24) * (1 + (Number(overlay?.gateTweak) || 0)) * marketSession.thresholdMult
   // A profitable archived combination for this regime overrides the global
   // weights. Otherwise the trained global weights stay in force.
-  const matched = matchStrategy(regime.id)
-  const combined = combine({ features, candles: fast, regime, extras, chan, market }, {
-    threshold,
-    extra,
-    disabled: tuning?.disabled ?? [],
-    weights: matched?.weights ?? tuning?.weights ?? {},
-  })
+  // Covered fast path: no 1d clock, no classic strategy scoring. A stub
+  // combined is enough — in primary mode composeEntryDecision ignores its net
+  // and uses the model direction/size/plan; if there is no model signal (stale)
+  // it yields flat and modelUpdatePolicy keeps the symbol close-only/hold.
+  const matched = fastModel ? null : matchStrategy(regime.id)
+  const combined = fastModel
+    ? { net: 0, direction: 'flat', contributions: [], weightedTotal: 0, weightTotal: 0, affinity: 0 }
+    : combine({ features, candles: fast, regime, extras, chan, market }, {
+      threshold,
+      extra,
+      disabled: tuning?.disabled ?? [],
+      weights: matched?.weights ?? tuning?.weights ?? {},
+    })
   // LLM overlay + optional YUANSHI primary override live in a pure helper so
   // the compatibility rules can be tested without fetching live bars.
   const planTuning = matched?.tuning ?? tuning?.tuning ?? loadConfig().strategies?.tuning ?? {}
@@ -356,6 +472,8 @@ export async function evaluate(def, deriv, extra = [], overlay = null, tuning = 
       return bar ? { ts: bar[0], open: bar[1], high: bar[2], low: bar[3], close: bar[4], volume: bar[5] } : null
     })(),
     slow: lastSlow ? { close: lastSlow[4], ts: lastSlow[0] } : null,
+    // true => macro-covered 1h-only model fast path (see modelFastPathEligible)
+    fastPath: fastModel,
     latency: {
       totalMs: Number((tCombine - t0).toFixed(1)),
       stages: {
@@ -584,7 +702,45 @@ async function buildSnapshot({ tick = false } = {}) {
     setError(`YUANSHI bridge: ${String(error?.message ?? error).slice(0, 200)}`)
     yuanxi = { enabled: false, mode: config.yuanxi?.mode ?? 'primary', venue: null, covered: new Set(), signals: new Map(), staleKeys: [], neverSeen: new Set() }
   }
-  const settled = await Promise.allSettled(defs.map(def => evaluate(def, deriv, user.list, overlay, config.strategies, { ...market, events: eventByKey.get(def.key) ?? null, yuanxi })))
+  // ---- per-symbol evaluation: bounded concurrency + macro fast path --------
+  // A full-market pool is ~172 symbols × 2 bar series = 344 requests. Never
+  // launch them all at once: D01_EVAL_CONCURRENCY (default 8) caps evaluate
+  // tasks here, and bars.js has its own D01_BARS_CONCURRENCY cap for the
+  // actual HTTP requests (so cache hits / disk reads do not consume a slot).
+  const evalConcurrency = envInt('D01_EVAL_CONCURRENCY', 8, { min: 1, max: 32 })
+  const fastSetting = modelFastPathMode()
+  const macroPrimary = yuanxi?.enabled === true && yuanxi?.mode === 'primary'
+    && (yuanxi?.engine === 'macro' || yuanxi?.status?.engine === 'macro')
+  const wantsFast = macroPrimary && fastSetting !== false
+    && (fastSetting === true || (yuanxi?.covered?.size ?? 0) > 4)
+  // A regime-specific core cell needs the full classic regime (1d clock) for
+  // that symbol; an unreadable DB => disable fast path this tick.
+  const gateKeys = wantsFast ? regimeSpecificGateKeys() : null
+  // Open positions: `risk.assess` can fire a regimeFlip trigger from the exact
+  // regime (and `gateFor` keys cells by regime). A held symbol therefore keeps
+  // the full classic evaluate; only flat symbols use the 1h-only path. Reading
+  // the book here is read-only (the same loadState runs later for the tick).
+  let openPositionKeys = null
+  if (wantsFast) {
+    try { openPositionKeys = new Set(Object.keys(paper.loadState().positions ?? {})) } catch { openPositionKeys = null }
+  }
+  const protectedKeys = gateKeys && openPositionKeys ? new Set([...gateKeys, ...openPositionKeys]) : null
+  const fastAllowed = wantsFast && protectedKeys !== null
+  let fastCount = 0
+  const settled = await mapSettledLimit(defs, evalConcurrency, def => {
+    const fastModel = fastAllowed && modelFastPathEligible({ yuanxi, def, setting: fastSetting, gateKeys: protectedKeys })
+    if (fastModel) fastCount += 1
+    return evaluate(def, deriv, user.list, overlay, config.strategies, {
+      ...market, events: eventByKey.get(def.key) ?? null, yuanxi,
+    }, { fastModel })
+  })
+  const fastPathInfo = {
+    setting: fastSetting === true ? 'on' : fastSetting === false ? 'off' : 'auto',
+    enabled: fastAllowed,
+    fast: fastCount,
+    classic: defs.length - fastCount,
+    evalConcurrency,
+  }
   const instruments = []
   const failures = []
   const configHash = configFingerprint(config)
@@ -1250,13 +1406,19 @@ async function buildSnapshot({ tick = false } = {}) {
     catalog: catalog(),
     universeSize: defs.length,
     universe: (defs.length ? defs : UNIVERSE).map(def => ({ key: def.key, label: def.label, zh: def.zh, market: def.market, kind: def.kind, active: active.includes(def.key) })),
-    library: UNIVERSE.map(def => ({ key: def.key, label: def.label, zh: def.zh, market: def.market })),
+    // Curated universe + fullmarket-data/universe.json (stocks/ETFs/commodities).
+    // The settings pool renders this list and saves the ticked set through
+    // `config/save` (up to MAX_UNIVERSE_SIZE = 300).
+    library: libraryDefinitions().map(def => ({ key: def.key, label: def.label, zh: def.zh, market: def.market, kind: def.kind })),
     timing: {
       totalMs,
       avgMs: instruments.length
         ? Number((instruments.reduce((sum, item) => sum + (item.latency?.totalMs ?? 0), 0) / instruments.length).toFixed(0))
         : null,
       slowest: slowest ? { key: slowest.key, label: slowest.label, ms: slowest.latency?.totalMs ?? null } : null,
+      // 172-symbol observability: how many covered symbols used the 1h-only
+      // model fast path vs the full classic evaluate, and the evaluate cap.
+      fastPath: fastPathInfo,
     },
     user: { count: user.list.length, error: user.error ?? null, errors: user.errors ?? [], dir: user.dir ?? null },
     strategies: {

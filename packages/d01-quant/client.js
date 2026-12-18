@@ -1877,6 +1877,10 @@ function createStore(initial) {
       const side = net >= gate ? '做多' : net <= -gate ? '做空' : '观望'
       const sideColor = net >= gate ? UP : net <= -gate ? DOWN : MUTED
       const gap = Math.abs(net) - gate
+      // YUANSHI primary covers the symbol: direction/size/net come from the model
+      // (on the fullmarket fast path classic contributions are intentionally not
+      // computed), so the classic "Σscore ÷ Σweight" formula below would be 0/0.
+      const modelOwned = signal.engine === 'yuanxi' && (active.yuanxi?.valid === true || active.fastPath === true)
       const check = (ok, text) => h('div', { key: text, style: { display: 'flex', gap: 6, alignItems: 'baseline', fontSize: 9, lineHeight: 1.55 } },
         h('span', { style: { color: ok ? UP : MUTED, width: 10 } }, ok ? '●' : '○'),
         h('span', { style: { color: ok ? INK : MUTED } }, text))
@@ -1926,8 +1930,11 @@ function createStore(initial) {
               h('div', { style: { border: `1px solid ${LINE}`, borderRadius: 8, padding: '7px 9px', display: 'flex', flexDirection: 'column', gap: 3 } },
                 h('div', { style: { fontSize: 9, color: MUTED } }, '本标的的代入'),
                 h('div', { style: { fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: 10, lineHeight: 1.8 } },
-                  `net = ${weighted.toFixed(3)} ÷ ${weightTotal.toFixed(3)} = ${derived.toFixed(3)}`,
-                  h('br'), `${derived.toFixed(3)} ${Math.abs(derived) >= gate ? (derived > 0 ? '≥' : '≤') : '<'} ${Math.abs(derived) >= gate ? (derived > 0 ? '+' : '−') : ''}${gate.toFixed(3)} → ${side}`),
+                  modelOwned
+                    ? [`net = 模型方向(${dirText(signal.direction)}) × conviction = ${net.toFixed(3)}`,
+                      h('br'), `模型 ${signal.modelVersion ?? '—'} · size ${fmtSize(signal.modelSize)} · modelNet ${Number(signal.modelNet ?? 0).toFixed(3)} · 阈值 ${gate.toFixed(3)} → ${side}`]
+                    : [`net = ${weighted.toFixed(3)} ÷ ${weightTotal.toFixed(3)} = ${derived.toFixed(3)}`,
+                      h('br'), `${derived.toFixed(3)} ${Math.abs(derived) >= gate ? (derived > 0 ? '≥' : '≤') : '<'} ${Math.abs(derived) >= gate ? (derived > 0 ? '+' : '−') : ''}${gate.toFixed(3)} → ${side}`]),
                 h('div', { style: { fontSize: 8.8, color: MUTED } },
                   signal.vetoed ? 'AI 覆盖层已否决该标的，净分被强制归零。'
                     : signal.llmAdjust ? `AI 覆盖层微调 ${signal.llmAdjust > 0 ? '+' : ''}${signal.llmAdjust}；基础净分 ${Number(signal.baseNet ?? 0).toFixed(3)}。`
@@ -1944,7 +1951,9 @@ function createStore(initial) {
                       h('div', { style: { width: `${Math.min(100, Math.abs(Number(c.score ?? 0)) / maxAbs * 100)}%`, height: '100%', background: Number(c.score ?? 0) >= 0 ? UP : DOWN } })),
                     h('span', { style: { width: 44, textAlign: 'right', fontVariantNumeric: 'tabular-nums', color: Number(c.score ?? 0) >= 0 ? UP : DOWN } }, `${Number(c.score ?? 0) >= 0 ? '+' : ''}${Number(c.score ?? 0).toFixed(2)}`)))) : h('div', { style: { fontSize: 9, color: MUTED } }, '本轮没有策略给出有效分数。'),
                 h('div', { style: { marginTop: 4, paddingTop: 4, borderTop: `1px dashed ${LINE}`, fontFamily: 'ui-monospace, SFMono-Regular, Menlo, monospace', fontSize: 8.5, color: MUTED } },
-                  `Σ贡献 = ${weighted.toFixed(3)} · Σ权重 = ${weightTotal.toFixed(3)}`)),
+                  modelOwned
+                    ? '模型主决策：经典策略分不参与（仅保留模型贡献行）'
+                    : `Σ贡献 = ${weighted.toFixed(3)} · Σ权重 = ${weightTotal.toFixed(3)}`)),
               h('div', { style: { border: `1px solid ${LINE}`, borderRadius: 8, padding: '7px 9px', display: 'flex', flexDirection: 'column', gap: 3 } },
                 h('div', { style: { fontSize: 9, color: MUTED } }, '仓位与风控（同一套数字）'),
                 budget
@@ -2256,6 +2265,11 @@ function createStore(initial) {
       // 密钥只在用户真的输入新值时提交：输入框永远留空，已配置只显示掩码，
       // 避免把掩码（或空串）当成新密钥回存，把真密钥覆盖掉。
       const [draft, setDraft] = useState({ okxKey: '', okxSecret: '', okxPassphrase: '', key: '', secret: '' })
+      // Full-market pool (~172 symbols): search + collapse so the settings card
+      // stays usable. <=24 keys (the legacy 4/20 pools) render exactly as before
+      // (no search box, no expand/select controls).
+      const [poolQuery, setPoolQuery] = useState('')
+      const [poolExpanded, setPoolExpanded] = useState(false)
       const updateDraft = (patch) => setDraft(previous => ({ ...previous, ...patch }))
       const saveDraftKeys = async (venueName) => {
         const payload = venueName === 'okx'
@@ -2274,6 +2288,25 @@ function createStore(initial) {
       }
       const library = (state.snapshot?.library ?? []).filter(item => !/^(SH|SZ)?\d{6}$/.test(item.key))
       const allKeys = [...new Set([...active, ...library.map(item => item.key)])].filter(key => !/^(SH|SZ)?\d{6}$/.test(key))
+      const POOL_COLLAPSED_COUNT = 24
+      const poolKeyLabel = key => (key.endsWith('USDT') ? key.slice(0, -4) : key)
+      const poolLibrary = new Map(library.map(item => [item.key, item]))
+      const poolQueryNorm = String(poolQuery ?? '').trim().toUpperCase()
+      const poolMatched = poolQueryNorm
+        ? allKeys.filter(key => {
+          const item = poolLibrary.get(key)
+          return [key, poolKeyLabel(key), item?.label, item?.zh].some(value => String(value ?? '').toUpperCase().includes(poolQueryNorm))
+        })
+        : allKeys
+      const poolLarge = allKeys.length > POOL_COLLAPSED_COUNT
+      const poolVisible = poolLarge && !poolQueryNorm && !poolExpanded ? poolMatched.slice(0, POOL_COLLAPSED_COUNT) : poolMatched
+      const poolSelectable = poolQueryNorm ? poolMatched : poolVisible
+      const selectPoolVisible = () => {
+        const next = new Set(active)
+        for (const key of poolSelectable) next.add(key)
+        if (!next.size) return
+        void saveSettings({ universe: [...next].join(',') }, 'universe')
+      }
       const toggleUniverse = key => {
         const next = new Set(active)
         if (next.has(key)) next.delete(key)
@@ -2669,8 +2702,21 @@ function createStore(initial) {
       h('div', { style: { display: 'flex', flexDirection: 'column', gap: 5 } },
         h('span', { style: { fontSize: 10, fontWeight: 600, color: INK, display: 'flex', alignItems: 'center', gap: 4 } },
           `${t('settings.poolTitle')} · ${active.size}`, h(Hint, { text: t('settings.poolTip') })),
+        poolLarge ? h('div', { 'data-pool-controls': 'true', style: { display: 'flex', gap: 5, alignItems: 'center', flexWrap: 'wrap' } },
+          h(TextInput, {
+            value: poolQuery,
+            onChange: value => setPoolQuery(value),
+            placeholder: t('settings.poolSearch'),
+            width: 160,
+          }),
+          h('span', { 'data-pool-count': 'true', style: { fontSize: 9, color: MUTED } },
+            `${poolVisible.length} / ${allKeys.length}`),
+          h(Chip, { onClick: () => setPoolExpanded(value => !value) }, poolExpanded ? t('settings.poolCollapse') : t('settings.poolExpand')),
+          poolSelectable.length ? h(Chip, { onClick: selectPoolVisible }, `${t('settings.poolSelectFiltered')} (${poolSelectable.length})`) : null,
+          poolQueryNorm && !poolMatched.length ? h('span', { style: { fontSize: 9, color: MUTED } }, t('settings.poolNoMatch')) : null,
+        ) : null,
         h('div', { style: { display: 'flex', gap: 5, flexWrap: 'wrap' } },
-          allKeys.map(key => {
+          poolVisible.map(key => {
             const on = active.has(key)
             const label = key.endsWith('USDT') ? key.slice(0, -4) : key
             return h('span', {
@@ -6854,6 +6900,11 @@ function createStore(initial) {
       'settings.poolTip': '这里决定引擎每轮要评估哪些标的。点名字切换开关，× 从池里移除，下面的输入框可以直接加任何币安/欧易合约符号。',
       'settings.poolRemove': '从量化池移除',
       'settings.poolAddHint': '输入合约符号回车添加，例如 SOLUSDT、NVDAUSDT、DOGEUSDT',
+      'settings.poolSearch': '搜索标的（代码/名称）',
+      'settings.poolExpand': '展开全部',
+      'settings.poolCollapse': '收起',
+      'settings.poolSelectFiltered': '全选当前列表',
+      'settings.poolNoMatch': '没有匹配的标的',
       'settings.execTip': '停止量化时是否顺手平掉仓位，以及保证金模式与杠杆：这两项会下发到交易所。',
       'settings.marginTip': '逐仓 = 每个合约独立保证金，最多亏掉这一仓；全仓 = 所有仓位共用保证金，抗回撤但可能被连环爆仓。',
       'settings.leverageTip': '杠杆决定占用多少保证金，不改变止损距离；止损由 ATR 决定，所以杠杆越大，同样风险对应的名义额越大。',
@@ -7399,6 +7450,11 @@ function createStore(initial) {
       'settings.poolTip': 'Pick what the engine evaluates each round. Click a name to toggle, × removes it, and the box below adds any Binance/OKX contract symbol.',
       'settings.poolRemove': 'remove from pool',
       'settings.poolAddHint': 'Type a contract symbol and press Enter, e.g. SOLUSDT, NVDAUSDT',
+      'settings.poolSearch': 'Search symbols (key/name)',
+      'settings.poolExpand': 'Show all',
+      'settings.poolCollapse': 'Collapse',
+      'settings.poolSelectFiltered': 'Select all shown',
+      'settings.poolNoMatch': 'No matching symbols',
       'settings.execTip': 'Whether a stop also flattens positions, plus margin mode and leverage — the last two are pushed to the exchange.',
       'settings.marginTip': 'Isolated keeps each contract separate; cross shares margin across positions and survives deeper drawdowns but risks cascading liquidation.',
       'settings.leverageTip': 'Leverage sets margin usage, not stop distance; stops come from ATR, so higher leverage means bigger notional for the same risk.',

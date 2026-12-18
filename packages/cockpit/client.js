@@ -222,6 +222,13 @@ window.__ModuleLoader__.load({
       'cockpit.yuanxi.configReadonly': '自动训练 / 自动晋升从配置只读展示；如需调整，请到量化设置的配置或 config.json 修改。',
       'cockpit.yuanxi.forecasts': '当前预测',
       'cockpit.yuanxi.forecasts.empty': '等待预窗口刷新',
+      'cockpit.yuanxi.forecasts.summary': '有效 {valid} / 共 {total} · 版本 {version} · 阈值 {threshold}',
+      'cockpit.yuanxi.forecasts.page': '第 {page} / {pages} 页',
+      'cockpit.yuanxi.forecasts.range': '显示 {from}–{to} / 共 {total}',
+      'cockpit.yuanxi.forecasts.prev': '上一页',
+      'cockpit.yuanxi.forecasts.next': '下一页',
+      'cockpit.yuanxi.forecasts.collapse': '收起',
+      'cockpit.yuanxi.forecasts.expand': '展开',
       'cockpit.yuanxi.col.symbol': '标的',
       'cockpit.yuanxi.col.direction': '方向',
       'cockpit.yuanxi.col.size': '仓位 size',
@@ -708,6 +715,13 @@ window.__ModuleLoader__.load({
       'cockpit.yuanxi.configReadonly': 'Auto-train / auto-promote are read-only here; change them in the quant settings or config.json.',
       'cockpit.yuanxi.forecasts': 'Current forecasts',
       'cockpit.yuanxi.forecasts.empty': 'Waiting for the pre-window refresh',
+      'cockpit.yuanxi.forecasts.summary': 'Valid {valid} / {total} · version {version} · threshold {threshold}',
+      'cockpit.yuanxi.forecasts.page': 'Page {page} / {pages}',
+      'cockpit.yuanxi.forecasts.range': 'Showing {from}–{to} of {total}',
+      'cockpit.yuanxi.forecasts.prev': 'Prev',
+      'cockpit.yuanxi.forecasts.next': 'Next',
+      'cockpit.yuanxi.forecasts.collapse': 'Collapse',
+      'cockpit.yuanxi.forecasts.expand': 'Expand',
       'cockpit.yuanxi.col.symbol': 'Symbol',
       'cockpit.yuanxi.col.direction': 'Direction',
       'cockpit.yuanxi.col.size': 'Size',
@@ -2044,6 +2058,14 @@ window.__ModuleLoader__.load({
       const [macroLiveBusy, setMacroLiveBusy] = useState(false)
       const [macroFtBusy, setMacroFtBusy] = useState(false)
       const [macroFtResult, setMacroFtResult] = useState(null)
+      // 全市场 macro forecasts (~172 rows): client-side pagination + collapse.
+      // ≤25 rows (legacy 4-coin) renders exactly as before (no pager, no toggle).
+      const [macroForecastPage, setMacroForecastPage] = useState(0)
+      const [macroForecastOpen, setMacroForecastOpen] = useState(true)
+      const macroForecastTotal = Array.isArray(yuanxi?.forecasts) ? yuanxi.forecasts.length : 0
+      // The pool size changes when a deploy switches between 4-coin and full
+      // market; reset to page 1 so a stale page index can never hide data.
+      useEffect(() => { setMacroForecastPage(0) }, [macroForecastTotal])
       const [dragging, setDragging] = useState(false)
       const [narrow, setNarrow] = useState(false)
       const [uiConfig, setUiConfig] = useState(null)
@@ -3968,17 +3990,62 @@ window.__ModuleLoader__.load({
           mDeploySection,
           mLogsSection)
 
+        // Full-market macro forecasts (~172 rows): 25 per page + collapse. The
+        // legacy 4-coin pool (<=25 rows) renders without pager/toggle, exactly as
+        // before. Paging is display-only: the engine still consumes every row.
+        const MACRO_FORECAST_PAGE_SIZE = 25
+        const forecastPaged = forecasts.length > MACRO_FORECAST_PAGE_SIZE
+        const forecastPages = Math.max(1, Math.ceil(forecasts.length / MACRO_FORECAST_PAGE_SIZE))
+        const forecastPage = Math.min(Math.max(0, Number(macroForecastPage) || 0), forecastPages - 1)
+        const forecastRows = forecastPaged
+          ? forecasts.slice(forecastPage * MACRO_FORECAST_PAGE_SIZE, (forecastPage + 1) * MACRO_FORECAST_PAGE_SIZE)
+          : forecasts
+        const forecastFrom = forecastPaged ? forecastPage * MACRO_FORECAST_PAGE_SIZE + 1 : 1
+        const forecastTo = forecastPaged ? Math.min(forecasts.length, (forecastPage + 1) * MACRO_FORECAST_PAGE_SIZE) : forecasts.length
+        const forecastValidCount = forecasts.filter((f) => f?.valid === true).length
+        const forecastShownCount = forecasts.filter(rowHasData).length
+        const forecastVersion = yxText(svc.activeVersion ?? yuanxi?.activeVersion ?? activeVersion ?? '—')
+        const forecastThresholdRaw = svc.threshold ?? yuanxi?.macro?.threshold ?? yuanxi?.threshold
+        const forecastThreshold = forecastThresholdRaw != null && Number.isFinite(Number(forecastThresholdRaw))
+          ? Number(forecastThresholdRaw).toFixed(3)
+          : '—'
+        const forecastPagerBtn = (label, nav, disabled, onClick) => h('button', {
+          type: 'button', 'data-macro-forecast-nav': nav, disabled, onClick,
+          style: {
+            cursor: disabled ? 'not-allowed' : 'pointer', fontSize: 10, fontWeight: 600,
+            padding: '3px 9px', borderRadius: 6, color: INK,
+            background: 'var(--dsw-alias-bg-layer-2)', border: `1px solid ${LINE}`,
+            opacity: disabled ? 0.45 : 1,
+          },
+        }, label)
         const forecastCard = h('div', { style: cardStyle },
-          sectionTitle(t('cockpit.yuanxi.forecasts'), h('span', { style: { fontSize: 10, color: MUTED } }, String(forecasts.filter(rowHasData).length))),
+          sectionTitle(t('cockpit.yuanxi.forecasts'), h('span', { style: { fontSize: 10, color: MUTED } }, forecastPaged ? `${forecastShownCount} / ${forecasts.length}` : String(forecastShownCount))),
           forecasts.length && hasForecastData
-            ? h('div', { style: { overflowX: 'auto' } },
+            ? [
+              forecastPaged ? h('div', { 'data-macro-forecast-summary': 'true', style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 10, color: MUTED } },
+                h('span', { style: { color: INK, fontWeight: 600 } }, mTpl(t('cockpit.yuanxi.forecasts.summary'), {
+                  valid: forecastValidCount, total: forecasts.length, version: forecastVersion, threshold: forecastThreshold,
+                })),
+                h('button', {
+                  type: 'button', 'data-macro-forecast-toggle': 'true',
+                  onClick: () => setMacroForecastOpen((open) => !open),
+                  style: {
+                    cursor: 'pointer', marginLeft: 'auto', fontSize: 10, fontWeight: 600,
+                    padding: '3px 9px', borderRadius: 6, color: INK,
+                    background: 'var(--dsw-alias-bg-layer-2)', border: `1px solid ${LINE}`,
+                  },
+                }, macroForecastOpen ? t('cockpit.yuanxi.forecasts.collapse') : t('cockpit.yuanxi.forecasts.expand')))
+                : null,
+              forecastPaged && !macroForecastOpen
+                ? null
+                : h('div', { style: { overflowX: 'auto' } },
               h('table', { style: { width: '100%', minWidth: 940, borderCollapse: 'collapse', fontVariantNumeric: 'tabular-nums' } },
                 h('thead', null, h('tr', null,
                   th(t('cockpit.yuanxi.col.symbol')), th(t('cockpit.yuanxi.col.direction')), th(t('cockpit.yuanxi.col.size')),
                   th(t('cockpit.yuanxi.col.net')), th(t('cockpit.yuanxi.col.up')), th(t('cockpit.yuanxi.col.down')),
                   th(t('cockpit.yuanxi.col.entry')), th(t('cockpit.yuanxi.col.valid')), th(t('cockpit.yuanxi.col.age')),
                   th(t('cockpit.yuanxi.col.model')), th(t('cockpit.yuanxi.col.status')))),
-                h('tbody', null, forecasts.map((f, index) => {
+                h('tbody', null, forecastRows.map((f, index) => {
                   const state = forecastState(f)
                   const dirRaw = typeof f?.direction === 'string' ? f.direction.toLowerCase() : f?.direction
                   const ageMin = f?.ageMin != null && Number.isFinite(Number(f.ageMin))
@@ -3993,7 +4060,7 @@ window.__ModuleLoader__.load({
                     reasonText && state.key === 'error'
                       ? h('div', { style: { fontSize: 9.5, color: MUTED, maxWidth: 160, wordBreak: 'break-word' } }, reasonText)
                       : null)
-                  return h('tr', { key: `${keyText}-${index}` },
+                  return h('tr', { key: `${keyText}-${forecastPage}-${index}`, 'data-macro-forecast-row': keyText },
                     td(h('div', { style: { display: 'flex', flexDirection: 'column', gap: 1 } },
                       h('span', { style: { fontWeight: 600 } }, labelText),
                       labelText !== keyText ? h('span', { style: { fontSize: 9.5, color: MUTED } }, keyText) : null)),
@@ -4009,7 +4076,15 @@ window.__ModuleLoader__.load({
                     td(statusCell, { whiteSpace: 'normal' }),
                   )
                 }))),
-            )
+                ),
+              forecastPaged && macroForecastOpen
+                ? h('div', { 'data-macro-forecast-pager': 'true', style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 10, color: MUTED } },
+                  forecastPagerBtn(t('cockpit.yuanxi.forecasts.prev'), 'prev', forecastPage <= 0, () => setMacroForecastPage(Math.max(0, forecastPage - 1))),
+                  h('span', { 'data-macro-forecast-page': String(forecastPage + 1) }, mTpl(t('cockpit.yuanxi.forecasts.page'), { page: forecastPage + 1, pages: forecastPages })),
+                  forecastPagerBtn(t('cockpit.yuanxi.forecasts.next'), 'next', forecastPage >= forecastPages - 1, () => setMacroForecastPage(Math.min(forecastPages - 1, forecastPage + 1))),
+                  h('span', { style: { marginLeft: 'auto' } }, mTpl(t('cockpit.yuanxi.forecasts.range'), { from: forecastFrom, to: forecastTo, total: forecasts.length })))
+                : null,
+            ]
             : h('div', { style: { fontSize: 11, color: MUTED, padding: '8px 0' } }, t('cockpit.yuanxi.forecasts.empty')))
 
         const unifiedModelRows = unifiedList.map((m, index) => {

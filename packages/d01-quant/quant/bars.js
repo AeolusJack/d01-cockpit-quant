@@ -4,12 +4,24 @@
  * Four markets, one shape: [[ts, open, high, low, close, volume], …] ascending.
  * Everything goes through net.js so a blocked direct route falls back to the
  * local proxy, and through net.cached so a 60s tick never re-downloads history.
+ *
+ * Full-market pool (~172 OKX USDT perps) protection:
+ *   - every outbound bars request goes through one shared limiter
+ *     (`D01_BARS_CONCURRENCY`, default 6; cache hits and disk-cache reads do
+ *     not take a slot), so 172 symbols cannot launch 344 requests at once;
+ *   - 1h bars stay on a 60s cache TTL; 1d bars use `D01_BARS_1D_TTL_SEC`
+ *     (default 300s) because a daily candle only changes once a day;
+ *   - transient network/timeout/5xx failures get `D01_BARS_RETRIES` (default 1)
+ *     retry; 429/451/other 4xx are never retried immediately (the existing
+ *     fallback chain + last-good disk cache handles them).
  */
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { cached, emJson, json } from '../net.js'
 import { stateDir } from './paths.js'
 import { venueInfo } from './execution.js'
+import { isFullmarketSymbol } from './yuanxi/market.js'
+import { createLimiter, envInt, retryTransient } from './yuanxi/concurrency.js'
 
 /**
  * Last-good bar cache.
@@ -96,6 +108,40 @@ const US_EQUITY = {
 const TENCENT_US = 'https://web.ifzq.gtimg.cn/appstock/app/usfqkline/get'
 const degraded = new Map()
 
+// ---- full-market fetch budget ------------------------------------------------
+// One module-level limiter shared by every bars source so the engine, the API
+// and the macro runner cannot multiply the outbound burst between them.
+let barLimit = null
+function limit() {
+  // Default 6 (not 8+): OKX public candles is roughly 40 req / 2s. With
+  // ~300ms proxy latency, 6 in flight is ~40 req / 2s; the eval concurrency
+  // (8) can be higher because it queues behind this HTTP budget.
+  if (!barLimit) barLimit = createLimiter(envInt('D01_BARS_CONCURRENCY', 6, { min: 1, max: 32 }))
+  return barLimit
+}
+function barRetries() {
+  return envInt('D01_BARS_RETRIES', 1, { min: 0, max: 3 })
+}
+// 1h (and other intraday) bars are re-read every tick; daily bars change rarely.
+function ttlFor(interval) {
+  return String(interval ?? '').toLowerCase() === '1d'
+    ? envInt('D01_BARS_1D_TTL_SEC', 300, { min: 60, max: 3600 }) * 1000
+    : 60_000
+}
+/** One outbound request under the global bars limiter (+ transient retry). */
+function limited(fn, { retries = barRetries() } = {}) {
+  return retryTransient(() => limit()(fn), { retries, delayMs: 350 })
+}
+
+// Pre-fullmarket curated perp bases. For these, paper mode keeps the exact old
+// FAPI-first tape (so the legacy 4-coin / 20-symbol behaviour does not change).
+// New fullmarket-only contracts (RKLB/ORCL/SOXL/XAU/… or alts the collector
+// lists) prefer OKX SWAP even in paper mode: Binance often does not list them,
+// so trying FAPI first would only add a guaranteed failed request per symbol.
+const LEGACY_PAPER_BASES = new Set([
+  ...CRYPTO_BASES, ...Object.keys(US_EQUITY), 'SPCX', 'PLTR', 'AMD', 'MU',
+])
+
 function baseAsset(symbol) {
   return String(symbol).replace(/USDT$/, '')
 }
@@ -108,7 +154,7 @@ export async function usEquityDaily(symbol, limit = 260) {
     let lastError = null
     for (const mark of marks) {
       try {
-        const payload = await json(`${TENCENT_US}?param=us${base}.${mark},day,,,${Math.min(640, limit)},qfq`, { timeout: 12000 })
+        const payload = await limited(() => json(`${TENCENT_US}?param=us${base}.${mark},day,,,${Math.min(640, limit)},qfq`, { timeout: 12000 }))
         const node = payload?.data?.[`us${base}.${mark}`]
         const rows = node?.qfqday ?? node?.day
         if (!Array.isArray(rows) || rows.length < 5) throw new Error(`tencent us ${base}.${mark} empty`)
@@ -129,11 +175,11 @@ export async function usEquityDaily(symbol, limit = 260) {
 
 /** Entry quality for one instrument: live, disk-cache, or degraded timeframe. */
 export function qualityOf(def) {
-  const prefix = def?.market === 'cn'
-    ? `q.bars.cn.${def.secid}.`
-    : `q.bars.perp.${def?.symbol}.`
-  for (const key of degraded.keys()) if (key.startsWith(prefix)) return 'degraded'
-  for (const key of stale.keys()) if (key.startsWith(prefix)) return 'cached'
+  const prefixes = def?.market === 'cn'
+    ? [`q.bars.cn.${def.secid}.`]
+    : [`q.bars.perp.${def?.symbol}.`, `q.bars.okx.v3.${def?.symbol}.`]
+  for (const key of degraded.keys()) if (prefixes.some(prefix => key.startsWith(prefix))) return 'degraded'
+  for (const key of stale.keys()) if (prefixes.some(prefix => key.startsWith(prefix))) return 'cached'
   return 'live'
 }
 
@@ -199,7 +245,7 @@ export async function cryptoBars(symbol, interval = '1h', limit = 500) {
     const out = []
     let endTime = null
     while (out.length < limit) {
-      const page = await binancePage(VISION, symbol, interval, Math.min(1000, limit - out.length), endTime)
+      const page = await limited(() => binancePage(VISION, symbol, interval, Math.min(1000, limit - out.length), endTime))
       if (!page.length) break
       out.unshift(...page)
       if (page.length < 200) break
@@ -223,7 +269,7 @@ async function okxPerpBars(symbol, interval, limit, endTime = null) {
     const path = first ? 'candles' : 'history-candles'
     const url = `https://www.okx.com/api/v5/market/${path}?instId=${instId}&bar=${bar}&limit=300`
       + (after ? `&after=${after}` : '')
-    const raw = await json(url, { timeout: 12000, useProxy: true, proxyOnly: true })
+    const raw = await limited(() => json(url, { timeout: 12000, useProxy: true, proxyOnly: true }))
     if (raw?.code && raw.code !== '0') throw new Error(`okx klines: ${raw.msg ?? raw.code}`)
     const rows = (raw?.data ?? []).map(row => {
       const n = row.map(Number)
@@ -241,14 +287,29 @@ async function okxPerpBars(symbol, interval, limit, endTime = null) {
 /** USDⓈ-M perpetual (crypto or TradFi equity): needs the proxy in restricted regions. */
 export async function perpBars(symbol, interval = '1h', limit = 400, { endTime = null } = {}) {
   const key = `q.bars.perp.${symbol}.${interval}.${limit}.${endTime ?? 'latest'}`
-  if (venueInfo().venue === 'okx' && venueInfo().live && /USDT$/.test(symbol)) {
+  const okxCachedKey = `q.bars.okx.v3.${symbol}.${interval}.${limit}.${endTime ?? 'latest'}`
+  const okxStoreKey = `q.bars.okx.v3.${symbol}.${interval}.${limit}`
+  const ttl = ttlFor(interval)
+  // OKX SWAP candles: the primary source when the live venue is OKX and, for
+  // the fullmarket pool (stocks/ETFs/commodities/new alts), also the fallback
+  // for OKX-only contracts that Binance/the US-equity mirror do not carry.
+  const okxRows = async () => {
+    const rows = await cached(okxCachedKey, ttl, () => withLastGood(okxStoreKey, () => okxPerpBars(symbol, interval, limit, endTime)))
+    if (rows?.length) return rows
+    throw new Error('empty okx bars')
+  }
+  // OKX first when the live venue is OKX, or in paper mode for fullmarket-only
+  // symbols (not in the legacy curated set). Legacy 4-coin/20-symbol symbols
+  // keep the old FAPI-first order; if OKX misses, the fallback chain is unchanged.
+  const okxLive = venueInfo().venue === 'okx' && venueInfo().live
+  const okxFirstFullmarket = !LEGACY_PAPER_BASES.has(baseAsset(symbol)) && isFullmarketSymbol(symbol)
+  if (/USDT$/.test(symbol) && (okxLive || okxFirstFullmarket)) {
     try {
-      const rows = await cached(`q.bars.okx.v3.${symbol}.${interval}.${limit}.${endTime ?? 'latest'}`, 60000,
-        () => withLastGood(`q.bars.okx.v3.${symbol}.${interval}.${limit}`, () => okxPerpBars(symbol, interval, limit, endTime)))
+      const rows = await okxRows()
       if (rows?.length) return rows
     } catch { /* OKX may not list this contract; fall back to the read-only Binance tape. */ }
   }
-  return cached(key, 60000, () => withLastGood(key, async () => {
+  return cached(key, ttl, () => withLastGood(key, async () => {
     const page = async (base, useProxy, perCall) => {
       const out = []
       let cursor = endTime
@@ -257,7 +318,7 @@ export async function perpBars(symbol, interval = '1h', limit = 400, { endTime =
           ? `${base}/fapi/v1/klines?symbol=${symbol}&interval=${interval}&limit=${Math.min(perCall, limit - out.length)}`
           : `${base}/api/v3/klines?symbol=${symbol}&interval=${interval}&limit=${Math.min(perCall, limit - out.length)}`
         const url = path + (cursor ? `&endTime=${cursor}` : '')
-        const rows = binanceRows(await json(url, { timeout: 15000, useProxy }), base === FAPI ? 'binance-perp' : 'binance-spot')
+        const rows = binanceRows(await limited(() => json(url, { timeout: 15000, useProxy })), base === FAPI ? 'binance-perp' : 'binance-spot')
         if (!rows.length) break
         out.unshift(...rows)
         if (rows.length < 200) break
@@ -270,6 +331,16 @@ export async function perpBars(symbol, interval = '1h', limit = 400, { endTime =
       degraded.delete(key)
       return rows
     } catch (error) {
+      // Fullmarket (OKX USDT perps: RKLB/ORCL/SOXL/XAU/new alts) contracts are
+      // often not listed on Binance, or fapi is geo-blocked. Try the OKX SWAP
+      // tape before the spot mirror / Tencent daily fallback so the pool gets
+      // real hourly bars instead of a missing symbol or a daily proxy.
+      if (/USDT$/.test(symbol) && isFullmarketSymbol(symbol)) {
+        try {
+          const rows = await okxRows()
+          if (rows?.length) return rows
+        } catch { /* OKX also unavailable; keep the old fallback chain */ }
+      }
       // A geo block on fapi is the common failure; the spot mirror of the same
       // symbol carries the same tape for crypto, so try it before the disk cache.
       if (/USDT$/.test(symbol)) {
@@ -316,11 +387,11 @@ export async function ashareBars(secid, limit = 400, klt = 101) {
     const sinaSymbol = `${market === '1' ? 'sh' : 'sz'}${String(code).padStart(6, '0')}`
     const scale = { 101: 240, 102: 240, 60: 60, 30: 30, 15: 15, 5: 5 }[klt] ?? 240
     try {
-      const rows = await json(
+      const rows = await limited(() => json(
         `https://money.finance.sina.com.cn/quotes_service/api/json_v2.php/CN_MarketData.getKLineData`
         + `?symbol=${sinaSymbol}&scale=${scale}&ma=no&datalen=${Math.min(1023, limit)}`,
         { timeout: 12000 },
-      )
+      ))
       const shaped = (Array.isArray(rows) ? rows : []).map(row => {
         const stamp = String(row.day)
         const at = Date.parse(stamp.length > 10 ? `${stamp.replace(' ', 'T')}+08:00` : `${stamp}T00:00:00+08:00`)
@@ -335,7 +406,9 @@ export async function ashareBars(secid, limit = 400, klt = 101) {
     let lastError = null
     for (let attempt = 0; attempt < 3; attempt += 1) {
       try {
-        const payload = await emJson(url, { timeout: 12000 })
+        // This loop already retries up to 3 times; only the concurrency slot is
+        // needed here, not a second transient retry layer.
+        const payload = await limited(() => emJson(url, { timeout: 12000 }), { retries: 0 })
         const rows = payload?.data?.klines
         if (!Array.isArray(rows)) throw new Error(`eastmoney kline rc=${payload?.rc}`)
         return rows.map(line => {
@@ -355,7 +428,7 @@ export async function ashareBars(secid, limit = 400, klt = 101) {
 /** Contract metadata (tick size is irrelevant here, but the label and sector are not). */
 export async function perpMeta(symbol) {
   return cached('q.perp.meta', 600000, async () => {
-    const payload = await json(`${FAPI}/fapi/v1/exchangeInfo`, { timeout: 20000, useProxy: true })
+    const payload = await limited(() => json(`${FAPI}/fapi/v1/exchangeInfo`, { timeout: 20000, useProxy: true }))
     const map = new Map()
     for (const item of payload?.symbols ?? []) {
       if (item.contractType !== 'TRADIFI_PERPETUAL' && item.contractType !== 'PERPETUAL') continue

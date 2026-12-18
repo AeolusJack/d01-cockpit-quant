@@ -9,7 +9,8 @@
  *
  * Routes use the host session and same-origin JSON under /d01/api.
  */
-import { snapshot as quantSnapshot, setError as setQuantError, catalogOf, recoveryStatus, recoverExecution, closePaper, lastGood, resumeIfNeeded, resetReconcile, UNIVERSE, defOf } from './quant/engine.js'
+import { snapshot as quantSnapshot, setError as setQuantError, catalogOf, recoveryStatus, recoverExecution, closePaper, lastGood, resumeIfNeeded, resetReconcile, UNIVERSE, defOf, libraryDefinitions } from './quant/engine.js'
+import { normalizeUniverseKeys } from './quant/yuanxi/market.js'
 import { backtest as runBacktestSeries } from './quant/backtest.js'
 import { ashareBars, cryptoBars, flowWindows, perpBars } from './quant/bars.js'
 import { PAPER_DEFAULTS, canInitializeCapital, loadState, resetState as resetPaperState, summarise } from './quant/paper.js'
@@ -221,7 +222,9 @@ const CAPABILITIES = {
 }
 
 async function runBacktest(key, limit, step, transformMode) {
-  const def = UNIVERSE.find(item => item.key === key) ?? UNIVERSE[0]
+  // defOf knows the curated universe, every *USDT perp (crypto/stock/ETF/
+  // commodity) and A-share codes; UNIVERSE alone only had the curated 22.
+  const def = defOf(key) ?? UNIVERSE[0]
   const config = loadConfig()
   const bars = def.market === 'cn'
     ? await ashareBars(def.secid ?? def.key, limit, 101)
@@ -454,6 +457,9 @@ export function apply(ctx) {
         proxy: proxyInfo(),
         cached: cacheKeys(),
         universe: UNIVERSE.length,
+        // curated UNIVERSE + the collector's fullmarket universe.json (~172 OKX
+        // perps incl. stocks/ETFs/commodities); the pool the panel can tick.
+        library: libraryDefinitions().length,
         storage: { state: stateDir(), archive: archived.dir },
         archive: { enabled: archived.enabled, sessions: archived.sessions, bytes: archived.bytes, updatedAt: archived.updatedAt },
         lock: lockStatus(),
@@ -912,7 +918,9 @@ export function apply(ctx) {
       }
       if (params.has('universe')) {
         const list = String(params.get('universe') ?? '').split(',').map(item => item.trim().toUpperCase()).filter(Boolean)
-        patch.universe = [...new Set(list)].slice(0, 40)
+        // Full-market pool (~172 OKX USDT perps incl. stocks/ETFs/commodities).
+        // 300 is the hard bound; the old 40 silently dropped most of the pool.
+        patch.universe = normalizeUniverseKeys(list)
       }
       if (params.has('venue') || params.has('okxSimulated') || params.has('testnet') || params.has('liveEnabled')) {
         const current = loadConfig().trading
@@ -1077,7 +1085,10 @@ export function apply(ctx) {
         logEvent({ kind: 'venue', action: 'apply', status: 'ok', note: `${ok}/${rows.length} 个合约已下发 ${config.margin.leverage}x / ${config.margin.mode}（OKX）` })
         return { ok: true, rows, margin: config.margin, venue: 'okx' }
       }
-      const perps = symbols.filter(key => UNIVERSE.find(def => def.key === key && def.kind === 'perp'))
+      const perps = symbols.filter(key => {
+        const def = defOf(key)
+        return Boolean(def && def.kind !== 'index' && def.market !== 'cn')
+      })
       const rows = await applySettings(perps, config)
       logEvent({ kind: 'venue', action: 'apply', status: 'ok', note: `${rows.length} 个合约已下发 ${config.margin.leverage}x / ${config.margin.mode}（币安）` })
       return { ok: true, rows, margin: config.margin, venue: 'binance' }
@@ -1165,7 +1176,10 @@ export function apply(ctx) {
       })
       const config = loadConfig()
       if (config.margin && venueInfo().live) {
-        const symbols = universeOf(config).filter(key => UNIVERSE.find(def => def.key === key && def.kind === 'perp'))
+        const symbols = universeOf(config).filter(key => {
+          const def = defOf(key)
+          return Boolean(def && def.kind !== 'index' && def.market !== 'cn')
+        })
         const apply = venueInfo().venue === 'okx' ? okxApplySettings : applySettings
         apply(symbols, config).catch(() => null)
       }
@@ -1247,8 +1261,9 @@ export function apply(ctx) {
 
     endpoint('research/replay', async url => {
       const key = url.searchParams.get('key') ?? 'BTCUSDT'
-      const def = UNIVERSE.find(item => item.key === key && item.kind === 'perp')
+      const def = defOf(key)
       if (!def) return { ok: false, error: '合约不在研究标的列表' }
+      if (def.kind === 'index' || def.market === 'cn') return { ok: false, error: '研究回放只支持永续合约（OKX USDT perp）' }
       const { fees, strategies } = loadConfig()
       const bars = await perpBars(def.symbol, '1h', 420)
       return replayInWorker({ key, bars, fees, strategies, now: Date.now() })
@@ -1266,7 +1281,7 @@ export function apply(ctx) {
       const key = url.searchParams.get('key') ?? 'BTCUSDT'
       const limit = Number(url.searchParams.get('limit') ?? '700')
       const step = Number(url.searchParams.get('step') ?? '1')
-      const def = UNIVERSE.find(item => item.key === key) ?? UNIVERSE[0]
+      const def = defOf(key) ?? UNIVERSE[0]
       const config = loadConfig()
       const bars = def.market === 'cn'
         ? await ashareBars(def.secid ?? def.key, limit, 101)
