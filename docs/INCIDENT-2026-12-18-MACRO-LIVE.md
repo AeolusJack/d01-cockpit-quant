@@ -1,5 +1,7 @@
 # 2026-12-18 宏观模拟盘问题记录
 
+> **2026-12-18 1.0.58 后续**：当前 `engine=macro` 已部署 full v2 `ys-macro-20261218-081830`（341 维 / 440,354 参数；阈值 `.20618413`）；旧 loop（base 代码、pid 12580）08:25:37Z 停，新 run 08:25:39Z 起（pid 42032，ends 12-25 08:25:39Z），warmup 历史回放 656/176、eq 100,886.86（+0.89%）、acc 59.15%、hc 66.39%@36.74%（241，含训练见过段，非干净未来样本外）；主纸面 0 交易；实盘未启用。详见 [YUANSHI-ALL.md](YUANSHI-ALL.md) 与 [RELEASE-NOTES-v1.0.58.md](RELEASE-NOTES-v1.0.58.md)。本文其余为 1.0.56/1.0.57 事故与修复记录，历史保留。
+
 > **2026-12-18 1.0.57 后续（覆盖本文中“不接主引擎/不改主纸面”的表述）**：1.0.57 已把宏观模型接成 D-01 主引擎 `engine=macro`；当前主 config 为 `engine=macro, timeframe=4h, mode=primary, autoFallback=false, fallbackEngine=flat, stalePolicy=flatten`，主纸面已 reset 为 100,000 并运行（paper，非实盘）；实盘尚未启用（无交易所密钥）。独立 7 天模拟盘/门控微调仍在跑，模型版本区现同时显示统一模型与宏观组。本文其余内容保留为 1.0.56 事故记录（live 边界 1ms、`finetune-once` 覆盖 run.json、旧 refresh 警告）；1.0.57 的接入与限制见 [RELEASE-NOTES-v1.0.57.md](RELEASE-NOTES-v1.0.57.md) 与 [YUANSHI-MACRO-LIVE.md](YUANSHI-MACRO-LIVE.md)。
 > 涉及版本：桌面 1.0.56 / `tools/yuanshi_macro/live.py`（YS commit 见文末）。用户当时看到两条提示：
 > `最近错误: refresh warnings: perp 4h BTCUSDT: DataError: GET failed...` 和 `微调被拒绝，保留当前版本 · 原因: rejected: candidate did not beat current on independent rolling holdout`。

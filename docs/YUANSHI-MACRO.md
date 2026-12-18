@@ -3,6 +3,7 @@
 > 2026-12-17/18 · 研究/训练阶段文档。相关：[统一模型](YUANSHI-UNIFIED.md) · [运行环境与回退](RUNTIME-COMPATIBILITY.md) · [演示](YUANSHI-DEMO.md) · [1.0.55 Release 说明](RELEASE-NOTES-v1.0.55.md) · [1.0.57：主引擎 engine=macro 与模拟盘/微调](YUANSHI-MACRO-LIVE.md) · [RELEASE-NOTES-v1.0.57.md](RELEASE-NOTES-v1.0.57.md)。
 > 训练器与完整字段见 Project-YUANSHI 的 [`tools/yuanshi_macro/README.md`](https://github.com/AeolusJack/Project-YUANSHI/blob/feat/yuanshi-integration/tools/yuanshi_macro/README.md)；数字表见 [`data/yuanxi-macro/RESULTS.md`](https://github.com/AeolusJack/Project-YUANSHI/blob/feat/yuanshi-integration/data/yuanxi-macro/RESULTS.md)。
 
+> **1.0.58 更新（2026-12-18 08:26Z）**：当前 `engine=macro` 部署 **full v2 `ys-macro-20261218-081830`**（341 维 / 440,354 参数，含 133 维中国术数/历法；阈值 `.20618413`）；1.0.57 的 `ft-064452`（base 116 维、`.1928419`）成为历史；full 有独立对照（base/no-cn/full；65% 未达、full 非全面优），详见 [YUANSHI-ALL.md](YUANSHI-ALL.md) 与 [RELEASE-NOTES-v1.0.58.md](RELEASE-NOTES-v1.0.58.md)。下方数字/结论为 base 研究记录，仍然有效（65% 未达、netMean 全负、warmup 为回放）；当前 full 的 warmup/部署/loop 状态见 [YUANSHI-MACRO-LIVE.md](YUANSHI-MACRO-LIVE.md) §0。
 **一句话：** 这是一个多源宏观数据 + 1D CNN 的研究模型。**1.0.57 起它通过主引擎 `engine=macro` 接入 D-01 的主纸面/实盘路径**（当前主 config 已切 `macro`，主纸面已 reset 并运行；实盘未启用、没有真实下单；独立 7 天模拟盘 + 门控微调仍在跑，详见 [YUANSHI-MACRO-LIVE.md](YUANSHI-MACRO-LIVE.md)）。真实 test 方向准确率在 **0.492–0.524**，20% 高置信度档 **0.485–0.571**，10% 档最高 **0.586**；**65% 目标未达到**。它不改变统一模型 `ys-unified-20261217-171257` 的 registry/active 结论。
 
 ## 1. 它是什么，不是什么

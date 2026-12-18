@@ -85,7 +85,7 @@ python -c "import torch; print(torch.__version__, torch.cuda.is_available(), tor
 | 值 | 含义 | 用不用模型信号 | 设备 |
 | --- | --- | --- | --- |
 | `yuanshi`（出厂默认） | 统一模型；按当前 `timeframe`/`horizonBars` 取 active 版本 | 有有效预测时用；没有则按回退配置 | 统一模型 GPU 优先，CPU 可回退 |
-| `macro`（1.0.57 新增；当前主 config 已切到它） | 元始宏观模型；deploy 指向的 `ys-macro-*`，只吃 `source="live"` 高置信预测；warmup 不进主交易信号 | `engine=macro` 时主 D-01 纸面/实盘使用宏观模型；无 live/非高置信不新开（`stalePolicy=flatten`，当前 `autoFallback=false`、`fallbackEngine=flat`，不回退 rules） | 宏观 loop 训练/推理走 CUDA/CPU；不依赖 `YUANSHI_DEVICE` 的 yuanxi 服务 |
+| `macro`（1.0.57 新增；当前主 config 已切到它；1.0.58 当前部署 full `ys-macro-20261218-081830`，341 维/440,354 参数） | 元始宏观模型（full v2）；deploy 指向的 `ys-macro-*`，只吃 `source="live"` 高置信预测；warmup 不进主交易信号 | `engine=macro` 时主 D-01 纸面/实盘使用宏观模型；无 live/非高置信不新开（`stalePolicy=flatten`，当前 `autoFallback=false`、`fallbackEngine=flat`，不回退 rules） | 宏观 loop 训练/推理走 CUDA/CPU；不依赖 `YUANSHI_DEVICE` 的 yuanxi 服务 |
 | `mtf`（legacy） | 逐周期模型；按 `(timeframe, horizonBars)` 取 active | 同上 | CPU |
 | `ys`（legacy） | 43 因子、1h bar、8h 持有永续模型 | 同上 | CPU |
 | `rules` | 经典 D-01 规则策略 | 不用模型（模型服务/GPU 仅参考） | 不涉及统一模型设备 |
@@ -119,8 +119,8 @@ Invoke-RestMethod -Method Post -Uri http://127.0.0.1:8787/d01/api/yuanxi/config 
 
 ## 5. macOS、Windows 与安装版
 
-- Windows 安装版只有 `win32-x64`：1.0.53、1.0.54、1.0.55、1.0.56、1.0.57 都是 `D-01-Cockpit-Setup-<version>.exe`；1.0.51 是旧便携 zip。安装版支持应用内更新（标题栏更新 pill），便携版不支持。
-- macOS 没有 1.0.53/1.0.54/1.0.55/1.0.56/1.0.57 的安装包。macOS 上用 DSH 插件（DSH 1.x），或者在仓库根目录用同名 `.sh` 脚本（`scripts/start-yuanshi.sh`、`scripts/start-yuanshi-paper.sh`、`scripts/yuanshi-unified-train.sh` 等）配合 CPU 版 torch 运行。`YUANSHI_DEVICE=auto` 在 Apple Silicon/Intel Mac 上会选 CPU（没有 CUDA）；训练/推理可用但慢；旧 `ys`/`mtf` 本来就是 CPU。
+- Windows 安装版只有 `win32-x64`：1.0.53、1.0.54、1.0.55、1.0.56、1.0.57、1.0.58 都是 `D-01-Cockpit-Setup-<version>.exe`；1.0.51 是旧便携 zip。安装版支持应用内更新（标题栏更新 pill），便携版不支持。
+- macOS 没有 1.0.53/1.0.54/1.0.55/1.0.56/1.0.57/1.0.58 的安装包。macOS 上用 DSH 插件（DSH 1.x），或者在仓库根目录用同名 `.sh` 脚本（`scripts/start-yuanshi.sh`、`scripts/start-yuanshi-paper.sh`、`scripts/yuanshi-unified-train.sh` 等）配合 CPU 版 torch 运行。`YUANSHI_DEVICE=auto` 在 Apple Silicon/Intel Mac 上会选 CPU（没有 CUDA）；训练/推理可用但慢；旧 `ys`/`mtf` 本来就是 CPU。
 - macOS 的安装包/DMG 不在本次 1.0.54 的 Windows 发布范围内；`apps/desktop` 的 `npm run dmg` 是旧的 macOS 开发构建线（1.0.6），不要和 Windows 1.0.54 的版本号、更新通道混在一起。macOS 上不要下载 `D-01-Cockpit-Setup-*.exe`。
 - Windows 上不装模型也能用：没有 Python/torch 时应用仍能打开，元始页显示服务未连接；`engine=rules` 或默认 `autoFallback`（`rules`）让经典规则继续工作。要跑统一模型，装 Python 3.12 + numpy + torch（CPU 版即可；有 NVIDIA 显卡时可用 CUDA 版 `torch 2.6.0+cu124`），或用 `YUANSHI_PYTHON` 指向已有环境。
 - 桌面应用的 Python 查找顺序、自动服务、状态根与只读锁见 [WINDOWS-APP.md](WINDOWS-APP.md) 第 4、6 节；安装与更新见第 11–14 节。发版操作见 [RELEASING.md](RELEASING.md)。

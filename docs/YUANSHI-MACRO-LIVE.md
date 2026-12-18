@@ -5,7 +5,19 @@
 
 **一句话：** 1.0.57 起，元始宏观模型不再只是独立模拟盘：D-01 新增主引擎 **`engine=macro`**，在 `engine=macro` 时主 D-01 的纸面（以及同一 engine 下的实盘路径）使用 `state/yuanxi/macro/deploy.json` 指向的宏观模型；独立「元始宏观模拟盘」仍是单独的 experiment/experience 账户，负责 live 预测、结算、经验与门控微调。**当前主 D-01 纸面已切到 macro 并运行（4h、4 品种、paper、100,000）；实盘尚未启用：没有交易所密钥、`trading.mode=paper`、没有真实下单。** 模型 65% 目标仍未达到，warmup 是历史回放；7 天最终结果未知，不保证盈利。
 
-## 0. 1.0.57 的变更：从“独立模拟盘”到“主引擎 engine=macro”
+## 0.0 2026-12-18 16:35Z 实盘启用（最新；覆盖下方 0/0.1 的“实盘未启用”状态）
+
+- 用户已配置 OKX 实盘 API 密钥并关闭模拟盘：`venue/test` → `ok=true, env=live, simulated=false`；**OKX 实盘权益 5.9788 USDT、可用 5.9860、0 持仓**（`venue/positions` 0）。
+- 16:35Z 停止主纸面（runId `8c2c4dfb…`，100,000 U、0 仓、0 交易；备份 `C:\deepseek-harness\pre-live-20261218`）；`capital.source='venue'`（按 OKX 实际权益 5.98 U，不用 100k）；`trading.mode='live'`、`liveEnabled=true`、`okx.simulated=false`、`shadow=false`、`engine=macro`、4h、universe 4 品种、2x isolated 未改。
+- **实盘会话 `runId=47df0075-1b3c-416f-9c9d-9163cf1962a8` running**（`baselineEquity=5.98`，goals `{profitPct:999, lossPct:50, hours:168, maxTrades:99999}`，约 16:35:56Z 起，7 天 / -50% 上限；risk derisk 仍在）；`venueInfo={live:true, liveEnabled:true, simulated:false, shadow:false, configured:true}`；首 tick `reconcile.ok=true`、`recovery.blocked=false`、0 订单/0 交易/0 持仓。
+- **截至 16:37Z 没有真实订单**：full 新 loop run（08:25:39Z，pid 42032）下一 live 4h/8h 边界 **12:00Z（本地 20:00，grace→约 12:03Z）** 才生成 live；仅 `|p−0.5| ≥ 0.20618413` 且主引擎 tick 消费时才可能真实开仓。下一 20:00 边界是否高置信/是否成交以 state/OKX 为准；不提前写成已成交/已盈利。
+- **小账户**：约 5.98 U、2x；OKX 最小合约名义约 BTC 4.46 / ETH 1.43 / SOL 0.55 / BNB 4.32 U（按当时价；`ctVal/minSz` 实查）；D-01 按实际权益风控分配，**BTC/BNB 可能因低于最小下单量被跳过/拒单**，ETH/SOL 更可能满足；可能亏损全部 5.98 U。需入金或调风险/杠杆才能四品种都可交易（不建议盲目加杠杆）。实盘成交/滑点/手续费**未回灌** experience；微调仍由独立 loop 同信号 1-bar 结果驱动；65% 未达、不保证盈利。
+- 截图 `docs/demo/27-live-okx-session.png`（实盘·运行中、5.98、0 持仓、168h/-50%）、`28-live-yuanxi-full.png`（full active + 实盘顶栏）、`26-forecast-waiting-neutral.png`（等待 live 灰显）。上面 0/0.1 的“主纸面 running / 实盘未启用”是 16:35Z 前的状态，已被本节覆盖。
+
+## 0. 1.0.58 更新：full 部署、手动回退、loop 重启（覆盖下方 1.0.57 状态）
+
+> 2026-12-18 08:26Z：当前 `engine=macro` 部署 **full `ys-macro-20261218-081830`**（341 维 / 440,354 参数，阈值 `.20618413`；见 [YUANSHI-ALL.md](YUANSHI-ALL.md)），不是 1.0.57 的 `ft-064452`（116 维、`.1928419`）。模型版本区宏观组 4 个（full active；`191405` baseline、`ft-064452`、`ft-191516` archived），archived 行有「部署 / 回退到此版本」——回退=deploy 旧版本（无单独 rollback 路由）；阈值按版本 sidecar 自动切；主引擎下一 tick、loop 下一 live 边界生效；运行中 loop 不因 deploy 重启；旧 slot 旧版本行被忽略（`version_mismatch`，灰显/flatten）。真实操作 `ft-064452 → ft-191516 → full 081830` 两次 deploy 均未重启 pid 12580（阈值 .1928419→.20618413）；之后因 full 需新 `live.py`，lead 手动停旧 loop（08:25:37Z）并起新 run（08:25:39Z，pid **42032**，ends 2026-12-25T08:25:39Z，nextTick 12:03:00Z）——不是 deploy 行为。新 run warmup（**历史回放，且 full 训练见过部分段，非干净未来样本外**）：656/656、176 trades、equity 100,000→**100,886.86（+0.89%）**、overall **59.15%**、高置信 **66.39%@36.74%（241）**、exp 656；`evolution` accepted 2/rejected 1（3 轮）。**不能写成 65% 达标/未来准确率/稳定盈利。** 下一 live 4h/8h 边界 **12:00Z（本地 20:00，grace→约 12:03Z）**。主纸面仍 running（100,000、0 仓/0 trades）；08:00Z 首 8 条 live（base ft）全低于阈值 `.1928419` → highConf 0/traded 0、未开仓（不是故障）；full 新 run 无 08:00Z slot live 行 → 当前 `no_forecast`（灰）；下一 12:00Z 起 full 用 `.20618413` 生成 live，是否高置信/开仓未知，以 state 为准。实盘仍未启用（无密钥、`trading.mode=paper`、无真实下单）。界面/设置/`v3.8.4`/灰显改动见 [RELEASE-NOTES-v1.0.58.md](RELEASE-NOTES-v1.0.58.md)。下方 §0–§9 为 1.0.57 记录，保留历史。
+## 0.1 1.0.57 的变更：从“独立模拟盘”到“主引擎 engine=macro”
 
 1.0.56 时，宏观模型只在独立的 7 天模拟盘 loop 中生效，主 D-01 纸面/实盘不读取它；当时文档里的“不接主引擎/不改主纸面/主配置仍 yuanshi”是 1.0.56 的事实，**已被 1.0.57 取代**。现在：
 
