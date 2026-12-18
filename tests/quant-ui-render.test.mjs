@@ -255,6 +255,14 @@ function createQuantHarness(options = {}) {
     return { type: node.type, props: node.props, children: node.children.map((child, i) => renderNode(child, `${path}.${i}`)) }
   }
   function renderComponent(node, path) {
+    // Class components (e.g. the per-tab ViewErrorBoundary) are not hook
+    // functions: instantiate them, render their current state/children. This
+    // harness has no error replay, so the no-error branch is what matters here.
+    if (node.type.prototype && node.type.prototype instanceof fakeReact.Component) {
+      const inst = new node.type(node.props)
+      if (!inst.state) inst.state = {}
+      return renderNode(inst.render(), `${path}:${node.type.name || 'class'}`)
+    }
     const compPath = `${path}:${node.type.name || 'fn'}`
     const prevPath = currentHookPath
     const prevIndex = currentHookIndex

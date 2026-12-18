@@ -1877,7 +1877,10 @@ function createStore(initial) {
           '正常：按净分方向开仓；反向：只把开仓方向反过来，止损/止盈/持仓管理不变；影子：不新开仓、不下单，只观察信号与计划（已持仓照常管理）。'))
     }
 
-    function TacticalPanel({ state, t, compact = false }) {
+/** Natural-language direction label for model-owned decision math (BasisPanel). */
+const dirText = dir => dir === 'long' ? '做多' : dir === 'short' ? '做空' : dir === 'flat' ? '观望' : String(dir ?? '—')
+
+function TacticalPanel({ state, t, compact = false }) {
       const snapshot = state.snapshot ?? {}
       const config = state.config ?? {}
       const instruments = [...(snapshot.instruments ?? [])].sort((a, b) => Math.abs(b.signal?.net ?? 0) - Math.abs(a.signal?.net ?? 0))
@@ -6934,7 +6937,30 @@ function createStore(initial) {
       )
     }
 
-    function Panel({ t, locale }) {
+/**
+ * Per-tab boundary: an error in one quant sub-view (world load, basis, evolution…)
+ * must never replace the whole D-01 panel/header/tab bar. The global PanelBoundary
+ * in cockpit remains the last resort; this catches first and keeps the tabs usable.
+ */
+class ViewErrorBoundary extends React.Component {
+  constructor(props) { super(props); this.state = { error: null } }
+  static getDerivedStateFromError(error) { return { error } }
+  componentDidCatch(error, info) {
+    console.error('[d01-quant] view render failed', { view: this.props.view, error, info })
+  }
+  render() {
+    if (!this.state.error) return this.props.children
+    const view = this.props.view ?? 'view'
+    return h('div', { 'data-view-error': view, style: { margin: '10px 0', padding: '12px 14px', border: `1px solid ${WARN}`, borderRadius: 10, background: 'var(--dsw-alias-bg-layer-1)', display: 'flex', flexDirection: 'column', gap: 7, fontSize: 11 } },
+      h('div', { style: { fontWeight: 700, color: WARN } }, `“${view}”页签渲染出错，已在该页签内拦截；其他页签不受影响。`),
+      h('div', { style: { color: MUTED, lineHeight: 1.65, wordBreak: 'break-word' } }, String(this.state.error?.message ?? this.state.error)),
+      h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap' } },
+        h('button', { type: 'button', 'data-view-retry': 'true', onClick: () => this.setState({ error: null }), style: { alignSelf: 'flex-start', padding: '4px 10px', borderRadius: 7, border: `1px solid ${LINE}`, background: 'transparent', color: INK, cursor: 'pointer', fontSize: 10.5 } }, '重试此页签'),
+        h('button', { type: 'button', 'data-view-desk': 'true', onClick: () => this.props.onDesk?.(), style: { alignSelf: 'flex-start', padding: '4px 10px', borderRadius: 7, border: `1px solid ${LINE}`, background: 'transparent', color: MUTED, cursor: 'pointer', fontSize: 10.5 } }, '回到运行台')))
+  }
+}
+
+function Panel({ t, locale }) {
       const state = useStore()
       const session = state.session ?? {}
       const running = session.status === 'running'
@@ -7035,33 +7061,34 @@ function createStore(initial) {
             }, h(GearIcon), '设置'),
             h(Chip, { onClick: () => { void loadAll({ tick: running }) } }, t('panel.refresh'))),
         ),
-        state.view === 'world'
-          ? h(WorldPanel, { t })
-          : state.view === 'events'
-          ? h(EventLens, { t })
-          : state.view === 'traces'
-          ? h(TrajectoryPage, { t })
-          : state.view === 'brain'
-          ? h(ExperienceCloud, { t })
-          : state.view === 'coach'
-          ? h(ManualAssistant, { state, t })
-          : state.view === 'ashare'
-          ? h(ASharePanel, { state, t })
-          : state.view === 'research'
-          ? h(ResearchPanel, { state, t })
-          : state.view === 'basis'
-          ? h(BasisPanel, { state, t })
-          : state.view === 'tactical'
-          ? h(TacticalPanel, { state, t })
-          : state.view === 'evolution'
-          ? h(EvolutionView, { state, t })
-          : state.view === 'archive'
-          ? h(ArchiveView, { state, t })
-          : state.view === 'notes'
-            ? h(NotesView, { state, t })
-            : state.view === 'rules'
-              ? h(LibraryView, { state, t })
-              : h(DeskView, { state, t, running }),
+        h(ViewErrorBoundary, { key: state.view, view: state.view, onDesk: () => store.patch({ view: 'desk' }) },
+          state.view === 'world'
+            ? h(WorldPanel, { t })
+            : state.view === 'events'
+            ? h(EventLens, { t })
+            : state.view === 'traces'
+            ? h(TrajectoryPage, { t })
+            : state.view === 'brain'
+            ? h(ExperienceCloud, { t })
+            : state.view === 'coach'
+            ? h(ManualAssistant, { state, t })
+            : state.view === 'ashare'
+            ? h(ASharePanel, { state, t })
+            : state.view === 'research'
+            ? h(ResearchPanel, { state, t })
+            : state.view === 'basis'
+            ? h(BasisPanel, { state, t })
+            : state.view === 'tactical'
+            ? h(TacticalPanel, { state, t })
+            : state.view === 'evolution'
+            ? h(EvolutionView, { state, t })
+            : state.view === 'archive'
+            ? h(ArchiveView, { state, t })
+            : state.view === 'notes'
+              ? h(NotesView, { state, t })
+              : state.view === 'rules'
+                ? h(LibraryView, { state, t })
+                : h(DeskView, { state, t, running })),
         state.settingsModal ? h(SettingsModal, { state, t }) : null,
         h('button', {
           type: 'button',
