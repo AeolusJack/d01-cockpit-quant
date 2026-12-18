@@ -1,3 +1,6 @@
+# 1.0.61
+
+- **逐品种拒单冷却 + AMZN 平掉按 10x 重开**：`reject-cooldown.js` 仅冷却被拒单一标的（`reject-cooldowns.json` 按 key；不阻塞其它标的/平仓）；默认 10 分钟 TTL（`config.rejectCooldownMin` 0.5–120 可调）；available 增加 ≥ max(0.05U,1%)（入金/释放保证金）、新会话/账户、杠杆/保证金模式/sizing/risk/fees/capital/universe、计划数量桶变化 → 自动重置放行；微小 PnL 不重置；成功开仓清除；拒单写冷却并跳过后续 tick。新单测 7 条 + 原 10 = 17/17。AMZN 旧仓 17:47 平掉 @260.22，17:48:12 经典信号仍在 → 自动重开 long 0.03 @260.18，OKX 实际 leverage=10、强平 237.256、margin≈0.78U、available 5.1965（真正 10x）。1.0.61 已静默安装（PID 33208/CDP 9226），实盘 47df… running；安装后 AVGO 转 flat 暂无新拒单，真实冷却触发待下一次（可能在 20:00）；20 品种/10x 高风险。
 # 1.0.60
 
 - **杠杆同步修复**：用户 16:47 改杠杆 20x/量化池 20 品种；17:17 AMZN 开多实际 OKX 3x（保证金 2.6U、强平 175.71），本地按 20x 记（0.39U）。原因：改杠杆只写 config，启动时只对当时 4 品种下发 2x；AMZN 不在其中，OKX 默认 3x；AMZN 由**经典规则**开（macro 只覆盖 4 个币）。修复：marketOrder 每笔开仓前 setLeverage(config leverage, cap spec.maxLever)，失败不发单；reduceOnly 不受影响；UI 保存杠杆后自动 enue/apply。17:34 已 apply 20/20 品种（含 AMZN）；OKX 仓位 leverage=20，但旧仓保证金/强平不追溯（available 3.38、liq 175.71 → 经济上仍 3x）；要真正 20x 需平掉重开（未擅自平仓）。当前实盘 runId 47df…，AMZN long 0.03@260.13，1 open/0 closed，权益 5.983U；下一 20:00 full live 仅 4 币。

@@ -4,6 +4,8 @@ import { isLockHeld } from './runtime-lock.js'
 import { check as reconcile } from './reconcile.js'
 import { closeInstrument, saveState } from './paper.js'
 import { pendingOrders, recordOrder, updateOrder, venueInfo } from './execution.js'
+import { loadConfig } from './config.js'
+import { activeCooldown, buildRejectContext, clearCooldown, noteRejection, rejectCooldownMs } from './reject-cooldown.js'
 import * as binance from './venue.js'
 import * as okx from './venue-okx.js'
 
@@ -120,11 +122,21 @@ export async function submitProposal(state, request, fees, info = venueInfo(), a
   const canSend = () => accountCurrent(info, adapter) && (reduceOnly || request.canSend?.() === true)
   if (!Number.isFinite(qty) || qty <= 0 || !Number.isFinite(price) || price <= 0 || !canSend()) return null
   if (reduceOnly && position.accountFingerprint !== info.accountFingerprint) return null
+  const config = loadConfig()
+  let available = null
   if (!reduceOnly && adapter === venues[info.venue]) {
     const result = await reconcile(state.positions, info, adapter)
+    available = result.available
     const margin = qty * price / Math.max(1, position.leverage || 1)
     if (result.ok !== true || margin > result.available || !canSend()) return null
   }
+  // Per-symbol rejection cooldown.  Checked only for opening orders; TTL and
+  // condition changes (deposit / config / session / plan bucket) reopen the
+  // gate automatically.  A rejected AVGO never blocks AMZN or any other key.
+  const cooldownContext = !reduceOnly
+    ? buildRejectContext({ request, info, config, available })
+    : null
+  if (cooldownContext && activeCooldown(position.key, cooldownContext).active) return null
   if (pendingOrders().some(row => !reduceOnly || row.key === position.key)) return null
   if (!reduceOnly && info.maxNotionalUsd > 0 && qty * price > info.maxNotionalUsd) return null
   const clientOrderId = 'd01' + crypto.randomUUID().replaceAll('-', '').slice(0, 29)
@@ -137,8 +149,18 @@ export async function submitProposal(state, request, fees, info = venueInfo(), a
     const ack = await adapter.marketOrder({ key: order.key, symbol: order.key, side, qty, reduceOnly, clientOrderId, canSend })
     if (ack?.ok === false) {
       updateOrder(clientOrderId, { status: 'rejected', reservedNotional: 0, error: ack.error })
+      if (cooldownContext) {
+        noteRejection({
+          key: order.key,
+          error: ack.error,
+          context: cooldownContext,
+          ttlMs: rejectCooldownMs(config),
+        })
+      }
       return null
     }
+    // Any successful opening/closing resets this symbol's cooldown.
+    if (!reduceOnly) clearCooldown(order.key)
     const acked = updateOrder(clientOrderId, { status: 'acked', orderId: ack.orderId })
     return await refresh(state, acked, adapter, info)
   } catch (error) {
