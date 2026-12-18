@@ -898,6 +898,31 @@ function resolveMacroVersionModel(scan, version, { deploy = null } = {}) {
 }
 
 /**
+ * Read the per-version metadata sidecar `models/<version>.json` (written by the
+ * trainer beside each checkpoint). Tolerant: missing/bad JSON -> null.
+ * Mirrors macro.js readModelSidecar; the two modules stay import-independent.
+ */
+function readMacroSidecar(paths, version) {
+  try {
+    const v = String(version ?? '')
+    if (!v || /[\\/]/.test(v)) return null
+    const file = join(paths.modelsDir, `${v}.json`)
+    if (!existsSync(file)) return null
+    const raw = JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, ''))
+    return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : null
+  } catch {
+    return null
+  }
+}
+
+/** A valid sidecar threshold: finite within 0..0.5; otherwise null. */
+function sidecarThresholdOf(sidecar) {
+  if (!sidecar) return null
+  const n = Number(sidecar.threshold)
+  return Number.isFinite(n) && n >= 0 && n <= 0.5 ? Math.round(n * 1e8) / 1e8 : null
+}
+
+/**
  * Deploy the trained model (write deploy.json) and, unless startLive=false,
  * start the 7-day macro paper-trading loop via live.py.
  *
@@ -964,14 +989,38 @@ export async function deployMacro(options = {}) {
   const days = options.days !== undefined && options.days !== null && options.days !== ''
     ? clampDays(options.days)
     : (existing && Number.isFinite(Number(existing.days)) ? clampDays(existing.days) : 7)
-  let threshold = null
+  // Threshold priority (per-version metadata; full models and FT models use
+  // different high-confidence bars):
+  //   explicit threshold (route body.threshold / CLI --threshold)
+  //   > sidecar threshold of the selected version (models/<version>.json)
+  //   > report tier-20 threshold when the selected version IS report.version
+  //   > current deploy.threshold
+  //   > 0.05
+  // With no explicit version ("keep the current deployment") an existing
+  // deploy.threshold is never changed silently: explicit > current > sidecar/report.
+  let explicitThreshold = null
   if (options.threshold !== undefined && options.threshold !== null && options.threshold !== '') {
     const n = Number(options.threshold)
-    if (Number.isFinite(n)) threshold = Math.round(Math.min(0.5, Math.max(0, n)) * 1e8) / 1e8
+    if (Number.isFinite(n)) explicitThreshold = Math.round(Math.min(0.5, Math.max(0, n)) * 1e8) / 1e8
   }
-  if (threshold === null && existing && Number.isFinite(Number(existing.threshold))) threshold = Number(existing.threshold)
-  if (threshold === null) threshold = reportThreshold(report)
-  if (threshold === null) threshold = 0.05
+  const sidecar = readMacroSidecar(paths, version)
+  const sidecarThreshold = sidecarThresholdOf(sidecar)
+  const reportTierThreshold = version === report?.version ? reportThreshold(report) : null
+  const existingThreshold = existing && Number.isFinite(Number(existing.threshold)) ? Number(existing.threshold) : null
+  let threshold = explicitThreshold
+  if (threshold === null) {
+    if (requestedVersion) {
+      if (sidecarThreshold !== null) threshold = sidecarThreshold
+      else if (reportTierThreshold !== null) threshold = reportTierThreshold
+      else if (existingThreshold !== null) threshold = existingThreshold
+      else threshold = 0.05
+    } else {
+      if (existingThreshold !== null) threshold = existingThreshold
+      else if (sidecarThreshold !== null) threshold = sidecarThreshold
+      else if (reportTierThreshold !== null) threshold = reportTierThreshold
+      else threshold = 0.05
+    }
+  }
   const profiles = existing && Array.isArray(existing.profiles) && existing.profiles.length
     ? existing.profiles.map(String)
     : reportProfiles(report)
@@ -987,7 +1036,9 @@ export async function deployMacro(options = {}) {
     modelPath,
     profiles,
     threshold,
-    thresholdTier: existing?.thresholdTier ?? '20',
+    // The deployed threshold always denotes the tier-20 high-confidence bar
+    // (explicit override / sidecar / report tier 20 / current); keep it '20'.
+    thresholdTier: '20',
     initialCapital,
     startedAt: existing?.startedAt ?? now,
     updatedAt: now,
@@ -997,7 +1048,7 @@ export async function deployMacro(options = {}) {
     lastDeployBy: 'manual',
   }
   const changed = Boolean(prevVersion !== version || (existing?.modelPath ?? null) !== modelPath || existing?.active !== true)
-  const base = { deploy, previousVersion: prevVersion, changed }
+  const base = { deploy, previousVersion: prevVersion, changed, threshold: deploy.threshold }
   writeJsonAtomic(paths.deploy, deploy)
   const liveScript = resolveLiveScript({ env })
   const rt = liveRuntime(paths)

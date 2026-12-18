@@ -662,6 +662,26 @@ const uMacroEngineStatus = (over = {}) => uBaseStatus({
   service: { ...uBaseStatus().service, activeVersion: 'ys-macro-ft-20261218-064452' },
   ...over,
 })
+// Sidecar metadata (collector task-34): full-feature model with label/featureSet/paramCount/inputDim/threshold/metrics.
+const uMacroFullVersion = 'ys-macro-20261218-081120'
+const uMacroFullModel = (over = {}) => ({
+  version: uMacroFullVersion, kind: 'macro', source: 'macro', status: 'archived', active: false,
+  parent: 'ys-macro-ft-20261218-064452', created_at: '2026-12-18T08:11:20+08:00', modelPath: 'models/ys-macro-20261218-081120.pt',
+  profiles: ['4h', '8h', '12h', '24h'], gate: { passed: true, note: 'macro deploy/fine-tune gate' },
+  label: '全量模型 v2', featureSet: 'full', paramCount: 440354, inputDim: 341, threshold: 0.33975419,
+  metrics: { overall_acc: 0.524, overall_net_mean: 0.0002, high_conf_acc: 0.531, high_conf_coverage: 0.268, high_conf_net_mean: 0.0003, tier10_acc: 0.49, tier10_coverage: 0.12 },
+  ...over,
+})
+const uMacroFullModels = (fullActive) => {
+  const base = uMacroModels().map((m) => ({ ...m, status: fullActive ? 'archived' : m.status, active: fullActive ? false : m.active }))
+  const full = uMacroFullModel({ status: fullActive ? 'active' : 'archived', active: fullActive })
+  return [full, ...base]
+}
+const uMacroFullEngineStatus = (fullActive = false) => uMacroEngineStatus({
+  models: uMacroFullModels(fullActive),
+  macroModels: uMacroFullModels(fullActive),
+  service: { ...uBaseStatus().service, activeVersion: fullActive ? uMacroFullVersion : 'ys-macro-ft-20261218-064452' },
+})
 
 test('统一模型效果（渲染）：旧 ys/mtf 状态不显示面板且不崩；engine=unified 无模型时显示明确空态', async () => {
   const app = createCockpitHarness()
@@ -1864,4 +1884,104 @@ test('预测状态（渲染）：低置信 / 等待 live / 版本切换 / 未上
   assert.ok(errText.includes('错误'), 'real error still shows the error label')
   assert.ok(errText.includes('bad forecast payload'), 'real error details still shown')
   assert.ok(source.includes("reason === 'low_confidence'") && source.includes("reason === 'version_mismatch'") && source.includes("reason === 'deploy_inactive'"), 'benign reason mappings present in source')
+})
+
+test('宏观模型 sidecar（渲染）：全量模型显示 label/featureSet/维度/参数/阈值/metrics；旧行保持原显示；active 行也显示阈值', async () => {
+  const app = createCockpitHarness()
+  app.setStatus(uMacroFullEngineStatus(false)) // full sidecar row is archived; old ft-064452 is active
+  app.setMacroStatus(uMacroLiveStatus())
+  await app.boot()
+  assertRenderClean(app.rt)
+  const rows = () => app.elementsOf('div').filter((el) => el.props['data-macro-model-version'])
+  let fullRow = rows().find((r) => r.props['data-macro-model-version'] === uMacroFullVersion)
+  assert.ok(fullRow, 'full model row present')
+  assert.equal(fullRow.props['data-macro-model-label'], '全量模型 v2')
+  assert.equal(fullRow.props['data-macro-model-feature-set'], 'full')
+  assert.equal(fullRow.props['data-macro-model-threshold'], '0.33975419')
+  assert.equal(fullRow.props['data-macro-model-status'], 'archived')
+  let fullText = app.textOf(fullRow)
+  for (const needle of ['全量模型 v2', '全量 · 含中国术数', '341 维 · 440,354 参数', '阈值 |p−0.5| ≥ 0.3398']) {
+    assert.ok(fullText.includes(needle), `full row missing ${JSON.stringify(needle)}\n--- full row ---\n${fullText}`)
+  }
+  assert.ok(fullText.includes('overall 52.4% · hc20 53.1%@26.8%'), 'metrics summary: overall + hc20 with coverage')
+  assert.ok(fullText.includes('tier10 49.0%@12.0%'), 'metrics summary: tier10')
+  assert.ok(fullText.includes('net +2.0 bp'), 'metrics summary: net')
+  assert.ok(fullText.includes('部署 / 回退到此版本'), 'archived full row has a deploy/rollback button')
+  // Old rows without sidecar fields keep the legacy display (no label/feature/shape/threshold/metrics).
+  const oldRows = rows().filter((r) => r.props['data-macro-model-version'] !== uMacroFullVersion)
+  assert.equal(oldRows.length, 3)
+  for (const row of oldRows) {
+    const rt = app.textOf(row)
+    assert.ok(!rt.includes('全量'), 'old row has no full/label chip')
+    assert.ok(!rt.includes('阈值'), 'old row has no threshold text')
+    assert.ok(!rt.includes('341 维') && !rt.includes('440,354'), 'old row has no sidecar shape')
+    assert.ok(!rt.includes('overall '), 'old row has no metrics summary')
+    assert.equal(row.props['data-macro-model-label'], undefined)
+    assert.equal(row.props['data-macro-model-threshold'], undefined)
+  }
+  assert.ok(app.pageText().includes('active · 当前部署'))
+
+  // Full model becomes active: keeps showing threshold/metrics and has no deploy button; old archived rows still have no threshold.
+  app.setStatus(uMacroFullEngineStatus(true))
+  app.setMacroStatus(uMacroLiveStatus({ deploy: uMacroDeploy({ version: uMacroFullVersion }), live: uMacroLiveInfo({ modelVersion: uMacroFullVersion }) }))
+  await app.refresh()
+  await app.macroPoll()
+  assertRenderClean(app.rt)
+  fullRow = rows().find((r) => r.props['data-macro-model-version'] === uMacroFullVersion)
+  assert.equal(fullRow.props['data-macro-model-status'], 'active')
+  fullText = app.textOf(fullRow)
+  assert.ok(fullText.includes('阈值 |p−0.5| ≥ 0.3398'), 'active full row still shows its threshold')
+  assert.ok(fullText.includes('341 维 · 440,354 参数'))
+  assert.ok(fullText.includes('overall 52.4% · hc20 53.1%@26.8%'))
+  assert.ok(!fullText.includes('部署 / 回退到此版本'), 'active full row has no deploy/rollback button')
+  const archOld = rows().find((r) => r.props['data-macro-model-version'] === 'ys-macro-ft-20261218-064452')
+  assert.equal(archOld.props['data-macro-model-status'], 'archived')
+  assert.ok(app.textOf(archOld).includes('部署 / 回退到此版本'))
+  assert.ok(!app.textOf(archOld).includes('阈值'), 'old archived row still has no threshold text')
+  assert.ok(app.pageText().includes(`已上线：${uMacroFullVersion}`), 'macro deploy info reflects the active full model')
+})
+
+test('宏观模型手动部署（sidecar threshold）：全量归档行 POST 含 threshold 0.33975419，notice 带阈值；旧行无 threshold 仍不带', async () => {
+  const app = createCockpitHarness()
+  app.setStatus(uMacroFullEngineStatus(false))
+  app.setMacroStatus(uMacroLiveStatus())
+  await app.boot()
+  assertRenderClean(app.rt)
+  const fullBtn = app.buttons().find((b) => b.props['data-macro-model-deploy'] === uMacroFullVersion)
+  assert.ok(fullBtn, 'archived full row deploy button')
+  assert.ok(app.textOf(fullBtn).includes('部署 / 回退到此版本'))
+  // Server echoes full model as the new active deployment.
+  app.setStatus(uMacroFullEngineStatus(true))
+  app.setMacroStatus(uMacroLiveStatus({ deploy: uMacroDeploy({ version: uMacroFullVersion }), live: uMacroLiveInfo({ modelVersion: uMacroFullVersion }) }))
+  const before = app.requests.length
+  await fullBtn.props.onClick({ preventDefault() {}, stopPropagation() {} })
+  await app.settle()
+  assertRenderClean(app.rt)
+  const after = app.requests.slice(before)
+  const posts = after.filter((r) => r.method === 'POST' && r.route === '/d01/api/yuanxi/macro/deploy')
+  assert.equal(posts.length, 1, 'one macro/deploy POST')
+  assert.deepEqual(posts[0].body, { active: true, version: uMacroFullVersion, days: 7, startLive: true, threshold: 0.33975419 }, 'full model deploy body includes the sidecar threshold')
+  assert.equal(typeof posts[0].body.threshold, 'number', 'threshold is sent as a number')
+  assert.ok(after.some((r) => r.method === 'GET' && r.route === '/d01/api/yuanxi/macro/status'), 'macro status reloaded')
+  assert.ok(after.some((r) => r.method === 'GET' && r.route === '/d01/api/yuanxi/status'), 'yuanxi status reloaded')
+  let text = app.pageText()
+  assert.ok(text.includes(`已部署/回退到 ${uMacroFullVersion}：主引擎下一 tick 使用；7 天 loop 下一 live 边界用新版本（已运行时不重启）（阈值 0.3398）`), 'notice includes the threshold')
+  assert.ok(text.includes(`已上线：${uMacroFullVersion}`), 'full model is now deployed')
+  const fullRow = app.elementsOf('div').find((el) => el.props['data-macro-model-version'] === uMacroFullVersion)
+  assert.equal(fullRow.props['data-macro-model-status'], 'active')
+  assert.equal(fullRow.props['data-macro-model-threshold'], '0.33975419')
+  assert.ok(app.textOf(fullRow).includes('阈值 |p−0.5| ≥ 0.3398'))
+  assert.ok(!app.buttons().some((b) => b.props['data-macro-model-deploy'] === uMacroFullVersion), 'new active full row has no deploy button')
+
+  // Old archived row (no threshold in its sidecar): the POST body must not carry threshold.
+  const oldArchived = app.buttons().find((b) => b.props['data-macro-model-deploy'] === 'ys-macro-ft-20261218-064452')
+  assert.ok(oldArchived, 'old archived row offers deploy/rollback')
+  const before2 = app.requests.length
+  await oldArchived.props.onClick({ preventDefault() {}, stopPropagation() {} })
+  await app.settle()
+  assertRenderClean(app.rt)
+  const posts2 = app.requests.slice(before2).filter((r) => r.method === 'POST' && r.route === '/d01/api/yuanxi/macro/deploy')
+  assert.equal(posts2.length, 1, 'one old-version deploy POST')
+  assert.deepEqual(posts2[0].body, { active: true, version: 'ys-macro-ft-20261218-064452', days: 7, startLive: true }, 'old version without threshold omits threshold')
+  assert.ok(!('threshold' in posts2[0].body), 'old row body has no threshold key')
 })

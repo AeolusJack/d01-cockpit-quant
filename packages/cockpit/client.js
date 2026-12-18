@@ -556,6 +556,13 @@ window.__ModuleLoader__.load({
       'cockpit.yuanxi.macro.models.managed': '宏观版本可在此手动部署 / 回退；训练室「上线 / 微调」与独立 holdout 门控也管理当前部署；统一模型的晋升 / 回退 / 拒绝按钮不用于宏观。',
       'cockpit.yuanxi.macro.models.usage': '主 D-01 在 engine=macro 时使用当前部署版本进行主纸面 / 实盘；独立元始宏观模拟盘也使用同一部署模型；交易模式为 paper 时是纸面，live 且启用密钥才实盘。切换版本后，旧版本在本 slot 的 live 预测会被忽略；新版本从下一 live 边界生效（已运行 loop 不重启）。',
       'cockpit.yuanxi.macro.models.deployBtn': '部署 / 回退到此版本',
+      'cockpit.yuanxi.macro.models.feature.full': '全量 · 含中国术数',
+      'cockpit.yuanxi.macro.models.feature.base': '基础特征',
+      'cockpit.yuanxi.macro.models.feature.fullNoCn': '全量 · 不含中国术数',
+      'cockpit.yuanxi.macro.models.dim': '维',
+      'cockpit.yuanxi.macro.models.params': '参数',
+      'cockpit.yuanxi.macro.models.threshold': '阈值 |p−0.5| ≥ {value}',
+      'cockpit.yuanxi.macro.models.noticeThresholdSuffix': '（阈值 {value}）',
       'cockpit.yuanxi.macro.models.gate': '门控',
       'about.title': 'D-01 Cockpit · 量化',
       'about.tagline': '一台装好：读懂今天、按纪律执行、让 AI 接管。',
@@ -1035,6 +1042,13 @@ window.__ModuleLoader__.load({
       'cockpit.yuanxi.macro.models.managed': 'Macro versions can be manually deployed / rolled back here; the training room (deploy / fine-tune) and the independent holdout gate also manage the current deployment; unified promote / rollback / reject buttons do not apply to macro models.',
       'cockpit.yuanxi.macro.models.usage': 'When engine=macro, main D-01 uses the currently deployed version for the main paper / live account; the independent YUANSHI macro paper loop uses the same deployed model. Trading mode paper means paper; only live with keys enabled is live trading. After switching versions, live predictions from the old version in this slot are ignored; the new version takes effect at the next live boundary (a running loop is not restarted).',
       'cockpit.yuanxi.macro.models.deployBtn': 'Deploy / roll back to this version',
+      'cockpit.yuanxi.macro.models.feature.full': 'Full · incl. Chinese almanac',
+      'cockpit.yuanxi.macro.models.feature.base': 'Base features',
+      'cockpit.yuanxi.macro.models.feature.fullNoCn': 'Full · no Chinese almanac',
+      'cockpit.yuanxi.macro.models.dim': 'dim',
+      'cockpit.yuanxi.macro.models.params': 'params',
+      'cockpit.yuanxi.macro.models.threshold': 'threshold |p−0.5| ≥ {value}',
+      'cockpit.yuanxi.macro.models.noticeThresholdSuffix': ' (threshold {value})',
       'cockpit.yuanxi.macro.models.gate': 'gate',
       'about.title': 'D-01 Cockpit',
       'about.tagline': 'One install: read the tape, trade the plan, let an AI take over.',
@@ -2236,11 +2250,18 @@ window.__ModuleLoader__.load({
         active ? 'cockpit.yuanxi.macro.error.deploy' : 'cockpit.yuanxi.macro.error.offline',
       )
       // 手动部署 / 回退到某个宏观 checkpoint：active:true + version；主引擎下一 tick 用新版本，已运行的 7 天 loop 不重启。
-      const macroDeployVersion = (version) => {
+      const macroDeployVersion = (version, threshold) => {
         if (!version || macroCtlRef.current) return
+        const body = { active: true, version: String(version), days: 7, startLive: true }
+        // sidecar 阈值：只有有限数字才带 threshold（旧模型 / 无 sidecar 不带 → 后端保留当前阈值或用 sidecar）。
+        const numericThreshold = typeof threshold === 'number' ? threshold : (typeof threshold === 'string' && threshold.trim() !== '' ? Number(threshold) : NaN)
+        if (Number.isFinite(numericThreshold)) body.threshold = numericThreshold
+        const suffix = Number.isFinite(numericThreshold)
+          ? t('cockpit.yuanxi.macro.models.noticeThresholdSuffix').replace('{value}', numericThreshold.toFixed(4))
+          : ''
         macroCtlAction(
-          'deploy', 'deploy', { active: true, version: String(version), days: 7, startLive: true },
-          () => setMacroNotice(t('cockpit.yuanxi.macro.notice.rolledTo').replace('{version}', String(version))),
+          'deploy', 'deploy', body,
+          () => setMacroNotice(`${t('cockpit.yuanxi.macro.notice.rolledTo').replace('{version}', String(version))}${suffix}`),
           'cockpit.yuanxi.macro.error.deploy',
         )
       }
@@ -4033,17 +4054,43 @@ window.__ModuleLoader__.load({
           const macroProfiles = Array.isArray(m?.profiles) ? m.profiles.map(String) : (typeof m?.profiles === 'string' ? [m.profiles] : [])
           const gateNote = yxDetail(m?.gate?.note ?? m?.gateNote ?? '')
           const statusLabel = isDeployed ? t('cockpit.yuanxi.macro.models.active') : (statusRaw === 'archived' ? t('cockpit.yuanxi.macro.models.archived') : modelStatusLabel(statusRaw))
-          return h('div', { key: `macro-${versionText}-${index}`, 'data-macro-model-version': versionText, 'data-macro-model-status': isDeployed ? 'active' : (statusRaw || 'archived'), style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', padding: '7px 9px', borderRadius: 7, border: `1px solid ${isDeployed ? DOWN : LINE}`, background: isDeployed ? 'rgba(48,164,108,0.05)' : 'transparent' } },
+          // sidecar 元数据（旧条目没有这些字段 → 不显示，保持兼容）：
+          // label（如 全量模型 v2）、featureSet（full/base/full-no-cn）、paramCount/inputDim、该版本阈值、metrics 简表。
+          const macroLabel = m?.label != null && m.label !== '' ? yxText(m.label) : ''
+          const featureSetRaw = String(m?.featureSet ?? m?.feature_set ?? '').toLowerCase()
+          const featureSetKey = featureSetRaw === 'full' ? 'full' : featureSetRaw === 'base' ? 'base' : (featureSetRaw === 'full-no-cn' || featureSetRaw === 'full_no_cn') ? 'fullNoCn' : ''
+          const featureSetLabel = featureSetKey ? t(`cockpit.yuanxi.macro.models.feature.${featureSetKey}`) : featureSetRaw
+          const macroParamCount = mNum(m?.paramCount ?? m?.param_count)
+          const macroInputDim = mNum(m?.inputDim ?? m?.input_dim)
+          const macroThreshold = mNum(m?.threshold)
+          const macroShapeBits = []
+          if (macroInputDim != null) macroShapeBits.push(`${mInt(macroInputDim)} ${t('cockpit.yuanxi.macro.models.dim')}`)
+          if (macroParamCount != null) macroShapeBits.push(`${mMoney(macroParamCount, 0)} ${t('cockpit.yuanxi.macro.models.params')}`)
+          const macroMetricBits = []
+          if (m?.metrics && typeof m.metrics === 'object') {
+            const mm = m.metrics
+            const atText = (a, c) => `${mAcc(a)}${c != null ? `@${mAcc(c)}` : ''}`
+            if (mNum(mm.overall_acc) != null) macroMetricBits.push(`overall ${mAcc(mm.overall_acc)}`)
+            if (mNum(mm.high_conf_acc) != null) macroMetricBits.push(`hc20 ${atText(mm.high_conf_acc, mm.high_conf_coverage)}`)
+            if (mNum(mm.tier10_acc) != null) macroMetricBits.push(`tier10 ${atText(mm.tier10_acc, mm.tier10_coverage)}`)
+            if (mNum(mm.overall_net_mean) != null) macroMetricBits.push(`net ${mBp(mm.overall_net_mean)}`)
+          }
+          return h('div', { key: `macro-${versionText}-${index}`, 'data-macro-model-version': versionText, 'data-macro-model-status': isDeployed ? 'active' : (statusRaw || 'archived'), 'data-macro-model-label': macroLabel || undefined, 'data-macro-model-feature-set': featureSetRaw || undefined, 'data-macro-model-threshold': macroThreshold != null ? String(macroThreshold) : undefined, style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', padding: '7px 9px', borderRadius: 7, border: `1px solid ${isDeployed ? DOWN : LINE}`, background: isDeployed ? 'rgba(48,164,108,0.05)' : 'transparent' } },
             h('span', { style: { fontSize: 11.5, fontWeight: 650, color: INK, fontVariantNumeric: 'tabular-nums', fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace' } }, versionText),
+            macroLabel ? h('span', { 'data-macro-model-label': macroLabel, style: { display: 'inline-flex' } }, chip(macroLabel, BRAND, true)) : null,
             chip(statusLabel, isDeployed ? DOWN : MUTED, true),
+            featureSetRaw ? chip(featureSetLabel, featureSetRaw === 'full' ? WARN : MUTED, true) : null,
             chip(t('cockpit.yuanxi.macro.models.kind'), BRAND, true),
+            macroShapeBits.length ? h('span', { 'data-macro-model-shape': 'true', style: { fontSize: 10.5, color: INK, fontWeight: 600, fontVariantNumeric: 'tabular-nums' } }, macroShapeBits.join(' · ')) : null,
+            macroThreshold != null ? h('span', { 'data-macro-model-threshold': String(macroThreshold), style: { fontSize: 10.5, color: WARN, fontWeight: 650, fontVariantNumeric: 'tabular-nums' } }, mTpl(t('cockpit.yuanxi.macro.models.threshold'), { value: macroThreshold.toFixed(4) })) : null,
+            macroMetricBits.length ? h('span', { 'data-macro-model-metrics': 'true', style: { fontSize: 10.5, color: MUTED, fontVariantNumeric: 'tabular-nums' } }, macroMetricBits.join(' · ')) : null,
             h('span', { style: { fontSize: 10.5, color: MUTED } }, `${t('cockpit.yuanxi.parent')} ${parentRaw == null || parentRaw === '' ? '—' : yxText(parentRaw)}`),
             h('span', { style: { fontSize: 10.5, color: MUTED } }, `${t('cockpit.yuanxi.created')} ${yxTime(createdRaw)}`),
             macroProfiles.length ? h('span', { style: { fontSize: 10.5, color: MUTED } }, `profiles ${macroProfiles.join(' / ')}`) : null,
             gateNote ? h('span', { style: { fontSize: 10.5, color: MUTED } }, `${t('cockpit.yuanxi.macro.models.gate')}: ${gateNote}`) : null,
             !isDeployed
               ? h('div', { style: { marginLeft: 'auto', display: 'flex', gap: 6, flexWrap: 'wrap' } },
-                actionBtn(macroDeployBusy ? t('cockpit.yuanxi.macro.live.working') : t('cockpit.yuanxi.macro.models.deployBtn'), () => macroDeployVersion(versionRaw), {
+                actionBtn(macroDeployBusy ? t('cockpit.yuanxi.macro.live.working') : t('cockpit.yuanxi.macro.models.deployBtn'), () => macroDeployVersion(versionRaw, macroThreshold), {
                   disabled: mCtlBusy || versionRaw == null || versionRaw === '',
                   attrs: { 'data-macro-model-deploy': versionText },
                 }))

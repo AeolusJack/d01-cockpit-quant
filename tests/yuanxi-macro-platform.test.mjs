@@ -880,7 +880,7 @@ test('deployMacro({version}) manual deploy/rollback: named checkpoint, preserve 
   assert.equal(toNamed.pid, pid)
   // preserved fields + unknown fields
   assert.equal(toNamed.deploy.threshold, 0.234)
-  assert.equal(toNamed.deploy.thresholdTier, '10')
+  assert.equal(toNamed.deploy.thresholdTier, '20', 'thresholdTier is always tier 20 for the deployed threshold')
   assert.deepEqual(toNamed.deploy.profiles, ['4h', '12h'])
   assert.equal(toNamed.deploy.initialCapital, 123456)
   assert.equal(toNamed.deploy.startedAt, '2026-12-01T00:00:00.000Z')
@@ -953,7 +953,7 @@ test('deployMacro({version}) manual deploy/rollback: named checkpoint, preserve 
   assert.equal(base.changed, true)
   assert.equal(base.already_running, true)
   assert.equal(base.pid, pid)
-  assert.equal(base.deploy.threshold, 0.234, 'switching to baseline keeps the deployed threshold/profiles')
+  assert.equal(base.deploy.threshold, 0.0712, 'switching to the baseline version (report.version) uses report tier-20 threshold (no baseline sidecar here)')
   await sleep(100)
   assert.equal(starts(), 1)
 
@@ -1015,7 +1015,7 @@ test('deployMacro({version}) manual deploy/rollback: named checkpoint, preserve 
   assert.equal(freshNamed.ok, true, freshNamed.error)
   assert.equal(freshNamed.deploy.version, 'ys-macro-20261218-080000')
   assert.equal(freshNamed.deploy.modelPath, 'models/ys-macro-20261218-080000.pt')
-  assert.equal(freshNamed.deploy.threshold, 0.0712, 'report confidence.tiers["20"].threshold')
+  assert.equal(freshNamed.deploy.threshold, 0.05, 'explicit non-baseline version without sidecar and no existing deploy -> 0.05 default')
   assert.deepEqual(freshNamed.deploy.profiles, ['4h', '8h', '12h', '24h'])
   assert.equal(freshNamed.deploy.days, 7)
   assert.equal(freshNamed.deploy.initialCapital, 100000)
@@ -1109,4 +1109,148 @@ test('CLI deploy --version: rollback with preserved fields, explicit overrides, 
   assert.equal(keepJson.deploy.version, FT_OLD)
   assert.equal(keepJson.changed, false)
   assert.equal(keepJson.previousVersion, FT_OLD)
+})
+
+// ---------------------------------------------------------------------------
+// Per-version threshold via models/<version>.json sidecars (full v2 0.3398 vs
+// FT/baseline 0.1928): manual deploy/rollback switches the threshold with the
+// version; explicit threshold wins; no-version deployments keep the current one.
+// ---------------------------------------------------------------------------
+
+test('deployMacro threshold follows version sidecars: full -> 0.33975419, rollback FT -> 0.1928419; explicit wins; baseline report tier; no-version keeps current; bad sidecar tolerated', async () => {
+  const live = fakeLive()
+  const env = liveEnv(live)
+  const root = stateRootOf('deploy-threshold-sidecar')
+  const p = macroPaths(root)
+  const FULL = 'ys-macro-20261218-081120'
+  const FT_OLD = 'ys-macro-ft-20261217-191516'
+  const FT_NEW = 'ys-macro-ft-20261218-064452'
+  const REPORT_VERSION = 'ys-macro-test'
+  writeJson(p.report, reportFixture())
+  mkdirSync(join(p.macroDir, 'models'), { recursive: true })
+  for (const f of ['model.pt', 'ft-20261217-191516.pt', 'ft-20261218-064452.pt', `${FULL}.pt`, 'best.pt', 'last.pt']) {
+    writeFileSync(join(p.macroDir, 'models', f), `fake-weights:${f}`)
+  }
+  // real-sidecar-shaped metadata: full v2 uses a much higher high-confidence bar
+  writeJson(join(p.macroDir, 'models', `${FULL}.json`), {
+    version: FULL, label: '全量模型 v2', threshold: 0.33975419, thresholdTier: '20', featureSet: 'full',
+    paramCount: 440354, inputDim: 341, profiles: ['4h', '8h', '12h', '24h'], parent: null,
+    metrics: { overall_acc: 0.523927, high_conf_acc: 0.531039, high_conf_coverage: 0.268482 },
+  })
+  writeJson(join(p.macroDir, 'models', `${FT_NEW}.json`), { version: FT_NEW, label: '宏观微调 ft-064452', threshold: 0.1928419, featureSet: 'base', paramCount: 137122, inputDim: 116, parent: FT_OLD, metrics: null })
+  writeJson(join(p.macroDir, 'models', `${FT_OLD}.json`), { version: FT_OLD, label: '宏观微调 ft-191516', threshold: 0.1928419, featureSet: 'base', paramCount: 137122, inputDim: 116, parent: REPORT_VERSION, metrics: null })
+  // existing deployment: old FT at the old threshold
+  writeJson(p.deploy, {
+    active: true, version: FT_NEW, modelPath: 'models/ft-20261218-064452.pt',
+    profiles: ['4h', '8h', '12h', '24h'], threshold: 0.1928419, thresholdTier: '20', initialCapital: 100000,
+    startedAt: '2026-12-17T19:14:51.218Z', updatedAt: '2026-12-18T06:44:50Z', source: 'manual', days: 7,
+    lastFineTuneAt: '2026-12-18T06:44:50Z',
+  })
+
+  // ---- deploy the full v2 model: threshold comes from its sidecar, not the old FT threshold ----
+  const full = await deployMacro({ stateRoot: root, env, version: FULL, startLive: false })
+  assert.equal(full.ok, true, full.error)
+  assert.equal(full.deploy.version, FULL)
+  assert.equal(full.deploy.modelPath, `models/${FULL}.pt`)
+  assert.equal(full.deploy.threshold, 0.33975419, 'full model threshold from models/<version>.json')
+  assert.equal(full.threshold, 0.33975419, 'result.threshold echoes the deployed threshold')
+  assert.equal(full.deploy.thresholdTier, '20')
+  assert.equal(full.previousVersion, FT_NEW)
+  assert.equal(full.changed, true)
+  assert.equal(full.deploy.active, true)
+  assert.equal(full.already_running, false)
+  // other fields still preserved
+  assert.deepEqual(full.deploy.profiles, ['4h', '8h', '12h', '24h'])
+  assert.equal(full.deploy.initialCapital, 100000)
+  assert.equal(full.deploy.startedAt, '2026-12-17T19:14:51.218Z')
+  assert.equal(full.deploy.days, 7)
+  assert.equal(full.deploy.lastFineTuneAt, '2026-12-18T06:44:50Z')
+  assert.equal(full.deploy.lastDeployBy, 'manual')
+  assert.equal(readJson(p.deploy).threshold, 0.33975419)
+  assert.equal(readJson(p.deploy).thresholdTier, '20')
+
+  // ---- rollback to the FT: its sidecar threshold replaces the full-model threshold ----
+  const back = await deployMacro({ stateRoot: root, env, version: FT_NEW, startLive: false })
+  assert.equal(back.ok, true, back.error)
+  assert.equal(back.deploy.version, FT_NEW)
+  assert.equal(back.deploy.modelPath, 'models/ft-20261218-064452.pt')
+  assert.equal(back.deploy.threshold, 0.1928419, 'rollback to FT uses the FT sidecar threshold, not the full-model one')
+  assert.equal(back.threshold, 0.1928419)
+  assert.equal(back.deploy.thresholdTier, '20')
+  assert.equal(back.previousVersion, FULL)
+  assert.equal(back.changed, true)
+  assert.equal(back.deploy.startedAt, '2026-12-17T19:14:51.218Z')
+  assert.equal(back.deploy.initialCapital, 100000)
+  assert.equal(readJson(p.deploy).threshold, 0.1928419)
+
+  // ---- explicit threshold beats the sidecar ----
+  const explicit = await deployMacro({ stateRoot: root, env, version: FULL, threshold: 0.25, startLive: false })
+  assert.equal(explicit.ok, true, explicit.error)
+  assert.equal(explicit.deploy.version, FULL)
+  assert.equal(explicit.deploy.threshold, 0.25)
+  assert.equal(explicit.threshold, 0.25)
+  assert.equal(explicit.deploy.thresholdTier, '20')
+  assert.equal(readJson(p.deploy).threshold, 0.25)
+  // ...and a version deploy without an explicit threshold goes back to the sidecar
+  const autoAgain = await deployMacro({ stateRoot: root, env, version: FT_NEW, startLive: false })
+  assert.equal(autoAgain.deploy.threshold, 0.1928419, 'without explicit threshold the FT sidecar wins again (not the previous 0.25 override)')
+  assert.equal(autoAgain.threshold, 0.1928419)
+
+  // ---- no version: keep the current deploy.threshold; do NOT silently switch to the sidecar ----
+  const cur = readJson(p.deploy)
+  writeJson(p.deploy, { ...cur, threshold: 0.3111 })
+  const keep = await deployMacro({ stateRoot: root, env, startLive: false })
+  assert.equal(keep.ok, true, keep.error)
+  assert.equal(keep.deploy.version, FT_NEW)
+  assert.equal(keep.deploy.threshold, 0.3111, 'no-version deploy keeps the current threshold')
+  assert.equal(keep.threshold, 0.3111)
+  assert.equal(keep.changed, false)
+  // no version + current deploy lacks threshold -> fill from the current version's sidecar
+  const { threshold: _drop, ...noThresholdDeploy } = readJson(p.deploy)
+  writeJson(p.deploy, noThresholdDeploy)
+  const fill = await deployMacro({ stateRoot: root, env, startLive: false })
+  assert.equal(fill.ok, true, fill.error)
+  assert.equal(fill.deploy.version, FT_NEW)
+  assert.equal(fill.deploy.threshold, 0.1928419, 'missing current threshold -> current version sidecar')
+
+  // ---- baseline (version === report.version): report tier-20 threshold unless a sidecar exists ----
+  const base = await deployMacro({ stateRoot: root, env, version: REPORT_VERSION, startLive: false })
+  assert.equal(base.ok, true, base.error)
+  assert.equal(base.deploy.version, REPORT_VERSION)
+  assert.equal(base.deploy.modelPath, 'models/model.pt')
+  assert.equal(base.deploy.threshold, 0.0712, 'baseline without sidecar uses report confidence.tiers["20"].threshold, not the old FT threshold')
+  assert.equal(base.threshold, 0.0712)
+  assert.equal(base.deploy.thresholdTier, '20')
+  // a baseline sidecar (if the trainer writes one) overrides the report tier
+  writeJson(join(p.macroDir, 'models', `${REPORT_VERSION}.json`), { version: REPORT_VERSION, label: 'baseline sidecar', threshold: 0.12345678, featureSet: 'base', paramCount: 1000, inputDim: 50 })
+  const baseSidecar = await deployMacro({ stateRoot: root, env, version: REPORT_VERSION, startLive: false })
+  assert.equal(baseSidecar.ok, true, baseSidecar.error)
+  assert.equal(baseSidecar.deploy.threshold, 0.12345678, 'baseline sidecar threshold beats report tier')
+  assert.equal(baseSidecar.threshold, 0.12345678)
+
+  // ---- bad JSON sidecar is tolerated: fall through to the current deploy threshold (non-baseline, no report tier) ----
+  writeFileSync(join(p.macroDir, 'models', `${FT_OLD}.json`), '{"version": "broken",')
+  const broken = await deployMacro({ stateRoot: root, env, version: FT_OLD, startLive: false })
+  assert.equal(broken.ok, true, broken.error)
+  assert.equal(broken.deploy.version, FT_OLD)
+  assert.equal(broken.deploy.modelPath, 'models/ft-20261217-191516.pt')
+  assert.equal(broken.deploy.threshold, 0.12345678, 'unreadable sidecar -> previous logic (current deploy.threshold)')
+  assert.equal(broken.threshold, 0.12345678)
+  assert.equal(broken.deploy.thresholdTier, '20')
+  // sidecar threshold outside 0..0.5 is ignored (falls through) and never written
+  writeJson(join(p.macroDir, 'models', `${FT_OLD}.json`), { version: FT_OLD, threshold: 0.99 })
+  const invalid = await deployMacro({ stateRoot: root, env, version: FT_OLD, startLive: false })
+  assert.equal(invalid.ok, true, invalid.error)
+  assert.equal(invalid.deploy.threshold, 0.12345678, 'invalid sidecar threshold ignored')
+  // sidecar without threshold: falls through the same way
+  writeJson(join(p.macroDir, 'models', `${FT_OLD}.json`), { version: FT_OLD, label: 'no threshold here' })
+  const missing = await deployMacro({ stateRoot: root, env, version: FT_OLD, startLive: false })
+  assert.equal(missing.ok, true, missing.error)
+  assert.equal(missing.deploy.threshold, 0.12345678)
+  // and model list shows the label from the sidecar without inventing a threshold field
+  const { macroModelsForStatus } = await import('../packages/d01-quant/quant/yuanxi/macro.js')
+  const listed = macroModelsForStatus({ deploy: readJson(p.deploy), report: readJson(p.report), modelsDir: join(p.macroDir, 'models'), now: Date.now() })
+  const ftOld = listed.find(m => m.version === FT_OLD)
+  assert.equal(ftOld.label, 'no threshold here')
+  assert.equal('threshold' in ftOld, false)
 })

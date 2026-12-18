@@ -768,3 +768,115 @@ test('macroStatusView non-signal reasons: version_mismatch / low_confidence / aw
   assert.equal(r6.forecasts.every(f => f.valid === false && f.reason === 'unsupported'), true)
   assert.match(r6.lastError, /不在部署 profiles/)
 })
+
+// ---------------------------------------------------------------------------
+// Per-version metadata sidecars: models/<version>.json
+// ---------------------------------------------------------------------------
+
+test('models sidecars: label/threshold/featureSet/paramCount/inputDim/metrics/parent override defaults; no sidecar + bad JSON fall back to old behaviour', async () => {
+  seedRoot('sidecar-models')
+  const paths = macro.macroPaths()
+  const deploy = JSON.parse(readFileSync(paths.deploy, 'utf8'))
+  const report = JSON.parse(readFileSync(paths.report, 'utf8'))
+  const FULL = 'ys-macro-20261218-081120'
+  const NO_SIDECAR = 'ys-macro-20261218-090000'
+  const BAD_SIDECAR = 'ys-macro-20261218-091500'
+  const OLD_FT_NO_SIDECAR = 'ys-macro-ft-20261218-070000'
+  for (const file of [`${FULL}.pt`, `${NO_SIDECAR}.pt`, `${BAD_SIDECAR}.pt`, 'ft-20261218-070000.pt']) {
+    writeFileSync(join(paths.modelsDir, file), `fake-weights:${file}`)
+  }
+  // full v2 sidecar (same shape the trainer/lead writes in the real state)
+  writeJson(join(paths.modelsDir, `${FULL}.json`), {
+    version: FULL, label: '全量模型 v2', threshold: 0.33975419, thresholdTier: '20', featureSet: 'full',
+    paramCount: 440354, inputDim: 341, profiles: ['4h', '8h', '12h', '24h'], parent: null,
+    metrics: {
+      overall_acc: 0.523927, overall_net_mean: -0.00127472, high_conf_acc: 0.531039,
+      high_conf_coverage: 0.268482, high_conf_net_mean: 0.001234, tier10_acc: 0.535714, tier10_coverage: 0.143234,
+    },
+  })
+  // FT sidecars: threshold + label + explicit parent chain (FT_NEW -> FT_OLD -> baseline)
+  writeJson(join(paths.modelsDir, `${FT_NEW}.json`), { version: FT_NEW, label: '宏观微调 ft-064452', threshold: 0.1928419, thresholdTier: '20', featureSet: 'base', paramCount: 137122, inputDim: 116, parent: FT_OLD, metrics: null })
+  writeJson(join(paths.modelsDir, `${FT_OLD}.json`), { version: FT_OLD, label: '宏观微调 ft-191516', threshold: 0.1928419, featureSet: 'base', paramCount: 137122, inputDim: 116, parent: BASE_VERSION, metrics: null })
+  // bad JSON sidecar -> must be ignored, entry keeps defaults, no throw
+  writeFileSync(join(paths.modelsDir, `${BAD_SIDECAR}.json`), '{"version": "broken",')
+  // no sidecar at all for NO_SIDECAR / OLD_FT_NO_SIDECAR / baseline
+
+  const models = macro.macroModelsForStatus({ deploy, report, modelsDir: paths.modelsDir, now: NOW })
+  const by = Object.fromEntries(models.map(m => [m.version, m]))
+  // ---- full named checkpoint: metadata merged over defaults ----
+  const full = by[FULL]
+  assert.ok(full, 'named full checkpoint listed')
+  assert.equal(full.label, '全量模型 v2')
+  assert.equal(full.threshold, 0.33975419)
+  assert.equal(full.featureSet, 'full')
+  assert.equal(full.paramCount, 440354)
+  assert.equal(full.inputDim, 341)
+  assert.equal(full.parent, null)
+  assert.equal(full.metrics.overall_acc, 0.523927)
+  assert.equal(full.metrics.overall_net_mean, -0.00127472)
+  assert.equal(full.metrics.high_conf_acc, 0.531039)
+  assert.equal(full.metrics.high_conf_coverage, 0.268482)
+  assert.equal(full.metrics.high_conf_net_mean, 0.001234)
+  assert.equal(full.metrics.tier10_acc, 0.535714)
+  assert.equal(full.metrics.tier10_coverage, 0.143234)
+  assert.equal(full.modelPath, `models/${FULL}.pt`)
+  assert.equal(full.status, 'archived')
+  assert.equal(full.active, false)
+  assert.equal(full.kind, 'macro')
+  // ---- fine-tune: sidecar label/threshold/features/parent override defaults ----
+  const ftNew = by[FT_NEW]
+  assert.equal(ftNew.label, '宏观微调 ft-064452')
+  assert.equal(ftNew.threshold, 0.1928419)
+  assert.equal(ftNew.featureSet, 'base')
+  assert.equal(ftNew.paramCount, 137122)
+  assert.equal(ftNew.inputDim, 116)
+  assert.equal(ftNew.parent, FT_OLD, 'sidecar.parent overrides the default baseline parent')
+  assert.equal(ftNew.status, 'active')
+  assert.equal(by[FT_OLD].label, '宏观微调 ft-191516')
+  assert.equal(by[FT_OLD].parent, BASE_VERSION)
+  assert.equal(by[FT_OLD].threshold, 0.1928419)
+  // ---- baseline without a sidecar: old behaviour (report metrics, parent null, default label) ----
+  const base = by[BASE_VERSION]
+  assert.equal(base.label, 'baseline')
+  assert.equal(base.parent, null)
+  assert.equal(base.metrics.overall_acc, 0.561, 'report.overall metrics preserved when no sidecar')
+  assert.equal('threshold' in base, false, 'no sidecar -> no threshold field on the entry')
+  assert.equal('featureSet' in base, false)
+  assert.equal('paramCount' in base, false)
+  // ---- missing sidecars: default labels by kind, old shape ----
+  assert.equal(by[NO_SIDECAR].label, '宏观模型')
+  assert.equal(by[NO_SIDECAR].parent, null)
+  assert.equal('threshold' in by[NO_SIDECAR], false)
+  assert.equal(by[NO_SIDECAR].metrics, null)
+  assert.equal(by[OLD_FT_NO_SIDECAR].label, '微调模型')
+  assert.equal(by[OLD_FT_NO_SIDECAR].parent, BASE_VERSION)
+  // ---- bad JSON sidecar: tolerated, defaults only ----
+  const broken = by[BAD_SIDECAR]
+  assert.equal(broken.label, '宏观模型')
+  assert.equal('threshold' in broken, false)
+  assert.equal(broken.metrics, null)
+  assert.equal(broken.parent, null)
+
+  // ---- yuanxiStatus: the active named full checkpoint carries the merged metadata ----
+  writeJson(paths.deploy, { ...deploy, active: true, version: FULL, modelPath: `models/${FULL}.pt`, threshold: 0.33975419 })
+  macro.resetMacroRuntimeForTests()
+  const status = await provider.yuanxiStatus({ config: config(), defs: DEFS, now: NOW })
+  assert.equal(status.engine, 'macro')
+  assert.equal(status.activeVersion, FULL)
+  assert.equal(status.models[0].version, FULL)
+  assert.equal(status.models[0].active, true)
+  assert.equal(status.models[0].status, 'active')
+  assert.equal(status.models[0].label, '全量模型 v2')
+  assert.equal(status.models[0].threshold, 0.33975419)
+  assert.equal(status.models[0].featureSet, 'full')
+  assert.equal(status.models[0].paramCount, 440354)
+  assert.equal(status.models[0].inputDim, 341)
+  assert.equal(status.models[0].metrics.high_conf_acc, 0.531039)
+  assert.deepEqual(status.macroModels, status.models)
+  // the active FT is now archived but keeps its sidecar threshold/label
+  const archivedFt = status.models.find(m => m.version === FT_NEW)
+  assert.equal(archivedFt.status, 'archived')
+  assert.equal(archivedFt.active, false)
+  assert.equal(archivedFt.threshold, 0.1928419)
+  assert.equal(archivedFt.label, '宏观微调 ft-064452')
+})

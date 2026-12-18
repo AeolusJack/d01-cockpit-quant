@@ -427,6 +427,30 @@ export function prepareMacro({ cfg = {}, defs = [], now = Date.now() } = {}) {
 }
 
 /**
+ * Read a per-version metadata sidecar `models/<version>.json` (written by the
+ * trainer when a checkpoint is produced). Tolerant: missing/bad JSON -> null.
+ */
+function readModelSidecar(modelsDir, version) {
+  try {
+    const v = String(version ?? '')
+    if (!v || /[\\/]/.test(v)) return null
+    const file = join(modelsDir, `${v}.json`)
+    if (!existsSync(file)) return null
+    const raw = JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, ''))
+    return raw && typeof raw === 'object' && !Array.isArray(raw) ? raw : null
+  } catch {
+    return null
+  }
+}
+
+/** A valid sidecar threshold: finite and within 0..0.5. */
+function sidecarThresholdOf(sidecar) {
+  if (!sidecar) return null
+  const n = Number(sidecar.threshold)
+  return Number.isFinite(n) && n >= 0 && n <= 0.5 ? Math.round(n * 1e8) / 1e8 : null
+}
+
+/**
  * Display-only macro version records. Never routed through the unified/MTF
  * registry promote/rollback.
  *
@@ -507,20 +531,40 @@ export function macroModelsForStatus({ deploy, report, modelsDir, now = Date.now
     }
   }
 
-  const entries = [...candidates.entries()].map(([version, c]) => ({
-    version,
-    kind: 'macro',
-    source: 'macro',
-    status: 'archived',
-    active: false,
-    parent: parentFor(version),
-    created_at: c.mtimeMs !== null ? new Date(c.mtimeMs).toISOString() : null,
-    modelPath: c.modelPath,
-    profiles: baselineProfiles,
-    gate: { passed: true, note: 'macro deploy/fine-tune gate' },
-    metrics: version === baselineVersion ? baselineMetrics : null,
-    ...(c.mtimeMs !== null ? { mtimeMs: c.mtimeMs } : {}),
-  }))
+  // Merge per-version sidecar metadata (label/threshold/featureSet/paramCount/
+  // inputDim/metrics/parent). Without a sidecar the previous defaults apply.
+  const entries = [...candidates.entries()].map(([version, c]) => {
+    const sidecar = readModelSidecar(dir, version)
+    const defaultLabel = version === baselineVersion ? 'baseline' : (version.startsWith('ys-macro-ft-') ? '微调模型' : '宏观模型')
+    const label = sidecar && typeof sidecar.label === 'string' && sidecar.label.trim() ? sidecar.label.trim() : defaultLabel
+    const threshold = sidecarThresholdOf(sidecar)
+    const featureSet = sidecar && typeof sidecar.featureSet === 'string' && sidecar.featureSet.trim() ? sidecar.featureSet.trim() : null
+    const paramCount = sidecar && Number.isFinite(Number(sidecar.paramCount)) ? Number(sidecar.paramCount) : null
+    const inputDim = sidecar && Number.isFinite(Number(sidecar.inputDim)) ? Number(sidecar.inputDim) : null
+    const sidecarMetrics = sidecar?.metrics && typeof sidecar.metrics === 'object' && !Array.isArray(sidecar.metrics) && Object.keys(sidecar.metrics).length
+      ? sidecar.metrics : null
+    const hasSidecarParent = Boolean(sidecar && Object.prototype.hasOwnProperty.call(sidecar, 'parent'))
+    const parent = hasSidecarParent ? (sidecar.parent == null ? null : String(sidecar.parent)) : parentFor(version)
+    return {
+      version,
+      kind: 'macro',
+      source: 'macro',
+      status: 'archived',
+      active: false,
+      parent,
+      label,
+      ...(threshold !== null ? { threshold } : {}),
+      ...(featureSet ? { featureSet } : {}),
+      ...(paramCount !== null ? { paramCount } : {}),
+      ...(inputDim !== null ? { inputDim } : {}),
+      created_at: c.mtimeMs !== null ? new Date(c.mtimeMs).toISOString() : null,
+      modelPath: c.modelPath,
+      profiles: baselineProfiles,
+      gate: { passed: true, note: 'macro deploy/fine-tune gate' },
+      metrics: sidecarMetrics ?? (version === baselineVersion ? baselineMetrics : null),
+      ...(c.mtimeMs !== null ? { mtimeMs: c.mtimeMs } : {}),
+    }
+  })
 
   const activeVersion = dep?.active === true && dep?.version ? String(dep.version) : null
   const list = entries.map(entry => {
