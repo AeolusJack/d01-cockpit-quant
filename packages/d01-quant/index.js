@@ -2683,7 +2683,12 @@ export function apply(ctx) {
       stopLoop: () => stopModelLoop({ stateRoot: stateRoot(), env: process.env }),
       startLoop: (entry, opts) => startModelLoop(entry, { stateRoot: stateRoot(), env: process.env, ...opts }),
       deployMacro: opts => deployMacro({ stateRoot: stateRoot(), env: process.env, ...opts }),
-      deployFullmarket: (entry, opts) => deployFullmarketModel({ stateRoot: stateRoot(), env: process.env, ...opts }),
+      // BUGFIX (1.0.65): the activation orchestrator calls deps.deployFullmarket(entry, opts);
+      // the wrapper previously dropped `entry`, so deployFullmarketModel received entry=undefined
+      // and threw "Cannot read properties of undefined (reading 'version')" at buildFullmarketDeploy.
+      // The old loop had already been stopped and positions flattened before this step, so the
+      // first real "用于模拟盘" click (fullmarket v2) failed after closing AMZN. Keep entry explicit.
+      deployFullmarket: (entry, opts) => deployFullmarketModel({ stateRoot: stateRoot(), env: process.env, entry, ...opts }),
       readDeploy: () => readDeployRaw(stateRoot()),
       // Used to strip stale fullmarket fields (symbols/modelFamily/liveLoop/...)
       // after deployMacro preserves unknown keys of a previous fullmarket deploy.

@@ -1,3 +1,7 @@
+# D-01 Cockpit v1.0.64（已被 1.0.65 取代）
+
+> **全市场 v2「用于模拟盘/用于实盘」在 1.0.64 会失败**（deployFullmarket wrapper 漏传 entry）；1.0.65 修复并已完成 paper 切换。请用 [RELEASE-NOTES-v1.0.65.md](RELEASE-NOTES-v1.0.65.md)。1.0.64 的 UI/决策链/数据治理/lineage 修复仍包含在 1.0.65。
+
 # D-01 Cockpit v1.0.64
 
 2026-12-18 · Windows x64 安装版 · **运行控制修复（占位符/对齐/实时/已平仓计数）+ 实时“模型决策链·思维链” + 数据生命周期治理（5min 采样/压缩/rollup/TTL/备份）+ memory_lineage 膨胀根因修复**
