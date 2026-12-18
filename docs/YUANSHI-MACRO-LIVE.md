@@ -45,10 +45,11 @@
 - **当前现实**：`trading.mode=paper`；`okx.simulated=true`、`liveEnabled=false`、无 OKX API key/secret/passphrase；`binance` 无 key、`testnet=true`。所以**没有任何真实订单、没有真实盈亏**；不能写成“已实盘”“已用真钱赚钱”或“实盘已启用”。
 - 要真实下单（用户操作）：在 设置 → 交易所 填 OKX API（交易权限，**不要开提现权限**；或 Binance 对应配置），关闭模拟盘、启用实盘并切 `trading.mode=live`；后续 venue/对账/最小下单由 lead 验证。**建议先用主纸面、小仓、保留 risk 与止损；不保证盈利，实盘风险由用户承担。**
 - 宏观模型整体/高置信度远未达到 65%、warmup 为负；当前主纸面 100,000 是 reset 后的初始值，尚无交易。**“已接入实盘路径”不等于“实盘已验证/能赚钱”。**
+- **08:00Z 首个真实 live 边界实测（2026-12-18）**：08:03:22Z 写入 8 条 live 预测（4h/8h 各 4 品种，prob .344–.418，confidence .082–.156），全部低于阈值 0.1928419 → highConf 0、traded 0；loop `liveForecasts=8`、pending 8；4h 约 12:00Z、8h 约 16:00Z 结算。主 adapter 读到 8 条 live 行（`liveForecasts=664` 含 warmup；slot 有效信号 0），主纸面 08:04Z tick signals=0、trades=0/opens=0（只做高置信，未强开）；无 `no bar row yet`/refresh 错误。下一 4h/8h 边界 12:00Z（本地 20:00）。
 
 ## 4. 独立元始宏观模拟盘与门控微调（仍在跑）
 
-- 1.0.57 的独立 loop：`live/status.json`（07:0xZ 快照）`state=running`、pid 12580、ticks 48+、`lastError=null`、`deploy.version=ys-macro-ft-20261218-064452`；下一 live 边界 2026-12-18T08:00Z（本地 16:00，grace→约 08:03Z），4h+8h 各 4 品种。
+- 1.0.57 的独立 loop：`live/status.json`（08:04Z 快照）`state=running`、pid 12580、ticks 159、`lastError=null`、`deploy.version=ys-macro-ft-20261218-064452`；首个 live 边界 08:00Z 已产出 8 条（4h+8h 各 4 品种，全部非高置信 → highConf 0/traded 0）；下一 live 边界 12:00Z（本地 20:00）。
 - 当前快照：`warmup 656 forecasts / 656 outcomes / 96 trades`、eq `99,691.57`（−0.31%）、acc `56.10%`、高置信 `57.76% @ 实际覆盖 17.68%`（116 样本）；trades 96、经验 656；这些是**新 run 的 warmup 历史回放**，非未来样本外。
 - 首轮（1.0.56 时期）的 7 天 run 有 656/656/149、equity 93,410.26（−6.59%）与第一轮微调 `191405→ft-191516` 的记录；之后因 live 边界 `entry_ms` 差 1ms 导致 live 预测为 0，06:44:22Z 修复并重启新 run（ends 2026-12-25T06:44:22Z）。详见 [INCIDENT-2026-12-18-MACRO-LIVE.md](INCIDENT-2026-12-18-MACRO-LIVE.md)。
 - 微调：手动按钮/`finetune`（`POST /d01/api/yuanxi/macro/finetune` 或 `live.py --finetune-once`）或自动条件（outcomes≥24、自上次新增≥24、距上次≥10 分钟、deploy.active）；holdout=最后 ≤128 条经验（不参与训练）；训练=其余经验+最近 512 条 test-safe replay；候选=全部 seed 微调 AdamW lr 2e-4、1 epoch、batch 256、CE+0.1×SmoothL1；候选 holdout acc 严格更高（平手看 netMean）才晋升，保存 `ft-<UTC>.pt` 并更新 `deploy.version/modelPath`；否则保留旧模型。**holdout 只有 ≤128 条，accepted ≠ 实盘更强；不保证“越用越强”。**
