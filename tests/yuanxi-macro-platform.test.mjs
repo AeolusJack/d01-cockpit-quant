@@ -99,7 +99,7 @@ test('macroPaths: state root -> <root>/state/yuanxi/macro with run/ + report/onl
 })
 
 test('parseArgs: start/status/stop options, defaults, clamping and unknown collection', () => {
-  assert.deepEqual(parseArgs(['status']), { command: 'status', stateDir: null, json: false, help: false, maxHours: 4, quick: false, online: false, epochs: null, fresh: false, device: null, profiles: null, symbols: null, seqLen: null, seeds: null, patience: null, minEpochs: null, noEarlyStop: false, days: 7, threshold: null, noStart: false, log: 120, unknown: [] })
+  assert.deepEqual(parseArgs(['status']), { command: 'status', stateDir: null, json: false, help: false, maxHours: 4, quick: false, online: false, epochs: null, fresh: false, device: null, profiles: null, symbols: null, seqLen: null, seeds: null, patience: null, minEpochs: null, noEarlyStop: false, days: 7, threshold: null, noStart: false, version: null, log: 120, unknown: [] })
   const longRun = parseArgs(['start', '--seeds', '3', '--patience', '20', '--min-epochs', '20', '--no-early-stop'])
   assert.equal(longRun.seeds, 3)
   assert.equal(longRun.patience, 20)
@@ -134,6 +134,12 @@ test('parseArgs: start/status/stop options, defaults, clamping and unknown colle
   assert.equal(parseArgs(['deploy', '--days', '0']).days, 1)
   assert.equal(parseArgs(['deploy', '--threshold', '-1']).threshold, 0)
   assert.equal(parseArgs(['deploy', '--threshold', 'oops']).threshold, null)
+  // --version for manual deploy / rollback
+  const deployVer = parseArgs(['deploy', '--version', 'ys-macro-20261218-072500', '--days', '7', '--json'])
+  assert.equal(deployVer.version, 'ys-macro-20261218-072500')
+  assert.equal(deployVer.days, 7)
+  assert.equal(parseArgs(['deploy']).version, null)
+  assert.equal(parseArgs(['deploy', '--version', '  ']).version, null)
   assert.equal(parseArgs(['live-start']).days, 7)
   assert.equal(parseArgs(['finetune']).command, 'finetune')
   assert.equal(parseArgs(['status', '--log', '5000']).log, 2000)
@@ -466,6 +472,7 @@ function fakeLive() {
     'const endsAt = new Date(Date.now() + days * 86400000).toISOString();',
     'fs.writeFileSync(path.join(live, "run.json"), JSON.stringify({ pid: process.pid, startedAt, endsAt, args: argv }));',
     'fs.writeFileSync(path.join(live, "argv.json"), JSON.stringify(argv));',
+    'fs.appendFileSync(path.join(live, "starts.log"), process.pid + "\\n");',
     'const writeStatus = (over = {}) => fs.writeFileSync(path.join(live, "status.json"), JSON.stringify({ ok: true, running: true, pid: process.pid, state: "running", startedAt, endsAt, days, intervalSec: 30, lastTickAt: startedAt, nextTickAt: endsAt, ticks: 1, modelVersion: "ys-macro-test", deployed: true, warmup: { forecasts: 0, outcomes: 0, trades: 0, done: true }, forecasts: 2, outcomes: 1, trades: 1, closedTrades: 0, openPositions: 0, equity: 100000, initialCapital: 100000, returnPct: 0, accuracy: 0.55, highConfAccuracy: 0.6, highConfCoverage: 0.2, highConfSamples: 10, experienceSamples: 0, evolution: { rounds: 0, accepted: 0, rejected: 0, lastAt: null, lastAcceptedAt: null }, lastFineTuneAt: null, lastError: null, note: "fake live", ...over }));',
     'writeStatus();',
     'fs.writeFileSync(path.join(live, "ledger.json"), JSON.stringify({ initialCapital: 100000, equity: 100000, cash: 100000, positions: [], trades: [], updatedAt: startedAt }));',
@@ -812,4 +819,294 @@ test('CLI: deploy/live-status/live-stop/undeploy round-trip with JSON output', a
   assert.equal(finJson.ok, true)
   assert.equal(finJson.accepted, true)
   assert.equal(finJson.round.versionAfter, 'ys-macro-ft-test')
+})
+
+// ---------------------------------------------------------------------------
+// Manual deploy / rollback by version: named checkpoints, preserve fields,
+// unknown_version, no loop restart; CLI deploy --version
+// ---------------------------------------------------------------------------
+
+test('deployMacro({version}) manual deploy/rollback: named checkpoint, preserve fields, unknown_version, keep-current default, no loop restart', async () => {
+  const live = fakeLive()
+  const env = { ...liveEnv(live), FAKE_LIVE_LIFETIME_MS: '60000' }
+  const { macroModelsForStatus } = await import('../packages/d01-quant/quant/yuanxi/macro.js')
+  const root = stateRootOf('deploy-version')
+  const p = macroPaths(root)
+  const NAMED = 'ys-macro-20261218-072500'
+  const FT_OLD = 'ys-macro-ft-20261217-191516'
+  const FT_NEW = 'ys-macro-ft-20261218-064452'
+  writeJson(p.report, reportFixture())
+  mkdirSync(join(p.macroDir, 'models'), { recursive: true })
+  for (const f of ['model.pt', 'ft-20261217-191516.pt', 'ft-20261218-064452.pt', 'best.pt', 'last.pt', `${NAMED}.pt`]) {
+    writeFileSync(join(p.macroDir, 'models', f), `fake-weights:${f}`)
+  }
+  const starts = () => { try { return readFileSync(join(p.liveDir, 'starts.log'), 'utf8').trim().split(/\r?\n/).filter(Boolean).length } catch { return 0 } }
+
+  // first deploy: explicit FT version; spawns the fake live loop
+  const first = await deployMacro({ stateRoot: root, env, version: FT_NEW, threshold: 0.25, days: 7 })
+  assert.equal(first.ok, true, first.error)
+  assert.equal(first.deploy.version, FT_NEW)
+  assert.equal(first.deploy.modelPath, 'models/ft-20261218-064452.pt')
+  assert.equal(first.previousVersion, null)
+  assert.equal(first.changed, true)
+  assert.equal(first.deploy.threshold, 0.25)
+  assert.equal(first.deploy.days, 7)
+  assert.equal(first.deploy.lastDeployBy, 'manual')
+  assert.ok(Date.parse(first.deploy.lastDeployAt) > 0)
+  assert.equal(first.already_running, undefined)
+  assert.ok(first.live.pid > 0)
+  const pid = first.live.pid
+  trackedPids.push(pid)
+  await sleep(260)
+  assert.equal(starts(), 1)
+  assert.equal(isPidAlive(pid), true)
+  // make the existing deploy carry distinctive fields that a version switch MUST preserve
+  const cur = readJson(p.deploy)
+  writeJson(p.deploy, {
+    ...cur, threshold: 0.234, days: 5, startedAt: '2026-12-01T00:00:00.000Z', initialCapital: 123456,
+    profiles: ['4h', '12h'], thresholdTier: '10', customField: 'keep-me',
+  })
+
+  // ---- deploy a named full checkpoint (ys-macro-*.pt): loop already running -> same pid, no respawn ----
+  const toNamed = await deployMacro({ stateRoot: root, env, version: NAMED })
+  assert.equal(toNamed.ok, true, toNamed.error)
+  assert.equal(toNamed.deploy.version, NAMED)
+  assert.equal(toNamed.deploy.modelPath, `models/${NAMED}.pt`)
+  assert.equal(toNamed.deploy.active, true)
+  assert.equal(toNamed.deploy.source, 'manual')
+  assert.equal(toNamed.previousVersion, FT_NEW)
+  assert.equal(toNamed.changed, true)
+  assert.equal(toNamed.already_running, true)
+  assert.equal(toNamed.pid, pid)
+  // preserved fields + unknown fields
+  assert.equal(toNamed.deploy.threshold, 0.234)
+  assert.equal(toNamed.deploy.thresholdTier, '10')
+  assert.deepEqual(toNamed.deploy.profiles, ['4h', '12h'])
+  assert.equal(toNamed.deploy.initialCapital, 123456)
+  assert.equal(toNamed.deploy.startedAt, '2026-12-01T00:00:00.000Z')
+  assert.equal(toNamed.deploy.days, 5)
+  assert.equal(toNamed.deploy.customField, 'keep-me')
+  assert.equal(toNamed.deploy.lastDeployBy, 'manual')
+  assert.equal(toNamed.deploy.lastDeployAt, toNamed.deploy.updatedAt)
+  await sleep(120)
+  assert.equal(starts(), 1, 'deploying/rolling back a version MUST NOT restart the running live loop')
+  assert.equal(isPidAlive(pid), true)
+  assert.equal(readJson(p.liveRun).pid, pid)
+  assert.equal(readJson(join(p.liveDir, 'argv.json'))[3], '7', 'the running loop keeps its original argv; the new version takes effect on the next live boundary')
+  // status view: named checkpoint listed and active
+  const stNamed = readMacroStatus(root)
+  assert.equal(stNamed.deploy.version, NAMED)
+  assert.equal(stNamed.deploy.modelPath, `models/${NAMED}.pt`)
+  const modelRows = stNamed.macro.deploy ? macroModelsForStatus({ deploy: stNamed.deploy, report: readJson(p.report), modelsDir: join(p.macroDir, 'models'), now: Date.now() }) : []
+  assert.equal(modelRows[0].version, NAMED)
+  assert.equal(modelRows[0].active, true)
+  assert.equal(modelRows[0].modelPath, `models/${NAMED}.pt`)
+  assert.equal(modelRows.find(m => m.version === FT_NEW).status, 'archived')
+  assert.equal(modelRows.find(m => m.version === FT_OLD).status, 'archived')
+
+  // ---- rollback to the older FT checkpoint ----
+  const rolled = await deployMacro({ stateRoot: root, env, version: FT_OLD })
+  assert.equal(rolled.ok, true, rolled.error)
+  assert.equal(rolled.deploy.version, FT_OLD)
+  assert.equal(rolled.deploy.modelPath, 'models/ft-20261217-191516.pt')
+  assert.equal(rolled.previousVersion, NAMED)
+  assert.equal(rolled.changed, true)
+  assert.equal(rolled.already_running, true)
+  assert.equal(rolled.pid, pid)
+  assert.equal(rolled.deploy.threshold, 0.234)
+  assert.equal(rolled.deploy.days, 5)
+  assert.equal(rolled.deploy.startedAt, '2026-12-01T00:00:00.000Z')
+  await sleep(120)
+  assert.equal(starts(), 1)
+  assert.equal(isPidAlive(pid), true)
+
+  // ---- no version: keep the CURRENT deploy version (never silently reset to baseline/report version) ----
+  const keep = await deployMacro({ stateRoot: root, env })
+  assert.equal(keep.ok, true, keep.error)
+  assert.equal(keep.deploy.version, FT_OLD, 'no version => existing deploy.version is kept when its file exists')
+  assert.equal(keep.deploy.modelPath, 'models/ft-20261217-191516.pt')
+  assert.equal(keep.previousVersion, FT_OLD)
+  assert.equal(keep.changed, false)
+  assert.equal(keep.already_running, true)
+  assert.equal(keep.pid, pid)
+  assert.equal(keep.deploy.threshold, 0.234)
+  assert.equal(starts(), 1)
+
+  // ---- unknown version: explicit error + available versions; deploy.json NOT written; loop untouched ----
+  const rawBefore = readFileSync(p.deploy, 'utf8')
+  const bad = await deployMacro({ stateRoot: root, env, version: 'ys-macro-99999999-000000' })
+  assert.equal(bad.ok, false)
+  assert.equal(bad.code, 'unknown_version')
+  assert.match(bad.error, /ys-macro-99999999-000000/)
+  for (const v of [FT_OLD, FT_NEW, NAMED, 'ys-macro-test']) assert.ok(bad.versions.includes(v), `versions lists ${v}`)
+  assert.equal(readFileSync(p.deploy, 'utf8'), rawBefore, 'unknown_version must not write deploy.json')
+  assert.equal(starts(), 1)
+  assert.equal(isPidAlive(pid), true)
+  assert.equal(readJson(p.deploy).version, FT_OLD)
+
+  // ---- rollback to baseline (report.version -> models/model.pt) ----
+  const base = await deployMacro({ stateRoot: root, env, version: 'ys-macro-test' })
+  assert.equal(base.ok, true, base.error)
+  assert.equal(base.deploy.version, 'ys-macro-test')
+  assert.equal(base.deploy.modelPath, 'models/model.pt')
+  assert.equal(base.previousVersion, FT_OLD)
+  assert.equal(base.changed, true)
+  assert.equal(base.already_running, true)
+  assert.equal(base.pid, pid)
+  assert.equal(base.deploy.threshold, 0.234, 'switching to baseline keeps the deployed threshold/profiles')
+  await sleep(100)
+  assert.equal(starts(), 1)
+
+  // ---- loop stopped: startLive:false only switches the version, never starts the loop ----
+  const stopped = await stopLiveMacro({ stateRoot: root, env, waitMs: 4000 })
+  assert.equal(stopped.stopped, true)
+  await sleep(120)
+  const noStart = await deployMacro({ stateRoot: root, env, version: NAMED, startLive: false })
+  assert.equal(noStart.ok, true, noStart.error)
+  assert.equal(noStart.deploy.version, NAMED)
+  assert.equal(noStart.already_running, false)
+  assert.equal(noStart.live, null)
+  assert.equal(noStart.pid, null)
+  assert.equal(noStart.changed, true)
+  assert.equal(noStart.previousVersion, 'ys-macro-test')
+  assert.equal(starts(), 1, 'startLive:false must not spawn the loop')
+  assert.equal(readMacroStatus(root).liveRunning, false)
+  assert.equal(readMacroStatus(root).deploy.version, NAMED)
+
+  // ---- loop stopped + startLive default true: deploy a version -> spawns the loop with the new version ----
+  const restarted = await deployMacro({ stateRoot: root, env, version: FT_NEW })
+  assert.equal(restarted.ok, true, restarted.error)
+  assert.equal(restarted.deploy.version, FT_NEW)
+  assert.equal(restarted.already_running, undefined)
+  assert.ok(restarted.live.pid > 0 && restarted.live.pid !== pid)
+  trackedPids.push(restarted.live.pid)
+  await sleep(260)
+  assert.equal(starts(), 2)
+  assert.equal(readMacroStatus(root).liveRunning, true)
+  assert.equal(readMacroStatus(root).live.pid, restarted.live.pid)
+  assert.equal(readMacroStatus(root).deploy.version, FT_NEW)
+  await stopLiveMacro({ stateRoot: root, env, waitMs: 4000 })
+
+  // ---- existing deploy points at a missing model file: default falls back to report.version (model.pt) ----
+  const root2 = stateRootOf('deploy-version-fallback')
+  const p2 = macroPaths(root2)
+  writeJson(p2.report, reportFixture())
+  mkdirSync(join(p2.macroDir, 'models'), { recursive: true })
+  writeFileSync(join(p2.macroDir, 'models', 'model.pt'), 'base')
+  writeJson(p2.deploy, { active: true, version: 'ys-macro-missing', modelPath: 'models/missing.pt', threshold: 0.07, profiles: ['4h'], startedAt: '2026-12-01T00:00:00.000Z', days: 3 })
+  const fallback = await deployMacro({ stateRoot: root2, env, startLive: false })
+  assert.equal(fallback.ok, true, fallback.error)
+  assert.equal(fallback.deploy.version, 'ys-macro-test')
+  assert.equal(fallback.deploy.modelPath, 'models/model.pt')
+  assert.equal(fallback.previousVersion, 'ys-macro-missing')
+  assert.equal(fallback.changed, true)
+  assert.equal(fallback.deploy.threshold, 0.07, 'existing threshold preserved')
+  assert.deepEqual(fallback.deploy.profiles, ['4h'])
+  assert.equal(fallback.deploy.startedAt, '2026-12-01T00:00:00.000Z')
+  assert.equal(fallback.deploy.days, 3)
+
+  // ---- no existing deploy + explicit named version: report defaults + named modelPath; no report still allowed ----
+  const root3 = stateRootOf('deploy-version-new')
+  const p3 = macroPaths(root3)
+  writeJson(p3.report, reportFixture())
+  mkdirSync(join(p3.macroDir, 'models'), { recursive: true })
+  writeFileSync(join(p3.macroDir, 'models', `ys-macro-20261218-080000.pt`), 'named-new')
+  const freshNamed = await deployMacro({ stateRoot: root3, env, version: 'ys-macro-20261218-080000', startLive: false })
+  assert.equal(freshNamed.ok, true, freshNamed.error)
+  assert.equal(freshNamed.deploy.version, 'ys-macro-20261218-080000')
+  assert.equal(freshNamed.deploy.modelPath, 'models/ys-macro-20261218-080000.pt')
+  assert.equal(freshNamed.deploy.threshold, 0.0712, 'report confidence.tiers["20"].threshold')
+  assert.deepEqual(freshNamed.deploy.profiles, ['4h', '8h', '12h', '24h'])
+  assert.equal(freshNamed.deploy.days, 7)
+  assert.equal(freshNamed.deploy.initialCapital, 100000)
+  assert.equal(freshNamed.previousVersion, null)
+  assert.equal(freshNamed.changed, true)
+  assert.equal(freshNamed.already_running, false)
+  assert.equal(freshNamed.live, null)
+  const root4 = stateRootOf('deploy-version-noreport')
+  const p4 = macroPaths(root4)
+  mkdirSync(join(p4.macroDir, 'models'), { recursive: true })
+  writeFileSync(join(p4.macroDir, 'models', `ys-macro-20261218-090000.pt`), 'named-only')
+  const noReport = await deployMacro({ stateRoot: root4, env, version: 'ys-macro-20261218-090000', startLive: false })
+  assert.equal(noReport.ok, true, noReport.error)
+  assert.equal(noReport.deploy.version, 'ys-macro-20261218-090000')
+  assert.equal(noReport.deploy.modelPath, 'models/ys-macro-20261218-090000.pt')
+  assert.equal(noReport.deploy.threshold, 0.05)
+  assert.deepEqual(noReport.deploy.profiles, ['4h', '8h', '12h', '24h'])
+  // aliases are never deployable
+  const best = await deployMacro({ stateRoot: root4, env, version: 'best', startLive: false })
+  assert.equal(best.ok, false)
+  assert.equal(best.code, 'unknown_version')
+})
+
+test('CLI deploy --version: rollback with preserved fields, explicit overrides, unknown_version exit 1, no loop start with --no-start', () => {
+  const live = fakeLive()
+  const env = { ...liveEnv(live), FAKE_LIVE_LIFETIME_MS: '60000' }
+  const root = stateRootOf('deploy-version-cli')
+  const p = macroPaths(root)
+  const NAMED = 'ys-macro-20261218-072500'
+  const FT_OLD = 'ys-macro-ft-20261217-191516'
+  const FT_NEW = 'ys-macro-ft-20261218-064452'
+  writeJson(p.report, reportFixture())
+  mkdirSync(join(p.macroDir, 'models'), { recursive: true })
+  for (const f of ['model.pt', 'ft-20261217-191516.pt', 'ft-20261218-064452.pt', 'best.pt', 'last.pt', `${NAMED}.pt`]) {
+    writeFileSync(join(p.macroDir, 'models', f), `fake-weights:${f}`)
+  }
+  writeJson(p.deploy, {
+    active: true, version: FT_NEW, modelPath: 'models/ft-20261218-064452.pt',
+    profiles: ['4h', '8h', '12h', '24h'], threshold: 0.2, thresholdTier: '20', initialCapital: 100000,
+    startedAt: '2026-12-17T19:14:51.218Z', updatedAt: '2026-12-18T06:44:50Z', source: 'manual', days: 4,
+  })
+  const run = args => spawnSync(process.execPath, [SCRIPT, ...args, '--state-dir', root], { encoding: 'utf8', env, timeout: 20000 })
+
+  // deploy named checkpoint with --no-start: preserves threshold/days/startedAt
+  const named = run(['deploy', '--version', NAMED, '--no-start', '--json'])
+  assert.equal(named.status, 0, named.stderr)
+  const namedJson = JSON.parse(named.stdout.trim())
+  assert.equal(namedJson.ok, true)
+  assert.equal(namedJson.deploy.version, NAMED)
+  assert.equal(namedJson.deploy.modelPath, `models/${NAMED}.pt`)
+  assert.equal(namedJson.previousVersion, FT_NEW)
+  assert.equal(namedJson.changed, true)
+  assert.equal(namedJson.already_running, false)
+  assert.equal(namedJson.live, null)
+  assert.equal(namedJson.deploy.threshold, 0.2, 'omitted --threshold keeps existing threshold')
+  assert.equal(namedJson.deploy.days, 4, 'omitted --days keeps existing days')
+  assert.equal(namedJson.deploy.startedAt, '2026-12-17T19:14:51.218Z')
+  assert.equal(namedJson.deploy.initialCapital, 100000)
+  assert.equal(readJson(p.deploy).version, NAMED)
+  assert.equal(existsSync(join(p.liveDir, 'starts.log')), false, '--no-start never spawned the loop')
+
+  // unknown version: exit 1, structured JSON, deploy.json unchanged
+  const before = readFileSync(p.deploy, 'utf8')
+  const unknown = run(['deploy', '--version', 'ys-macro-00000000-000000', '--no-start', '--json'])
+  assert.equal(unknown.status, 1, unknown.stderr)
+  const unknownJson = JSON.parse(unknown.stdout.trim())
+  assert.equal(unknownJson.ok, false)
+  assert.equal(unknownJson.code, 'unknown_version')
+  assert.ok(unknownJson.versions.includes(NAMED))
+  assert.equal(readFileSync(p.deploy, 'utf8'), before)
+
+  // rollback to old FT with explicit --days/--threshold overrides
+  const old = run(['deploy', '--version', FT_OLD, '--no-start', '--days', '6', '--threshold', '0.18', '--json'])
+  assert.equal(old.status, 0, old.stderr)
+  const oldJson = JSON.parse(old.stdout.trim())
+  assert.equal(oldJson.ok, true)
+  assert.equal(oldJson.deploy.version, FT_OLD)
+  assert.equal(oldJson.deploy.modelPath, 'models/ft-20261217-191516.pt')
+  assert.equal(oldJson.previousVersion, NAMED)
+  assert.equal(oldJson.changed, true)
+  assert.equal(oldJson.deploy.days, 6)
+  assert.equal(oldJson.deploy.threshold, 0.18)
+  assert.equal(oldJson.deploy.startedAt, '2026-12-17T19:14:51.218Z', 'startedAt preserved across version switches')
+  assert.equal(oldJson.deploy.initialCapital, 100000)
+
+  // plain deploy (no --version) keeps the currently deployed version
+  const keep = run(['deploy', '--no-start', '--json'])
+  assert.equal(keep.status, 0, keep.stderr)
+  const keepJson = JSON.parse(keep.stdout.trim())
+  assert.equal(keepJson.ok, true)
+  assert.equal(keepJson.deploy.version, FT_OLD)
+  assert.equal(keepJson.changed, false)
+  assert.equal(keepJson.previousVersion, FT_OLD)
 })

@@ -863,13 +863,6 @@ window.__ModuleLoader__.load({
               },
             }, ms === 0 ? t('cadence.auto') : `${ms / 1000}s`)),
             h(Chip, { title: t('refresh'), onClick: refresh }, busy ? t('loading') : t('refresh')),
-            h(VersionChip, {
-              update: state.update,
-              busy: state.updateBusy,
-              note: state.updateNote,
-              t,
-              onApply: () => { void applyUpdate() },
-            }),
           ),
         ),
         h('div', { style: { overflowY: 'auto', padding: '12px 16px 22px', display: 'grid', gap: 10, alignContent: 'start' } },
@@ -9562,6 +9555,11 @@ function createStore(initial) {
       'cockpit.yuanxi.statusError': '错误',
       'cockpit.yuanxi.statusUpcoming': '待入场',
       'cockpit.yuanxi.statusNone': '无预测',
+      'cockpit.yuanxi.statusWaitingForecast': '等待 live 预测',
+      'cockpit.yuanxi.statusLowConfidence': '低置信 · 不交易',
+      'cockpit.yuanxi.statusAwaitingLive': '等待 live',
+      'cockpit.yuanxi.statusVersionMismatch': '版本切换中 · 等待下一边界',
+      'cockpit.yuanxi.statusDeployInactive': '未上线',
       'cockpit.yuanxi.models': '模型版本',
       'cockpit.yuanxi.models.empty': '暂无模型版本',
       'cockpit.yuanxi.model.active': 'active · 生效中',
@@ -9852,6 +9850,7 @@ function createStore(initial) {
       'cockpit.yuanxi.macro.live.ftReason': '原因',
       'cockpit.yuanxi.macro.notice.deployed': '已上线并启动 7 天模拟盘（engine=macro 的主纸面/实盘也使用该部署模型；不保证盈利）',
       'cockpit.yuanxi.macro.notice.offline': '已下线并停止模拟盘（engine=macro 将无宏观信号）',
+      'cockpit.yuanxi.macro.notice.rolledTo': '已部署/回退到 {version}：主引擎下一 tick 使用；7 天 loop 下一 live 边界用新版本（已运行时不重启）',
       'cockpit.yuanxi.macro.notice.liveStarted': '已启动 7 天模拟盘',
       'cockpit.yuanxi.macro.notice.liveStopped': '已停止模拟盘（保持上线状态）',
       'cockpit.yuanxi.macro.notice.ftAccepted': '微调已接受（accepted）；新版本按门控晋升',
@@ -9867,8 +9866,9 @@ function createStore(initial) {
       'cockpit.yuanxi.macro.models.active': 'active · 当前部署',
       'cockpit.yuanxi.macro.models.archived': 'archived · 归档',
       'cockpit.yuanxi.macro.models.empty': '暂无宏观模型（先在元始训练室训练 / 上线）',
-      'cockpit.yuanxi.macro.models.managed': '部署 / 晋升由训练室「上线 / 微调」与独立 holdout 门控管理；这里不提供统一模型的晋升 / 回退 / 拒绝操作。',
-      'cockpit.yuanxi.macro.models.usage': '主 D-01 在 engine=macro 时使用当前部署版本进行主纸面 / 实盘；独立元始宏观模拟盘也使用同一部署模型；交易模式为 paper 时是纸面，live 且启用密钥才实盘。',
+      'cockpit.yuanxi.macro.models.managed': '宏观版本可在此手动部署 / 回退；训练室「上线 / 微调」与独立 holdout 门控也管理当前部署；统一模型的晋升 / 回退 / 拒绝按钮不用于宏观。',
+      'cockpit.yuanxi.macro.models.usage': '主 D-01 在 engine=macro 时使用当前部署版本进行主纸面 / 实盘；独立元始宏观模拟盘也使用同一部署模型；交易模式为 paper 时是纸面，live 且启用密钥才实盘。切换版本后，旧版本在本 slot 的 live 预测会被忽略；新版本从下一 live 边界生效（已运行 loop 不重启）。',
+      'cockpit.yuanxi.macro.models.deployBtn': '部署 / 回退到此版本',
       'cockpit.yuanxi.macro.models.gate': '门控',
       'about.title': 'D-01 Cockpit · 量化',
       'about.tagline': '一台装好：读懂今天、按纪律执行、让 AI 接管。',
@@ -9896,6 +9896,9 @@ function createStore(initial) {
       'about.checkFailed': '检查失败，稍后再试',
       'about.settings': '设置',
       'about.settingsHint': '只影响你自己的界面，随时能改回来。',
+      'about.yuanxiTitle': '元始模型 / 元始训练室',
+      'about.yuanxiHint': '模型版本、手动部署 / 回退、7 天宏观模拟盘与自进化；主引擎 engine=macro 的主纸面 / 实盘。元始主菜单已在顶部导航；这里提供快捷入口，便于从设置直接进入模型版本 / 训练室（不改变量化设置里的引擎）。',
+      'about.openYuanxi': '打开元始',
       'about.expand': '展开',
       'about.collapse': '收起',
       'about.update': '版本更新',
@@ -10031,6 +10034,11 @@ function createStore(initial) {
       'cockpit.yuanxi.statusError': 'Error',
       'cockpit.yuanxi.statusUpcoming': 'Upcoming',
       'cockpit.yuanxi.statusNone': 'No forecast',
+      'cockpit.yuanxi.statusWaitingForecast': 'Waiting for live forecast',
+      'cockpit.yuanxi.statusLowConfidence': 'Low confidence · no trade',
+      'cockpit.yuanxi.statusAwaitingLive': 'Waiting for live',
+      'cockpit.yuanxi.statusVersionMismatch': 'Switching version · waiting for next boundary',
+      'cockpit.yuanxi.statusDeployInactive': 'Not deployed',
       'cockpit.yuanxi.models': 'Model versions',
       'cockpit.yuanxi.models.empty': 'No model versions yet',
       'cockpit.yuanxi.model.active': 'active · live',
@@ -10321,6 +10329,7 @@ function createStore(initial) {
       'cockpit.yuanxi.macro.live.ftReason': 'reason',
       'cockpit.yuanxi.macro.notice.deployed': 'Deployed and started the 7-day paper loop (the main engine engine=macro paper/live account also uses this deployed model; no profit guaranteed)',
       'cockpit.yuanxi.macro.notice.offline': 'Undeployed and stopped the paper loop (engine=macro will have no macro signal)',
+      'cockpit.yuanxi.macro.notice.rolledTo': 'Deployed / rolled back to {version}: the main engine uses it from the next tick; the 7-day loop uses the new version at the next live boundary (a running loop is not restarted)',
       'cockpit.yuanxi.macro.notice.liveStarted': '7-day paper loop started',
       'cockpit.yuanxi.macro.notice.liveStopped': 'Paper loop stopped (model stays deployed)',
       'cockpit.yuanxi.macro.notice.ftAccepted': 'Fine-tune accepted; the new version was promoted by the gate',
@@ -10336,8 +10345,9 @@ function createStore(initial) {
       'cockpit.yuanxi.macro.models.active': 'active · deployed',
       'cockpit.yuanxi.macro.models.archived': 'archived · archived',
       'cockpit.yuanxi.macro.models.empty': 'No macro models yet (train / deploy in the YUANSHI training room first)',
-      'cockpit.yuanxi.macro.models.managed': 'Deploy / promotion is managed in the training room (deploy / fine-tune) and the independent holdout gate; unified promote / rollback / reject actions do not apply here.',
-      'cockpit.yuanxi.macro.models.usage': 'When engine=macro, main D-01 uses the currently deployed version for the main paper / live account; the independent YUANSHI macro paper loop uses the same deployed model. Trading mode paper means paper; only live with keys enabled is live trading.',
+      'cockpit.yuanxi.macro.models.managed': 'Macro versions can be manually deployed / rolled back here; the training room (deploy / fine-tune) and the independent holdout gate also manage the current deployment; unified promote / rollback / reject buttons do not apply to macro models.',
+      'cockpit.yuanxi.macro.models.usage': 'When engine=macro, main D-01 uses the currently deployed version for the main paper / live account; the independent YUANSHI macro paper loop uses the same deployed model. Trading mode paper means paper; only live with keys enabled is live trading. After switching versions, live predictions from the old version in this slot are ignored; the new version takes effect at the next live boundary (a running loop is not restarted).',
+      'cockpit.yuanxi.macro.models.deployBtn': 'Deploy / roll back to this version',
       'cockpit.yuanxi.macro.models.gate': 'gate',
       'about.title': 'D-01 Cockpit',
       'about.tagline': 'One install: read the tape, trade the plan, let an AI take over.',
@@ -10365,6 +10375,9 @@ function createStore(initial) {
       'about.checkFailed': 'Check failed, try later',
       'about.settings': 'Settings',
       'about.settingsHint': 'These only affect your own UI — flip them back any time.',
+      'about.yuanxiTitle': 'YuanShi model / training room',
+      'about.yuanxiHint': 'Model versions, manual deploy / rollback, the 7-day macro paper loop and self-evolution; the main engine engine=macro main paper/live account. The YuanShi tab is already in the top navigation; this is a shortcut from settings into model versions / the training room (it does not change the engine in quant settings).',
+      'about.openYuanxi': 'Open YuanShi',
       'about.expand': 'Expand',
       'about.collapse': 'Collapse',
       'about.update': 'Check update',
@@ -10751,6 +10764,24 @@ function createStore(initial) {
               onToggle: () => flip('sidebar', !side, setSide),
             }),
             h('div', { style: { fontSize: 11, color: MUTED } }, sayText(t, 'about.settingsHint')),
+            h('div', { style: { borderTop: `1px solid ${LINE}`, paddingTop: 8, display: 'flex', flexDirection: 'column', gap: 5 } },
+              h('div', { style: { fontSize: 12, fontWeight: 650, color: INK } }, sayText(t, 'about.yuanxiTitle')),
+              h('div', { style: { fontSize: 10.5, color: MUTED, lineHeight: 1.6 } }, sayText(t, 'about.yuanxiHint')),
+              h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap' } },
+                h('button', {
+                  type: 'button',
+                  'data-open-yuanxi': 'true',
+                  onClick: () => {
+                    // 设置页可能盖在主面板之上：先写共享 pref（回到主面板时落在元始），再广播事件。
+                    try { writePref({ view: 'yuanxi' }) } catch { /* storage may be off */ }
+                    try { window.dispatchEvent(new CustomEvent('d01-suite:open-yuanxi', { detail: { view: 'yuanxi' } })) } catch { /* no window */ }
+                    try { window.dispatchEvent(new CustomEvent('d01:view', { detail: { view: 'yuanxi' } })) } catch { /* no window */ }
+                  },
+                  style: {
+                    appearance: 'none', cursor: 'pointer', fontSize: 11.5, fontWeight: 600,
+                    padding: '5px 12px', borderRadius: 6, color: '#fff', background: BRAND, border: `1px solid ${BRAND}`,
+                  },
+                }, sayText(t, 'about.openYuanxi')))),
             h('div', { style: { borderTop: `1px solid ${LINE}`, paddingTop: 8 } }, h(VersionRow, { t })))
           : null)
     }
@@ -11353,11 +11384,18 @@ function createStore(initial) {
           // 免得下次回到量化时停在一个不存在的内部页签上。
           try { window.dispatchEvent(new CustomEvent('d01:view', { detail: { view: 'desk' } })) } catch { /* no window */ }
         }
+        // 设置页（BundleSettings）的「打开元始」快捷入口：直接切到元始页并写 pref（宿主设置页盖住主面板时也能落位）。
+        const onOpenYuanxi = () => {
+          setViewState('yuanxi')
+          writePref({ view: 'yuanxi' })
+        }
         window.addEventListener('d01:prefs', sync)
         window.addEventListener('d01:view', onView)
+        window.addEventListener('d01-suite:open-yuanxi', onOpenYuanxi)
         return () => {
           window.removeEventListener('d01:prefs', sync)
           window.removeEventListener('d01:view', onView)
+          window.removeEventListener('d01-suite:open-yuanxi', onOpenYuanxi)
         }
       }, [])
 
@@ -11500,6 +11538,8 @@ function createStore(initial) {
             else if (kind === 'live') setMacroLiveBusy(false)
             else setMacroFtBusy(false)
             setMacroReload((n) => n + 1)
+            // deploy / finetune 可能改变 deploy.version 与宏观模型 active/archived 列表：同时重拉 yuanxi status（模型版本卡）。
+            loadYuanxi()
           })
       }
       const macroDeploy = (active) => macroCtlAction(
@@ -11508,6 +11548,15 @@ function createStore(initial) {
         () => setMacroNotice(t(active ? 'cockpit.yuanxi.macro.notice.deployed' : 'cockpit.yuanxi.macro.notice.offline')),
         active ? 'cockpit.yuanxi.macro.error.deploy' : 'cockpit.yuanxi.macro.error.offline',
       )
+      // 手动部署 / 回退到某个宏观 checkpoint：active:true + version；主引擎下一 tick 用新版本，已运行的 7 天 loop 不重启。
+      const macroDeployVersion = (version) => {
+        if (!version || macroCtlRef.current) return
+        macroCtlAction(
+          'deploy', 'deploy', { active: true, version: String(version), days: 7, startLive: true },
+          () => setMacroNotice(t('cockpit.yuanxi.macro.notice.rolledTo').replace('{version}', String(version))),
+          'cockpit.yuanxi.macro.error.deploy',
+        )
+      }
       const macroLiveControl = (start) => macroCtlAction(
         'live', start ? 'live/start' : 'live/stop', start ? { days: 7 } : {},
         () => setMacroNotice(t(start ? 'cockpit.yuanxi.macro.notice.liveStarted' : 'cockpit.yuanxi.macro.notice.liveStopped')),
@@ -11949,11 +11998,12 @@ function createStore(initial) {
         const chip = (label, color, small) => h('span', { style: chipStyle(color, small) }, label)
         const sectionTitle = (label, extra) => h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
           h('span', { style: { fontSize: 11.5, fontWeight: 650, color: INK } }, label), extra ?? null)
-        const actionBtn = (label, onClick, options = {}) => {
-          const off = !!yxBusy || options.disabled === true
-          return h('button', {
-            type: 'button', disabled: off, title: options.title, onClick,
-            style: {
+      const actionBtn = (label, onClick, options = {}) => {
+        const off = !!yxBusy || options.disabled === true
+        return h('button', {
+          type: 'button', disabled: off, title: options.title, onClick,
+          ...(options.attrs && typeof options.attrs === 'object' ? options.attrs : {}),
+          style: {
               cursor: off ? 'not-allowed' : 'pointer', fontSize: 11.5, fontWeight: 600,
               padding: '5px 12px', borderRadius: 6, whiteSpace: 'nowrap',
               color: options.primary ? '#fff' : INK,
@@ -12009,10 +12059,16 @@ function createStore(initial) {
         const forecastState = (f) => {
           const status = typeof f?.status === 'string' ? f.status.toLowerCase() : ''
           const reason = typeof f?.reason === 'string' ? f.reason.toLowerCase() : ''
+          // 低置信 / 尚无 live / 等待下一 live 边界 / 版本切换 / 未上线 都是正常状态：灰色提示，不是错误。
+          // 只有真正的 error/校验错误才用红色 error 态（见下）。
+          if (reason === 'no_forecast' || reason === 'no_live_forecast') return { key: 'none', label: t('cockpit.yuanxi.statusWaitingForecast'), color: MUTED }
+          if (reason === 'low_confidence') return { key: 'none', label: t('cockpit.yuanxi.statusLowConfidence'), color: MUTED }
+          if (reason === 'awaiting_live') return { key: 'none', label: t('cockpit.yuanxi.statusAwaitingLive'), color: MUTED }
+          if (reason === 'version_mismatch') return { key: 'none', label: t('cockpit.yuanxi.statusVersionMismatch'), color: MUTED }
+          if (reason === 'deploy_inactive') return { key: 'none', label: t('cockpit.yuanxi.statusDeployInactive'), color: MUTED }
           if (f?.error != null || status === 'error' || status === 'failed') return { key: 'error', label: t('cockpit.yuanxi.statusError'), color: UP }
           if (f?.late === true || status === 'late' || reason === 'late') return { key: 'late', label: t('cockpit.yuanxi.statusLate'), color: WARN }
           if (f?.upcoming === true || status === 'upcoming' || reason === 'upcoming' || reason === 'not_active') return { key: 'upcoming', label: t('cockpit.yuanxi.statusUpcoming'), color: BRAND }
-          if (reason === 'no_forecast') return { key: 'none', label: t('cockpit.yuanxi.statusNone'), color: MUTED }
           const hasData = f?.madeAt != null || f?.entryMs != null || f?.predictionId != null || f?.net != null || f?.size != null
           if (!hasData && f?.valid !== true) return { key: 'none', label: t('cockpit.yuanxi.statusNone'), color: MUTED }
           const validUntil = yxEpoch(f?.validUntilMs)
@@ -13278,7 +13334,8 @@ function createStore(initial) {
                   : null)
               : null)
         })
-        // 宏观研究模型组：只读展示（无统一模型的 晋升/回退/拒绝 按钮；版本由训练室 deploy / 微调与 holdout 门控管理）。
+        // 宏观研究模型组：无统一模型的 晋升/回退/拒绝 按钮；archived 行可手动部署/回退（POST macro/deploy，
+        // 与训练室「上线 / 微调」及独立 holdout 门控共用同一 deploy 状态）；active 行只展示、无操作按钮。
         const macroModelRows = macroList.map((m, index) => {
           const versionRaw = m?.version ?? m?.id ?? ''
           const versionText = yxText(versionRaw)
@@ -13296,7 +13353,14 @@ function createStore(initial) {
             h('span', { style: { fontSize: 10.5, color: MUTED } }, `${t('cockpit.yuanxi.parent')} ${parentRaw == null || parentRaw === '' ? '—' : yxText(parentRaw)}`),
             h('span', { style: { fontSize: 10.5, color: MUTED } }, `${t('cockpit.yuanxi.created')} ${yxTime(createdRaw)}`),
             macroProfiles.length ? h('span', { style: { fontSize: 10.5, color: MUTED } }, `profiles ${macroProfiles.join(' / ')}`) : null,
-            gateNote ? h('span', { style: { fontSize: 10.5, color: MUTED } }, `${t('cockpit.yuanxi.macro.models.gate')}: ${gateNote}`) : null)
+            gateNote ? h('span', { style: { fontSize: 10.5, color: MUTED } }, `${t('cockpit.yuanxi.macro.models.gate')}: ${gateNote}`) : null,
+            !isDeployed
+              ? h('div', { style: { marginLeft: 'auto', display: 'flex', gap: 6, flexWrap: 'wrap' } },
+                actionBtn(macroDeployBusy ? t('cockpit.yuanxi.macro.live.working') : t('cockpit.yuanxi.macro.models.deployBtn'), () => macroDeployVersion(versionRaw), {
+                  disabled: mCtlBusy || versionRaw == null || versionRaw === '',
+                  attrs: { 'data-macro-model-deploy': versionText },
+                }))
+              : null)
         })
         const modelCard = h('div', { style: cardStyle },
           sectionTitle(t('cockpit.yuanxi.models'), h('span', { style: { fontSize: 10, color: MUTED } }, String(unifiedList.length + macroList.length))),

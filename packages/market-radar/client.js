@@ -875,13 +875,6 @@ window.__ModuleLoader__.load({
               },
             }, ms === 0 ? t('cadence.auto') : `${ms / 1000}s`)),
             h(Chip, { title: t('refresh'), onClick: refresh }, busy ? t('loading') : t('refresh')),
-            h(VersionChip, {
-              update: state.update,
-              busy: state.updateBusy,
-              note: state.updateNote,
-              t,
-              onApply: () => { void applyUpdate() },
-            }),
           ),
         ),
         h('div', { style: { overflowY: 'auto', padding: '12px 16px 22px', display: 'grid', gap: 10, alignContent: 'start' } },

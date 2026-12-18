@@ -110,6 +110,9 @@ const BTC_FUTURE = fc({ symbol: 'BTCUSDT', ts: iso(NOW + MIN), prob: 0.95, confi
 /** Seed the temp macro state dir: deploy/live status/report/models/forecasts. */
 function seedRoot(_name, { deploy = DEPLOY, rows = LIVE_ROWS, withModels = true } = {}) {
   const dir = MACRO_DIR
+  // Every scenario starts from a clean models dir so named checkpoints created
+  // by one test never leak into another test's version list.
+  rmSync(join(dir, 'models'), { recursive: true, force: true })
   writeJson(join(dir, 'deploy.json'), deploy)
   writeJson(join(dir, 'live', 'status.json'), {
     ok: true, running: true, pid: 12580, state: 'running', startedAt: '2026-12-18T06:44:22Z',
@@ -531,16 +534,20 @@ test('yuanxiStatus/macroStatusView: engine=macro status with coverage/forecasts/
   assert.equal(status.lastError, null)
   assert.equal(status.config.engine, 'macro')
 
-  // ---- no valid live rows: placeholders, reason no_live_forecast; deploy inactive -> fallback reason ----
+  // ---- non-signal reasons: SOL has a live low-confidence row, BTC has no live row at all ----
   writeForecasts(LIVE_ROWS.filter(r => r.symbol !== 'BTCUSDT'))
   macro.resetMacroRuntimeForTests()
   const partial = await provider.yuanxiStatus({ config: config(), defs, now: NOW })
   const solRow = partial.forecasts.find(r => r.key === 'SOLUSDT')
   assert.equal(solRow.valid, false)
   assert.equal(solRow.direction, 'flat')
-  assert.equal(solRow.reason, 'no_live_forecast')
+  assert.equal(solRow.reason, 'low_confidence', 'SOL has a live row at this slot/profile but highConf is false')
   assert.equal(solRow.entryMs, SLOT)
   assert.equal(solRow.predictionId, null)
+  const btcGone = partial.forecasts.find(r => r.key === 'BTCUSDT')
+  assert.equal(btcGone.valid, false)
+  assert.equal(btcGone.direction, 'flat')
+  assert.equal(btcGone.reason, 'no_forecast', 'no live row for BTC at this slot/profile (warmup never counts)')
   assert.equal(partial.macro.validSignals, 2, 'ETH + BNB remain valid; BTC/SOL have no valid live signal in this file')
   // (no client on this call -> no health probe; device fields are null but status is still ok)
   assert.equal(partial.service.ok, true)
@@ -553,7 +560,7 @@ test('yuanxiStatus/macroStatusView: engine=macro status with coverage/forecasts/
   assert.equal(off.deployed, false)
   assert.equal(off.loopRunning, true)
   assert.equal(off.service.ok, true, 'deploy.json exists (inactive) -> service record still readable')
-  assert.equal(off.forecasts.every(f => f.valid === false && f.reason === 'no_live_forecast'), true)
+  assert.equal(off.forecasts.every(f => f.valid === false && f.reason === 'deploy_inactive'), true)
   assert.equal(off.models.every(m => m.active === false && m.status === 'archived'), true)
   assert.equal(off.fallback.active, false)
   assert.equal(off.fallback.from, 'macro')
@@ -572,7 +579,7 @@ test('yuanxiStatus/macroStatusView: engine=macro status with coverage/forecasts/
   assert.equal(none.activeVersion, null)
   assert.deepEqual(none.models, [])
   assert.deepEqual(none.macroModels, [])
-  assert.equal(none.forecasts.every(f => f.valid === false && f.reason === 'no_live_forecast'), true)
+  assert.equal(none.forecasts.every(f => f.valid === false && f.reason === 'deploy_inactive'), true)
   assert.equal(none.fallback.reason, 'no_active_model')
   assert.equal(none.fallback.active, false)
   assert.match(none.lastError, /尚未部署/)
@@ -610,4 +617,154 @@ test('macro engine closes manual refresh/train/promote/reject paths without touc
     err => /YUANSHI-Macro|deploy/.test(String(err?.message ?? err)),
   )
   assert.equal(calls, 0, 'none of the closed macro paths may call the model service')
+})
+
+// ---------------------------------------------------------------------------
+// Manual deploy / rollback: named checkpoints + non-signal reasons
+// ---------------------------------------------------------------------------
+
+test('macroModelsForStatus lists named ys-macro-*.pt full checkpoints; exact named file wins over ft/deploy path; a named checkpoint can be active', () => {
+  seedRoot('named-models')
+  const paths = macro.macroPaths()
+  const deploy = JSON.parse(readFileSync(paths.deploy, 'utf8'))
+  const report = JSON.parse(readFileSync(paths.report, 'utf8'))
+  const namedA = 'ys-macro-20261218-072500'
+  const namedB = 'ys-macro-20261218-073000'
+  writeFileSync(join(paths.modelsDir, `${namedA}.pt`), 'named-full-A')
+  writeFileSync(join(paths.modelsDir, `${namedB}.pt`), 'named-full-B')
+
+  const models = macro.macroModelsForStatus({ deploy, report, modelsDir: paths.modelsDir, now: NOW })
+  // baseline + 2 ft + 2 named full checkpoints; best/last excluded, no duplicates
+  assert.equal(models.length, 5)
+  assert.deepEqual(models.map(m => m.version).sort(), [BASE_VERSION, FT_NEW, FT_OLD, namedA, namedB].sort())
+  const by = Object.fromEntries(models.map(m => [m.version, m]))
+  const named = by[namedA]
+  assert.equal(named.modelPath, `models/${namedA}.pt`)
+  assert.equal(named.kind, 'macro')
+  assert.equal(named.source, 'macro')
+  assert.equal(named.status, 'archived')
+  assert.equal(named.active, false)
+  assert.equal(named.parent, null, 'a named full retrain is not an FT child of the baseline')
+  assert.equal(named.created_at !== null && Number.isFinite(Date.parse(named.created_at)), true)
+  assert.equal(named.metrics, null)
+  assert.deepEqual(named.profiles, ['4h', '8h', '12h', '24h'])
+  assert.equal(named.gate.passed, true)
+  // order: active first -> baseline -> newer ft/named
+  assert.equal(models[0].version, FT_NEW)
+  assert.equal(models[1].version, BASE_VERSION)
+  assert.ok(models.findIndex(m => m.version === namedA) > 1)
+  assert.ok(models.findIndex(m => m.version === namedB) > 1)
+  assert.equal(by[FT_OLD].parent, BASE_VERSION)
+
+  // deploy a named checkpoint -> it is active, the FT becomes archived
+  const deployNamed = { ...deploy, version: namedA, modelPath: `models/${namedA}.pt`, active: true }
+  const m2 = macro.macroModelsForStatus({ deploy: deployNamed, report, modelsDir: paths.modelsDir, now: NOW })
+  assert.equal(m2[0].version, namedA)
+  assert.equal(m2[0].active, true)
+  assert.equal(m2[0].status, 'active')
+  assert.equal(m2.find(m => m.version === FT_NEW).status, 'archived')
+  assert.equal(m2.length, 5)
+
+  // same version in a named file + ft file + deploy.modelPath: exact named file wins, still one entry
+  writeFileSync(join(paths.modelsDir, `${FT_NEW}.pt`), 'named-copy-of-ft')
+  const m3 = macro.macroModelsForStatus({ deploy, report, modelsDir: paths.modelsDir, now: NOW })
+  assert.equal(m3.length, 5, 'duplicate version is deduped')
+  const ftNew = m3.find(m => m.version === FT_NEW)
+  assert.equal(ftNew.modelPath, `models/${FT_NEW}.pt`, 'exact named checkpoint > deploy.modelPath > derived ft-*.pt mapping')
+  assert.equal(ftNew.active, true)
+  assert.equal(ftNew.parent, BASE_VERSION)
+  assert.equal(m3.filter(m => m.version === FT_NEW).length, 1)
+})
+
+test('macroStatusView non-signal reasons: version_mismatch / low_confidence / awaiting_live / expired / unsupported / no_forecast (never red errors)', () => {
+  const view = (cfgOverrides = {}, now = NOW) => macro.macroStatusView({
+    cfg: provider.resolveYuanxiConfig(config(cfgOverrides)), defs: DEFS, now, configView: { engine: 'macro' },
+  })
+  const byKey = st => Object.fromEntries(st.forecasts.map(f => [f.key, f]))
+
+  // ---- version_mismatch: deploy rolled back to FT_OLD while this slot's live rows are all FT_NEW ----
+  seedRoot('reasons-mismatch')
+  writeJson(macro.macroPaths().deploy, { ...DEPLOY, version: FT_OLD, modelPath: 'models/ft-20261217-191516.pt' })
+  macro.resetMacroRuntimeForTests()
+  const r1 = view()
+  assert.equal(r1.macro.validSignals, 0)
+  assert.equal(r1.forecasts.length, 4)
+  assert.equal(r1.forecasts.every(f => f.valid === false && f.direction === 'flat' && f.reason === 'version_mismatch'), true)
+  assert.equal(r1.forecasts.every(f => f.predictionId === null && f.madeAt === null), true)
+  assert.equal(r1.lastError, null, 'version mismatch is a waiting state, not an error')
+  assert.equal(r1.fallback.reason, 'no_valid_forecast')
+  // prepareMacro: covered stays 4, stale 4, no error, enabled (autoFallback=false -> stalePolicy)
+  const prep = macro.prepareMacro({ cfg: provider.resolveYuanxiConfig(config()), defs: DEFS, now: NOW })
+  assert.equal(prep.signals.size, 0)
+  assert.equal(prep.covered.size, 4)
+  assert.equal(prep.staleKeys.length, 4)
+  assert.equal(prep.error, undefined)
+  assert.equal(prep.status.activeVersion, FT_OLD)
+
+  // ---- low_confidence: current-version rows exist but highConf=false or confidence < threshold; BNB has no row ----
+  seedRoot('reasons-low', {
+    rows: [
+      fc({ symbol: 'BTCUSDT', prob: 0.60, confidence: 0.30, highConf: false }),
+      fc({ symbol: 'ETHUSDT', prob: 0.30, confidence: 0.15, direction: 'short', highConf: true }),
+      fc({ symbol: 'SOLUSDT', prob: 0.70, confidence: 0.19, highConf: true }),
+    ],
+  })
+  macro.resetMacroRuntimeForTests()
+  const r2 = view()
+  const s2 = byKey(r2)
+  // threshold is 0.1928419: SOL .19 is high-conf but below the bar; ETH .15 below; BTC flagged low by live.py
+  assert.equal(s2.BTCUSDT.reason, 'low_confidence')
+  assert.equal(s2.ETHUSDT.reason, 'low_confidence')
+  assert.equal(s2.SOLUSDT.reason, 'low_confidence')
+  assert.equal(s2.BNBUSDT.reason, 'no_forecast')
+  assert.equal(r2.macro.validSignals, 0)
+  assert.equal(r2.lastError, null)
+  assert.equal(r2.forecasts.every(f => f.valid === false && f.direction === 'flat'), true)
+
+  // ---- awaiting_live: current-version row exists but now < ts; BNB is valid; SOL has no row ----
+  seedRoot('reasons-await', {
+    rows: [
+      fc({ symbol: 'BTCUSDT', ts: iso(NOW + 60_000), prob: 0.70, confidence: 0.30, highConf: true }),
+      fc({ symbol: 'ETHUSDT', ts: iso(NOW + 60_000), prob: 0.30, confidence: 0.15, direction: 'short', highConf: true }),
+      fc({ symbol: 'BNBUSDT', ts: iso(TS1), prob: 0.75, confidence: 0.30, highConf: true }),
+    ],
+  })
+  macro.resetMacroRuntimeForTests()
+  const r3 = view()
+  const s3 = byKey(r3)
+  assert.equal(s3.BTCUSDT.reason, 'awaiting_live')
+  assert.equal(s3.ETHUSDT.reason, 'awaiting_live', 'not yet made: awaiting_live even if low confidence')
+  assert.equal(s3.BNBUSDT.valid, true)
+  assert.equal(s3.BNBUSDT.reason, null)
+  assert.equal(s3.SOLUSDT.reason, 'no_forecast')
+  assert.equal(r3.macro.validSignals, 1)
+  assert.equal(r3.lastError, null)
+
+  // ---- expired: short validUntil row + grace 0 at SLOT+180s; BTC stays valid ----
+  seedRoot('reasons-expire', {
+    rows: [
+      fc({ symbol: 'BTCUSDT', ts: iso(SLOT + 30_000), validUntilMs: SLOT + SPAN, prob: 0.70, confidence: 0.25, highConf: true }),
+      fc({ symbol: 'SOLUSDT', ts: iso(SLOT + 30_000), validUntilMs: SLOT + 120_000, prob: 0.70, confidence: 0.25, highConf: true }),
+    ],
+  })
+  macro.resetMacroRuntimeForTests()
+  const expCfg = provider.resolveYuanxiConfig(config({ graceSec: 0 }))
+  const r4 = macro.macroStatusView({ cfg: expCfg, defs: DEFS, now: SLOT + 180_000, configView: { engine: 'macro' } })
+  const s4 = byKey(r4)
+  assert.equal(s4.BTCUSDT.valid, true)
+  assert.equal(s4.SOLUSDT.reason, 'expired')
+  assert.equal(s4.ETHUSDT.reason, 'no_forecast')
+  assert.equal(s4.BNBUSDT.reason, 'no_forecast')
+  assert.equal(r4.lastError, null)
+
+  // ---- unsupported: horizonBars!=1 / timeframe not in deploy.profiles ----
+  seedRoot('reasons-unsupported')
+  macro.resetMacroRuntimeForTests()
+  const r5 = view({ horizonBars: 2 })
+  assert.equal(r5.forecasts.length, 4)
+  assert.equal(r5.forecasts.every(f => f.valid === false && f.reason === 'unsupported'), true)
+  assert.match(r5.lastError, /horizonBars=1/)
+  const r6 = view({ timeframe: '1h' })
+  assert.equal(r6.forecasts.every(f => f.valid === false && f.reason === 'unsupported'), true)
+  assert.match(r6.lastError, /不在部署 profiles/)
 })

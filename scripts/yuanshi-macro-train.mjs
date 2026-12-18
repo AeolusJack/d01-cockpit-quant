@@ -24,7 +24,7 @@
  * Tests can point YUANSHI_MACRO_TRAINER at a fake script and YUANSHI_MACRO_PYTHON
  * at `process.execPath` to run a JS fake with no real training (or no Python).
  */
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { basename, dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -356,7 +356,8 @@ const USAGE = [
   '         [--device auto|cpu|cuda] [--profiles 3m,5m] [--symbols BTC,ETH] [--seq-len N]',
   '  status [--json] [--log 120]',
   '  stop   [--json]',
-  '  deploy [--days 7] [--threshold 0..0.5] [--no-start] [--json]   (write deploy.json; start 7-day live loop unless --no-start)',
+  '  deploy [--version V] [--days 7] [--threshold 0..0.5] [--no-start] [--json]',
+  '         (manual deploy/rollback: --version ys-macro-*|ys-macro-ft-*|baseline; default keeps the current deploy version)',
   '  undeploy [--json]                                              (deploy.active=false; stops the live loop)',
   '  live-start [--days 7] [--json]                                 (requires deploy.active=true)',
   '  live-stop [--json]                                             (stops the loop; deploy.active unchanged)',
@@ -376,10 +377,10 @@ export function parseArgs(argv = []) {
     maxHours: DEFAULT_MAX_HOURS, quick: false, online: false, epochs: null, fresh: false,
     device: null, profiles: null, symbols: null, seqLen: null,
     seeds: null, patience: null, minEpochs: null, noEarlyStop: false,
-    days: 7, threshold: null, noStart: false,
+    days: 7, threshold: null, noStart: false, version: null,
     log: 120, unknown: [],
   }
-  const valueFlags = new Set(['--max-hours', '--epochs', '--state-dir', '--device', '--profiles', '--symbols', '--seq-len', '--log', '--seeds', '--patience', '--min-epochs', '--days', '--threshold'])
+  const valueFlags = new Set(['--max-hours', '--epochs', '--state-dir', '--device', '--profiles', '--symbols', '--seq-len', '--log', '--seeds', '--patience', '--min-epochs', '--days', '--threshold', '--version'])
   const boolFlags = new Set(['--online', '--quick', '--fresh', '--json', '--help', '-h', '--no-early-stop', '--no-start'])
   for (let i = 0; i < list.length; i += 1) {
     const arg = list[i]
@@ -409,6 +410,7 @@ export function parseArgs(argv = []) {
       else if (arg === '--min-epochs') { const n = Math.round(Number(next)); out.minEpochs = Number.isFinite(n) && n >= 1 ? Math.min(10000, n) : null }
       else if (arg === '--days') out.days = clampDays(next)
       else if (arg === '--threshold') { const n = Number(next); out.threshold = Number.isFinite(n) ? Math.round(Math.min(0.5, Math.max(0, n)) * 1e8) / 1e8 : null }
+      else if (arg === '--version') out.version = String(next).trim() || null
       else if (arg === '--log') out.log = clampNumber(next, 1, 2000, 120)
       continue
     }
@@ -846,69 +848,179 @@ function reportProfiles(report) {
 }
 
 /**
+ * Scan macro model checkpoints the same way the status view does:
+ *   - models/model.pt           -> report.version (baseline)
+ *   - models/ft-<stamp>.pt      -> ys-macro-ft-<stamp>
+ *   - models/ys-macro-*.pt      -> named full checkpoint, version = basename minus .pt
+ *   - best.pt / last.pt         -> aliases, never listed or deployable
+ * Same version in several files: exact named file > deploy.modelPath > ft/model.pt.
+ */
+function scanMacroModelFiles(paths, { deploy = null, report = null } = {}) {
+  const baselineVersion = report?.version ? String(report.version) : null
+  let files = []
+  try { files = readdirSync(paths.modelsDir).filter(name => name.endsWith('.pt')) } catch { files = [] }
+  const statMs = name => { try { return statSync(join(paths.modelsDir, name)).mtimeMs } catch { return null } }
+  const candidates = new Map()
+  const put = (version, modelPath, priority, mtimeMs) => {
+    if (!version || !modelPath) return
+    const prev = candidates.get(version)
+    if (!prev || priority > prev.priority) candidates.set(version, { modelPath, priority, mtimeMs })
+  }
+  if (baselineVersion && files.includes('model.pt')) put(baselineVersion, 'models/model.pt', 1, statMs('model.pt'))
+  for (const name of files) {
+    if (name === 'best.pt' || name === 'last.pt' || name === 'model.pt') continue
+    if (/^ft-.+\.pt$/.test(name)) put(`ys-macro-${name.replace(/\.pt$/, '')}`, `models/${name}`, 1, statMs(name))
+    else if (/^ys-macro-.+\.pt$/.test(name)) put(name.replace(/\.pt$/, ''), `models/${name}`, 3, statMs(name))
+  }
+  // deploy.modelPath is authoritative over derived names when that file exists,
+  // but an exact named checkpoint still wins (per "精确命名文件/deploy.modelPath").
+  if (deploy?.version && typeof deploy.modelPath === 'string' && deploy.modelPath.trim()) {
+    const modelPath = deploy.modelPath.trim().replace(/\\/g, '/')
+    const file = modelPath.split('/').pop()
+    if (files.includes(file)) put(String(deploy.version), modelPath, 2, statMs(file))
+  }
+  return { candidates, versions: [...candidates.keys()].sort(), files, baselineVersion, baselineExists: files.includes('model.pt') }
+}
+
+/** Resolve a deployable modelPath for a version (named file > scan map > deploy.modelPath); null if unknown. */
+function resolveMacroVersionModel(scan, version, { deploy = null } = {}) {
+  const v = String(version ?? '').trim()
+  if (!v || v === 'best' || v === 'last' || v === 'model') return null
+  // exact named file models/<version>.pt (also handles arbitrary version names)
+  if (scan.files.includes(`${v}.pt`)) return `models/${v}.pt`
+  const hit = scan.candidates.get(v)
+  if (hit) return hit.modelPath
+  if (deploy?.version === v && typeof deploy.modelPath === 'string' && deploy.modelPath.trim()) {
+    const modelPath = deploy.modelPath.trim().replace(/\\/g, '/')
+    if (scan.files.includes(modelPath.split('/').pop())) return modelPath
+  }
+  return null
+}
+
+/**
  * Deploy the trained model (write deploy.json) and, unless startLive=false,
  * start the 7-day macro paper-trading loop via live.py.
  *
+ * Version selection (manual deploy / rollback):
+ *   - `version` given: must resolve to a scanned checkpoint (named ys-macro-*.pt,
+ *     ft-*.pt -> ys-macro-ft-*, baseline model.pt -> report.version). Unknown ->
+ *     {ok:false, code:'unknown_version', versions:[...]} and deploy.json is NOT written.
+ *   - no `version`: keep the currently deployed version when its model file still
+ *     exists, else report.version (never silently reset an FT/named deploy to baseline).
+ * Switching versions only rewrites deploy.json. A running live loop is NOT
+ * restarted: it keeps its pid and picks up the new deploy version on its next
+ * live boundary (old-version rows for the current slot are ignored by the adapter).
+ * Existing deploy fields (threshold/thresholdTier/profiles/initialCapital/
+ * startedAt/days + unknown fields) are preserved unless explicitly overridden.
+ *
  * @param {{stateRoot?: string, env?: object, days?: number, threshold?: number,
- *          startLive?: boolean, initialCapital?: number}} [options]
- * @returns {Promise<object>} `{ok:true, deploy, live, liveScript}` (or
- *   already_running), `{ok:false, code:'no_report'|'live_script_missing'|'spawn_failed', ...}`
+ *          startLive?: boolean, initialCapital?: number, version?: string}} [options]
+ * @returns {Promise<object>} `{ok:true, deploy, previousVersion, changed, live, liveScript}`
+ *   (or already_running), `{ok:false, code:'no_report'|'unknown_version'|'live_script_missing'|'spawn_failed', ...}`
  */
 export async function deployMacro(options = {}) {
   const env = options.env ?? process.env
   const stateRoot = resolve(String(options.stateRoot ?? resolveStateRoot(env)))
   const paths = macroPaths(stateRoot)
-  const report = readJsonTolerant(paths.report, 0).value
-  if (!report || typeof report !== 'object' || !report.version) {
-    return { ok: false, code: 'no_report', error: '尚无训练报告 report.json（或缺少 version），无法上线；请先完成一次宏观训练', stateRoot, macroDir: paths.macroDir }
+  const reportRaw = readJsonTolerant(paths.report, 0).value
+  const report = reportRaw && typeof reportRaw === 'object' ? reportRaw : null
+  const existingRaw = readJsonTolerant(paths.deploy, 0).value
+  const existing = existingRaw && typeof existingRaw === 'object' ? existingRaw : null
+  const scan = scanMacroModelFiles(paths, { deploy: existing, report })
+  const requestedVersion = options.version !== undefined && options.version !== null && String(options.version).trim()
+    ? String(options.version).trim() : null
+  const prevVersion = existing?.version ? String(existing.version) : null
+  let version = null
+  let modelPath = null
+  if (requestedVersion) {
+    modelPath = resolveMacroVersionModel(scan, requestedVersion, { deploy: existing })
+    if (!modelPath) {
+      return {
+        ok: false, code: 'unknown_version',
+        error: `未找到模型版本 ${requestedVersion} 对应的 checkpoint（models/*.pt）；可用版本：${scan.versions.join(', ') || '无'}`,
+        versions: scan.versions, stateRoot, macroDir: paths.macroDir,
+      }
+    }
+    version = requestedVersion
+  } else {
+    // Keep the current deployment when its model file exists; otherwise fall back to report.version.
+    if (existing?.version) {
+      const existingPath = resolveMacroVersionModel(scan, String(existing.version), { deploy: existing })
+      if (existingPath) { version = String(existing.version); modelPath = existingPath }
+    }
+    if (!version && report?.version) {
+      version = String(report.version)
+      modelPath = resolveMacroVersionModel(scan, version, { deploy: existing }) ?? 'models/model.pt'
+    }
+    if (!version) {
+      return {
+        ok: false, code: 'no_report',
+        error: '尚无训练报告 report.json（或缺少 version），且没有可用的已部署模型版本；请先完成一次宏观训练或显式指定 version',
+        versions: scan.versions, stateRoot, macroDir: paths.macroDir,
+      }
+    }
   }
-  const days = clampDays(options.days ?? 7)
+
+  const days = options.days !== undefined && options.days !== null && options.days !== ''
+    ? clampDays(options.days)
+    : (existing && Number.isFinite(Number(existing.days)) ? clampDays(existing.days) : 7)
   let threshold = null
   if (options.threshold !== undefined && options.threshold !== null && options.threshold !== '') {
     const n = Number(options.threshold)
     if (Number.isFinite(n)) threshold = Math.round(Math.min(0.5, Math.max(0, n)) * 1e8) / 1e8
   }
+  if (threshold === null && existing && Number.isFinite(Number(existing.threshold))) threshold = Number(existing.threshold)
   if (threshold === null) threshold = reportThreshold(report)
   if (threshold === null) threshold = 0.05
-  const version = String(report.version)
-  const rawModelPath = options.modelPath ?? report.model_path ?? report.modelPath ?? 'models/model.pt'
-  const modelPath = typeof rawModelPath === 'string' && rawModelPath.trim() ? rawModelPath.trim() : 'models/model.pt'
+  const profiles = existing && Array.isArray(existing.profiles) && existing.profiles.length
+    ? existing.profiles.map(String)
+    : reportProfiles(report)
+  const initialCapital = existing && Number.isFinite(Number(existing.initialCapital))
+    ? Number(existing.initialCapital)
+    : (Number.isFinite(Number(options.initialCapital)) ? Number(options.initialCapital) : 100000)
   const now = new Date().toISOString()
+  // Preserve every existing field (threshold/profiles/startedAt/days/lastFineTuneAt/...).
   const deploy = {
+    ...(existing ?? {}),
     active: true,
     version,
     modelPath,
-    profiles: reportProfiles(report),
+    profiles,
     threshold,
-    thresholdTier: '20',
-    initialCapital: Number.isFinite(Number(options.initialCapital)) ? Number(options.initialCapital) : 100000,
-    startedAt: now,
+    thresholdTier: existing?.thresholdTier ?? '20',
+    initialCapital,
+    startedAt: existing?.startedAt ?? now,
     updatedAt: now,
     source: 'manual',
     days,
+    lastDeployAt: now,
+    lastDeployBy: 'manual',
   }
+  const changed = Boolean(prevVersion !== version || (existing?.modelPath ?? null) !== modelPath || existing?.active !== true)
+  const base = { deploy, previousVersion: prevVersion, changed }
   writeJsonAtomic(paths.deploy, deploy)
   const liveScript = resolveLiveScript({ env })
   const rt = liveRuntime(paths)
   if (rt.alive) {
-    return { ok: true, deploy, already_running: true, pid: rt.pid, live: liveSnapshot(paths, rt), liveScript: liveScript ?? null }
+    // Manual deploy/rollback never restarts a running loop: same pid, same args.
+    return { ok: true, ...base, already_running: true, pid: rt.pid, live: liveSnapshot(paths, rt), liveScript: liveScript ?? null }
   }
   if (options.startLive === false) {
-    return { ok: true, deploy, already_running: false, pid: null, live: null, liveScript: liveScript ?? null }
+    return { ok: true, ...base, already_running: false, pid: null, live: null, liveScript: liveScript ?? null }
   }
   const live = await startLiveMacro({ stateRoot, env, days })
   if (!live.ok) {
     return {
       ok: false, code: live.code ?? 'live_start_failed',
       error: live.error ?? '模型已写入 deploy.json（active=true），但模拟盘启动失败；可稍后 live-start 重试或 undeploy',
-      deploy, live: null, liveScript: live.liveScript ?? liveScript ?? null,
+      ...base, live: null, liveScript: live.liveScript ?? liveScript ?? null,
     }
   }
   if (live.already_running) {
-    return { ok: true, deploy, already_running: true, pid: live.pid, live: liveSnapshot(paths, liveRuntime(paths)), liveScript: live.liveScript ?? liveScript ?? null }
+    return { ok: true, ...base, already_running: true, pid: live.pid, live: liveSnapshot(paths, liveRuntime(paths)), liveScript: live.liveScript ?? liveScript ?? null }
   }
   return {
-    ok: true, deploy,
+    ok: true, ...base,
     live: { running: true, pid: live.pid, startedAt: live.startedAt, endsAt: live.endsAt, days: live.days, liveDir: live.liveDir },
     liveScript: live.liveScript ?? liveScript ?? null,
   }
@@ -1218,11 +1330,19 @@ export async function main(argv = process.argv.slice(2)) {
     return result.ok ? 0 : 1
   }
   if (parsed.command === 'deploy') {
-    const result = await deployMacro({ stateRoot, env: process.env, days: parsed.days, threshold: parsed.threshold, startLive: parsed.noStart !== true })
+    // --days is only forwarded when explicitly given so `deploy --version X`
+    // keeps the existing deploy's days; threshold is likewise preserved when omitted.
+    const result = await deployMacro({
+      stateRoot, env: process.env,
+      days: argv.includes('--days') ? parsed.days : undefined,
+      threshold: parsed.threshold,
+      startLive: parsed.noStart !== true,
+      version: parsed.version,
+    })
     if (parsed.json) console.log(JSON.stringify(result))
     else {
       console.log(result.ok
-        ? `[macro] deployed ${result.deploy.version} threshold=${result.deploy.threshold} profiles=${result.deploy.profiles.join(',')} days=${result.deploy.days} active=${result.deploy.active} live=${result.already_running ? `already_running pid=${result.pid}` : (result.live?.pid ? `pid=${result.live.pid} pid endsAt=${result.live.endsAt ?? '—'}` : 'not started')}`
+        ? `[macro] deployed ${result.deploy.version} model=${result.deploy.modelPath} changed=${Boolean(result.changed)} previous=${result.previousVersion ?? '—'} threshold=${result.deploy.threshold} profiles=${result.deploy.profiles.join(',')} days=${result.deploy.days} active=${result.deploy.active} live=${result.already_running ? `already_running pid=${result.pid}` : (result.live?.pid ? `pid=${result.live.pid} endsAt=${result.live.endsAt ?? '—'}` : 'not started')}`
         : `[macro] deploy failed: ${result.code ?? 'error'} — ${result.error ?? ''}`)
       console.log(JSON.stringify(result))
     }

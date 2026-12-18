@@ -2300,11 +2300,20 @@ export function apply(ctx) {
       const body = await readJson(req).catch(() => ({}))
       const payload = body && typeof body === 'object' && !Array.isArray(body) ? body : {}
       const active = payload.active !== false
-      const rawDays = payload.days === undefined || payload.days === null || payload.days === '' ? 7 : Number(payload.days)
-      if (!Number.isFinite(rawDays) || rawDays < 1 || rawDays > 30) {
-        return { ok: false, code: 'bad_days', error: 'days 必须在 1..30 之间' }
+      // days is optional: omitted => keep the existing deploy's days (or 7 for a fresh deploy).
+      let days
+      if (payload.days !== undefined && payload.days !== null && payload.days !== '') {
+        const rawDays = Number(payload.days)
+        if (!Number.isFinite(rawDays) || rawDays < 1 || rawDays > 30) {
+          return { ok: false, code: 'bad_days', error: 'days 必须在 1..30 之间' }
+        }
+        days = Math.round(rawDays)
       }
-      const days = Math.round(rawDays)
+      // version selects the checkpoint to deploy (manual deploy / rollback):
+      // ys-macro-*.pt named full checkpoint, ys-macro-ft-* (ft-*.pt) or baseline
+      // report.version (model.pt). Omitted => keep current deploy.version.
+      const version = payload.version !== undefined && payload.version !== null && String(payload.version).trim()
+        ? String(payload.version).trim() : null
       let threshold
       if (payload.threshold !== undefined && payload.threshold !== null && payload.threshold !== '') {
         threshold = Number(payload.threshold)
@@ -2315,7 +2324,7 @@ export function apply(ctx) {
       const startLive = payload.startLive !== false
       try {
         const result = active
-          ? await deployMacro({ stateRoot: stateRoot(), env: process.env, days, threshold, startLive })
+          ? await deployMacro({ stateRoot: stateRoot(), env: process.env, days, threshold, startLive, version })
           : await undeployMacro({ stateRoot: stateRoot(), env: process.env })
         logEvent({
           kind: 'yuanxi', action: 'macro-deploy',
@@ -2323,7 +2332,7 @@ export function apply(ctx) {
           note: active
             ? (result.ok === false
               ? `deploy failed: ${result.code ?? 'error'} ${String(result.error ?? '').slice(0, 100)}`
-              : `version=${result.deploy?.version ?? '—'} threshold=${result.deploy?.threshold ?? '—'} profiles=${(result.deploy?.profiles ?? []).join(',')} days=${result.deploy?.days ?? days}${result.already_running ? ` live already pid=${result.pid}` : (result.live?.pid ? ` live pid=${result.live.pid}` : ' live=not_started')}`)
+              : `version=${result.deploy?.version ?? '—'} previous=${result.previousVersion ?? '—'} changed=${Boolean(result.changed)} threshold=${result.deploy?.threshold ?? '—'} profiles=${(result.deploy?.profiles ?? []).join(',')} days=${result.deploy?.days ?? days ?? '—'}${result.already_running ? ` live already pid=${result.pid}` : (result.live?.pid ? ` live pid=${result.live.pid}` : ' live=not_started')}`)
             : `undeploy active=false stopped=${Boolean(result.stopped)}${result.pid ? ` pid=${result.pid}` : ''}${result.forced ? ' forced' : ''}`,
         })
         return result

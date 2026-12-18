@@ -184,6 +184,8 @@ function evaluateMacro({ cfg = {}, defs = [], now = Date.now() } = {}) {
   let rowsError = null
   const signals = new Map()
   const details = new Map()
+  // Per-target non-signal reason for the status view ('' / unset => signal or deploy-level error).
+  const reasons = new Map()
   let liveRowCount = 0
   let slotLiveRows = 0
 
@@ -198,10 +200,19 @@ function evaluateMacro({ cfg = {}, defs = [], now = Date.now() } = {}) {
     rowsError = loaded.error
     if (rowsError) errorCode = 'macro_forecasts_unreadable'
     else {
-      // Pick the newest eligible live row per base symbol. Warmup rows, other
-      // profiles, other slots, low-confidence rows and not-yet-made/expired rows
-      // are skipped here and never become signals.
+      // Pick the newest eligible live row per base symbol. Only live rows of the
+      // CURRENTLY DEPLOYED version are eligible: rows generated for an older
+      // version earlier in this slot are never reused after a manual deploy /
+      // rollback (reason version_mismatch until the next live boundary).
+      // Warmup rows, other profiles, other slots, low-confidence rows and
+      // not-yet-made/expired rows are skipped here and never become signals.
       const best = new Map()
+      const analysis = new Map()
+      const analysisFor = key => {
+        if (!analysis.has(key)) analysis.set(key, { matchingRows: 0, lowConf: false, awaiting: false, expired: false, mismatchRows: 0 })
+        return analysis.get(key)
+      }
+      const expectedVersion = String(deploy.version ?? '')
       for (const row of loaded.rows) {
         if (!row || row.source !== 'live') continue
         liveRowCount += 1
@@ -216,20 +227,25 @@ function evaluateMacro({ cfg = {}, defs = [], now = Date.now() } = {}) {
         if (!Number.isFinite(tsMs)) continue
         if (entryMs === slot - 1) slotLiveRows += 1
         if (entryMs !== slot - 1) continue
-        if (nowMs < tsMs) continue
+        const target = targets.find(t => t.symbol === base)
+        if (!target) continue
+        const info = analysisFor(target.key)
+        const rowVersion = String(row.version ?? row.modelVersion ?? '')
+        if (rowVersion !== expectedVersion) { info.mismatchRows += 1; continue }
+        info.matchingRows += 1
+        if (nowMs < tsMs) { info.awaiting = true; continue }
         let validUntilMs = Number(row.validUntilMs)
         if (!Number.isFinite(validUntilMs)) validUntilMs = slot + span
-        if (!(nowMs < validUntilMs + graceMs)) continue
-        if (row.highConf !== true) continue
+        if (!(nowMs < validUntilMs + graceMs)) { info.expired = true; continue }
         const confidence = Number(row.confidence)
-        if (!Number.isFinite(confidence) || confidence < threshold - 1e-9) continue
         const prob = Number(row.prob)
-        if (!Number.isFinite(prob)) continue
         let direction = row.direction === 'long' || row.direction === 'short'
           ? row.direction
-          : (prob > 0.5 ? 'long' : prob < 0.5 ? 'short' : 'flat')
-        if (direction !== 'long' && direction !== 'short') continue
-        const version = String(row.version || row.modelVersion || deploy.version || '')
+          : (Number.isFinite(prob) ? (prob > 0.5 ? 'long' : prob < 0.5 ? 'short' : 'flat') : 'flat')
+        const qualified = row.highConf === true && Number.isFinite(confidence) && confidence >= threshold - 1e-9
+          && Number.isFinite(prob) && (direction === 'long' || direction === 'short')
+        if (!qualified) { info.lowConf = true; continue }
+        const version = rowVersion
         const candidate = {
           base, tsMs, entryMs, validUntilMs, confidence, prob, direction, version,
           highConf: true, raw: row,
@@ -294,7 +310,39 @@ function evaluateMacro({ cfg = {}, defs = [], now = Date.now() } = {}) {
         signals.set(target.key, signal)
         details.set(target.key, { ...c, signal, predictionId, validUntilMs })
       }
+
+      // Reasons for targets without a tradable signal (UI maps these to grey
+      // "waiting for live" / "low confidence" states, never red errors):
+      //   version_mismatch  live rows exist for this slot/profile but were made
+      //                     by a different model version (e.g. just after a
+      //                     manual deploy/rollback; effective next live boundary)
+      //   low_confidence    a current-version row exists but highConf!==true or
+      //                     confidence < deploy.threshold
+      //   awaiting_live     current-version row exists but now < its ts
+      //   expired           current-version row exists but now >= validUntil+grace
+      //   no_forecast       no live row at all for this slot/profile/symbol
+      for (const target of targets) {
+        if (signals.has(target.key)) { reasons.set(target.key, null); continue }
+        const info = analysis.get(target.key)
+        let reason = 'no_forecast'
+        if (info) {
+          if (info.matchingRows > 0) {
+            if (info.lowConf) reason = 'low_confidence'
+            else if (info.awaiting) reason = 'awaiting_live'
+            else if (info.expired) reason = 'expired'
+            else reason = 'low_confidence'
+          } else if (info.mismatchRows > 0) reason = 'version_mismatch'
+        }
+        reasons.set(target.key, reason)
+      }
     }
+  }
+  if (errorCode !== null) {
+    // Deploy-level reasons for every covered target.
+    let reason = 'no_forecast'
+    if (errorCode === 'macro_not_deployed' || errorCode === 'macro_inactive') reason = 'deploy_inactive'
+    else if (errorCode === 'macro_horizon_unsupported' || errorCode === 'macro_profile_not_deployed') reason = 'unsupported'
+    for (const target of targets) reasons.set(target.key, reason)
   }
 
   const staleKeys = targets.filter(t => !signals.has(t.key)).map(t => t.key)
@@ -324,7 +372,7 @@ function evaluateMacro({ cfg = {}, defs = [], now = Date.now() } = {}) {
 
   return {
     nowMs, targets, covered, deploy, liveStatus, report, profiles, threshold, tf, H, tfMs, span, slot, graceMs,
-    profileKey, signals, details, staleKeys, error, errorCode, rowsError, status, paths,
+    profileKey, signals, details, reasons, staleKeys, error, errorCode, rowsError, status, paths,
   }
 }
 
@@ -384,6 +432,10 @@ export function prepareMacro({ cfg = {}, defs = [], now = Date.now() } = {}) {
  *
  * - baseline: report.json.version -> models/model.pt (parent null)
  * - fine-tunes: models/ft-<stamp>.pt -> ys-macro-ft-<stamp> (parent = baseline)
+ * - named full checkpoints: models/ys-macro-<version>.pt -> version = basename
+ *   minus .pt (e.g. ys-macro-20261218-072500.pt -> ys-macro-20261218-072500);
+ *   parent null (a full retrain, not a fine-tune of the baseline)
+ * - same version in several files: exact named file > deploy.modelPath > ft/model.pt
  * - the currently deployed version/modelPath is always included (even if its
  *   file is missing from modelsDir)
  * - best.pt / last.pt are aliases and are NOT listed.
@@ -401,7 +453,6 @@ export function macroModelsForStatus({ deploy, report, modelsDir, now = Date.now
   const rep = report === undefined ? readReport(paths) : report
   const baselineVersion = rep?.version ? String(rep.version) : null
   const baselineProfiles = normalizeProfiles(dep?.profiles ?? BASE_PROFILES)
-  const entries = new Map() // version -> entry
   const baselineMetrics = rep?.overall && typeof rep.overall === 'object'
     ? {
       overall_acc: rep.overall.acc ?? null,
@@ -412,67 +463,71 @@ export function macroModelsForStatus({ deploy, report, modelsDir, now = Date.now
     }
     : null
 
-  const addVersion = (version, modelPath, { parent = null, metrics = null, mtimeMs = null } = {}) => {
-    if (!version || entries.has(version)) return
-    entries.set(version, {
-      version,
-      kind: 'macro',
-      source: 'macro',
-      status: 'archived',
-      active: false,
-      parent,
-      created_at: mtimeMs !== null && Number.isFinite(mtimeMs) ? new Date(mtimeMs).toISOString() : null,
-      modelPath,
-      profiles: baselineProfiles,
-      gate: { passed: true, note: 'macro deploy/fine-tune gate' },
-      metrics,
-      ...(mtimeMs !== null && Number.isFinite(mtimeMs) ? { mtimeMs } : {}),
-    })
-  }
-
   let files = []
-  try { files = readdirSync(dir) } catch { files = [] }
+  try { files = readdirSync(dir).filter(name => name.endsWith('.pt')) } catch { files = [] }
   const statOf = name => { try { return statSync(join(dir, name)).mtimeMs } catch { return null } }
+  // version -> {modelPath, priority, mtimeMs}; named(3) > deploy.modelPath(2) > ft/model.pt(1) > missing deploy fallback(0)
+  const candidates = new Map()
+  const put = (version, modelPath, priority, mtimeMs) => {
+    if (!version || !modelPath) return
+    const prev = candidates.get(version)
+    if (!prev || priority > prev.priority) candidates.set(version, { modelPath, priority, mtimeMs: Number.isFinite(mtimeMs) ? mtimeMs : null })
+  }
+  const parentFor = version => {
+    if (!baselineVersion || version === baselineVersion) return null
+    return version.startsWith('ys-macro-ft-') ? baselineVersion : null
+  }
 
   // baseline from report.version -> models/model.pt
-  if (baselineVersion) {
-    addVersion(baselineVersion, 'models/model.pt', {
-      parent: null,
-      metrics: baselineMetrics,
-      mtimeMs: files.includes('model.pt') ? statOf('model.pt') : null,
-    })
+  if (baselineVersion && files.includes('model.pt')) {
+    put(baselineVersion, 'models/model.pt', 1, statOf('model.pt'))
   }
   // fine-tunes from ft-*.pt filenames
-  for (const name of files.filter(n => /^ft-.+\.pt$/.test(n)).sort()) {
-    const version = `ys-macro-${name.replace(/\.pt$/, '')}`
-    addVersion(version, `models/${name}`, {
-      parent: baselineVersion && version !== baselineVersion ? baselineVersion : null,
-      metrics: null,
-      mtimeMs: statOf(name),
-    })
+  for (const name of files) {
+    if (name === 'best.pt' || name === 'last.pt' || name === 'model.pt') continue
+    if (/^ft-.+\.pt$/.test(name)) put(`ys-macro-${name.replace(/\.pt$/, '')}`, `models/${name}`, 1, statOf(name))
+    // named full checkpoints: version = filename minus .pt (exact named file wins)
+    else if (/^ys-macro-.+\.pt$/.test(name)) put(name.replace(/\.pt$/, ''), `models/${name}`, 3, statOf(name))
+  }
+  // deploy.modelPath is authoritative over derived names when that file exists
+  if (dep?.version && typeof dep.modelPath === 'string' && dep.modelPath.trim()) {
+    const modelPath = dep.modelPath.trim().replace(/\\/g, '/')
+    const file = modelPath.split('/').pop()
+    if (files.includes(file)) put(String(dep.version), modelPath, 2, statOf(file))
   }
   // deployed version/modelPath always present
   if (dep?.version) {
     const version = String(dep.version)
-    const modelPath = typeof dep.modelPath === 'string' && dep.modelPath.trim()
-      ? dep.modelPath.trim()
-      : `models/${version.replace(/^ys-macro-/, '')}.pt`
-    if (!entries.has(version)) {
-      const fileName = modelPath.split('/').pop()
-      addVersion(version, modelPath, {
-        parent: baselineVersion && version !== baselineVersion ? baselineVersion : null,
-        metrics: null,
-        mtimeMs: files.includes(fileName) ? statOf(fileName) : null,
-      })
+    if (!candidates.has(version)) {
+      const modelPath = typeof dep.modelPath === 'string' && dep.modelPath.trim()
+        ? dep.modelPath.trim().replace(/\\/g, '/')
+        : `models/${version.replace(/^ys-macro-/, '')}.pt`
+      const file = modelPath.split('/').pop()
+      put(version, modelPath, 0, files.includes(file) ? statOf(file) : null)
     }
   }
 
+  const entries = [...candidates.entries()].map(([version, c]) => ({
+    version,
+    kind: 'macro',
+    source: 'macro',
+    status: 'archived',
+    active: false,
+    parent: parentFor(version),
+    created_at: c.mtimeMs !== null ? new Date(c.mtimeMs).toISOString() : null,
+    modelPath: c.modelPath,
+    profiles: baselineProfiles,
+    gate: { passed: true, note: 'macro deploy/fine-tune gate' },
+    metrics: version === baselineVersion ? baselineMetrics : null,
+    ...(c.mtimeMs !== null ? { mtimeMs: c.mtimeMs } : {}),
+  }))
+
   const activeVersion = dep?.active === true && dep?.version ? String(dep.version) : null
-  const list = [...entries.values()].map(entry => {
+  const list = entries.map(entry => {
     const active = activeVersion !== null && entry.version === activeVersion
     return { ...entry, active, status: active ? 'active' : 'archived' }
   })
-  // active first, then baseline, then the newest fine-tunes.
+  // active first, then baseline, then the newest fine-tunes / named checkpoints.
   list.sort((a, b) => {
     if (a.active !== b.active) return a.active ? -1 : 1
     const aBase = a.version === baselineVersion ? 0 : 1
@@ -539,7 +594,7 @@ export function macroStatusView({ cfg = {}, defs = [], now = Date.now(), snapsho
       fallback: { active: false, from: 'macro', to: cfg?.fallbackEngine === 'flat' ? 'flat' : 'rules', reason: 'model_error' },
     }
   }
-  const { targets, deploy, liveStatus, report, profiles, threshold, tf, H, span, slot, graceMs, profileKey, signals, details, error } = ev
+  const { targets, deploy, liveStatus, report, profiles, threshold, tf, H, span, slot, graceMs, profileKey, signals, details, reasons, error } = ev
   const effectiveProfiles = profiles
   const models = macroModelsForStatus({ deploy, report, modelsDir: ev.paths.modelsDir, now: nowMs })
   const deployed = Boolean(deploy && deploy.active === true)
@@ -601,7 +656,10 @@ export function macroStatusView({ cfg = {}, defs = [], now = Date.now(), snapsho
       threshold,
       valid: false,
       upcoming: false,
-      reason: 'no_live_forecast',
+      // New non-signal reasons (UI maps to grey states): no_forecast /
+      // low_confidence / awaiting_live / version_mismatch / expired /
+      // deploy_inactive / unsupported. Never a tradable forecast.
+      reason: reasons.get(target.key) ?? 'no_forecast',
       source: 'macro',
     }
   })

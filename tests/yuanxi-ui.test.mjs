@@ -264,7 +264,10 @@ function createCockpitHarness() {
   const rt = { hooks: [], cursor: 0, pending: [], queued: false, rendering: false, errors: [] }
   let RootComponent = null
   let mainMeta = null
+  let SettingsComponent = null
+  let settingsMeta = null
   let rootProps = null
+  let settingsProps = null
   let tree = null
   let statusPayload = { ok: true }
 
@@ -404,6 +407,7 @@ function createCockpitHarness() {
   const fakeClearTimeout = (entry) => { if (entry) entry.cleared = true }
   let macroPayload = { ok: true, running: false, pid: null, macro: { progress: null, report: null, online: null, run: null, logTail: [], logLines: 0 } }
   let macroFinetuneResponse = { ok: true, accepted: true, round: { accepted: true, reason: 'holdout improved' }, evolution: {} }
+  let macroDeployResponse = { ok: true, pid: 4321 }
   const jsonResponse = (status, payload) => ({
     ok: status >= 200 && status < 300,
     status,
@@ -421,6 +425,7 @@ function createCockpitHarness() {
     if (route === '/d01/api/yuanxi/macro/start' && method === 'POST') return jsonResponse(200, { ok: true, pid: 4321, startedAt: Date.now() })
     if (route === '/d01/api/yuanxi/macro/stop' && method === 'POST') return jsonResponse(200, { ok: true, stopped: true })
     if (route === '/d01/api/yuanxi/macro/finetune' && method === 'POST') return jsonResponse(200, macroFinetuneResponse)
+    if (route === '/d01/api/yuanxi/macro/deploy' && method === 'POST') return jsonResponse(200, macroDeployResponse)
     if (route === '/d01/api/yuanxi/config' && method === 'POST') return jsonResponse(200, { ok: true, config: statusPayload.config })
     if (route === '/d01/api/config') return jsonResponse(200, { config: { ui: { mode: 'pro' } } })
     if (route === '/d01/api/snapshot') return jsonResponse(200, { session: { status: 'running' }, venue: { mode: 'paper' }, instruments: [] })
@@ -448,6 +453,7 @@ function createCockpitHarness() {
   const slots = {
     register(meta, component) {
       if (meta?.name === 'main' && meta?.key === 'd01-cockpit') { RootComponent = component; mainMeta = meta }
+      if (meta?.name === 'plugins.bundle.config' && meta?.key === 'd01-suite') { SettingsComponent = component; settingsMeta = meta }
       return () => {}
     },
     inject(name, cb) { try { cb() } catch (error) { rt.errors.push(error) } return () => {} },
@@ -460,6 +466,7 @@ function createCockpitHarness() {
   plugin.apply(ctx)
   assert.ok(RootComponent && mainMeta, 'Cockpit component was not registered on the main slot')
   rootProps = mainMeta.inject()
+  settingsProps = settingsMeta && typeof settingsMeta.inject === 'function' ? settingsMeta.inject() : null
 
   async function boot() { renderNow(); await settle() }
   async function refresh() {
@@ -478,11 +485,28 @@ function createCockpitHarness() {
   function dispatchView(target) {
     windowObj.dispatchEvent({ type: 'd01:view', detail: { view: target } })
   }
+  function dispatchEvent(type, detail) {
+    windowObj.dispatchEvent({ type, detail })
+  }
+  // Render the host settings block (BundleSettings) with its own hook region so Cockpit's hook state is untouched.
+  function renderSettings() {
+    assert.ok(SettingsComponent, 'BundleSettings was not registered on plugins.bundle.config')
+    const props = { ...(settingsProps && typeof settingsProps === 'object' ? settingsProps : {}), t: (key) => key }
+    const savedCursor = rt.cursor
+    rt.cursor = 5000
+    try { return SettingsComponent(props) } finally { rt.cursor = savedCursor }
+  }
+  function elementsIn(node, type) {
+    const out = []
+    walk(node, (item) => { if (item.kind === 'el' && item.node.type === type) out.push(item.node) })
+    return out
+  }
   return {
-    rt, boot, refresh, settle, requests, timeouts, macroPoll, dispatchView,
+    rt, boot, refresh, settle, requests, timeouts, macroPoll, dispatchView, dispatchEvent, renderSettings, elementsIn,
     setStatus(payload) { statusPayload = payload },
     setMacroStatus(payload) { macroPayload = payload },
     setMacroFinetuneResponse(payload) { macroFinetuneResponse = payload },
+    setMacroDeployResponse(payload) { macroDeployResponse = payload },
     pageText, textOf, elementsOf, buttons, rowByKey,
   }
 }
@@ -1579,7 +1603,8 @@ test('模型版本（渲染）：engine=macro 时宏观版本组显示 3 个 ys-
   has('主 D-01 在 engine=macro 时使用当前部署版本进行主纸面 / 实盘')
   has('独立元始宏观模拟盘也使用同一部署模型')
   has('交易模式为 paper 时是纸面，live 且启用密钥才实盘')
-  has('部署 / 晋升由训练室「上线 / 微调」与独立 holdout 门控管理')
+  has('宏观版本可在此手动部署 / 回退')
+  has('切换版本后，旧版本在本 slot 的 live 预测会被忽略')
   has('ys-macro-20261217-191405')
   has('ys-macro-ft-20261217-191516')
   has('ys-macro-ft-20261218-064452')
@@ -1599,14 +1624,18 @@ test('模型版本（渲染）：engine=macro 时宏观版本组显示 3 个 ys-
   assert.equal(macroRows[0].props['data-macro-model-status'], 'archived')
   assert.equal(macroRows[1].props['data-macro-model-status'], 'archived')
   assert.equal(macroRows[2].props['data-macro-model-status'], 'active')
+  const deployButtons = app.buttons().filter((b) => b.props['data-macro-model-deploy'])
+  assert.deepEqual(deployButtons.map((b) => b.props['data-macro-model-deploy']), ['ys-macro-20261217-191405', 'ys-macro-ft-20261217-191516'], 'archived macro rows get a manual deploy/rollback button; active row does not')
+  assert.ok(deployButtons.every((b) => app.textOf(b) === '部署 / 回退到此版本'), 'deploy/rollback button label')
   for (const row of macroRows) {
     const rowText = app.textOf(row)
-    assert.ok(!rowText.includes('回退'), 'macro row has no rollback action')
-    assert.ok(!rowText.includes('晋升'), 'macro row has no promote action')
-    assert.ok(!rowText.includes('拒绝'), 'macro row has no reject action')
+    if (row.props['data-macro-model-status'] === 'active') assert.ok(!rowText.includes('部署 / 回退到此版本'), 'active row has no deploy/rollback button')
+    else assert.ok(rowText.includes('部署 / 回退到此版本'), 'archived row has a deploy/rollback button')
+    assert.ok(!rowText.includes('晋升'), 'macro row has no unified promote action')
+    assert.ok(!rowText.includes('拒绝'), 'macro row has no unified reject action')
   }
   const actionTexts = app.buttons().map((b) => app.textOf(b))
-  assert.ok(!actionTexts.includes('回退'), 'no rollback button for macro models')
+  assert.ok(!actionTexts.includes('回退'), 'no standalone unified rollback button for macro models')
   assert.ok(!actionTexts.includes('晋升'), 'no promote button for macro models')
   assert.ok(!actionTexts.includes('拒绝'), 'no reject button for macro models')
   assert.ok(!text.includes('统一模型效果'), 'unified effect card hidden for engine=macro')
@@ -1646,10 +1675,11 @@ test('模型版本（渲染）：yuanxi.macroModels 单独字段与 models[].kin
   assert.equal(macroRows.length, 3, 'macroModels + models[kind=macro] merged and deduped to 3')
   for (const row of macroRows) {
     const rowText = app.textOf(row)
-    assert.ok(!rowText.includes('回退'), 'macro row has no rollback action')
-    assert.ok(!rowText.includes('晋升'), 'macro row has no promote action')
-    assert.ok(!rowText.includes('拒绝'), 'macro row has no reject action')
+    assert.ok(!rowText.includes('晋升'), 'macro row has no unified promote action')
+    assert.ok(!rowText.includes('拒绝'), 'macro row has no unified reject action')
   }
+  const deployButtons = app.buttons().filter((b) => b.props['data-macro-model-deploy'])
+  assert.deepEqual(deployButtons.map((b) => b.props['data-macro-model-deploy']), ['ys-macro-20261217-191405', 'ys-macro-ft-20261217-191516'], 'macroModels + models[kind=macro] archived rows get deploy buttons only once (deduped)')
   // Non-macro models still use the original unified list / actions logic.
   const unifiedRow = app.elementsOf('div').find((el) => !el.props['data-macro-model-version'] && app.textOf(el).includes('ys-unified-20261218-a') && app.textOf(el).includes('active · 生效中'))
   assert.ok(unifiedRow, 'unified model row still rendered by the original list logic')
@@ -1702,4 +1732,136 @@ test('引擎 macro（渲染）：下拉含 macro 选项与文案，切换并保�
   assert.ok(!text.includes('统一模型效果'), 'unified effect card hidden after switching to engine=macro')
   assert.ok(!text.includes('尚无统一模型'), 'no unified empty-state card for macro')
   assert.ok(!text.includes('当前为经典规则策略引擎'), 'no rules banner for macro')
+})
+
+test('设置入口（渲染）：BundleSettings 显示「元始模型 / 元始训练室」与「打开元始」，点击后切到元始页', async () => {
+  assert.ok(source.includes("'data-open-yuanxi': 'true'"), 'settings entry has data-open-yuanxi')
+  assert.ok(source.includes("addEventListener('d01-suite:open-yuanxi', onOpenYuanxi)"), 'cockpit listens for d01-suite:open-yuanxi')
+  assert.ok(source.includes("removeEventListener('d01-suite:open-yuanxi', onOpenYuanxi)"), 'cockpit cleans up the open-yuanxi listener')
+  const app = createCockpitHarness()
+  await app.boot()
+  app.dispatchView('market')
+  await app.settle()
+  assert.ok(!app.pageText().includes('元始训练室 · 宏观增强模型'), 'starts outside the yuanxi view')
+
+  const settings = app.renderSettings()
+  const settingsText = app.textOf(settings)
+  assert.ok(settingsText.includes('元始模型 / 元始训练室'), 'settings shows the yuanxi section title')
+  assert.ok(settingsText.includes('模型版本、手动部署 / 回退、7 天宏观模拟盘与自进化'), 'settings hint lists model versions / deploy / loop / evolution')
+  assert.ok(settingsText.includes('主引擎 engine=macro 的主纸面 / 实盘'), 'settings hint explains engine=macro main paper/live')
+  assert.ok(settingsText.includes('元始主菜单已在顶部导航'), 'settings hint points to the existing top-level YuanShi tab')
+  assert.ok(settingsText.includes('不改变量化设置里的引擎'), 'settings hint says quant engine is not changed here')
+  const openBtn = app.elementsIn(settings, 'button').find((b) => b.props['data-open-yuanxi'] === 'true')
+  assert.ok(openBtn, 'data-open-yuanxi button present in settings')
+  assert.equal(app.textOf(openBtn), '打开元始', 'settings entry button label')
+  await openBtn.props.onClick({ preventDefault() {}, stopPropagation() {} })
+  await app.settle()
+  assertRenderClean(app.rt)
+  const text = app.pageText()
+  assert.ok(text.includes('元始训练室 · 宏观增强模型'), 'clicking the settings entry switches to the yuanxi view')
+  assert.ok(text.includes('模型版本'), 'model versions are visible after the shortcut')
+  assert.ok(!text.includes('当前为经典规则策略引擎'), 'shortcut lands on yuanxi, not rules mode')
+})
+
+test('宏观模型手动部署/回退（渲染）：archived 行按钮 POST macro/deploy {active:true,version,days:7,startLive:true}；active 行无按钮；成功后切换/刷新；失败保留旧数据', async () => {
+  const app = createCockpitHarness()
+  const rollbackModels = (activeVersion) => uMacroModels().map((m) => ({ ...m, status: m.version === activeVersion ? 'active' : 'archived', active: m.version === activeVersion }))
+  const rollbackStatus = (activeVersion) => uMacroEngineStatus({ models: rollbackModels(activeVersion), macroModels: rollbackModels(activeVersion), service: { ...uBaseStatus().service, activeVersion } })
+  const target = 'ys-macro-ft-20261217-191516'
+  app.setStatus(uMacroEngineStatus())
+  app.setMacroStatus(uMacroLiveStatus())
+  await app.boot()
+  assertRenderClean(app.rt)
+  let depBtns = app.buttons().filter((b) => b.props['data-macro-model-deploy'])
+  assert.deepEqual(depBtns.map((b) => b.props['data-macro-model-deploy']), ['ys-macro-20261217-191405', 'ys-macro-ft-20261217-191516'], 'initially only archived rows have deploy/rollback buttons')
+  assert.ok(!depBtns.some((b) => b.props['data-macro-model-deploy'] === 'ys-macro-ft-20261218-064452'), 'active row has no deploy/rollback button')
+
+  // Server will echo the rolled-back deployment; update both mocks so the reloads pick it up.
+  app.setStatus(rollbackStatus(target))
+  app.setMacroStatus(uMacroLiveStatus({ deploy: uMacroDeploy({ version: target, startedAt: '2026-12-17T19:15:16+08:00' }), live: uMacroLiveInfo({ modelVersion: target }) }))
+  const before = app.requests.length
+  const targetBtn = depBtns.find((b) => b.props['data-macro-model-deploy'] === target)
+  assert.ok(targetBtn, 'deploy button for the target archived version')
+  assert.equal(app.textOf(targetBtn), '部署 / 回退到此版本', 'deploy/rollback button label')
+  await targetBtn.props.onClick({ preventDefault() {}, stopPropagation() {} })
+  await app.settle()
+  assertRenderClean(app.rt)
+  const after = app.requests.slice(before)
+  const posts = after.filter((r) => r.method === 'POST' && r.route === '/d01/api/yuanxi/macro/deploy')
+  assert.equal(posts.length, 1, 'one macro/deploy POST')
+  assert.deepEqual(posts[0].body, { active: true, version: target, days: 7, startLive: true }, 'manual deploy/rollback body includes active/version/days/startLive')
+  assert.ok(after.some((r) => r.method === 'GET' && r.route === '/d01/api/yuanxi/macro/status'), 'macro status reloaded after deploy/rollback')
+  assert.ok(after.some((r) => r.method === 'GET' && r.route === '/d01/api/yuanxi/status'), 'yuanxi status (model versions) reloaded after deploy/rollback')
+  let text = app.pageText()
+  assert.ok(text.includes('已部署/回退到 ys-macro-ft-20261217-191516：主引擎下一 tick 使用；7 天 loop 下一 live 边界用新版本（已运行时不重启）'), 'rollback notice')
+  assert.ok(text.includes('已上线：ys-macro-ft-20261217-191516'), 'deploy info reflects the new active version')
+  const rows = app.elementsOf('div').filter((el) => el.props['data-macro-model-version'])
+  const targetRow = rows.find((r) => r.props['data-macro-model-version'] === target)
+  assert.equal(targetRow.props['data-macro-model-status'], 'active', 'target version becomes active')
+  assert.ok(!app.textOf(targetRow).includes('部署 / 回退到此版本'), 'new active row has no deploy/rollback button')
+  const oldActiveRow = rows.find((r) => r.props['data-macro-model-version'] === 'ys-macro-ft-20261218-064452')
+  assert.equal(oldActiveRow.props['data-macro-model-status'], 'archived', 'old active version becomes archived')
+  assert.ok(app.textOf(oldActiveRow).includes('部署 / 回退到此版本'), 'old active row now offers deploy/rollback')
+  depBtns = app.buttons().filter((b) => b.props['data-macro-model-deploy'])
+  assert.deepEqual(depBtns.map((b) => b.props['data-macro-model-deploy']).sort(), ['ys-macro-20261217-191405', 'ys-macro-ft-20261218-064452'].sort(), 'deploy buttons moved to archived versions')
+
+  // Failure: error shown, previous deploy/model data retained, buttons still usable.
+  app.setMacroDeployResponse({ ok: false, error: 'deploy busy' })
+  const failBtn = app.buttons().find((b) => b.props['data-macro-model-deploy'] === 'ys-macro-20261217-191405')
+  assert.ok(failBtn, 'another archived version still has a deploy button')
+  await failBtn.props.onClick({ preventDefault() {}, stopPropagation() {} })
+  await app.settle()
+  assertRenderClean(app.rt)
+  text = app.pageText()
+  assert.ok(text.includes('上线失败: deploy busy'), 'deploy failure shown')
+  assert.ok(text.includes('已上线：ys-macro-ft-20261217-191516'), 'previous deploy state retained after failure')
+  assert.equal(app.elementsOf('div').filter((el) => el.props['data-macro-model-version']).length, 3, 'macro model rows retained after failure')
+  assert.equal(app.buttons().filter((b) => b.props['data-macro-model-deploy']).length, 2, 'deploy buttons still present after failure')
+})
+
+test('预测状态（渲染）：低置信 / 等待 live / 版本切换 / 未上线 / 无 live 显示灰色非错误文案；真实 error 仍为错误', async () => {
+  const row = (key, reason, extra = {}) => ({
+    key, label: `${key.replace('USDT', '')}/USDT`, venue: 'binance', symbol: key.replace('USDT', ''),
+    madeAt: U_T0 - 60000, entryMs: U_T0, validUntilMs: U_T0 + 3600000, valid: false, modelVersion: 'ys-macro-ft-20261218-064452',
+    predictionId: `p-${key}`, direction: null, size: null, net: null, ...extra, reason,
+  })
+  const forecasts = [
+    row('BTCUSDT', 'low_confidence'),
+    row('ETHUSDT', 'awaiting_live'),
+    row('SOLUSDT', 'version_mismatch'),
+    row('BNBUSDT', 'deploy_inactive'),
+    row('XRPUSDT', 'no_live_forecast', { madeAt: null, entryMs: null, predictionId: null }),
+    row('ADAUSDT', 'no_forecast', { madeAt: null, entryMs: null, predictionId: null }),
+    row('DOGEUSDT', 'validation_error', { error: 'bad forecast payload' }),
+  ]
+  const app = createCockpitHarness()
+  app.setStatus(uBaseStatus({ engine: 'macro', config: { ...uBaseConfig(), engine: 'macro' }, forecasts, models: [] }))
+  await app.boot()
+  assertRenderClean(app.rt)
+  const text = app.pageText()
+  for (const label of ['低置信 · 不交易', '等待 live', '版本切换中 · 等待下一边界', '未上线', '等待 live 预测']) {
+    assert.ok(text.includes(label), `missing forecast status label ${JSON.stringify(label)}`)
+  }
+  const rows = app.elementsOf('tr')
+  const rowText = (key) => {
+    const tr = rows.find((item) => app.textOf(item).includes(key))
+    assert.ok(tr, `forecast row not found: ${key}`)
+    return app.textOf(tr)
+  }
+  const expectBenign = (key, label) => {
+    const t = rowText(key)
+    assert.ok(t.includes(label), `${key} should show ${label}`)
+    assert.ok(!t.includes('错误'), `${key} must not show a red error label`)
+    assert.ok(!t.includes('no_live_forecast') && !t.includes('low_confidence') && !t.includes('awaiting_live') && !t.includes('version_mismatch') && !t.includes('deploy_inactive'), `${key} should not print the raw benign reason`)
+  }
+  expectBenign('BTCUSDT', '低置信 · 不交易')
+  expectBenign('ETHUSDT', '等待 live')
+  expectBenign('SOLUSDT', '版本切换中 · 等待下一边界')
+  expectBenign('BNBUSDT', '未上线')
+  expectBenign('XRPUSDT', '等待 live 预测')
+  expectBenign('ADAUSDT', '等待 live 预测')
+  const errText = rowText('DOGEUSDT')
+  assert.ok(errText.includes('错误'), 'real error still shows the error label')
+  assert.ok(errText.includes('bad forecast payload'), 'real error details still shown')
+  assert.ok(source.includes("reason === 'low_confidence'") && source.includes("reason === 'version_mismatch'") && source.includes("reason === 'deploy_inactive'"), 'benign reason mappings present in source')
 })
