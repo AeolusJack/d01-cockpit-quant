@@ -2,6 +2,7 @@
 
 > 2026-12-18 · 桌面 1.0.56 起。相关：[YUANSHI-MACRO.md](YUANSHI-MACRO.md)（研究模型与 65% 目标）· [RELEASE-NOTES-v1.0.56.md](RELEASE-NOTES-v1.0.56.md) · [运行环境与回退](RUNTIME-COMPATIBILITY.md)。
 > 流程/字段/简化/实测的原始说明见 Project-YUANSHI 的 [`data/yuanxi-macro/LIVE.md`](https://github.com/AeolusJack/Project-YUANSHI/blob/feat/yuanshi-integration/data/yuanxi-macro/LIVE.md)；快照见 `data/yuanxi-macro/live_snapshot/`。
+> **2026-12-18 修复记录**：首轮 loop（19:14:52Z–06:44:15Z）因 live 边界 `entry_ms` 与 Binance `close_time` 差 1ms，live 预测一直为 0；同时 `--finetune-once` 会覆盖 `live/run.json`、旧的 refresh 警告不会被清除。已修复并在 06:44:22Z 重启新一轮 7 天 run（ends 2026-12-25T06:44:22Z），详见 [INCIDENT-2026-12-18-MACRO-LIVE.md](INCIDENT-2026-12-18-MACRO-LIVE.md)。以下“7 天 run”表格主要是首轮快照；新 run 的 warmup/当前值以 `state/yuanxi/macro/live/status.json` 与事故记录为准。
 
 **一句话：** 1.0.56 让宏观研究模型可以“上线”到它**自己的独立模拟账户**，并跑 7 天 UTC 边界模拟盘；达到经验门槛后可手动或自动做门控微调。它**不是**主 D-01 纸面账本、**不是**真实下单，也**不改变线上 171257**；warmup 是历史回放，当前权益为负（−6.59%），7 天最终结果还未知。
 
