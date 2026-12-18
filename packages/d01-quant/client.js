@@ -555,6 +555,13 @@ function createStore(initial) {
         const data = await postJson('config/save', Object.fromEntries(query))
         store.patch({ config: data.config ?? null, busy: null, error: null })
         window.dispatchEvent(new Event('d01:config'))
+        // Margin/leverage changes only edit config on the server; push them to
+        // OKX immediately when trading live, otherwise the next order can open
+        // at the exchange's stale/default leverage (e.g. 3x vs configured 20x).
+        const c = data.config
+        if (('leverage' in params || 'margin' in params) && c?.trading?.mode === 'live' && c?.trading?.liveEnabled) {
+          void applyVenue()
+        }
       } catch (error) {
         store.patch({ error: String(error?.message ?? error), busy: null })
       }

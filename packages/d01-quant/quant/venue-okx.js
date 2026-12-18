@@ -223,6 +223,22 @@ export async function marketOrder({ key, side, qty, reduceOnly = false, clientOr
   if (!sz) return { ok: false, error: `OKX 最小 ${spec.minSz} 张（约 ${(spec.minSz * spec.ctVal).toFixed(4)} ${spec.ccy}），当前分配不足` }
   const config = loadConfig()
   const mgnMode = config.margin?.mode === 'cross' ? 'cross' : 'isolated'
+  // Make sure the exchange-side leverage matches the configured leverage at the
+  // moment the order is sent. Changing leverage/universe mid-session only edits
+  // config; without this push a newly added symbol keeps its old/OKX-default
+  // leverage (e.g. AMZN opened at 3x while the local book assumed 20x).
+  // Only opening orders: reducing/closing must never be blocked by a leverage
+  // sync failure.
+  if (!reduceOnly) {
+    const desired = Math.max(1, Math.round(Number(config.margin?.leverage ?? 2)))
+    const capped = Math.min(desired, Number(spec.maxLever) || desired)
+    try {
+      const res = await setLeverage(key, capped, mgnMode)
+      if (!res?.ok) throw new Error('交易所未确认')
+    } catch (error) {
+      return { ok: false, error: `无法把 ${key} 杠杆设为 ${capped}x（${mgnMode}）：${String(error?.message ?? error).slice(0, 140)}` }
+    }
+  }
   const payload = {
     instId: instIdOf(key),
     tdMode: mgnMode,

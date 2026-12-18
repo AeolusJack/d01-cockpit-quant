@@ -1,3 +1,7 @@
+# 1.0.60
+
+- **杠杆同步修复**：用户 16:47 改杠杆 20x/量化池 20 品种；17:17 AMZN 开多实际 OKX 3x（保证金 2.6U、强平 175.71），本地按 20x 记（0.39U）。原因：改杠杆只写 config，启动时只对当时 4 品种下发 2x；AMZN 不在其中，OKX 默认 3x；AMZN 由**经典规则**开（macro 只覆盖 4 个币）。修复：marketOrder 每笔开仓前 setLeverage(config leverage, cap spec.maxLever)，失败不发单；reduceOnly 不受影响；UI 保存杠杆后自动 enue/apply。17:34 已 apply 20/20 品种（含 AMZN）；OKX 仓位 leverage=20，但旧仓保证金/强平不追溯（available 3.38、liq 175.71 → 经济上仍 3x）；要真正 20x 需平掉重开（未擅自平仓）。当前实盘 runId 47df…，AMZN long 0.03@260.13，1 open/0 closed，权益 5.983U；下一 20:00 full live 仅 4 币。
+
 # 1.0.59
 
 - **主动数据刷新（full）**：每个边界刷新 1h perp+spot 上下文；macro/aux/policy/full_extra 任一缺失或 >6h 自动重建（19 基础 Yahoo/FNG/稳定币/hashrate/FR → 额外 10 Yahoo + OI/多空/taker/DVOL）；force 传递；失败非致命旧缓存继续。实测 warmup ull_refresh：刷新 daily+full，但 4 个 1h perp 批内失败（429/超时，下一边界重试），首轮重建+warmup 约 4 分钟；macro_daily 17:04:44、full_extra 17:06:28 更新。loop 新 run pid 40192（09:02:13Z→12-25 09:02:13Z），warmup 656/176/eq 100,886.86/acc 59.15%/hc 66.39%@36.74%（历史回放，非样本外/非 65%）；实盘会话 runId 47df… 未变、0 订单。首次自动微调约 24 个新 outcomes 后（约 12-19 中午，状态驱动）；真实成交/滑点/手续费仍未回灌；7 天不自动续跑。
