@@ -102,8 +102,8 @@ test('元始 view tolerates the live status shape (gatePassed/promotable, upcomi
 test('统一模型效果面板按 kind/profiles 检测、按周期×持有展示，只读复用现有数据/按钮/轮询', () => {
   const has = (pattern, message) => assert.ok(pattern.test(source), message)
   // Detection: kind==='unified' or profiles; never assume models[0]; prefer the active unified version.
-  has(/m\.kind === 'unified' \|\| \(m\.profiles && typeof m\.profiles === 'object'\)/, 'unified models should be detected by kind or profiles')
-  has(/const unifiedModels = models\.filter\(isUnifiedModel\)/, 'unified models should be filtered out of the mixed models list')
+    has(/m\.kind === 'unified' \|\| \(m\.kind !== 'macro' && m\.profiles && typeof m\.profiles === 'object' && !Array\.isArray\(m\.profiles\)\)/, 'unified models should be detected by kind or non-array profiles (macro excluded)')
+    has(/const unifiedModels = unifiedList\.filter\(isUnifiedModel\)/, 'unified models should be filtered out of the non-macro unifiedList')
   has(/unifiedModels\.find\(\(m\) => m\.status === 'active'\) \?\? unifiedModels\[0\]/, 'prefer the active unified model, then the first unified one')
   assert.ok(!/const unified = models\[0\]/.test(source), 'unified must not assume models[0]')
   has(/else if \(unifiedEngine\)/, 'engine=yuanshi without a model should show the explicit empty state')
@@ -165,7 +165,7 @@ test('引擎显示 yuanshi 去重：旧 unified 仅为别名；运行/回退提�
   has(/engineKind \? chip\(`\$\{t\('cockpit\.yuanxi\.unified\.engine'\)\} \$\{engineKind\}`/, 'engine chip shows normalized yuanshi')
   has(/chip\(`\$\{t\('cockpit\.yuanxi\.unified\.engine'\)\} \$\{engineKind \|\| 'yuanshi'\}`, BRAND\)/, 'empty state shows the actual normalized engine')
   assert.ok(!/引擎 unified/.test(source), 'no hard-coded 引擎 unified label')
-  has(/m\.kind === 'unified' \|\| \(m\.profiles && typeof m\.profiles === 'object'\)/, 'model-family detection must stay unified/ys-unified-*')
+    has(/m\.kind === 'unified' \|\| \(m\.kind !== 'macro' && m\.profiles && typeof m\.profiles === 'object' && !Array\.isArray\(m\.profiles\)\)/, 'model-family detection must stay unified/ys-unified-* with macro excluded')
   has(/'cockpit\.yuanxi\.run\.engine\.yuanshi'/, 'yuanshi engine option')
   has(/'cockpit\.yuanxi\.run\.engine\.rules'/, 'rules engine option')
   has(/'cockpit\.yuanxi\.run\.engineNote'/, 'engine/version-prefix explanation')
@@ -624,6 +624,20 @@ const uMacroLiveStatus = (over = {}) => uMacroStatus({
   report: uMacroReport(), deploy: uMacroDeploy(), live: uMacroLiveInfo(), evolution: uMacroEvolution(), liveRunning: true,
   ...over,
 }, { running: false, pid: 4321 })
+// Macro model versions as exposed by yuanxi.status: models[] with kind:'macro' (or yuanxi.macroModels).
+const uMacroModels = () => [
+  { version: 'ys-macro-20261217-191405', kind: 'macro', source: 'macro', status: 'archived', parent: null, created_at: '2026-12-17T19:14:05+08:00', modelPath: 'models/ys-macro-20261217-191405/model.pt', profiles: ['4h', '8h', '12h', '24h'], gate: { passed: true, note: 'macro deploy/fine-tune gate' }, active: false },
+  { version: 'ys-macro-ft-20261217-191516', kind: 'macro', source: 'macro', status: 'archived', parent: 'ys-macro-20261217-191405', created_at: '2026-12-17T19:15:16+08:00', modelPath: 'models/ys-macro-ft-20261217-191516/model.pt', profiles: ['4h', '8h', '12h', '24h'], gate: { passed: true, note: 'macro deploy/fine-tune gate' }, active: false },
+  { version: 'ys-macro-ft-20261218-064452', kind: 'macro', source: 'macro', status: 'active', parent: 'ys-macro-ft-20261217-191516', created_at: '2026-12-18T06:44:52+08:00', modelPath: 'models/ys-macro-ft-20261218-064452/model.pt', profiles: ['4h', '8h', '12h', '24h'], gate: { passed: true, note: 'macro deploy/fine-tune gate' }, active: true },
+]
+const uMacroEngineStatus = (over = {}) => uBaseStatus({
+  engine: 'macro',
+  config: { ...uBaseConfig(), engine: 'macro' },
+  models: uMacroModels(),
+  macroModels: uMacroModels(),
+  service: { ...uBaseStatus().service, activeVersion: 'ys-macro-ft-20261218-064452' },
+  ...over,
+})
 
 test('统一模型效果（渲染）：旧 ys/mtf 状态不显示面板且不崩；engine=unified 无模型时显示明确空态', async () => {
   const app = createCockpitHarness()
@@ -1012,7 +1026,7 @@ test('运行设置（渲染）：保存 engine/fallbackEngine/autoFallback → P
   let fallbackSelect = byAria('select', '模型不可用时')
   let autoBox = byAria('input', '模型不可用时自动回退')
   assert.equal(engineSelect.props.value, 'yuanshi', 'engine draft defaults to yuanshi')
-  assert.deepEqual(engineSelect.children.map((o) => o.props.value), ['yuanshi', 'mtf', 'ys', 'rules'], 'engine options')
+  assert.deepEqual(engineSelect.children.map((o) => o.props.value), ['yuanshi', 'macro', 'mtf', 'ys', 'rules'], 'engine options include macro')
   assert.deepEqual(fallbackSelect.children.map((o) => o.props.value), ['rules', 'flat'], 'fallbackEngine options')
   assert.equal(fallbackSelect.props.value, 'rules')
   assert.equal(autoBox.props.checked, true, 'autoFallback defaults to true')
@@ -1078,7 +1092,8 @@ test('元始训练室接线：独立 3s/10s 轮询、start/stop body、研究预
   has(/cockpit\.yuanxi\.macro\.goal\.reached/, '65% target reached key')
   has(/cockpit\.yuanxi\.macro\.goal\.missed/, '65% target missed key')
   has(/65% 是目标，不是保证/, '65% is a target, not a guarantee')
-  has(/不改变线上 171257/, 'does not change live 171257')
+  has(/训练本身只写 state\/yuanxi\/macro\//, 'training itself only writes state/yuanxi/macro/')
+  has(/engine=macro 的主纸面\/实盘都使用部署模型/, 'engine=macro main paper/live uses the deployed model')
   has(/\(acc <= 1 \? acc \* 100 : acc\) >= 65/, '65% threshold is a measured comparison, not an assumption')
   for (const phase of ['fetching', 'training', 'validating', 'online', 'done', 'stopped', 'error', 'idle', 'running']) {
     assert.ok(zhKeys.has(`cockpit.yuanxi.macro.phase.${phase}`), `missing zh macro phase key: ${phase}`)
@@ -1102,8 +1117,8 @@ test('元始训练室（渲染）：空态含研究预览/65% 目标免责声明
   has('开始 4 小时长训')
   has('快速验证')
   has('K 线 / 时间 / 油 / 美元')
-  has('训练只写 state/yuanxi/macro/')
-  has('不改变线上 171257')
+  has('训练本身只写 state/yuanxi/macro/')
+  has('上线后（deploy active）训练室 / 元始宏观模拟盘与主引擎 engine=macro 的主纸面/实盘都使用部署模型')
   has('65% 是目标，不是保证')
   assert.ok(!text.includes('停止训练'), 'no stop button in empty state')
   assert.ok(app.elementsOf('div').some((el) => el.props['data-macro-card'] === 'true'), 'data-macro-card present')
@@ -1341,13 +1356,16 @@ test('上线与 7 天模拟盘（渲染）：旧 macro 无 deploy/live 字段兼
   let text = app.pageText()
   const has = (needle) => assert.ok(text.includes(needle), `missing ${JSON.stringify(needle)}\n--- page ---\n${text.slice(0, 5000)}`)
   has('上线与 7 天模拟盘')
-  has('当前未上线：线上仍是统一模型 171257')
+  has('当前未上线：deploy.active=false')
+  has('主引擎若为 engine=macro 将无宏观信号（不会用宏观模型下单）')
   has('独立研究账户')
   has('上线模型并启动 7 天模拟盘')
   has('微调模型（经验回放 + 门控）')
   has('尚无微调记录；模拟盘积累到 min-experience 后会在后台/手动触发')
-  has('宏观模拟盘是独立研究账户')
-  has('warmup 是历史回放（非实时）')
+  has('元始宏观模拟盘是独立研究账户')
+  has('主 D-01 在 engine=macro 时使用同一部署模型进行主纸面/实盘')
+  has('交易模式 paper 为纸面，live 且启用密钥才实盘')
+  has('warmup 是历史回放')
   has('不保证盈利')
   has('训练结果')
   assert.ok(app.elementsOf('div').some((el) => el.props['data-macro-live'] === 'true' && el.props['data-macro-deploy'] === 'true'), 'data-macro-live section present on the old shape')
@@ -1427,7 +1445,7 @@ test('上线与 7 天模拟盘（渲染）：已上线+运行中展示版本/阈
   has('holdout samples below minimum')
   assert.equal(app.elementsOf('div').filter((el) => el.props['data-evo-round'] === 'accepted').length, 2, 'two accepted rounds')
   assert.equal(app.elementsOf('div').filter((el) => el.props['data-evo-round'] === 'rejected').length, 2, 'two rejected rounds')
-  has('宏观模拟盘是独立研究账户')
+  has('元始宏观模拟盘是独立研究账户')
   has('不保证盈利')
   assert.ok(app.buttons().some((b) => app.textOf(b) === '停止模拟盘'), 'stop paper loop button')
   assert.ok(app.buttons().some((b) => app.textOf(b) === '下线并停止模拟盘'), 'undeploy button')
@@ -1546,4 +1564,142 @@ test('上线与 7 天模拟盘（渲染）：微调 POST finetune {}，显示 ac
   text = app.pageText()
   assert.ok(text.includes('微调失败: finetune busy'), 'finetune error shown')
   assert.ok(text.includes('训练结果'), 'old report/status data retained after finetune error')
+})
+
+test('模型版本（渲染）：engine=macro 时宏观版本组显示 3 个 ys-macro 版本/当前部署/归档/父版本/创建时间/profiles/门控，无晋升/回退/拒绝按钮', async () => {
+  const app = createCockpitHarness()
+  app.setStatus(uMacroEngineStatus())
+  await app.boot()
+  assertRenderClean(app.rt)
+  const text = app.pageText()
+  const has = (needle) => assert.ok(text.includes(needle), `missing ${JSON.stringify(needle)}\n--- page ---\n${text.slice(0, 8000)}`)
+  has('模型版本')
+  has('宏观研究模型 · 主引擎当前部署')
+  has('宏观研究模型')
+  has('主 D-01 在 engine=macro 时使用当前部署版本进行主纸面 / 实盘')
+  has('独立元始宏观模拟盘也使用同一部署模型')
+  has('交易模式为 paper 时是纸面，live 且启用密钥才实盘')
+  has('部署 / 晋升由训练室「上线 / 微调」与独立 holdout 门控管理')
+  has('ys-macro-20261217-191405')
+  has('ys-macro-ft-20261217-191516')
+  has('ys-macro-ft-20261218-064452')
+  has('active · 当前部署')
+  has('archived · 归档')
+  has('父版本 ys-macro-ft-20261217-191516')
+  has('父版本 —')
+  has('创建时间 ')
+  has('profiles 4h / 8h / 12h / 24h')
+  has('门控: macro deploy/fine-tune gate')
+  const macroGroup = app.elementsOf('div').find((el) => el.props['data-macro-models'] === 'true')
+  assert.ok(macroGroup, 'data-macro-models group present')
+  assert.equal(macroGroup.props['data-macro-models-engine'], 'macro', 'macro group knows the active engine')
+  const macroRows = app.elementsOf('div').filter((el) => el.props['data-macro-model-version'])
+  assert.deepEqual(macroRows.map((r) => r.props['data-macro-model-version']), ['ys-macro-20261217-191405', 'ys-macro-ft-20261217-191516', 'ys-macro-ft-20261218-064452'], 'macro models rendered in order, deduped across macroModels + models')
+  assert.equal(macroRows.length, 3, 'exactly three macro versions')
+  assert.equal(macroRows[0].props['data-macro-model-status'], 'archived')
+  assert.equal(macroRows[1].props['data-macro-model-status'], 'archived')
+  assert.equal(macroRows[2].props['data-macro-model-status'], 'active')
+  for (const row of macroRows) {
+    const rowText = app.textOf(row)
+    assert.ok(!rowText.includes('回退'), 'macro row has no rollback action')
+    assert.ok(!rowText.includes('晋升'), 'macro row has no promote action')
+    assert.ok(!rowText.includes('拒绝'), 'macro row has no reject action')
+  }
+  const actionTexts = app.buttons().map((b) => app.textOf(b))
+  assert.ok(!actionTexts.includes('回退'), 'no rollback button for macro models')
+  assert.ok(!actionTexts.includes('晋升'), 'no promote button for macro models')
+  assert.ok(!actionTexts.includes('拒绝'), 'no reject button for macro models')
+  assert.ok(!text.includes('统一模型效果'), 'unified effect card hidden for engine=macro')
+  assert.ok(!text.includes('尚无统一模型'), 'no unified empty-state card for engine=macro')
+  assert.ok(!text.includes('当前为经典规则策略引擎'), 'no rules banner for engine=macro')
+  assert.ok(text.includes('ys-macro-ft-20261218-064452'), 'deployed macro version is visible')
+
+  // Even if a residual unified model lingers in models[], engine=macro must not show the unified effect card.
+  app.setStatus(uMacroEngineStatus({ models: [uModelA(), ...uMacroModels()], macroModels: [] }))
+  await app.refresh()
+  assertRenderClean(app.rt)
+  assert.ok(!app.pageText().includes('统一模型效果'), 'unified effect stays hidden under engine=macro with a residual unified model')
+  assert.equal(app.elementsOf('div').filter((el) => el.props['data-macro-model-version']).length, 3, 'macro rows still rendered')
+})
+
+test('模型版本（渲染）：yuanxi.macroModels 单独字段与 models[].kind=macro 合并去重；统一模型列表原逻辑不变，宏观项无操作按钮', async () => {
+  const app = createCockpitHarness()
+  app.setStatus(uBaseStatus({
+    engine: 'yuanshi',
+    models: [uOldYs(), uModelA(), ...uMacroModels().slice(-1)],
+    macroModels: uMacroModels(),
+  }))
+  await app.boot()
+  assertRenderClean(app.rt)
+  const text = app.pageText()
+  const has = (needle) => assert.ok(text.includes(needle), `missing ${JSON.stringify(needle)}\n--- page ---\n${text.slice(0, 8000)}`)
+  has('统一模型效果')
+  has('active · 生效中')
+  has('ys-unified-20261218-a')
+  has('ys-macro-20261217-191405')
+  has('ys-macro-ft-20261217-191516')
+  has('ys-macro-ft-20261218-064452')
+  has('父版本 ys-macro-ft-20261217-191516')
+  has('宏观研究模型')
+  has('主 D-01 在 engine=macro 时使用当前部署版本进行主纸面 / 实盘')
+  const macroRows = app.elementsOf('div').filter((el) => el.props['data-macro-model-version'])
+  assert.equal(macroRows.length, 3, 'macroModels + models[kind=macro] merged and deduped to 3')
+  for (const row of macroRows) {
+    const rowText = app.textOf(row)
+    assert.ok(!rowText.includes('回退'), 'macro row has no rollback action')
+    assert.ok(!rowText.includes('晋升'), 'macro row has no promote action')
+    assert.ok(!rowText.includes('拒绝'), 'macro row has no reject action')
+  }
+  // Non-macro models still use the original unified list / actions logic.
+  const unifiedRow = app.elementsOf('div').find((el) => !el.props['data-macro-model-version'] && app.textOf(el).includes('ys-unified-20261218-a') && app.textOf(el).includes('active · 生效中'))
+  assert.ok(unifiedRow, 'unified model row still rendered by the original list logic')
+})
+
+test('引擎 macro（渲染）：下拉含 macro 选项与文案，切换并保存 POST engine=macro；同步草稿后统一模型卡隐藏、无 rules 误报', async () => {
+  const app = createCockpitHarness()
+  app.setStatus(uBaseStatus({ models: [uModelA()] }))
+  await app.boot()
+  assertRenderClean(app.rt)
+  const byAria = (type, label) => {
+    const el = app.elementsOf(type).find((item) => item.props['aria-label'] === label)
+    assert.ok(el, `missing ${type}[aria-label=${label}]\n--- page ---\n${app.pageText().slice(0, 4000)}`)
+    return el
+  }
+  let engineSelect = byAria('select', '运行引擎')
+  assert.deepEqual(engineSelect.children.map((o) => o.props.value), ['yuanshi', 'macro', 'mtf', 'ys', 'rules'], 'engine options include macro')
+  const macroOpt = engineSelect.children.find((o) => o.props.value === 'macro')
+  assert.equal(app.textOf(macroOpt), 'macro · 元始宏观模型（当前部署）', 'macro engine option label')
+  let text = app.pageText()
+  assert.ok(text.includes('macro 使用元始训练室部署的 ys-macro-ft-*'), 'engine note explains macro deploy source')
+  assert.ok(text.includes('与独立元始宏观模拟盘共用'), 'engine note explains shared deployed model')
+  assert.ok(text.includes('不写入 unified registry'), 'engine note says macro is not in the unified registry')
+  assert.ok(text.includes('统一模型效果'), 'starts on yuanshi with a unified model')
+
+  engineSelect.props.onChange({ target: { value: 'macro' } })
+  await app.settle()
+  engineSelect = byAria('select', '运行引擎')
+  assert.equal(engineSelect.props.value, 'macro', 'macro engine is accepted by draft normalization')
+  const before = app.requests.length
+  const saveBtn = app.buttons().find((b) => app.textOf(b) === '保存运行设置')
+  assert.ok(saveBtn, 'save runtime settings button')
+  await saveBtn.props.onClick({ preventDefault() {}, stopPropagation() {} })
+  await app.settle()
+  assertRenderClean(app.rt)
+  const posts = app.requests.slice(before).filter((r) => r.method === 'POST' && r.route === '/d01/api/yuanxi/config')
+  assert.equal(posts.length, 1, 'one config POST')
+  assert.deepEqual(posts[0].body, { engine: 'macro', fallbackEngine: 'rules', autoFallback: true }, 'engine=macro saved through yuanxi config')
+
+  // Server echoes engine=macro + macro model versions.
+  app.setStatus(uMacroEngineStatus())
+  await app.refresh()
+  assertRenderClean(app.rt)
+  engineSelect = byAria('select', '运行引擎')
+  assert.equal(engineSelect.props.value, 'macro', 'engine draft synced to macro from status.config.engine')
+  text = app.pageText()
+  assert.ok(text.includes('引擎 macro'), 'status header engine chip shows macro')
+  assert.ok(text.includes('active · 当前部署'), 'macro deploy version shown as active')
+  assert.ok(text.includes('ys-macro-ft-20261218-064452'), 'deployed macro version visible')
+  assert.ok(!text.includes('统一模型效果'), 'unified effect card hidden after switching to engine=macro')
+  assert.ok(!text.includes('尚无统一模型'), 'no unified empty-state card for macro')
+  assert.ok(!text.includes('当前为经典规则策略引擎'), 'no rules banner for macro')
 })

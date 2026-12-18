@@ -396,14 +396,16 @@ async function startPaper() {
   const config = loadConfig()
   const cfg = resolveYuanxiConfig(config)
   const engineRaw = opt('engine', 'yuanshi')
-  // Canonical engine ids: yuanshi | mtf | ys | rules. Legacy 'unified' is an
-  // alias of 'yuanshi' (the unified model family keeps `ys-unified-*` versions).
+  // Canonical engine ids: yuanshi | macro | mtf | ys | rules. Legacy 'unified'
+  // is an alias of 'yuanshi' (the unified model family keeps `ys-unified-*`
+  // versions). 'macro' trades the deployed YS-Macro live model (ys-macro-*).
   const engine = engineRaw === 'unified' || engineRaw === 'yuanshi' ? 'yuanshi'
     : engineRaw === 'mtf' ? 'mtf'
       : engineRaw === 'ys' ? 'ys'
         : engineRaw === 'rules' ? 'rules'
-          : null
-  if (!engine) throw new Error(`不支持的 engine ${engineRaw}；可用：yuanshi（旧别名 unified）/ mtf / ys / rules`)
+          : engineRaw === 'macro' ? 'macro'
+            : null
+  if (!engine) throw new Error(`不支持的 engine ${engineRaw}；可用：yuanshi（旧别名 unified）/ macro / mtf / ys / rules`)
   const timeframeOpt = opt('timeframe', 'auto')
   // Automatic fastest-active-profile selection applies to the model families
   // that have an active map: yuanshi (unified) and mtf. ys/rules have no auto.
@@ -433,9 +435,10 @@ async function startPaper() {
   if (config.trading?.mode === 'live') {
     throw new Error('当前 config.trading.mode=live；一键纸面脚本不会接管实盘。请先把模式改回 paper，或使用 D-01 面板。')
   }
-  // engine=rules is the classic D-01 strategy path: no model service, no
-  // training and no active model are required; the runner starts as usual.
-  if (engine !== 'rules') await startService()
+  // engine=rules is the classic D-01 strategy path and engine=macro trades the
+  // already-running macro live loop: neither needs the YUANSHI model service,
+  // training or an active yS/MTF model. The runner starts as usual.
+  if (engine !== 'rules' && engine !== 'macro') await startService()
   await stopRunner()
   if (engine === 'yuanshi') {
     const unifiedModule = await import('../packages/d01-quant/quant/yuanxi/unified.js')
@@ -545,6 +548,14 @@ async function startPaper() {
   } else if (engine === 'rules') {
     saveConfig({ universe: tradeUniverse, yuanxi: { enabled: true, engine: 'rules', mode: opt('mode', 'primary') === 'advisory' ? 'advisory' : 'primary', baseUrl } })
     console.log('配置：engine=rules（经典 D-01 规则策略；不调用模型、不训练、不要求 active 模型）。runner 照常启动。')
+  } else if (engine === 'macro') {
+    // Main engine = deployed YUANSHI-Macro model. No training, no manual
+    // refresh, no local model service: the 7-day macro live loop (separate
+    // process) writes live/forecasts.jsonl at UTC 4h/8h/12h/24h boundaries and
+    // D-01 reads source='live', high-confidence rows via the macro adapter.
+    saveConfig({ universe: tradeUniverse, yuanxi: { enabled: true, engine: 'macro', timeframe, horizonBars, mode: opt('mode', 'primary') === 'advisory' ? 'advisory' : 'primary', baseUrl } })
+    const cfgNow = resolveYuanxiConfig(loadConfig())
+    console.log(`配置：engine=macro（元始宏观 live 预测；timeframe=${timeframe} horizonBars=${horizonBars} mode=${cfgNow.mode}）。不训练/不手工刷新：使用已部署的 ys-macro-* 模型与正在运行的 macro live loop；live 只在 UTC 4h/8h/12h/24h 边界写预测。runner 照常启动。`)
   } else {
     saveConfig({ universe: tradeUniverse, yuanxi: { enabled: true, engine: 'ys', mode: opt('mode', 'primary') === 'advisory' ? 'advisory' : 'primary', baseUrl } })
     console.log('配置：engine=ys（1h bar → 8h 持有，43 因子）。runner 会在下一个预窗口产生信号；未到窗口时保持空仓/现有仓位由止损管理。')
@@ -568,8 +579,8 @@ async function startPaper() {
     pid: runner.pid,
     startedAt: new Date().toISOString(),
     engine,
-    timeframe: engine === 'mtf' ? timeframe : null,
-    horizonBars: engine === 'mtf' ? horizonBars : 8,
+    timeframe: engine === 'mtf' || engine === 'macro' ? timeframe : null,
+    horizonBars: engine === 'mtf' || engine === 'macro' ? horizonBars : 8,
     goals,
     paperOnly: true,
   }, null, 2))

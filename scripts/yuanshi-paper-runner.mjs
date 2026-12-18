@@ -36,6 +36,10 @@ function sleep(ms) { return new Promise(resolve => setTimeout(resolve, ms)) }
 
 function defaultTickSeconds(config) {
   const yx = resolveYuanxiConfig(config)
+  // engine=macro reads the deployed live forecast file for a UTC 4h/8h/12h/24h
+  // slot: 20s ticks keep the runner responsive around the boundary + grace
+  // window without hammering the macro state files (mtime/size cached).
+  if (yx.engine === 'macro') return 20
   if (yx.engine !== 'mtf') return 60
   if (yx.timeframe === '3m' || yx.timeframe === '5m') return 15
   if (yx.timeframe === '15m') return 20

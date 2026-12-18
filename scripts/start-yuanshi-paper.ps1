@@ -1,5 +1,5 @@
 ﻿param(
-  [ValidateSet('yuanshi', 'unified', 'mtf', 'ys', 'rules')][string]$Engine = 'yuanshi',
+  [ValidateSet('yuanshi', 'unified', 'macro', 'mtf', 'ys', 'rules')][string]$Engine = 'yuanshi',
   [string]$Timeframe = 'auto',
   [int]$HorizonBars = 1,
   [double]$ProfitPct = 2,
@@ -48,11 +48,13 @@ $argsList = @(
 if ($Engine -ne 'rules') {
   $argsList += @('--timeframe', $Timeframe, '--horizon', "$HorizonBars")
 }
-# Symbols / history bars / force-train only apply to model engines.
-if ($Engine -eq 'yuanshi' -or $Engine -eq 'unified' -or $Engine -eq 'mtf') {
+# Symbols / history bars / force-train only apply to model engines. engine=macro
+# trades the deployed macro live model: no force-train (the macro loop trains
+# itself via its own 7-day schedule and the training room).
+if ($Engine -eq 'yuanshi' -or $Engine -eq 'unified' -or $Engine -eq 'mtf' -or $Engine -eq 'macro') {
   if ($Symbols) { $argsList += @('--symbols', $Symbols) }
   if ($HistoryBars -gt 0) { $argsList += @('--bars', "$HistoryBars") }
-  if ($ForceTrain) { $argsList += '--force-train' }
+  if ($ForceTrain -and $Engine -ne 'macro') { $argsList += '--force-train' }
 }
 if ($TickSeconds -gt 0) { $argsList += @('--tick-seconds', "$TickSeconds") }
 & $node @argsList

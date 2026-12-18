@@ -1,0 +1,705 @@
+/**
+ * YUANSHI-Macro main-engine adapter (engine='macro').
+ *
+ * The 7-day macro training room (tools/yuanshi_macro/live.py) runs a separate
+ * research loop and writes its live predictions to
+ *   <stateDir>/yuanxi/macro/live/forecasts.jsonl   (source='live' | 'warmup')
+ * plus deploy.json, live/status.json, report.json and models/*.pt.
+ *
+ * This module is the read-only bridge that lets D-01's MAIN paper/live engine
+ * trade the deployed macro model (`ys-macro-*` / `ys-macro-ft-*`) at the UTC
+ * 4h/8h/12h/24h boundaries:
+ *   - ONLY `source==='live'` rows are eligible; warmup rows (historical replay)
+ *     are never used for main trading.
+ *   - a live row is eligible only when `deploy.active===true`, its profile
+ *     matches `${cfg.timeframe}|${cfg.horizonBars}`, its `entryMs` is exactly
+ *     `slotStart - 1` (live.py uses Binance close_time = boundary - 1ms), it
+ *     was generated (`ts`) by now, it has not expired (+ cfg.graceMs), and it
+ *     is high-confidence: `highConf===true` AND `confidence >= deploy.threshold`.
+ *   - low-confidence / missing / expired rows produce NO signal (the covered
+ *     symbols stay in `staleKeys`; D-01's stalePolicy decides flatten/hold).
+ *
+ * It never writes macro files and never talks to the model service; the macro
+ * loop owns all of them. `models` / `macroModels` are display-only version
+ * records (kind='macro'); promote/reject/rollback stay with the training room.
+ */
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
+import { join } from 'node:path'
+import { stateDir } from '../paths.js'
+import { convictionFromSize } from './protocol.js'
+import { mtfTimeframeMs, MTF_SYMBOLS } from './mtf-collector.js'
+
+const BASE_PROFILES = Object.freeze(['4h', '8h', '12h', '24h'])
+const MACRO_BASE = Object.freeze(['BTC', 'ETH', 'SOL', 'BNB'])
+const MAX_MEANINGFUL_ABS_SIZE = 0.6
+
+// Module-level cache of the parsed live forecast rows; keyed by file mtime+size
+// so status (every 15s) and tick (60s) do not re-read/re-parse a ~300KB+ file
+// when nothing changed. A half-written/truncated JSON line disables caching for
+// that read so the next call re-reads.
+const RUNTIME = {
+  forecasts: { file: null, mtimeMs: 0, size: 0, rows: null },
+  lastError: null,
+}
+
+/** Test hook: forget the parsed-forecast cache. */
+export function resetMacroRuntimeForTests() {
+  RUNTIME.forecasts = { file: null, mtimeMs: 0, size: 0, rows: null }
+  RUNTIME.lastError = null
+}
+
+/** Read-only macro state paths (D-01 stateDir() + yuanxi/macro). */
+export function macroPaths() {
+  const macroDir = join(stateDir(), 'yuanxi', 'macro')
+  const liveDir = join(macroDir, 'live')
+  return {
+    macroDir,
+    deploy: join(macroDir, 'deploy.json'),
+    report: join(macroDir, 'report.json'),
+    evolution: join(macroDir, 'evolution.json'),
+    modelsDir: join(macroDir, 'models'),
+    liveDir,
+    forecasts: join(liveDir, 'forecasts.jsonl'),
+    liveStatus: join(liveDir, 'status.json'),
+    liveRun: join(liveDir, 'run.json'),
+    liveLedger: join(liveDir, 'ledger.json'),
+  }
+}
+
+function readJsonSafe(file) {
+  try {
+    if (!existsSync(file)) return { value: null, error: null }
+    const text = readFileSync(file, 'utf8').replace(/^\uFEFF/, '')
+    if (!text.trim()) return { value: null, error: null }
+    const value = JSON.parse(text)
+    return { value: value && typeof value === 'object' ? value : null, error: null }
+  } catch (error) {
+    return { value: null, error: String(error?.message ?? error).slice(0, 180) }
+  }
+}
+
+const readDeploy = paths => readJsonSafe(paths.deploy).value
+const readLiveStatus = paths => readJsonSafe(paths.liveStatus).value
+const readReport = paths => readJsonSafe(paths.report).value
+
+/** Parse live/forecasts.jsonl; returns {rows, error}. Missing file -> empty rows. */
+function loadForecastRows(paths) {
+  let stat = null
+  try {
+    stat = statSync(paths.forecasts)
+  } catch {
+    return { rows: [], error: null }
+  }
+  const cached = RUNTIME.forecasts
+  if (cached.rows && cached.file === paths.forecasts && cached.mtimeMs === stat.mtimeMs && cached.size === stat.size) {
+    return { rows: cached.rows, error: null }
+  }
+  try {
+    const text = readFileSync(paths.forecasts, 'utf8').replace(/^\uFEFF/, '')
+    const rows = []
+    let incomplete = false
+    for (const line of text.split(/\r?\n/)) {
+      const trimmed = line.trim()
+      if (!trimmed) continue
+      try {
+        const row = JSON.parse(trimmed)
+        if (row && typeof row === 'object') rows.push(row)
+      } catch {
+        // A line still being appended: skip it and do not cache this read.
+        incomplete = true
+      }
+    }
+    if (!incomplete) RUNTIME.forecasts = { file: paths.forecasts, mtimeMs: stat.mtimeMs, size: stat.size, rows }
+    return { rows, error: null }
+  } catch (error) {
+    return { rows: [], error: `cannot read live/forecasts.jsonl: ${String(error?.message ?? error).slice(0, 160)}` }
+  }
+}
+
+function normalizeProfiles(profiles) {
+  const raw = Array.isArray(profiles) ? profiles : []
+  const list = raw
+    .map(item => String(item ?? '').split('|')[0].trim())
+    .filter(tf => tf && MTF_TIMEFRAMES_SAFE.includes(tf))
+  const unique = [...new Set(list)]
+  return unique.length ? unique : [...BASE_PROFILES]
+}
+
+const MTF_TIMEFRAMES_SAFE = Object.freeze(['3m', '5m', '15m', '1h', '4h', '8h', '12h', '24h'])
+
+/** Covered D-01 instruments: BTC/ETH/SOL/BNB perps (same filter as mtfTargets). */
+export function macroTargets(defs = []) {
+  const out = []
+  const seen = new Set()
+  for (const def of defs ?? []) {
+    if (!def || def.kind === 'index' || def.market === 'cn') continue
+    const symbol = String(def.symbol ?? def.key ?? '').toUpperCase()
+    const match = /^([A-Z0-9]+)USDT$/.exec(symbol)
+    if (!match || !MTF_SYMBOLS.includes(match[1])) continue
+    const key = String(def.key ?? symbol)
+    if (seen.has(key)) continue
+    seen.add(key)
+    out.push({ key, symbol: match[1], label: def.label ?? match[1], venue: 'binance' })
+  }
+  return out
+}
+
+function errorMessage(code, { tf, H, profileKey, profiles } = {}) {
+  switch (code) {
+    case 'macro_not_deployed': return '元始宏观模型尚未部署（deploy.json 缺失）；请先在训练室上线部署模型'
+    case 'macro_inactive': return '元始宏观模型已下线（deploy.active=false）；请先在训练室重新上线'
+    case 'macro_horizon_unsupported': return `engine=macro 仅支持 horizonBars=1（当前 ${H}）；live loop 只产出 |1 预测`
+    case 'macro_profile_not_deployed': return `当前周期 ${profileKey ?? tf} 不在部署 profiles（${(profiles ?? []).join('/')}）中；请改用已部署周期或重新部署`
+    case 'macro_forecasts_unreadable': return '元始宏观 live/forecasts.jsonl 不可读；本轮无信号'
+    default: return null
+  }
+}
+
+/**
+ * Core slot evaluation shared by prepareMacro() and macroStatusView().
+ * Pure read-only; no writes, no service calls.
+ */
+function evaluateMacro({ cfg = {}, defs = [], now = Date.now() } = {}) {
+  const nowMs = Number.isFinite(Number(now)) ? Number(now) : Date.now()
+  const targets = macroTargets(defs)
+  const covered = new Set(targets.map(t => t.key))
+  const paths = macroPaths()
+  const tf = String(cfg?.timeframe ?? '12h')
+  const H = Number.isFinite(Number(cfg?.horizonBars)) ? Math.max(1, Math.round(Number(cfg.horizonBars))) : 1
+  const graceMs = Number.isFinite(Number(cfg?.graceMs)) ? Math.max(0, Number(cfg.graceMs)) : 0
+  const profileKey = `${tf}|${H}`
+  let tfMs = null
+  try { tfMs = mtfTimeframeMs(tf) } catch { tfMs = null }
+  const span = tfMs !== null ? tfMs * H : null
+  const slot = span !== null ? Math.floor(nowMs / span) * span : null
+
+  const deploy = readDeploy(paths)
+  const liveStatus = readLiveStatus(paths)
+  const report = readReport(paths)
+  const profiles = normalizeProfiles(deploy?.profiles)
+  const thresholdRaw = Number(deploy?.threshold)
+  const threshold = Number.isFinite(thresholdRaw) ? thresholdRaw : 0.05
+
+  let errorCode = null
+  let rowsError = null
+  const signals = new Map()
+  const details = new Map()
+  let liveRowCount = 0
+  let slotLiveRows = 0
+
+  if (tfMs === null) errorCode = 'macro_profile_not_deployed'
+  else if (!deploy) errorCode = 'macro_not_deployed'
+  else if (deploy.active !== true) errorCode = 'macro_inactive'
+  else if (H !== 1) errorCode = 'macro_horizon_unsupported'
+  else if (!profiles.includes(tf)) errorCode = 'macro_profile_not_deployed'
+
+  if (errorCode === null) {
+    const loaded = loadForecastRows(paths)
+    rowsError = loaded.error
+    if (rowsError) errorCode = 'macro_forecasts_unreadable'
+    else {
+      // Pick the newest eligible live row per base symbol. Warmup rows, other
+      // profiles, other slots, low-confidence rows and not-yet-made/expired rows
+      // are skipped here and never become signals.
+      const best = new Map()
+      for (const row of loaded.rows) {
+        if (!row || row.source !== 'live') continue
+        liveRowCount += 1
+        const rawSymbol = String(row.symbol ?? '').toUpperCase()
+        const base = rawSymbol.replace(/USDT$/, '')
+        if (!MACRO_BASE.includes(base)) continue
+        const rowProfile = String(row.profile ?? '')
+        if (!(rowProfile === profileKey || rowProfile === tf)) continue
+        const entryMs = Number(row.entryMs)
+        if (!Number.isFinite(entryMs)) continue
+        const tsMs = Date.parse(String(row.ts ?? ''))
+        if (!Number.isFinite(tsMs)) continue
+        if (entryMs === slot - 1) slotLiveRows += 1
+        if (entryMs !== slot - 1) continue
+        if (nowMs < tsMs) continue
+        let validUntilMs = Number(row.validUntilMs)
+        if (!Number.isFinite(validUntilMs)) validUntilMs = slot + span
+        if (!(nowMs < validUntilMs + graceMs)) continue
+        if (row.highConf !== true) continue
+        const confidence = Number(row.confidence)
+        if (!Number.isFinite(confidence) || confidence < threshold - 1e-9) continue
+        const prob = Number(row.prob)
+        if (!Number.isFinite(prob)) continue
+        let direction = row.direction === 'long' || row.direction === 'short'
+          ? row.direction
+          : (prob > 0.5 ? 'long' : prob < 0.5 ? 'short' : 'flat')
+        if (direction !== 'long' && direction !== 'short') continue
+        const version = String(row.version || row.modelVersion || deploy.version || '')
+        const candidate = {
+          base, tsMs, entryMs, validUntilMs, confidence, prob, direction, version,
+          highConf: true, raw: row,
+        }
+        const previous = best.get(base)
+        if (!previous || tsMs > previous.tsMs || (tsMs === previous.tsMs && confidence >= previous.confidence)) best.set(base, candidate)
+      }
+
+      for (const target of targets) {
+        const c = best.get(target.symbol)
+        if (!c) continue
+        const sign = c.direction === 'long' ? 1 : -1
+        // size: 0.30 (barely high-conf) .. 0.60 (confidence 0.50). Model risk
+        // bias + D-01 risk kernel still apply downstream.
+        const absSize = Math.min(MAX_MEANINGFUL_ABS_SIZE, Math.max(0.3, 0.3 + 0.6 * c.confidence))
+        const size = sign * absSize
+        const conviction = convictionFromSize(size)
+        const net = sign * conviction
+        const modelNet = sign * (2 * c.confidence)
+        const predictionId = `macro_${tf}_${slot}_${c.base}`
+        const validUntilMs = slot + span + graceMs
+        const forecast = {
+          schema: 'yuanshi.forecast.v1',
+          prediction_id: predictionId,
+          model_version: c.version,
+          entry_ms: slot,
+          exit_ms: slot + span,
+          made_at: c.tsMs,
+          late: false,
+          venue: 'binance',
+          symbol: c.base,
+          direction: c.direction,
+          size,
+          net,
+          up: c.prob,
+          down: 1 - c.prob,
+          confidence: c.confidence,
+          prob: c.prob,
+          highConf: true,
+          threshold,
+          threshold_used: Number.isFinite(Number(c.raw.thresholdUsed)) ? Number(c.raw.thresholdUsed) : threshold,
+          timeframe: tf,
+          horizon_bars: H,
+          source: 'macro_live',
+        }
+        const signal = {
+          forecast,
+          direction: c.direction,
+          conviction,
+          net,
+          size,
+          modelNet,
+          modelVersion: c.version,
+          predictionId,
+          entryMs: slot,
+          validUntilMs,
+          late: false,
+          confidence: c.confidence,
+          profile: profileKey,
+          source: 'macro_live',
+        }
+        signals.set(target.key, signal)
+        details.set(target.key, { ...c, signal, predictionId, validUntilMs })
+      }
+    }
+  }
+
+  const staleKeys = targets.filter(t => !signals.has(t.key)).map(t => t.key)
+  const error = errorCode ? errorMessage(errorCode, { tf, H, profileKey, profiles }) : null
+  const status = {
+    enabled: true,
+    engine: 'macro',
+    activeVersion: deploy?.version ?? null,
+    deployed: Boolean(deploy && deploy.active === true),
+    loopRunning: Boolean(liveStatus?.running),
+    liveState: liveStatus?.state ?? null,
+    timeframe: tf,
+    horizonBars: H,
+    profile: profileKey,
+    slot,
+    nextEntryMs: slot !== null ? slot + span : null,
+    readyAt: slot !== null ? slot + graceMs : null,
+    threshold,
+    profiles,
+    liveForecasts: liveRowCount,
+    slotLiveForecasts: slotLiveRows,
+    stalePolicy: cfg?.stalePolicy ?? null,
+    lastError: error ?? rowsError ?? null,
+  }
+  if (rowsError && !errorCode) status.lastError = rowsError
+  if (errorCode) status.errorCode = errorCode
+
+  return {
+    nowMs, targets, covered, deploy, liveStatus, report, profiles, threshold, tf, H, tfMs, span, slot, graceMs,
+    profileKey, signals, details, staleKeys, error, errorCode, rowsError, status, paths,
+  }
+}
+
+/**
+ * Prepare macro signals for the main engine. Shape matches provider.prepareYuanxi:
+ * `{enabled, mode, engine:'macro', venue:'binance', covered, signals, staleKeys,
+ *   neverSeen, status, error?}`.
+ *
+ * No signal (not deployed / inactive / wrong profile or horizon / low
+ * confidence / before `ts` / expired / no live row) => signals empty, all
+ * targets in staleKeys; covered still contains all 4 crypto targets so the
+ * provider's applySignalFallback + stalePolicy decide what happens.
+ */
+export function prepareMacro({ cfg = {}, defs = [], now = Date.now() } = {}) {
+  try {
+    const ev = evaluateMacro({ cfg, defs, now })
+    RUNTIME.lastError = ev.error
+    const result = {
+      enabled: true,
+      mode: cfg.mode,
+      engine: 'macro',
+      venue: 'binance',
+      covered: ev.covered,
+      signals: ev.signals,
+      staleKeys: ev.staleKeys,
+      neverSeen: new Set(),
+      status: ev.status,
+    }
+    if (ev.error) result.error = ev.error
+    return result
+  } catch (error) {
+    RUNTIME.lastError = `YUANSHI-Macro 异常：${String(error?.message ?? error).slice(0, 200)}`
+    let slot = null
+    try { const span = mtfTimeframeMs(cfg?.timeframe ?? '12h') * (Number(cfg?.horizonBars) || 1); slot = Math.floor(Number(now) / span) * span } catch { /* ignore */ }
+    return {
+      enabled: true,
+      mode: cfg.mode,
+      engine: 'macro',
+      venue: 'binance',
+      covered: new Set(),
+      signals: new Map(),
+      staleKeys: [],
+      neverSeen: new Set(),
+      error: RUNTIME.lastError,
+      status: {
+        enabled: true, engine: 'macro', activeVersion: null, deployed: false, loopRunning: false, liveState: null,
+        timeframe: cfg?.timeframe ?? null, horizonBars: cfg?.horizonBars ?? null, nextEntryMs: slot !== null ? slot : null,
+        lastError: RUNTIME.lastError,
+      },
+    }
+  }
+}
+
+/**
+ * Display-only macro version records. Never routed through the unified/MTF
+ * registry promote/rollback.
+ *
+ * - baseline: report.json.version -> models/model.pt (parent null)
+ * - fine-tunes: models/ft-<stamp>.pt -> ys-macro-ft-<stamp> (parent = baseline)
+ * - the currently deployed version/modelPath is always included (even if its
+ *   file is missing from modelsDir)
+ * - best.pt / last.pt are aliases and are NOT listed.
+ *
+ * @param {{deploy?: object|null, report?: object|null, modelsDir?: string, now?: number}} [options]
+ * @returns {Array<{version:string, kind:'macro', source:'macro',
+ *   status:'active'|'archived', active:boolean, parent:string|null,
+ *   created_at:string|null, modelPath:string, profiles:string[],
+ *   gate:{passed:boolean,note:string}, metrics:object|null}>}
+ */
+export function macroModelsForStatus({ deploy, report, modelsDir, now = Date.now() } = {}) {
+  const paths = macroPaths()
+  const dir = modelsDir ?? paths.modelsDir
+  const dep = deploy === undefined ? readDeploy(paths) : deploy
+  const rep = report === undefined ? readReport(paths) : report
+  const baselineVersion = rep?.version ? String(rep.version) : null
+  const baselineProfiles = normalizeProfiles(dep?.profiles ?? BASE_PROFILES)
+  const entries = new Map() // version -> entry
+  const baselineMetrics = rep?.overall && typeof rep.overall === 'object'
+    ? {
+      overall_acc: rep.overall.acc ?? null,
+      overall_net_mean: rep.overall.netMean ?? null,
+      high_conf_acc: rep.overall.highConfAcc ?? null,
+      high_conf_coverage: rep.overall.highConfCoverage ?? null,
+      samples: rep.overall.samples ?? null,
+    }
+    : null
+
+  const addVersion = (version, modelPath, { parent = null, metrics = null, mtimeMs = null } = {}) => {
+    if (!version || entries.has(version)) return
+    entries.set(version, {
+      version,
+      kind: 'macro',
+      source: 'macro',
+      status: 'archived',
+      active: false,
+      parent,
+      created_at: mtimeMs !== null && Number.isFinite(mtimeMs) ? new Date(mtimeMs).toISOString() : null,
+      modelPath,
+      profiles: baselineProfiles,
+      gate: { passed: true, note: 'macro deploy/fine-tune gate' },
+      metrics,
+      ...(mtimeMs !== null && Number.isFinite(mtimeMs) ? { mtimeMs } : {}),
+    })
+  }
+
+  let files = []
+  try { files = readdirSync(dir) } catch { files = [] }
+  const statOf = name => { try { return statSync(join(dir, name)).mtimeMs } catch { return null } }
+
+  // baseline from report.version -> models/model.pt
+  if (baselineVersion) {
+    addVersion(baselineVersion, 'models/model.pt', {
+      parent: null,
+      metrics: baselineMetrics,
+      mtimeMs: files.includes('model.pt') ? statOf('model.pt') : null,
+    })
+  }
+  // fine-tunes from ft-*.pt filenames
+  for (const name of files.filter(n => /^ft-.+\.pt$/.test(n)).sort()) {
+    const version = `ys-macro-${name.replace(/\.pt$/, '')}`
+    addVersion(version, `models/${name}`, {
+      parent: baselineVersion && version !== baselineVersion ? baselineVersion : null,
+      metrics: null,
+      mtimeMs: statOf(name),
+    })
+  }
+  // deployed version/modelPath always present
+  if (dep?.version) {
+    const version = String(dep.version)
+    const modelPath = typeof dep.modelPath === 'string' && dep.modelPath.trim()
+      ? dep.modelPath.trim()
+      : `models/${version.replace(/^ys-macro-/, '')}.pt`
+    if (!entries.has(version)) {
+      const fileName = modelPath.split('/').pop()
+      addVersion(version, modelPath, {
+        parent: baselineVersion && version !== baselineVersion ? baselineVersion : null,
+        metrics: null,
+        mtimeMs: files.includes(fileName) ? statOf(fileName) : null,
+      })
+    }
+  }
+
+  const activeVersion = dep?.active === true && dep?.version ? String(dep.version) : null
+  const list = [...entries.values()].map(entry => {
+    const active = activeVersion !== null && entry.version === activeVersion
+    return { ...entry, active, status: active ? 'active' : 'archived' }
+  })
+  // active first, then baseline, then the newest fine-tunes.
+  list.sort((a, b) => {
+    if (a.active !== b.active) return a.active ? -1 : 1
+    const aBase = a.version === baselineVersion ? 0 : 1
+    const bBase = b.version === baselineVersion ? 0 : 1
+    if (aBase !== bBase) return aBase - bBase
+    return String(b.created_at ?? '').localeCompare(String(a.created_at ?? ''))
+  })
+  return list
+}
+
+function liveSummary(liveStatus) {
+  if (!liveStatus || typeof liveStatus !== 'object') return null
+  return {
+    running: Boolean(liveStatus.running),
+    state: liveStatus.state ?? null,
+    pid: Number.isFinite(Number(liveStatus.pid)) ? Number(liveStatus.pid) : null,
+    ticks: liveStatus.ticks ?? null,
+    lastTickAt: liveStatus.lastTickAt ?? null,
+    nextTickAt: liveStatus.nextTickAt ?? null,
+    startedAt: liveStatus.startedAt ?? null,
+    endsAt: liveStatus.endsAt ?? null,
+    days: liveStatus.days ?? null,
+    modelVersion: liveStatus.modelVersion ?? null,
+    forecasts: liveStatus.forecasts ?? null,
+    outcomes: liveStatus.outcomes ?? null,
+    trades: liveStatus.trades ?? null,
+    closedTrades: liveStatus.closedTrades ?? null,
+    openPositions: liveStatus.openPositions ?? null,
+    equity: liveStatus.equity ?? null,
+    initialCapital: liveStatus.initialCapital ?? null,
+    returnPct: liveStatus.returnPct ?? null,
+    accuracy: liveStatus.accuracy ?? null,
+    highConfAccuracy: liveStatus.highConfAccuracy ?? null,
+    highConfCoverage: liveStatus.highConfCoverage ?? null,
+    highConfSamples: liveStatus.highConfSamples ?? null,
+    experienceSamples: liveStatus.experienceSamples ?? null,
+    evolution: liveStatus.evolution ?? null,
+    lastFineTuneAt: liveStatus.lastFineTuneAt ?? null,
+    lastError: liveStatus.lastError ?? null,
+  }
+}
+
+/**
+ * Status view for engine='macro' (same shape as mtfStatusView / publicMtfStatus).
+ * Reads macro files only; does not call the model service. Service health fields
+ * (device/CUDA) are taken from the optional snapshot; `service.ok` is driven by
+ * the macro deployment (deploy.json present), `service.activeVersion` is the
+ * deployed macro version.
+ */
+export function macroStatusView({ cfg = {}, defs = [], now = Date.now(), snapshot = null, configView = null } = {}) {
+  const nowMs = Number.isFinite(Number(now)) ? Number(now) : Date.now()
+  let ev
+  try {
+    ev = evaluateMacro({ cfg, defs, now: nowMs })
+  } catch (error) {
+    const message = `YUANSHI-Macro 异常：${String(error?.message ?? error).slice(0, 200)}`
+    return {
+      ok: true, at: nowMs, engine: 'macro', config: configView, error: message,
+      service: { ok: false, error: message, activeVersion: null, nowMs, device: snapshot?.health?.device ?? null, cudaAvailable: snapshot?.health?.cuda_available ?? null, gpuName: snapshot?.health?.gpu_name ?? null, torchVersion: snapshot?.health?.torch_version ?? null, torchCudaVersion: snapshot?.health?.torch_cuda_version ?? null },
+      coverage: { venue: 'binance', keys: [], covered: [] },
+      forecasts: [], models: [], macroModels: [], jobs: [], dataset: null,
+      prewindow: { entryMs: null, readyAt: null, nextEntryMs: null, startsAt: null, open: false, inFlight: false },
+      lastRefresh: null, lastOutcomeCheck: null, lastError: message,
+      fallback: { active: false, from: 'macro', to: cfg?.fallbackEngine === 'flat' ? 'flat' : 'rules', reason: 'model_error' },
+    }
+  }
+  const { targets, deploy, liveStatus, report, profiles, threshold, tf, H, span, slot, graceMs, profileKey, signals, details, error } = ev
+  const effectiveProfiles = profiles
+  const models = macroModelsForStatus({ deploy, report, modelsDir: ev.paths.modelsDir, now: nowMs })
+  const deployed = Boolean(deploy && deploy.active === true)
+  const activeVersion = deploy?.version ? String(deploy.version) : null
+
+  const forecasts = targets.map(target => {
+    const detail = details.get(target.key)
+    const signal = detail?.signal ?? null
+    if (signal) {
+      return {
+        key: target.key,
+        label: target.label,
+        venue: 'binance',
+        symbol: target.symbol,
+        modelVersion: signal.modelVersion,
+        version: signal.modelVersion,
+        predictionId: signal.predictionId,
+        entryMs: signal.entryMs,
+        madeAt: detail.tsMs,
+        validUntilMs: signal.validUntilMs,
+        late: false,
+        direction: signal.direction,
+        size: signal.size,
+        net: signal.net,
+        up: detail.prob,
+        down: 1 - detail.prob,
+        conviction: signal.conviction,
+        confidence: detail.confidence,
+        prob: detail.prob,
+        highConf: true,
+        threshold,
+        valid: true,
+        upcoming: false,
+        reason: null,
+        source: 'macro_live',
+      }
+    }
+    return {
+      key: target.key,
+      label: target.label,
+      venue: 'binance',
+      symbol: target.symbol,
+      modelVersion: activeVersion,
+      version: activeVersion,
+      predictionId: null,
+      entryMs: slot,
+      madeAt: null,
+      validUntilMs: slot !== null && span !== null ? slot + span + graceMs : null,
+      late: false,
+      direction: 'flat',
+      size: null,
+      net: null,
+      up: null,
+      down: null,
+      conviction: null,
+      confidence: null,
+      prob: null,
+      highConf: false,
+      threshold,
+      valid: false,
+      upcoming: false,
+      reason: 'no_live_forecast',
+      source: 'macro',
+    }
+  })
+  const validCount = signals.size
+  const autoFallback = cfg.autoFallback !== false
+  const fallbackEngine = cfg.fallbackEngine === 'flat' ? 'flat' : 'rules'
+  let fallback
+  if (deployed && validCount > 0) {
+    fallback = { active: false, from: 'macro', to: fallbackEngine, reason: null }
+  } else {
+    const reason = !deploy ? 'no_active_model' : deploy.active !== true ? 'model_inactive' : (error ? 'no_valid_forecast' : 'no_valid_forecast')
+    fallback = autoFallback
+      ? { active: true, from: 'macro', to: fallbackEngine, reason, wouldFallback: true }
+      : { active: false, from: 'macro', to: fallbackEngine, reason, wouldFallback: true }
+  }
+  const health = snapshot?.health ?? null
+  const service = {
+    ok: Boolean(deploy),
+    error: deploy ? null : (error ?? 'macro deploy.json 缺失'),
+    activeVersion,
+    autoTrain: null,
+    autoPromote: null,
+    device: health?.device ?? null,
+    cudaAvailable: health?.cuda_available ?? null,
+    gpuName: health?.gpu_name ?? null,
+    torchVersion: health?.torch_version ?? null,
+    torchCudaVersion: health?.torch_cuda_version ?? null,
+    version: health?.version ?? null,
+    nowMs,
+    datasets: null,
+    errors: [],
+    // Macro-specific live-loop health (display only).
+    loopRunning: Boolean(liveStatus?.running),
+    liveState: liveStatus?.state ?? null,
+    livePid: Number.isFinite(Number(liveStatus?.pid)) ? Number(liveStatus.pid) : null,
+    liveTicks: liveStatus?.ticks ?? null,
+    liveLastTickAt: liveStatus?.lastTickAt ?? null,
+    liveNextTickAt: liveStatus?.nextTickAt ?? null,
+    liveEquity: liveStatus?.equity ?? null,
+    liveReturnPct: liveStatus?.returnPct ?? null,
+    liveLastError: liveStatus?.lastError ?? null,
+    deployed,
+    threshold,
+    profiles: effectiveProfiles,
+  }
+  const prewindow = {
+    entryMs: slot,
+    readyAt: slot !== null ? slot + graceMs : null,
+    nextEntryMs: slot !== null && span !== null ? slot + span : null,
+    startsAt: slot !== null && span !== null ? slot + span + graceMs : null,
+    open: slot !== null ? nowMs >= slot + graceMs : false,
+    inFlight: false,
+    profile: profileKey,
+  }
+  return {
+    ok: true,
+    at: nowMs,
+    engine: 'macro',
+    config: configView,
+    service,
+    coverage: { venue: 'binance', keys: targets.map(t => t.key), covered: targets.map(t => ({ key: t.key, symbol: t.symbol, venue: 'binance' })) },
+    forecasts,
+    models,
+    macroModels: models,
+    activeVersion,
+    deployed,
+    loopRunning: Boolean(liveStatus?.running),
+    liveState: liveStatus?.state ?? null,
+    macro: {
+      activeVersion,
+      deployed,
+      loopRunning: Boolean(liveStatus?.running),
+      liveState: liveStatus?.state ?? null,
+      timeframe: tf,
+      horizonBars: H,
+      profile: profileKey,
+      threshold,
+      profiles: effectiveProfiles,
+      slot,
+      validSignals: validCount,
+      live: liveSummary(liveStatus),
+    },
+    jobs: [],
+    dataset: null,
+    prewindow,
+    lastRefresh: null,
+    lastOutcomeCheck: null,
+    lastError: error,
+    ...(error ? { error } : {}),
+    fallback,
+  }
+}
+
+export default {
+  prepareMacro,
+  macroStatusView,
+  macroModelsForStatus,
+  macroTargets,
+  macroPaths,
+  resetMacroRuntimeForTests,
+}

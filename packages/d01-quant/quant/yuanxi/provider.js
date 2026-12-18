@@ -43,6 +43,7 @@ import {
   activateMtf,
 } from './mtf.js'
 import { trainUnified, activateUnified, unifiedClient } from './unified.js'
+import { prepareMacro, macroStatusView } from './macro.js'
 import { MTF_TIMEFRAMES } from './mtf-collector.js'
 
 const STATE_VERSION = 1
@@ -148,7 +149,7 @@ export function resetYuanxiRuntimeForTests() {
 
 /** Canonical engine id: yuanshi | mtf | ys | rules. Legacy 'unified' -> 'yuanshi'. */
 export function normalizeYuanxiEngine(value) {
-  if (value === 'mtf' || value === 'ys' || value === 'rules') return value
+  if (value === 'macro' || value === 'mtf' || value === 'ys' || value === 'rules') return value
   // 'yuanshi', legacy 'unified', missing and unknown values all use the new default.
   return 'yuanshi'
 }
@@ -163,8 +164,11 @@ export function resolveYuanxiConfig(config) {
     // Engine identifiers: 'yuanshi' = the single parameter-conditioned unified
     // model family (version prefix stays `ys-unified-*`); 'mtf' = separately
     // trained per-timeframe models; 'ys' = frozen 1h/8h 43-factor ensemble;
-    // 'rules' = classic D-01 strategies only. Legacy 'unified' is an alias of
-    // 'yuanshi'; missing/unknown values normalize to 'yuanshi'.
+    // 'macro' = the deployed YUANSHI-Macro live model (ys-macro-* /
+    // ys-macro-ft-*, read from the macro loop's live forecasts at UTC
+    // 4h/8h/12h/24h boundaries); 'rules' = classic D-01 strategies only.
+    // Legacy 'unified' is an alias of 'yuanshi'; missing/unknown values
+    // normalize to 'yuanshi'.
     engine: normalizeYuanxiEngine(raw.engine),
     // No valid signal from a model engine -> 'rules' hands control back to the
     // classic D-01 combiner; 'flat' keeps the bridge in charge under
@@ -684,6 +688,13 @@ export async function prepareYuanxi({ defs = [], config, marketVenue = 'binance'
     const result = await prepareMtf({ cfg, defs, now, awaitRefresh, client: cfg.engine === 'yuanshi' ? unifiedClient(api) : api, http })
     return applySignalFallback(result, cfg)
   }
+  if (cfg.engine === 'macro') {
+    // Read-only adapter over the macro loop's live forecasts (source='live'
+    // only, high-confidence only). No service call, no manual refresh. The
+    // auto-fallback policy still applies: with autoFallback=false a no-signal
+    // tick stays enabled + covered and D-01's stalePolicy handles it.
+    return applySignalFallback(prepareMacro({ cfg, defs, now }), cfg)
+  }
   loadState(now)
   try {
     const venue = resolveVenue(cfg, marketVenue)
@@ -761,6 +772,15 @@ export async function manualYuanxiRefresh({ config, defs = [], now = Date.now(),
   const cfg = resolveYuanxiConfig(config)
   if (cfg.engine === 'rules') {
     return { ok: false, code: 'rules_engine', error: '当前 engine=rules（经典规则策略），不调用模型、不刷新预测；如需预测请切换 engine=yuanshi/mtf/ys', nextEntryMs: nextEntryMs(now) }
+  }
+  if (cfg.engine === 'macro') {
+    // The macro live loop writes its own live forecasts at UTC 4h/8h/12h/24h
+    // boundaries; D-01 never calls the model service or re-runs the loop.
+    return {
+      ok: false, code: 'macro_live',
+      error: 'engine=macro 使用元始宏观 loop 的 live 预测（4h/8h/12h/24h 边界，自动写入）；不手工刷新。请等待 live loop 下一 tick 或在训练室查看/部署。',
+      nextEntryMs: nextEntryMs(now),
+    }
   }
   if (cfg.engine === 'mtf' || cfg.engine === 'yuanshi') {
     const api = makeClient(cfg, client)
@@ -845,6 +865,24 @@ export async function yuanxiStatus({ config, defs = [], now = Date.now(), market
   const state = config?.yuanxi ? config : { yuanxi: config ?? {} }
   const cfg = resolveYuanxiConfig(state)
   loadState(now)
+  if (cfg.engine === 'macro') {
+    // Macro status is read from the macro loop's files (deploy/live/report/
+    // models). No service/model endpoints are called for it; optional GPU/device
+    // info comes from cached service health or a single short health probe when
+    // a client is supplied. service.ok/activeVersion are macro-driven.
+    let snapshot = RUNTIME.service?.health ? RUNTIME.service : null
+    if (!snapshot && client) {
+      try {
+        const probe = makeClient(cfg, client)
+        const health = await Promise.race([
+          probe.health(),
+          new Promise((_, reject) => { const timer = setTimeout(() => reject(new Error('health probe timeout')), 1500); timer.unref?.() }),
+        ])
+        if (health && typeof health === 'object') snapshot = { ok: Boolean(health.ok), at: now, health }
+      } catch { /* optional device info only; never blocks macro status */ }
+    }
+    return macroStatusView({ cfg, defs, now, snapshot, configView: publicConfigView(cfg) })
+  }
   let snapshot = null
   try {
     snapshot = await syncServiceStatus(cfg, { client, force: forceService || refreshService, now })
@@ -915,6 +953,9 @@ export async function yuanxiStatus({ config, defs = [], now = Date.now(), market
 
 export async function startYuanxiTraining({ config, overrides = {}, client, now = Date.now(), http } = {}) {
   const cfg = resolveYuanxiConfig(config)
+  if (cfg.engine === 'macro') {
+    throw new Error('engine=macro 不支持在此训练/微调；请使用元始训练室（yuanshi-macro-train.mjs deploy / finetune；live loop 自动微调）')
+  }
   if (cfg.engine === 'yuanshi' || overrides?.unified === true) {
     const api = unifiedClient(makeClient(cfg, client))
     const result = await trainUnified({
@@ -987,6 +1028,9 @@ export async function startYuanxiTraining({ config, overrides = {}, client, now 
 
 export async function promoteYuanxiVersion({ config, version, reason, client } = {}) {
   const cfg = resolveYuanxiConfig(config)
+  if (String(version ?? '').startsWith('ys-macro')) {
+    throw new Error('YUANSHI-Macro 版本由训练室 deploy.json 管理（上线/下线/微调），不支持 promote；请在元始训练室操作')
+  }
   if (String(version ?? '').startsWith('ys-unified-')) {
     const raw = await activateUnified({ version: String(version), client: makeClient(cfg, client), reason })
     return { raw, model: normalizeModel(raw?.model ?? null) }
@@ -1000,6 +1044,9 @@ export async function promoteYuanxiVersion({ config, version, reason, client } =
 
 export async function rejectYuanxiVersion({ config, version, reason, client } = {}) {
   const cfg = resolveYuanxiConfig(config)
+  if (String(version ?? '').startsWith('ys-macro')) {
+    throw new Error('YUANSHI-Macro 版本由训练室 deploy.json 管理（上线/下线/微调），不支持 reject；请在元始训练室操作')
+  }
   if (String(version ?? '').startsWith('ys-unified-')) {
     throw new Error('YUANSHI-Unified 版本通过重新训练或 activate 回退管理，不支持 reject')
   }

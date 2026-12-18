@@ -325,10 +325,11 @@ window.__ModuleLoader__.load({
       'cockpit.yuanxi.run.title': '运行与回退',
       'cockpit.yuanxi.run.engine': '运行引擎',
       'cockpit.yuanxi.run.engine.yuanshi': 'yuanshi · 统一模型（默认）',
+      'cockpit.yuanxi.run.engine.macro': 'macro · 元始宏观模型（当前部署）',
       'cockpit.yuanxi.run.engine.mtf': 'mtf · 逐周期模型（旧）',
       'cockpit.yuanxi.run.engine.ys': 'ys · 旧 8h 模型',
       'cockpit.yuanxi.run.engine.rules': 'rules · 经典规则策略（不用模型）',
-      'cockpit.yuanxi.run.engineNote': '引擎 yuanshi 使用统一模型家族；版本前缀 ys-unified-* 是模型家族/训练版本，不是引擎名。切到 mtf / ys / rules 不会删除模型或状态。',
+      'cockpit.yuanxi.run.engineNote': '引擎 yuanshi 使用统一模型家族；macro 使用元始训练室部署的 ys-macro-ft-*（deploy.json），与独立元始宏观模拟盘共用，不写入 unified registry。版本前缀 ys-unified-* 是模型家族/训练版本，不是引擎名。切到 mtf / ys / rules 不会删除模型或状态。',
       'cockpit.yuanxi.run.fallback': '模型不可用时',
       'cockpit.yuanxi.run.fallback.rules': 'rules · 回退到经典规则策略（默认）',
       'cockpit.yuanxi.run.fallback.flat': 'flat · 不开新仓',
@@ -376,7 +377,7 @@ window.__ModuleLoader__.load({
       'cockpit.yuanxi.macro.tagResearch': '研究预览',
       'cockpit.yuanxi.macro.tagArch': 'CNN + 多源宏观',
       'cockpit.yuanxi.macro.desc': '用 K 线 / 时间 / 油 / 美元 / 美债 / VIX / 股指 / 半导体 / 能源 / 中国 / 现货 / 资金费率 / 稳定币 / 算力 / 政策文档等多源数据增强的宏观模型训练；真实覆盖以 report 为准。',
-      'cockpit.yuanxi.macro.disclaimer': '研究预览：训练只写 state/yuanxi/macro/，不改变线上 171257，不参与 paper 决策；65% 是目标，不是保证（未达到会如实显示）。',
+      'cockpit.yuanxi.macro.disclaimer': '训练本身只写 state/yuanxi/macro/；上线后（deploy active）训练室 / 元始宏观模拟盘与主引擎 engine=macro 的主纸面/实盘都使用部署模型；65% 是目标，不是保证（未达到会如实显示）。',
       'cockpit.yuanxi.macro.start4h': '开始 4 小时长训',
       'cockpit.yuanxi.macro.retrain4h': '重新训练（4 小时）',
       'cockpit.yuanxi.macro.quick': '快速验证',
@@ -471,7 +472,7 @@ window.__ModuleLoader__.load({
       'cockpit.yuanxi.macro.notice.quickStarted': '已开始快速验证（quick）',
       'cockpit.yuanxi.macro.notice.stopped': '已请求停止训练；等待运行结束',
       'cockpit.yuanxi.macro.live.title': '上线与 7 天模拟盘',
-      'cockpit.yuanxi.macro.live.offlineText': '当前未上线：线上仍是统一模型 171257；上线后由元始宏观模拟盘使用部署的 MacroCNN（独立研究账户，不改主 D-01 纸面账本）。',
+      'cockpit.yuanxi.macro.live.offlineText': '当前未上线：deploy.active=false；主引擎若为 engine=macro 将无宏观信号（不会用宏观模型下单）；上线后由主引擎 engine=macro 的主纸面/实盘与独立元始宏观模拟盘使用部署的 MacroCNN。',
       'cockpit.yuanxi.macro.live.deployBtn': '上线模型并启动 7 天模拟盘',
       'cockpit.yuanxi.macro.live.undeployBtn': '下线并停止模拟盘',
       'cockpit.yuanxi.macro.live.startBtn': '启动 7 天模拟盘',
@@ -521,7 +522,7 @@ window.__ModuleLoader__.load({
       'cockpit.yuanxi.macro.live.lastError': '最近错误',
       'cockpit.yuanxi.macro.live.warmup': '预热（历史回放，非实时）',
       'cockpit.yuanxi.macro.live.warmupDone': '已完成',
-      'cockpit.yuanxi.macro.live.disclaimer': '宏观模拟盘是独立研究账户，不与主 D-01 纸面账本 / 线上 171257 混用；warmup 是历史回放（非实时）；上线后 loop 在 4h/8h/12h/24h UTC 边界用部署模型预测并模拟开平仓；高置信度阈值来自验证集 20% 档；周期微调仅在独立 holdout 上优于当前才晋升；不保证盈利。',
+      'cockpit.yuanxi.macro.live.disclaimer': '元始宏观模拟盘是独立研究账户（用自己的 ledger 积累经验/门控微调）；主 D-01 在 engine=macro 时使用同一部署模型进行主纸面/实盘（交易模式 paper 为纸面，live 且启用密钥才实盘）；warmup 是历史回放；高置信度阈值来自 val 20% 档；周期微调仅在独立 holdout 上优于当前才晋升；不保证盈利。',
       'cockpit.yuanxi.macro.evo.title': '自进化 rounds（经验回放 + 独立 holdout 门控）',
       'cockpit.yuanxi.macro.evo.none': '尚无微调记录；模拟盘积累到 min-experience 后会在后台/手动触发',
       'cockpit.yuanxi.macro.evo.accepted': '已接受',
@@ -529,8 +530,8 @@ window.__ModuleLoader__.load({
       'cockpit.yuanxi.macro.evo.holdout': 'holdout',
       'cockpit.yuanxi.macro.evo.reason': '原因',
       'cockpit.yuanxi.macro.live.ftReason': '原因',
-      'cockpit.yuanxi.macro.notice.deployed': '已上线并启动 7 天模拟盘（独立研究账户；不保证盈利）',
-      'cockpit.yuanxi.macro.notice.offline': '已下线并停止模拟盘',
+      'cockpit.yuanxi.macro.notice.deployed': '已上线并启动 7 天模拟盘（engine=macro 的主纸面/实盘也使用该部署模型；不保证盈利）',
+      'cockpit.yuanxi.macro.notice.offline': '已下线并停止模拟盘（engine=macro 将无宏观信号）',
       'cockpit.yuanxi.macro.notice.liveStarted': '已启动 7 天模拟盘',
       'cockpit.yuanxi.macro.notice.liveStopped': '已停止模拟盘（保持上线状态）',
       'cockpit.yuanxi.macro.notice.ftAccepted': '微调已接受（accepted）；新版本按门控晋升',
@@ -541,6 +542,14 @@ window.__ModuleLoader__.load({
       'cockpit.yuanxi.macro.error.liveStart': '启动模拟盘失败',
       'cockpit.yuanxi.macro.error.liveStop': '停止模拟盘失败',
       'cockpit.yuanxi.macro.error.finetune': '微调失败',
+      'cockpit.yuanxi.macro.models.title': '宏观研究模型 · 主引擎当前部署',
+      'cockpit.yuanxi.macro.models.kind': '宏观研究模型',
+      'cockpit.yuanxi.macro.models.active': 'active · 当前部署',
+      'cockpit.yuanxi.macro.models.archived': 'archived · 归档',
+      'cockpit.yuanxi.macro.models.empty': '暂无宏观模型（先在元始训练室训练 / 上线）',
+      'cockpit.yuanxi.macro.models.managed': '部署 / 晋升由训练室「上线 / 微调」与独立 holdout 门控管理；这里不提供统一模型的晋升 / 回退 / 拒绝操作。',
+      'cockpit.yuanxi.macro.models.usage': '主 D-01 在 engine=macro 时使用当前部署版本进行主纸面 / 实盘；独立元始宏观模拟盘也使用同一部署模型；交易模式为 paper 时是纸面，live 且启用密钥才实盘。',
+      'cockpit.yuanxi.macro.models.gate': '门控',
       'about.title': 'D-01 Cockpit · 量化',
       'about.tagline': '一台装好：读懂今天、按纪律执行、让 AI 接管。',
       'about.version': '版本',
@@ -785,10 +794,11 @@ window.__ModuleLoader__.load({
       'cockpit.yuanxi.run.title': 'Runtime & fallback',
       'cockpit.yuanxi.run.engine': 'Runtime engine',
       'cockpit.yuanxi.run.engine.yuanshi': 'yuanshi · unified model (default)',
+      'cockpit.yuanxi.run.engine.macro': 'macro · YuanShi macro model (deployed)',
       'cockpit.yuanxi.run.engine.mtf': 'mtf · per-timeframe models (legacy)',
       'cockpit.yuanxi.run.engine.ys': 'ys · legacy 8h model',
       'cockpit.yuanxi.run.engine.rules': 'rules · classic rule strategy (no model)',
-      'cockpit.yuanxi.run.engineNote': 'Engine yuanshi uses the unified model family; the ys-unified-* prefix is the model family / training version, not the engine name. Switching to mtf / ys / rules never deletes models or state.',
+      'cockpit.yuanxi.run.engineNote': 'Engine yuanshi uses the unified model family; macro uses the ys-macro-ft-* deployed in the YUANSHI training room (deploy.json), shared with the independent YUANSHI macro paper loop and not written to the unified registry. The ys-unified-* prefix is the model family / training version, not the engine name. Switching to mtf / ys / rules never deletes models or state.',
       'cockpit.yuanxi.run.fallback': 'When the model is unavailable',
       'cockpit.yuanxi.run.fallback.rules': 'rules · fall back to the classic rule strategy (default)',
       'cockpit.yuanxi.run.fallback.flat': 'flat · no new positions',
@@ -836,7 +846,7 @@ window.__ModuleLoader__.load({
       'cockpit.yuanxi.macro.tagResearch': 'Research preview',
       'cockpit.yuanxi.macro.tagArch': 'CNN + multi-source macro',
       'cockpit.yuanxi.macro.desc': 'Macro-enhanced model training on K-lines / time / oil / USD / Treasuries / VIX / equities / semiconductors / energy / China / spot / funding / stablecoins / compute / policy documents and more; actual coverage is whatever the report lists.',
-      'cockpit.yuanxi.macro.disclaimer': 'Research preview: training only writes state/yuanxi/macro/; it does not change live 171257 or take part in paper decisions. 65% is a target, not a guarantee (a miss is shown as-is).',
+      'cockpit.yuanxi.macro.disclaimer': 'Training itself only writes state/yuanxi/macro/. Once deployed (deploy active), the training room / YUANSHI macro paper loop and the main engine engine=macro main paper/live account all use the deployed model; 65% is a target, not a guarantee (a miss is shown as-is).',
       'cockpit.yuanxi.macro.start4h': 'Start 4-hour training',
       'cockpit.yuanxi.macro.retrain4h': 'Retrain (4 hours)',
       'cockpit.yuanxi.macro.quick': 'Quick validation',
@@ -931,7 +941,7 @@ window.__ModuleLoader__.load({
       'cockpit.yuanxi.macro.notice.quickStarted': 'Quick validation started',
       'cockpit.yuanxi.macro.notice.stopped': 'Stop requested; waiting for the run to end',
       'cockpit.yuanxi.macro.live.title': 'Deploy & 7-day paper loop',
-      'cockpit.yuanxi.macro.live.offlineText': 'Not deployed: the live model is still the unified model 171257. Once deployed, the YUANSHI macro paper loop uses the deployed MacroCNN (separate research account; does not touch the main D-01 paper ledger).',
+      'cockpit.yuanxi.macro.live.offlineText': 'Not deployed: deploy.active=false. If the main engine is engine=macro there will be no macro signal (no macro-model orders); once deployed, the main engine engine=macro paper/live account and the independent YUANSHI macro paper loop both use the deployed MacroCNN.',
       'cockpit.yuanxi.macro.live.deployBtn': 'Deploy model & start 7-day paper loop',
       'cockpit.yuanxi.macro.live.undeployBtn': 'Undeploy & stop paper loop',
       'cockpit.yuanxi.macro.live.startBtn': 'Start 7-day paper loop',
@@ -981,7 +991,7 @@ window.__ModuleLoader__.load({
       'cockpit.yuanxi.macro.live.lastError': 'Last error',
       'cockpit.yuanxi.macro.live.warmup': 'Warmup (historical replay, not live)',
       'cockpit.yuanxi.macro.live.warmupDone': 'done',
-      'cockpit.yuanxi.macro.live.disclaimer': 'The macro paper loop is a separate research account; it is not mixed with the main D-01 paper ledger or live 171257. Warmup is historical replay (not live). Once deployed, the loop predicts at 4h/8h/12h/24h UTC boundaries and simulates entries/exits; the high-confidence threshold comes from the 20% validation tier; periodic fine-tunes are promoted only when they beat the current model on an independent holdout; no profit is guaranteed.',
+      'cockpit.yuanxi.macro.live.disclaimer': 'The YUANSHI macro paper loop is a separate research account (its own ledger accumulates experience / gated fine-tunes); when engine=macro, main D-01 uses the same deployed model for its main paper/live account (paper mode means paper; only live with keys enabled is live trading). Warmup is historical replay; the high-confidence threshold comes from the val 20% tier; periodic fine-tunes are promoted only when they beat the current model on an independent holdout; no profit is guaranteed.',
       'cockpit.yuanxi.macro.evo.title': 'Self-evolution rounds (experience replay + independent holdout gate)',
       'cockpit.yuanxi.macro.evo.none': 'No fine-tune records yet; once the paper loop reaches min-experience it runs in the background / can be triggered manually',
       'cockpit.yuanxi.macro.evo.accepted': 'accepted',
@@ -989,8 +999,8 @@ window.__ModuleLoader__.load({
       'cockpit.yuanxi.macro.evo.holdout': 'holdout',
       'cockpit.yuanxi.macro.evo.reason': 'reason',
       'cockpit.yuanxi.macro.live.ftReason': 'reason',
-      'cockpit.yuanxi.macro.notice.deployed': 'Deployed and started the 7-day paper loop (separate research account; no profit guaranteed)',
-      'cockpit.yuanxi.macro.notice.offline': 'Undeployed and stopped the paper loop',
+      'cockpit.yuanxi.macro.notice.deployed': 'Deployed and started the 7-day paper loop (the main engine engine=macro paper/live account also uses this deployed model; no profit guaranteed)',
+      'cockpit.yuanxi.macro.notice.offline': 'Undeployed and stopped the paper loop (engine=macro will have no macro signal)',
       'cockpit.yuanxi.macro.notice.liveStarted': '7-day paper loop started',
       'cockpit.yuanxi.macro.notice.liveStopped': 'Paper loop stopped (model stays deployed)',
       'cockpit.yuanxi.macro.notice.ftAccepted': 'Fine-tune accepted; the new version was promoted by the gate',
@@ -1001,6 +1011,14 @@ window.__ModuleLoader__.load({
       'cockpit.yuanxi.macro.error.liveStart': 'Failed to start the paper loop',
       'cockpit.yuanxi.macro.error.liveStop': 'Failed to stop the paper loop',
       'cockpit.yuanxi.macro.error.finetune': 'Fine-tune failed',
+      'cockpit.yuanxi.macro.models.title': 'Macro research models · current main-engine deployment',
+      'cockpit.yuanxi.macro.models.kind': 'Macro research model',
+      'cockpit.yuanxi.macro.models.active': 'active · deployed',
+      'cockpit.yuanxi.macro.models.archived': 'archived · archived',
+      'cockpit.yuanxi.macro.models.empty': 'No macro models yet (train / deploy in the YUANSHI training room first)',
+      'cockpit.yuanxi.macro.models.managed': 'Deploy / promotion is managed in the training room (deploy / fine-tune) and the independent holdout gate; unified promote / rollback / reject actions do not apply here.',
+      'cockpit.yuanxi.macro.models.usage': 'When engine=macro, main D-01 uses the currently deployed version for the main paper / live account; the independent YUANSHI macro paper loop uses the same deployed model. Trading mode paper means paper; only live with keys enabled is live trading.',
+      'cockpit.yuanxi.macro.models.gate': 'gate',
       'about.title': 'D-01 Cockpit',
       'about.tagline': 'One install: read the tape, trade the plan, let an AI take over.',
       'about.version': 'Version',
@@ -2056,7 +2074,7 @@ window.__ModuleLoader__.load({
           const cfg = data.config ?? {}
           // 引擎草稿：旧 unified 归一化为 yuanshi；未知值回退 yuanshi。fallbackEngine 默认 rules、autoFallback 默认 true。
           const rawEngine = String(cfg.engine ?? data.engine ?? '').toLowerCase()
-          const draftEngine = ['mtf', 'ys', 'rules'].includes(rawEngine) ? rawEngine : 'yuanshi'
+          const draftEngine = ['macro', 'mtf', 'ys', 'rules'].includes(rawEngine) ? rawEngine : 'yuanshi'
           const draftFallback = cfg.fallbackEngine === 'flat' ? 'flat' : 'rules'
           const draftAuto = cfg.autoFallback !== false
           const signature = `${cfg.baseUrl ?? ''}|${cfg.stalePolicy ?? ''}|${draftEngine}|${draftFallback}|${draftAuto}`
@@ -2524,12 +2542,32 @@ window.__ModuleLoader__.load({
         const svc = yuanxi?.service ?? {}
         const cov = yuanxi?.coverage ?? {}
         const forecasts = Array.isArray(yuanxi?.forecasts) ? yuanxi.forecasts : []
-        const models = Array.isArray(yuanxi?.models) ? yuanxi.models : []
+        const allModels = Array.isArray(yuanxi?.models) ? yuanxi.models : []
+        const isMacroModel = (m) => Boolean(m && typeof m === 'object' && (m.kind === 'macro' || m.kind === 'ys-macro'))
+        const dedupeModels = (list) => {
+          const seen = new Set()
+          const out = []
+          for (const m of list) {
+            if (!m || typeof m !== 'object') continue
+            const key = String(m.version ?? m.id ?? '')
+            if (key && seen.has(key)) continue
+            if (key) seen.add(key)
+            out.push(m)
+          }
+          return out
+        }
+        // 宏观模型：yuanxi.macroModels 与 models[] 中 kind=macro 的并集去重（以 models 为主，兼容单独字段）。
+        const macroList = dedupeModels([...(Array.isArray(yuanxi?.macroModels) ? yuanxi.macroModels : []), ...allModels.filter(isMacroModel)])
+        // 统一/旧模型列表：排除宏观模型；统一效果卡与模型版本卡原逻辑只走这个列表。
+        const unifiedList = allModels.filter((m) => !isMacroModel(m))
+        // 兼容旧变量名；此后的统一模型逻辑只用非宏观列表。
+        const models = unifiedList
         const jobs = Array.isArray(yuanxi?.jobs) ? yuanxi.jobs : []
         const enabled = cfg.enabled === true
         const healthy = svc.ok === true
         const mode = cfg.mode === 'advisory' ? 'advisory' : 'primary'
-        const activeModel = models.find((m) => m?.status === 'active') ?? null
+        // 当前模型：优先非宏观 active（统一/旧模型），其次宏观 active；activeVersion 仍以 service.activeVersion 为准。
+        const activeModel = unifiedList.find((m) => m?.status === 'active') ?? macroList.find((m) => m?.status === 'active') ?? allModels.find((m) => m?.status === 'active') ?? null
         const activeVersion = svc.activeVersion ?? activeModel?.version ?? null
         const serviceError = yxDetail(svc.error)
         const lastError = yxDetail(yuanxi?.lastError)
@@ -2558,14 +2596,16 @@ window.__ModuleLoader__.load({
         const hasForecastData = forecasts.some(rowHasData)
 
         // 统一模型（YuanShi-Unified）识别：models 里可能混着旧 ys / mtf 版本，不能假设 models[0]。
-        // 只有 kind==='unified' 或带 profiles 的版本才渲染「统一模型效果」面板；旧状态完全走旧布局。
-        const isUnifiedModel = (m) => Boolean(m && typeof m === 'object' && (m.kind === 'unified' || (m.profiles && typeof m.profiles === 'object')))
-        const unifiedModels = models.filter(isUnifiedModel)
-        const unified = unifiedModels.find((m) => m.status === 'active') ?? unifiedModels[0] ?? null
-        // 引擎标识统一显示 yuanshi：旧 unified 只是别名；模型家族/版本前缀仍是 ys-unified-*（不要改 kind/profiles 判断）。
+        // 只有 kind==='unified' 或带对象型 profiles 的非宏观版本才渲染「统一模型效果」面板；旧状态完全走旧布局。
+        const isUnifiedModel = (m) => Boolean(m && typeof m === 'object' && (m.kind === 'unified' || (m.kind !== 'macro' && m.profiles && typeof m.profiles === 'object' && !Array.isArray(m.profiles))))
+        const unifiedModels = unifiedList.filter(isUnifiedModel)
+        // 引擎标识统一显示 yuanshi：旧 unified 只是别名；macro 保持 macro（不归一到 yuanshi）。
         const engineRaw = yxText(yuanxi?.engine ?? cfg.engine ?? '', '').toLowerCase()
         const engineKind = engineRaw === 'unified' ? 'yuanshi' : engineRaw
         const unifiedEngine = engineKind === 'yuanshi'
+        const macroEngine = engineKind === 'macro'
+        // engine=macro 时统一模型效果卡隐藏（即使状态里残留旧统一模型）；空态卡只对 yuanshi 显示，macro 不会误报统一模型。
+        const unified = macroEngine ? null : (unifiedModels.find((m) => m.status === 'active') ?? unifiedModels[0] ?? null)
         // 运行提示/设置用的设备与回退字段（平台新契约；缺失时降级不误报）。
         const cudaAvailable = typeof svc.cudaAvailable === 'boolean' ? svc.cudaAvailable : null
         const runDeviceRaw = yxText(svc.device ?? yuanxi?.device ?? '', '').toLowerCase()
@@ -2755,6 +2795,7 @@ window.__ModuleLoader__.load({
             h('span', { style: { fontSize: 12.5, fontWeight: 650, color: INK } }, t('cockpit.yuanxi.title')),
             chip(enabled ? t('cockpit.yuanxi.enabled') : t('cockpit.yuanxi.disabled'), enabled ? DOWN : MUTED),
             chip(serviceLabel, serviceColor),
+            engineKind ? chip(`${t('cockpit.yuanxi.unified.engine')} ${engineKind}`, macroEngine ? DOWN : BRAND) : null,
             h('span', { style: { fontSize: 11, color: MUTED } }, `${t('cockpit.yuanxi.activeVersion')} ${yxText(activeVersion)}`),
             h('span', { style: { fontSize: 11, color: MUTED } }, `${t('cockpit.yuanxi.venue')} ${yxText(cfg.venue ?? cov.venue)}`),
             h('span', { style: { fontSize: 11, color: MUTED } }, `${t('cockpit.yuanxi.mode')} ${mode === 'advisory' ? t('cockpit.yuanxi.advisory') : t('cockpit.yuanxi.primary')}`),
@@ -3284,7 +3325,7 @@ window.__ModuleLoader__.load({
             : t('cockpit.yuanxi.run.device.none')
         const runDeviceColor = runIsGpu ? DOWN : runIsCpu ? (cudaAvailable === true ? WARN : INK) : MUTED
         const runSelectStyle = { ...selectStyle, minWidth: 200, maxWidth: '100%' }
-        const runEngineOptions = [['yuanshi', 'cockpit.yuanxi.run.engine.yuanshi'], ['mtf', 'cockpit.yuanxi.run.engine.mtf'], ['ys', 'cockpit.yuanxi.run.engine.ys'], ['rules', 'cockpit.yuanxi.run.engine.rules']]
+        const runEngineOptions = [['yuanshi', 'cockpit.yuanxi.run.engine.yuanshi'], ['macro', 'cockpit.yuanxi.run.engine.macro'], ['mtf', 'cockpit.yuanxi.run.engine.mtf'], ['ys', 'cockpit.yuanxi.run.engine.ys'], ['rules', 'cockpit.yuanxi.run.engine.rules']]
         const runFallbackOptions = [['rules', 'cockpit.yuanxi.run.fallback.rules'], ['flat', 'cockpit.yuanxi.run.fallback.flat']]
         const saveRunSettings = () => {
           if (yxBusy) return
@@ -3300,7 +3341,7 @@ window.__ModuleLoader__.load({
             h('span', { style: { fontSize: 11, color: MUTED, minWidth: 110 } }, t('cockpit.yuanxi.run.engine')),
             h('select', {
               value: yxEngineDraft, 'aria-label': t('cockpit.yuanxi.run.engine'),
-              onChange: (event) => setYxEngineDraft(['yuanshi', 'mtf', 'ys', 'rules'].includes(event.target.value) ? event.target.value : 'yuanshi'),
+              onChange: (event) => setYxEngineDraft(['yuanshi', 'macro', 'mtf', 'ys', 'rules'].includes(event.target.value) ? event.target.value : 'yuanshi'),
               style: runSelectStyle,
             }, runEngineOptions.map(([value, key]) => h('option', { key: value, value }, t(key)))),
             h('span', { style: { fontSize: 10, color: MUTED, lineHeight: 1.5, flex: '1 1 260px' } }, t('cockpit.yuanxi.run.engineNote'))),
@@ -3887,41 +3928,71 @@ window.__ModuleLoader__.load({
             )
             : h('div', { style: { fontSize: 11, color: MUTED, padding: '8px 0' } }, t('cockpit.yuanxi.forecasts.empty')))
 
+        const unifiedModelRows = unifiedList.map((m, index) => {
+          const versionRaw = m?.version ?? m?.id ?? ''
+          const versionText = yxText(versionRaw)
+          const statusRaw = typeof m?.status === 'string' ? m.status.toLowerCase() : ''
+          const gate = gateOf(m)
+          const canPromote = canPromoteModel(m, statusRaw, gate, versionRaw)
+          const promoteKey = `promote:${versionText}`
+          const rejectKey = `reject:${versionText}`
+          const promoteLabel = statusRaw === 'archived' ? t('cockpit.yuanxi.rollback') : t('cockpit.yuanxi.promote')
+          const gateInfo = `${t('cockpit.yuanxi.gate')}: ${gate.passed === true ? t('cockpit.yuanxi.gatePassed') : gate.passed === false ? t('cockpit.yuanxi.gateFailed') : '—'}${gate.improvement != null ? ` · ${t('cockpit.yuanxi.gateImprovement')} ${fmtImprovement(gate.improvement)}` : ''}`
+          return h('div', { key: `${versionText}-${index}`, style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', padding: '7px 9px', borderRadius: 7, border: `1px solid ${LINE}` } },
+            h('span', { style: { fontSize: 11.5, fontWeight: 650, color: INK, fontVariantNumeric: 'tabular-nums' } }, versionText),
+            chip(modelStatusLabel(statusRaw), modelStatusColor(statusRaw), true),
+            isUnifiedModel(m) ? chip(t('cockpit.yuanxi.unified.kind'), BRAND, true) : null,
+            h('span', { style: { fontSize: 10.5, color: MUTED } }, `${t('cockpit.yuanxi.parent')} ${yxText(m?.parent ?? m?.parentVersion ?? m?.parent_version)}`),
+            h('span', { style: { fontSize: 10.5, color: MUTED } }, `${t('cockpit.yuanxi.created')} ${yxTime(m?.created_at ?? m?.createdAt ?? m?.created)}`),
+            // 统一模型的 gate 带 profiles/checks，整段 JSON 太长，不做 title；简略显示 passed。
+            h('span', { title: m?.gate != null && !isUnifiedModel(m) ? yxDetail(m.gate) : undefined, style: { fontSize: 10.5, color: gate.passed === false ? WARN : MUTED } }, gateInfo),
+            statusRaw === 'shadow' || statusRaw === 'archived'
+              ? h('div', { style: { marginLeft: 'auto', display: 'flex', gap: 6, flexWrap: 'wrap' } },
+                actionBtn(yxBusy === promoteKey ? t('cockpit.yuanxi.acting') : promoteLabel,
+                  () => yxAct(promoteKey, 'promote', { version: versionRaw }, statusRaw === 'archived' ? 'cockpit.yuanxi.rolledBack' : 'cockpit.yuanxi.promoted'),
+                  { primary: true, disabled: !canPromote, title: canPromote ? undefined : t('cockpit.yuanxi.gateBlocked') }),
+                statusRaw === 'shadow'
+                  ? actionBtn(yxBusy === rejectKey ? t('cockpit.yuanxi.acting') : t('cockpit.yuanxi.reject'),
+                    () => yxAct(rejectKey, 'reject', { version: versionRaw }, 'cockpit.yuanxi.rejected'),
+                    { disabled: versionRaw === '' || versionRaw == null })
+                  : null)
+              : null)
+        })
+        // 宏观研究模型组：只读展示（无统一模型的 晋升/回退/拒绝 按钮；版本由训练室 deploy / 微调与 holdout 门控管理）。
+        const macroModelRows = macroList.map((m, index) => {
+          const versionRaw = m?.version ?? m?.id ?? ''
+          const versionText = yxText(versionRaw)
+          const statusRaw = typeof m?.status === 'string' ? m.status.toLowerCase() : ''
+          const isDeployed = statusRaw === 'active' || m?.active === true || (svc.activeVersion != null && String(svc.activeVersion) === versionText)
+          const parentRaw = m?.parent ?? m?.parentVersion ?? m?.parent_version ?? null
+          const createdRaw = m?.created_at ?? m?.createdAt ?? m?.created ?? null
+          const macroProfiles = Array.isArray(m?.profiles) ? m.profiles.map(String) : (typeof m?.profiles === 'string' ? [m.profiles] : [])
+          const gateNote = yxDetail(m?.gate?.note ?? m?.gateNote ?? '')
+          const statusLabel = isDeployed ? t('cockpit.yuanxi.macro.models.active') : (statusRaw === 'archived' ? t('cockpit.yuanxi.macro.models.archived') : modelStatusLabel(statusRaw))
+          return h('div', { key: `macro-${versionText}-${index}`, 'data-macro-model-version': versionText, 'data-macro-model-status': isDeployed ? 'active' : (statusRaw || 'archived'), style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', padding: '7px 9px', borderRadius: 7, border: `1px solid ${isDeployed ? DOWN : LINE}`, background: isDeployed ? 'rgba(48,164,108,0.05)' : 'transparent' } },
+            h('span', { style: { fontSize: 11.5, fontWeight: 650, color: INK, fontVariantNumeric: 'tabular-nums', fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace' } }, versionText),
+            chip(statusLabel, isDeployed ? DOWN : MUTED, true),
+            chip(t('cockpit.yuanxi.macro.models.kind'), BRAND, true),
+            h('span', { style: { fontSize: 10.5, color: MUTED } }, `${t('cockpit.yuanxi.parent')} ${parentRaw == null || parentRaw === '' ? '—' : yxText(parentRaw)}`),
+            h('span', { style: { fontSize: 10.5, color: MUTED } }, `${t('cockpit.yuanxi.created')} ${yxTime(createdRaw)}`),
+            macroProfiles.length ? h('span', { style: { fontSize: 10.5, color: MUTED } }, `profiles ${macroProfiles.join(' / ')}`) : null,
+            gateNote ? h('span', { style: { fontSize: 10.5, color: MUTED } }, `${t('cockpit.yuanxi.macro.models.gate')}: ${gateNote}`) : null)
+        })
         const modelCard = h('div', { style: cardStyle },
-          sectionTitle(t('cockpit.yuanxi.models'), h('span', { style: { fontSize: 10, color: MUTED } }, String(models.length))),
-          models.length
-            ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6 } },
-              models.map((m, index) => {
-                const versionRaw = m?.version ?? m?.id ?? ''
-                const versionText = yxText(versionRaw)
-                const statusRaw = typeof m?.status === 'string' ? m.status.toLowerCase() : ''
-                const gate = gateOf(m)
-                const canPromote = canPromoteModel(m, statusRaw, gate, versionRaw)
-                const promoteKey = `promote:${versionText}`
-                const rejectKey = `reject:${versionText}`
-                const promoteLabel = statusRaw === 'archived' ? t('cockpit.yuanxi.rollback') : t('cockpit.yuanxi.promote')
-                const gateInfo = `${t('cockpit.yuanxi.gate')}: ${gate.passed === true ? t('cockpit.yuanxi.gatePassed') : gate.passed === false ? t('cockpit.yuanxi.gateFailed') : '—'}${gate.improvement != null ? ` · ${t('cockpit.yuanxi.gateImprovement')} ${fmtImprovement(gate.improvement)}` : ''}`
-                return h('div', { key: `${versionText}-${index}`, style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', padding: '7px 9px', borderRadius: 7, border: `1px solid ${LINE}` } },
-                  h('span', { style: { fontSize: 11.5, fontWeight: 650, color: INK, fontVariantNumeric: 'tabular-nums' } }, versionText),
-                  chip(modelStatusLabel(statusRaw), modelStatusColor(statusRaw), true),
-                  isUnifiedModel(m) ? chip(t('cockpit.yuanxi.unified.kind'), BRAND, true) : null,
-                  h('span', { style: { fontSize: 10.5, color: MUTED } }, `${t('cockpit.yuanxi.parent')} ${yxText(m?.parent ?? m?.parentVersion ?? m?.parent_version)}`),
-                  h('span', { style: { fontSize: 10.5, color: MUTED } }, `${t('cockpit.yuanxi.created')} ${yxTime(m?.created_at ?? m?.createdAt ?? m?.created)}`),
-                  // 统一模型的 gate 带 profiles/checks，整段 JSON 太长，不做 title；简略显示 passed。
-                  h('span', { title: m?.gate != null && !isUnifiedModel(m) ? yxDetail(m.gate) : undefined, style: { fontSize: 10.5, color: gate.passed === false ? WARN : MUTED } }, gateInfo),
-                  statusRaw === 'shadow' || statusRaw === 'archived'
-                    ? h('div', { style: { marginLeft: 'auto', display: 'flex', gap: 6, flexWrap: 'wrap' } },
-                      actionBtn(yxBusy === promoteKey ? t('cockpit.yuanxi.acting') : promoteLabel,
-                        () => yxAct(promoteKey, 'promote', { version: versionRaw }, statusRaw === 'archived' ? 'cockpit.yuanxi.rolledBack' : 'cockpit.yuanxi.promoted'),
-                        { primary: true, disabled: !canPromote, title: canPromote ? undefined : t('cockpit.yuanxi.gateBlocked') }),
-                      statusRaw === 'shadow'
-                        ? actionBtn(yxBusy === rejectKey ? t('cockpit.yuanxi.acting') : t('cockpit.yuanxi.reject'),
-                          () => yxAct(rejectKey, 'reject', { version: versionRaw }, 'cockpit.yuanxi.rejected'),
-                          { disabled: versionRaw === '' || versionRaw == null })
-                        : null)
-                    : null)
-              }))
-            : h('div', { style: { fontSize: 11, color: MUTED, padding: '4px 0' } }, t('cockpit.yuanxi.models.empty')))
+          sectionTitle(t('cockpit.yuanxi.models'), h('span', { style: { fontSize: 10, color: MUTED } }, String(unifiedList.length + macroList.length))),
+          unifiedList.length
+            ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6 } }, unifiedModelRows)
+            : (macroList.length ? null : h('div', { style: { fontSize: 11, color: MUTED, padding: '4px 0' } }, t('cockpit.yuanxi.models.empty'))),
+          h('div', { 'data-macro-models': 'true', 'data-macro-models-engine': engineKind || '', style: { marginTop: unifiedList.length ? 8 : 4, paddingTop: 9, borderTop: `1px dashed ${LINE}`, display: 'flex', flexDirection: 'column', gap: 6 } },
+            h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+              h('span', { style: { fontSize: 11.5, fontWeight: 650, color: INK } }, t('cockpit.yuanxi.macro.models.title')),
+              h('span', { style: { fontSize: 10, color: MUTED } }, String(macroList.length)),
+              chip(`engine=${engineKind || '—'}`, macroEngine ? DOWN : MUTED, true)),
+            h('div', { style: { fontSize: 10.5, color: MUTED, lineHeight: 1.6, wordBreak: 'break-word' } }, t('cockpit.yuanxi.macro.models.usage')),
+            macroList.length
+              ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6 } }, macroModelRows)
+              : h('div', { style: { fontSize: 10.5, color: MUTED, padding: '2px 0' } }, t('cockpit.yuanxi.macro.models.empty')),
+            h('div', { style: { fontSize: 10, color: MUTED, lineHeight: 1.55, wordBreak: 'break-word' } }, t('cockpit.yuanxi.macro.models.managed'))))
 
         const jobsCard = h('div', { style: cardStyle },
           h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
