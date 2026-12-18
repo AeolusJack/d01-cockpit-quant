@@ -2898,8 +2898,19 @@ function createStore(initial) {
       const live = venue.live === true
       const shadow = venue.shadow === true
       const liveAccount = live === true
-      const equity = liveAccount ? (Number.isFinite(snapshot.reconcile?.equity) ? snapshot.reconcile.equity : (Number.isFinite(snapshot.reconcile?.available) ? snapshot.reconcile.available : (stats.equity ?? session.baselineEquity ?? 0))) : (stats.equity ?? session.baselineEquity ?? 0)
-      const openPositions = liveAccount ? (Array.isArray(snapshot.reconcile?.remotePositions) ? snapshot.reconcile.remotePositions : []) : (stats.book?.positions?.length ? stats.book.positions : (stats.openPositions ?? []))
+      // Live run control must use the SAME exchange equity as the live account
+      // card (/live/account), not stale paper snapshot/reconcile numbers.
+      const [liveAcct, setLiveAcct] = React.useState(null)
+      React.useEffect(() => {
+        if (!liveAccount) return undefined
+        let stop = false
+        const load = () => readJson(`${API}/live/account`).then(d => { if (!stop) setLiveAcct(d) }).catch(() => {})
+        void load()
+        const timer = setInterval(load, 10000)
+        return () => { stop = true; clearInterval(timer) }
+      }, [liveAccount])
+      const equity = liveAccount ? (Number.isFinite(Number(liveAcct?.equity)) ? Number(liveAcct.equity) : (Number.isFinite(snapshot.reconcile?.equity) ? snapshot.reconcile.equity : (Number.isFinite(snapshot.reconcile?.available) ? snapshot.reconcile.available : (stats.equity ?? session.baselineEquity ?? 0)))) : (stats.equity ?? session.baselineEquity ?? 0)
+      const openPositions = liveAccount ? (Array.isArray(liveAcct?.positions) && liveAcct.positions.length ? liveAcct.positions : (Array.isArray(snapshot.reconcile?.remotePositions) ? snapshot.reconcile.remotePositions : [])) : (stats.book?.positions?.length ? stats.book.positions : (stats.openPositions ?? []))
       const base = session.baselineEquity ?? equity
       const runPnl = equity - base
       const runPct = base ? (runPnl / base) * 100 : 0
@@ -2938,9 +2949,11 @@ function createStore(initial) {
       const cumulativePnl = Number.isFinite(Number(stats.pnl)) ? Number(stats.pnl) : null
       const updatedAtMs = toMs(snapshot.asOf ?? snapshot.serverNow ?? snapshot.ts) ?? state.snapshotAt ?? null
       const updatedText = fmtClock(updatedAtMs)
-      const changePct = Number.isFinite(Number(progress?.changePct)) ? Number(progress.changePct) : runPct
+      const changePct = liveAccount ? runPct : (Number.isFinite(Number(progress?.changePct)) ? Number(progress.changePct) : runPct)
       const tpGoal = Number(session.goals?.profitPct)
       const slGoal = Number(session.goals?.lossPct)
+      const liveProgressToProfit = tpGoal > 0 ? Math.max(0, Math.min(100, (changePct / tpGoal) * 100)) : (progress?.progressToProfit ?? 0)
+      const liveProgressToLoss = slGoal > 0 ? Math.max(0, Math.min(100, (-changePct / slGoal) * 100)) : (progress?.progressToLoss ?? 0)
       const tpRight = `${Math.max(0, changePct).toFixed(2)}% / ${Number.isFinite(tpGoal) ? tpGoal : '—'}%`
       const slRight = `${Math.max(0, -changePct).toFixed(2)}% / ${Number.isFinite(slGoal) ? slGoal : '—'}%`
       // 指标单元：标签行（帮助符只跟在标签旁，带 title/aria-label）+ 数值行（右对齐、等宽、单行省略）。
@@ -2994,7 +3007,7 @@ function createStore(initial) {
             : null,
           h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 12, alignItems: 'flex-start', justifyContent: 'space-between' } },
           h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4, minWidth: 170, flex: '1 1 220px' } },
-            h('div', { style: { fontSize: 9.5, color: MUTED } }, t('run.equity')),
+              h('div', { style: { fontSize: 9.5, color: MUTED } }, `${t('run.equity')}${liveAccount ? '（交易所权益 · 与实盘账户一致）' : ''}`),
             h('div', { style: { display: 'flex', alignItems: 'flex-end', gap: 10, flexWrap: 'wrap' } },
               h('span', { 'data-run-equity': 'true', style: { fontSize: 24, fontWeight: 650, fontVariantNumeric: 'tabular-nums' } }, fmtMoney(equity)),
               h('span', { 'data-run-pnl': 'true', title: t('run.runPnl'), style: { fontSize: 12, color: pctColor(runPnl), paddingBottom: 4, fontVariantNumeric: 'tabular-nums' } },
@@ -3050,8 +3063,8 @@ function createStore(initial) {
               `风险部分减仓 / 锁盈：${Number(progress.partialCloses)} 次（已实现盈亏，但不计入“已平仓”和最多笔数上限；当前完整平仓 ${Number(progress?.trades ?? 0)} 笔）`)
             : null,
           h('div', { 'data-run-progress': 'true', style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 12 } },
-            h(ProgressBar, { value: progress?.progressToProfit ?? 0, color: UP, label: { left: t('run.toProfit'), right: tpRight } }),
-            h(ProgressBar, { value: progress?.progressToLoss ?? 0, color: DOWN, label: { left: t('run.toLoss'), right: slRight } }),
+            h(ProgressBar, { value: liveAccount ? liveProgressToProfit : (progress?.progressToProfit ?? 0), color: UP, label: { left: t('run.toProfit'), right: tpRight } }),
+            h(ProgressBar, { value: liveAccount ? liveProgressToLoss : (progress?.progressToLoss ?? 0), color: DOWN, label: { left: t('run.toLoss'), right: slRight } }),
           ),
         )
         : h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0,1fr)) 120px', gap: 10, alignItems: 'end' } },
@@ -8394,6 +8407,105 @@ function TacticalPanel({ state, t, compact = false }) {
       )
     }
 
+    function LimitStatusPanel({ state }) {
+      const snap = state.snapshot ?? {}
+      const [ctrl, setCtrl] = React.useState(null)
+      const [play, setPlay] = React.useState(null)
+      const [live, setLive] = React.useState(null)
+      React.useEffect(() => {
+        let stop = false
+        const load = () => {
+          Promise.all([
+            readJson(`${API}/controls`).catch(() => null),
+            readJson(`${API}/playbook`).catch(() => null),
+            readJson(`${API}/live/account`).catch(() => null),
+          ]).then(([c, p, a]) => { if (!stop) { if (c?.ok) setCtrl(c); if (p?.ok) setPlay(p); if (a?.ok) setLive(a) } })
+        }
+        void load()
+        const timer = setInterval(load, 12000)
+        return () => { stop = true; clearInterval(timer) }
+      }, [])
+      const c = ctrl ?? {}
+      const risk = c.risk ?? snap.config?.risk ?? {}
+      const bcfg = c.balance ?? snap.config?.balance ?? {}
+      const siz = c.sizing ?? snap.config?.sizing ?? {}
+      const bal = play?.balance ?? snap.balance
+      const positions = snap.stats?.openPositions?.length ? snap.stats.openPositions : (snap.stats?.book?.positions ?? [])
+      const livePos = Array.isArray(live?.positions) ? live.positions : []
+      const posCount = livePos.length || positions.length
+      const equity = Number(live?.equity ?? snap.reconcile?.equity ?? snap.stats?.equity ?? 0)
+      const livePx = Object.fromEntries(livePos.map(p => [String(p.key ?? ''), Number(p.price)]))
+      const heat = positions.reduce((sum, p) => {
+        const qty = Math.abs(Number(p.qty) || 0)
+        const px = Number(livePx[p.key] ?? p.price ?? p.entry) || 0
+        const stop = Number(p.stop)
+        if (!(qty > 0 && px > 0 && stop > 0)) return sum
+        return sum + Math.max(0, p.side === 'long' ? px - stop : stop - px) * qty
+      }, 0)
+      const heatPct = equity > 0 ? (heat / equity) * 100 : 0
+      const maxPositions = Math.max(1, Number(risk.maxPositions ?? 6))
+      const maxHeat = Math.max(1, Number(risk.maxHeatPct ?? 8))
+      const maxPerMarket = Math.max(1, Number(risk.maxPerMarket ?? 8))
+      const maxSameSide = Math.max(1, Number(risk.maxSameSide ?? 10))
+      const blockers = []
+      const add = (id, label, current, limit, adjust, suggested, param) => blockers.push({ id, label, current, limit, adjust, suggested, param })
+      if (posCount >= maxPositions) add('maxPositions', '最大同时持仓数', `${posCount} / ${maxPositions}`, String(maxPositions), `把「最大同时持仓数」调到 ≥${posCount + 1}，或先平掉/减掉一仓`, posCount + 1, 'risk.maxPositions')
+      if (heatPct >= maxHeat) add('maxHeatPct', '组合止损热度', `${heatPct.toFixed(2)}%`, `${maxHeat}%`, `把「组合止损热度上限」调到 >${heatPct.toFixed(2)}%（当前 ${maxHeat}%），或先降低持仓热度`, Math.ceil(heatPct * 10) / 10 + 0.5, 'risk.maxHeatPct')
+      if (bal?.enabled) {
+        const netAbs = Math.abs(Number(bal.netExposurePct ?? 0))
+        const maxNet = Number(bal.maxNetExposurePct ?? bcfg.maxNetExposurePct ?? 60)
+        if (bal.dominantSide && netAbs >= maxNet) add('balance_net_exposure', '净敞口上限', `${netAbs.toFixed(1)}%`, `${maxNet}%`, `把「净敞口上限」调到 ≥${Math.ceil(netAbs)}%（当前 ${maxNet}%），或先平/减主导方向仓，或等反向信号加对冲；当前 ${bal.dominantSide === 'short' ? '净空' : '净多'}`, Math.ceil(netAbs), 'balance.maxNetExposurePct')
+        const total = Number(bal.total ?? posCount)
+        const minBal = Number(bal.minBalancePositions ?? bcfg.minBalancePositions ?? 4)
+        if (total >= minBal) {
+          const share = Number(bal.dominantSide === 'short' ? bal.sideSharePct?.short : bal.dominantSide === 'long' ? bal.sideSharePct?.long : 0)
+          const maxSide = Number(bal.maxSideSharePct ?? bcfg.maxSideSharePct ?? 70)
+          if (share >= maxSide) add('balance_side_share', '单边持仓占比上限', `${share}%`, `${maxSide}%`, `把「单边持仓占比上限」调到 ≥${Math.ceil(share)}%（当前 ${maxSide}%），或关闭多空均衡，或平同向/等对冲`, Math.ceil(share), 'balance.maxSideSharePct')
+        }
+        for (const [mk, label] of [['crypto', '加密'], ['us', '美股/ETF'], ['other', '其它']]) {
+          const cnt = Number(bal.marketCounts?.[mk] ?? 0)
+          const cap = Number(bal.marketCaps?.[mk] ?? 1)
+          if (cnt >= cap) {
+            const needPct = Math.min(100, Math.ceil(((cnt + 1) / maxPositions) * 100))
+            add('market_quota_' + mk, `${label}市场配额`, `${cnt} / ${cap}`, String(cap), `把「${label}·最大持仓占比」调到 ≥${needPct}%（让配额 ≥${cnt + 1}；当前配额 ${cap}），或平${label}仓；反向对冲豁免配额`, needPct, `balance.${mk}MaxSharePct`)
+          }
+        }
+        const sameSidePos = livePos.filter(p => (p.side ?? 'short') === bal.dominantSide).length || (bal.dominantSide === 'short' ? bal.shortCount : bal.longCount) || 0
+        if (sameSidePos >= maxSameSide) add('maxSameSide', '同方向最大持仓数', `${sameSidePos} / ${maxSameSide}`, String(maxSameSide), `把「同方向最大持仓数」调到 ≥${sameSidePos + 1}，或先平同向仓`, sameSidePos + 1, 'risk.maxSameSide')
+        const marketCnt = Math.max(...Object.values(bal.marketCounts ?? { crypto: 0, us: 0, other: 0 }).map(Number))
+        if (marketCnt >= maxPerMarket) add('maxPerMarket', '单市场最大持仓数', `${marketCnt} / ${maxPerMarket}`, String(maxPerMarket), `把「单市场最大持仓数」调到 ≥${marketCnt + 1}，或先平该市场仓`, marketCnt + 1, 'risk.maxPerMarket')
+      }
+      const prog = snap.progress ?? {}
+      const inherited = Number(prog.inherited ?? 0)
+      const opens = Number(prog.opens ?? state.session?.opens ?? 0)
+      const maxNew = Math.max(0, maxPositions - posCount)
+      const b = bal ?? {}
+      const hedgeBoost = Number(b.hedgeBoostPct ?? bcfg.hedgeBoostPct ?? 5)
+      const hedgeMult = Number(b.hedgeSizeMultPct ?? bcfg.hedgeSizeMultPct ?? 100)
+      const w = b.weights ?? { crypto: bcfg.cryptoWeight, us: bcfg.usWeight, other: bcfg.otherWeight }
+      return h('div', { 'data-limits': 'true', style: { marginTop: 2, border: `1px solid ${WARN}`, borderRadius: 10, background: 'var(--dsw-alias-bg-layer-1)', padding: '8px 10px', display: 'flex', flexDirection: 'column', gap: 5 } },
+        h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+          h('span', { style: { fontSize: 11.5, fontWeight: 700, color: INK } }, '当前限制 / 为什么没新开 / 要放开调什么'),
+          h('span', { style: { fontSize: 9, color: MUTED } }, `持仓 ${posCount}（本轮新开 ${opens} · 继承上一轮 ${inherited}）· 可开余量 ${maxNew} 笔 · 实盘权益 ${fmtMoney(equity)}`),
+          blockers.length
+            ? h('span', { 'data-limit-status': 'blocked', style: { fontSize: 9.5, color: UP, fontWeight: 650, marginLeft: 'auto' } }, `当前同向新开被 ${blockers.length} 项限制拦住`)
+            : h('span', { 'data-limit-status': 'ok', style: { fontSize: 9.5, color: DOWN, fontWeight: 650, marginLeft: 'auto' } }, '未触发最大限制（是否开还要看信号/其它闸门）')),
+        h('div', { style: { fontSize: 9.3, color: MUTED, lineHeight: 1.6 } },
+          `限额一览：最大持仓 ${posCount}/${maxPositions} · 组合热度 ${heatPct.toFixed(2)}%/${maxHeat}% · 净敞口 ${Math.abs(Number(b.netExposurePct ?? 0)).toFixed(1)}%/${b.maxNetExposurePct ?? bcfg.maxNetExposurePct ?? '—'}% · 单边占比 ${b.sideSharePct ? `${b.sideSharePct.long ?? 0}%多 / ${b.sideSharePct.short ?? 0}%空` : '—'}/${b.maxSideSharePct ?? bcfg.maxSideSharePct ?? '—'}%（≥${b.minBalancePositions ?? bcfg.minBalancePositions ?? '—'} 仓生效）· 市场 crypto ${b.marketCounts?.crypto ?? 0}/${b.marketCaps?.crypto ?? '—'} · us ${b.marketCounts?.us ?? 0}/${b.marketCaps?.us ?? '—'} · other ${b.marketCounts?.other ?? 0}/${b.marketCaps?.other ?? '—'} · 同向最大 ${maxSameSide} · 单市场最大 ${maxPerMarket} · 固定名义 ${Number(siz.manualNotionalUsd ?? 0) > 0 ? `${siz.manualNotionalUsd}U` : '关（按百分比）'} · 权重 crypto ${w.crypto ?? '—'} / us ${w.us ?? '—'} / other ${w.other ?? '—'} · 对冲 +${hedgeBoost}/100、仓位×${hedgeMult / 100}。`),
+        blockers.length
+          ? h('div', { 'data-limit-blockers': 'true', style: { display: 'flex', flexDirection: 'column', gap: 4 } },
+            blockers.map(bl => h('div', { key: bl.id, 'data-limit-blocker': bl.id, style: { fontSize: 9.3, lineHeight: 1.55, padding: '4px 7px', borderRadius: 7, border: `1px solid ${LINE}`, background: 'rgba(226,164,74,0.06)' } },
+              h('b', { style: { color: WARN } }, `${bl.label}：当前 ${bl.current}，上限 ${bl.limit}`),
+              h('div', { style: { color: INK } }, `要放开：${bl.adjust}`),
+              h('div', { style: { color: MUTED } }, `对应拨盘：${bl.param}（建议 ≥${bl.suggested}）；改完下一 tick 生效；已有 ${posCount} 仓不会自动平/重算。`))),
+          )
+          : null,
+        h('div', { style: { fontSize: 9.2, color: MUTED, lineHeight: 1.6 } },
+          `为什么还是 ${posCount} 笔：这 ${posCount} 笔里本轮新开 ${opens} 笔、继承上一轮 ${inherited} 笔；旧仓不自动平/反手。当前“同向新开”被上面限制拦住；反向（对冲）新开不拦净敞口/单边占比/市场配额，只要仓位 < 最大持仓且组合热度未超限、且有合格反向信号：最多还可开 ${maxNew} 笔对冲。`,
+          `当前没有合格多头/反向信号（BTC/AAPL 等 conviction=0 时不会凭均衡层硬开多）；且你对冲相关拨盘是 hedgeBoostPct=${hedgeBoost}、hedgeSizeMultPct=${hedgeMult}、cryptoWeight=${w.crypto ?? '—'}、usWeight=${w.us ?? '—'}：若想更快形成对冲，建议把 hedgeBoostPct 调回 5、hedgeSizeMultPct 100、usWeight 1.1、cryptoWeight 1，并同时提高净敞口/单边占比/加密配额到能放行的值（或直接手动平/减部分空仓）；等有多头信号时，对冲候选会获得加分并优先排序。`),
+      )
+    }
+
     function DeskView({ state, t, running }) {
       const [tab, setTab] = useState('desk')
       return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
@@ -8408,6 +8520,7 @@ function TacticalPanel({ state, t, compact = false }) {
             h(RiskStrip, { risk: state.snapshot?.risk, t }),
             h(DualSessionsCard, { state, t }),
             h(RunCard, { state, t }),
+            h(LimitStatusPanel, { state }),
             h(BrainCard, { state, t }),
             h('div', { style: { display: 'grid', gridTemplateColumns: 'minmax(0,1fr) minmax(0,1fr)', gap: 10, alignItems: 'start' } },
               h(AccountCard, { state, t }),
