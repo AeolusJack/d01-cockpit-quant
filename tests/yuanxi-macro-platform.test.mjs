@@ -279,9 +279,17 @@ test('start/stop/status with a fake trainer: run.json, alive pid, already_runnin
   assert.equal(existsSync(p.stdout), true)
   assert.equal(existsSync(p.stderr), true)
 
-  await sleep(220)
-  // run.json is merged with our metadata + the fake trainer's own fields
-  const run = readJson(p.run)
+// The fake trainer can take ~0.5s to start on slow CI (macOS arm64 runners) and writes
+// its own {pid,startedAt,args} run.json when it does; wait until both the child's argv
+// and our merged python/trainer metadata are present instead of a fixed sleep.
+for (let i = 0; i < 30; i += 1) {
+  const ready = readJson(p.run)
+  const argvReady = existsSync(join(p.runDir, 'argv.json'))
+  if (ready && ready.python === process.execPath && argvReady) break
+  await sleep(100)
+}
+// run.json is merged with our metadata + the fake trainer's own fields
+const run = readJson(p.run)
   assert.equal(run.pid, started.pid)
   assert.equal(run.python, process.execPath)
   assert.equal(run.trainer, trainer)

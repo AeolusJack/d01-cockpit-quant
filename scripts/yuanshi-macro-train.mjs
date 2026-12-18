@@ -654,6 +654,15 @@ export async function startTraining(options = {}) {
       await sleep(120)
       const after = readJsonTolerant(paths.run, 0).value
       if (parsePid(after?.pid) === pid) writeRunJson(paths, { ...after, ...runInfo, pid }, { merge: true })
+      // On a slow machine the child's own run.json write can land after the first
+      // merge (the fake trainer in CI takes ~0.5s on macOS). Merge a couple more
+      // times briefly so python/trainer/command metadata is not lost to that race.
+      await sleep(250)
+      const after2 = readJsonTolerant(paths.run, 0).value
+      if (parsePid(after2?.pid) === pid) writeRunJson(paths, { ...after2, ...runInfo, pid }, { merge: true })
+      await sleep(300)
+      const after3 = readJsonTolerant(paths.run, 0).value
+      if (parsePid(after3?.pid) === pid) writeRunJson(paths, { ...after3, ...runInfo, pid }, { merge: true })
     } catch { /* run.json is informational; the process is already running */ }
 
     return {
