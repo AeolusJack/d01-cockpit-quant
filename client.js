@@ -3135,6 +3135,15 @@ function createStore(initial) {
 
     function AccountCard({ state, t }) {
       const snapshot = state.snapshot ?? {}
+      const sizingCfg = snapshot.config?.sizing ?? {}
+      const [dialMode, setDialMode] = React.useState('auto')
+      const [dialPct, setDialPct] = React.useState(15)
+      const [dialBusy, setDialBusy] = React.useState(false)
+      const [dialMsg, setDialMsg] = React.useState('')
+      React.useEffect(() => {
+        setDialMode(sizingCfg.positionMode === 'manual' ? 'manual' : 'auto')
+        setDialPct(Math.max(5, Math.min(40, Math.round(Number(sizingCfg.singlePositionPct ?? 0.15) * 100))))
+      }, [sizingCfg.positionMode, sizingCfg.singlePositionPct])
       const [liveData, setLiveData] = React.useState(null)
       React.useEffect(() => {
         let stop = false
@@ -3221,6 +3230,45 @@ function createStore(initial) {
         h('div', { style: { fontSize: 9.5, color: MUTED, display: 'flex', gap: 8, flexWrap: 'wrap' } },
           h('span', null, `${t('account.plan')}: ${t('account.perSymbol')} ≤ ${totals.maxSymbolPct ?? 20}% · ${t('account.grossCap')} ≤ ${totals.maxGrossPct ?? 150}%`),
         ),
+        (() => {
+          const eqNow = Number(stats.equity ?? equity) || 0
+          const levNow = Math.max(1, Number(snapshot.config?.margin?.leverage ?? 10))
+          const autoBase = eqNow > 0 && eqNow < 20 ? 15 : eqNow < 100 ? 12 : eqNow < 1000 ? 10 : eqNow < 10000 ? 8 : 6
+          const allPct = Number(sizingCfg.minPositionPct ?? 0.05) * 100
+          const bandMax = Number(sizingCfg.maxPositionPct ?? 0.30) * 100
+          const manualMax = 40
+          return h('div', { 'data-sizing-dial': 'true', style: { border: `1px solid ${LINE}`, borderRadius: 9, padding: '8px 10px', background: 'rgba(255,255,255,0.55)', display: 'flex', flexDirection: 'column', gap: 6 } },
+            h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+              h('span', { style: { fontSize: 10.5, fontWeight: 650, color: INK } }, '仓位拨盘 · 单标的占权益'),
+              h('span', { style: { fontSize: 9, color: MUTED } }, `当前权益 ${fmtMoney(eqNow)} U · ${levNow}x · 自动范围 ${allPct.toFixed(0)}%–${bandMax.toFixed(0)}% · 手动上限 ${manualMax}%`),
+              h('span', { style: { marginLeft: 'auto', display: 'flex', gap: 4 } },
+                h(Chip, { active: dialMode === 'auto', onClick: () => { setDialMode('auto'); setDialMsg('') } }, '自动推荐'),
+                h(Chip, { active: dialMode === 'manual', onClick: () => { setDialMode('manual'); setDialMsg('') } }, '手动拨盘')),
+            ),
+            dialMode === 'auto'
+              ? h('div', { style: { fontSize: 9.5, color: MUTED, lineHeight: 1.55 } }, `自动建议：当前小资金档约 ${autoBase}% / 标的（≈ ${fmtMoney(eqNow * autoBase / 100)} U 名义，${levNow}x 占用保证金 ≈ ${fmtMoney(eqNow * autoBase / 100 / levNow)} U）；实际按资金档 × 24h 流动性档 × 近 8 笔完整交易胜率调整，并受 24h 成交额×0.05% 与 ${allPct.toFixed(0)}%–${bandMax.toFixed(0)}% 区间约束。大资金遇到低流动性标的会自动降档，低于下限则跳过，避免滑点。`)
+              : h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+                h('span', { style: { fontSize: 9.5, color: MUTED } }, '手动'),
+                h('input', { type: 'range', min: 5, max: manualMax, step: 1, value: dialPct, 'data-sizing-dial-range': 'true', onChange: event => { setDialPct(Number(event.target.value)); setDialMsg('') }, style: { flex: 1, minWidth: 180, accentColor: BRAND } }),
+                h('b', { 'data-sizing-dial-value': 'true', style: { fontSize: 13, minWidth: 42, textAlign: 'right', fontVariantNumeric: 'tabular-nums' } }, `${dialPct}%`),
+                h('span', { style: { fontSize: 9, color: MUTED } }, `≈ ${fmtMoney(eqNow * dialPct / 100)} U 名义 · 保证金 ≈ ${fmtMoney(eqNow * dialPct / 100 / levNow)} U`)),
+            h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+              h('button', {
+                type: 'button', 'data-sizing-dial-save': 'true', disabled: dialBusy,
+                onClick: async () => {
+                  setDialBusy(true); setDialMsg('')
+                  try {
+                    const res = await postJson('plan/apply', { positionMode: dialMode, singlePositionPct: dialPct / 100 })
+                    setDialMsg(res?.ok ? `已保存：${dialMode === 'auto' ? '自动推荐' : `手动 ${dialPct}%`}（下一笔新开仓生效，已有持仓不动）` : `保存失败：${res?.error ?? '未知错误'}`)
+                  } catch (error) { setDialMsg(`保存失败：${String(error?.message ?? error)}`) } finally { setDialBusy(false) }
+                },
+                style: { fontSize: 10, fontWeight: 650, padding: '4px 11px', borderRadius: 7, border: `1px solid ${BRAND}`, background: dialBusy ? MUTED : BRAND, color: '#fff', cursor: dialBusy ? 'wait' : 'pointer' },
+              }, dialBusy ? '保存中…' : '保存拨盘'),
+              dialMsg ? h('span', { 'data-sizing-dial-msg': 'true', style: { fontSize: 9, color: dialMsg.startsWith('已保存') ? DOWN : UP } }, dialMsg) : null,
+              h('span', { style: { fontSize: 8.8, color: MUTED } }, '推荐 10%–18%；小资金取 15% 左右，不要小到尘埃；手动可到 40%，越大止损亏损越大。作用于下一笔新开仓；已有持仓/风控减仓不重开。'),
+            ),
+          )
+        })(),
         open.length
           ? h('div', { 'data-positions-table': 'true', style: { display: 'flex', flexDirection: 'column', gap: 4, marginTop: 2 } },
             h('div', { style: { display: 'flex', alignItems: 'center', gap: 6 } },
@@ -15702,6 +15750,8 @@ function createStore(initial) {
         const modelLifecycleCard = h('div', { 'data-model-lifecycle': 'true', style: cardStyle },
           sectionTitle(t('cockpit.yuanxi.lifecycle.title'), h('span', { style: { fontSize: 10, color: MUTED } }, yxText(accessCurrent.version ?? '—'))),
           h('div', { style: { fontSize: 10.5, color: MUTED, lineHeight: 1.6, wordBreak: 'break-word' } }, t('cockpit.yuanxi.lifecycle.hint')),
+          h('div', { 'data-jobs-removed-note': 'true', style: { fontSize: 9.5, color: MUTED, lineHeight: 1.6, padding: '6px 8px', borderRadius: 7, border: `1px dashed ${LINE}` } },
+            '说明：旧版「训练作业」卡片已移除。它原本只是旧 yuanxi_service 的训练队列 + 一个旧“启动训练”按钮，和本页「元始训练室」（宏观训练/部署）以及这里的「模型再训练 · 自动门控」（选基座继续训练、retrain 历史、gate/自动晋升）重复，且旧 generic 训练已不是主路径。旧 job 记录仍保留在 state / 日志中可审计，不再在页面重复展示；训练入口统一为上方元始训练室（宏观模型）与这里（基座续训 / 自动门控）。'),
           // 基座选择 + 继续训练
           h('div', { 'data-retrain-base-block': 'true', style: { display: 'flex', flexDirection: 'column', gap: 6, padding: '9px 10px', borderRadius: 8, border: `1px solid ${LINE}` } },
             h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
@@ -16301,7 +16351,7 @@ function createStore(initial) {
             : null)
 
         body = h('div', { style: { flex: 1, minHeight: 0, overflow: 'auto', padding: 16, display: 'flex', flexDirection: 'column', gap: 14 } },
-          statusCard, runBanner, decisionTraceCard, unifiedCard, macroCard, runCard, configCard, forecastCard, modelCard, modelAccessCard, modelLifecycleCard, jobsCard, accessConfirm)
+        statusCard, runBanner, decisionTraceCard, unifiedCard, macroCard, runCard, configCard, forecastCard, modelCard, modelAccessCard, modelLifecycleCard, accessConfirm)
       } else if (view === 'market') {
         body = h('div', { style: { flex: 1, minHeight: 0, height: '100%', overflow: 'hidden' } },
           h(marketPanel, { t: marketT, locale }))

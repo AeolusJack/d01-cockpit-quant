@@ -361,6 +361,13 @@ export function step(state, updates, { threshold = PAPER_DEFAULTS.threshold, ts 
       // Manual / model nudges multiply the risk budget; 1 means untouched.
       bias: (override?.bias ?? 1) * (sizing?.bias?.[update.key] ?? 1),
       source: override ? 'override' : (sizing?.bias?.[update.key] ? 'bias' : 'auto'),
+      positionMode: override?.positionMode ?? sizing?.positionMode ?? 'risk',
+      singlePositionPct: override?.singlePositionPct ?? sizing?.singlePositionPct ?? 0,
+      minPositionPct: sizing?.minPositionPct ?? 0.05,
+      maxPositionPct: sizing?.maxPositionPct ?? 0.30,
+      liquidityUsd: sizing?.liquidity?.[update.key] ?? update.liquidityUsd ?? null,
+      maxVolumeParticipationPct: sizing?.maxVolumeParticipationPct ?? 0.0005,
+      performance: sizing?.performance?.[update.key] ?? null,
     })
     const qty = plan.qty
     if (!(qty > 0)) continue

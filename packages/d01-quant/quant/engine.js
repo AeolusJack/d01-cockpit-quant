@@ -18,6 +18,7 @@ import { evaluateHolding } from './holding-policy.js'
 import { summarizeDecision } from './decision.js'
 import * as paper from './paper.js'
 import { PERP_DEFAULTS, describeBook } from './portfolio.js'
+import { applySizingPolicy } from './sizing-policy.js'
 import { logDecision, logEvent, recentEvents, venueInfo, pendingOrders } from './execution.js'
 import { userStrategies } from './user.js'
 import { buildReview, getSession, markEquity, noteOpen, noteOpens, notePartial, noteTrade, noteTrades, progressOf, resume as resumeSession, saveReview, sessionView, setPartial, setTrades, stop as stopSession, syncOpens, syncTrades } from './session.js'
@@ -766,6 +767,7 @@ export async function runPaperShadowTick({ instruments = [], config = loadConfig
     overrides: config.sizing?.overrides ?? null,
     bias: { ...(config.sizing?.bias ?? {}), ...coreGate.bias },
   }
+  applySizingPolicy(sizing, { config, trades: state.trades ?? [] })
   const worldScore = currentWorldScore()
   const profile = currentWorldProfile() ?? strategyProfileFromState()
   const worldScale = profile?.riskScale ?? strategicScale(worldScore).scale
@@ -1145,6 +1147,7 @@ async function buildSnapshot({ tick = false } = {}) {
       overrides: config.sizing?.overrides ?? null,
       bias: { ...(config.sizing?.bias ?? {}), ...coreGate.bias },
     }
+    applySizingPolicy(sizing, { config, trades: state.trades ?? [] })
     // 世界分只做“战略闸门”：风险偏好强时略增风险预算，偏弱时减半，
     // 极弱时阻止新开仓；它永远不改止损/止盈，也不平已有仓位。
     const worldScore = currentWorldScore()
@@ -1522,8 +1525,21 @@ async function buildSnapshot({ tick = false } = {}) {
         ? (summary.openPositions ?? []).filter(position => position.unrealised > 0).map(position => position.key)
         : targets.length ? targets.map(item => item.key) : (summary.openPositions ?? []).map(position => position.key)
       let touched = 0
+      // Never shave a risk-reduced position into dust: skip a partial cut when
+      // the remaining notional would fall below the policy floor (default 5%
+      // of equity). Existing dust positions are therefore left alone; a full
+      // stop/target/manual close still applies. This does not change the
+      // trigger or freeze logic.
+      const minResidualNotional = Math.max(0.1, Number(summary?.equity || 0) * Math.max(0.02, Math.min(0.30, Number(config.sizing?.minPositionPct ?? 0.05))))
       for (const key of keys) {
         const price = marks[key]
+        const nowPos = current.positions?.[key]
+        const nowNotional = Math.abs(Number(nowPos?.qty ?? 0) * (Number(price) || Number(nowPos?.entry) || 0))
+        const cut = Math.max(0.01, Math.min(1, Number(act.portion ?? 0.5)))
+        if (nowNotional > 0 && nowNotional * (1 - cut) < minResidualNotional) {
+          logEvent({ kind: 'risk', action: act.kind, status: 'skipped', key, note: `部分减仓后名义 ${(nowNotional * (1 - cut)).toFixed(4)} U 将低于保留下限 ${minResidualNotional.toFixed(2)} U，跳过本次部分减仓（不改变止损/目标/冻结）`, reason: act.reason })
+          continue
+        }
         const trade = await closeSelected(current, key, price, act.kind === 'lock' ? 'risk-lock' : 'risk-derisk', {
           fees: config.fees,
           portion: act.portion ?? 0.5,

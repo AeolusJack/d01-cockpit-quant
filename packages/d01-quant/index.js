@@ -1761,6 +1761,14 @@ export function apply(ctx) {
       if (num(body?.maxSymbolPct) !== undefined) sizing.maxSymbolPct = Math.max(0.01, Math.min(1, num(body.maxSymbolPct)))
       if (num(body?.maxGrossPct) !== undefined) sizing.maxGrossPct = Math.max(0.1, Math.min(5, num(body.maxGrossPct)))
       if (num(body?.minNotional) !== undefined) sizing.minNotional = Math.max(1, num(body.minNotional))
+      // 单标的仓位拨盘：自动（资金档+流动性+近期胜率）或手动（占权益 %）。
+      if (body?.positionMode === 'auto' || body?.positionMode === 'manual') sizing.positionMode = body.positionMode
+      if (num(body?.singlePositionPct) !== undefined) sizing.singlePositionPct = Math.max(0.02, Math.min(0.5, num(body.singlePositionPct)))
+      if (num(body?.minPositionPct) !== undefined) sizing.minPositionPct = Math.max(0.02, Math.min(0.3, num(body.minPositionPct)))
+      if (num(body?.maxPositionPct) !== undefined) sizing.maxPositionPct = Math.max(0.05, Math.min(0.6, num(body.maxPositionPct)))
+      if (num(body?.maxVolumeParticipationPct) !== undefined) sizing.maxVolumeParticipationPct = Math.max(0.0001, Math.min(0.02, num(body.maxVolumeParticipationPct)))
+      if (sizing.positionMode === 'manual') sizing.singlePositionPct = Math.max(0.02, Math.min(0.5, num(sizing.singlePositionPct) ?? 0.15))
+      if (num(sizing.minPositionPct) !== undefined && num(sizing.maxPositionPct) !== undefined && sizing.maxPositionPct < sizing.minPositionPct) sizing.maxPositionPct = sizing.minPositionPct
       // 人为 / 模型给单个标的加权重（bias）或直接覆盖参数（overrides）。
       if (body?.bias && typeof body.bias === 'object') {
         const bias = { ...(sizing.bias ?? {}) }

@@ -5472,6 +5472,8 @@ window.__ModuleLoader__.load({
         const modelLifecycleCard = h('div', { 'data-model-lifecycle': 'true', style: cardStyle },
           sectionTitle(t('cockpit.yuanxi.lifecycle.title'), h('span', { style: { fontSize: 10, color: MUTED } }, yxText(accessCurrent.version ?? '—'))),
           h('div', { style: { fontSize: 10.5, color: MUTED, lineHeight: 1.6, wordBreak: 'break-word' } }, t('cockpit.yuanxi.lifecycle.hint')),
+          h('div', { 'data-jobs-removed-note': 'true', style: { fontSize: 9.5, color: MUTED, lineHeight: 1.6, padding: '6px 8px', borderRadius: 7, border: `1px dashed ${LINE}` } },
+            '说明：旧版「训练作业」卡片已移除。它原本只是旧 yuanxi_service 的训练队列 + 一个旧“启动训练”按钮，和本页「元始训练室」（宏观训练/部署）以及这里的「模型再训练 · 自动门控」（选基座继续训练、retrain 历史、gate/自动晋升）重复，且旧 generic 训练已不是主路径。旧 job 记录仍保留在 state / 日志中可审计，不再在页面重复展示；训练入口统一为上方元始训练室（宏观模型）与这里（基座续训 / 自动门控）。'),
           // 基座选择 + 继续训练
           h('div', { 'data-retrain-base-block': 'true', style: { display: 'flex', flexDirection: 'column', gap: 6, padding: '9px 10px', borderRadius: 8, border: `1px solid ${LINE}` } },
             h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
@@ -6071,7 +6073,7 @@ window.__ModuleLoader__.load({
             : null)
 
         body = h('div', { style: { flex: 1, minHeight: 0, overflow: 'auto', padding: 16, display: 'flex', flexDirection: 'column', gap: 14 } },
-          statusCard, runBanner, decisionTraceCard, unifiedCard, macroCard, runCard, configCard, forecastCard, modelCard, modelAccessCard, modelLifecycleCard, jobsCard, accessConfirm)
+        statusCard, runBanner, decisionTraceCard, unifiedCard, macroCard, runCard, configCard, forecastCard, modelCard, modelAccessCard, modelLifecycleCard, accessConfirm)
       } else if (view === 'market') {
         body = h('div', { style: { flex: 1, minHeight: 0, height: '100%', overflow: 'hidden' } },
           h(marketPanel, { t: marketT, locale }))
