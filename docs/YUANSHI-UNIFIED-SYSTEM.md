@@ -95,6 +95,34 @@ L0 原始数据        行情/宏观/链上/事件/场景/记忆DB/archive/notes
 - 事件/全球：world-events 163 仅 2026-12-18 当天、无 outcome；scenarios 11（1 hit/0 miss/10 待定）；global 无历史序列（只当前快照）；笔记 0；经验 3；archive 很短；演化 3 轮旧历史；真实成交仅 AMZN 一开一平一开。→ **Evidence 特征组当前多为稀疏/当前状态/冷启动；设计为 mask + 收缩 + 随积累增长**，不会宣称“证据层已带来提升”。
 - 模型：v2 无稳定 edge；v3 需真实评估；65% 未达；net 仍负；单次 3 seeds 方差；不能保证赚钱；“越来越准/稳”是目标与验证框架，不是承诺。
 
+## 2.5 可配置的“经典策略 ↔ 量化模型”协同控制（task-46）
+
+**一个可配置的仲裁层（Arbitration）**代替“要么全经典、要么全模型”的二选一；每个标的的最终方向/大小/是否开仓由 `controlMode` 决定，**风控/总敞口/ATR/止损/冷却/订单结算仍由 D-01 原样执行**。配置在 D-01 设置「经典 × 模型 协同控制」中，可保存/回显当前生效模式；旧配置未设置 `controlMode` 时**完全沿用旧 `yuanxi.mode=primary/advisory` + autoFallback/fallbackEngine/stalePolicy 语义**（旧 4 币/旧 20 币不回归）。
+
+| 模式 | 谁主导 | 行为 |
+| --- | --- | --- |
+| `classic_only` | 经典 | 全部走经典；模型只观察/记录，不影响方向/仓位 |
+| `model_only` | 模型 | covered 只用模型；无有效/低置信/stale → 空仓/stalePolicy；非 covered 走经典（可配 flat） |
+| `model_primary` | 模型 | 模型为主；模型无有效/低置信/stale 时按 `modelPrimaryFallback`（classic/flat，默认 classic）回退/空仓 |
+| `model_primary_classic_aux` | 模型为主、经典辅助 | 同向→按 `agreeBoost` 放大；反向且经典 conviction≥`classicVetoConviction`→`conflictAction`（flat/reduce/model/classic）；经典无信号→模型照常；模型无效→回退 |
+| `classic_primary_model_aux` | 经典为主、模型辅助 | 模型 highConf 同向→按 `agreeBoost` 放大；模型 highConf 反向→`conflictAction`（默认 flat/veto，可 reduce/classic）；模型低置信/stale→经典不变；经典无信号→`modelLeadOnClassicFlat` 控制是否让模型领跑 |
+| `blend` | 两者加权 | `score = modelWeight*modelSigned + classicWeight*classicNet`；方向=sign；`blendThreshold` 最小 |score|；冲突/低于阈值→flat/回退；权重 0–1 归一化可配 |
+| `shadow_model` / `shadow_classic` | 一方执行、另一方观察 | 模型只记录（经典执行）或经典只记录（模型执行），用于影子对照/逐步验证 |
+
+**可配参数**：`controlMode`、`modelWeight`、`classicWeight`、`agreeBoost`（1.0–1.5）、`conflictSize`（0–1）、`conflictAction`（flat/reduce/model/classic）、`classicVetoConviction`、`modelVetoConfidence`、`modelPrimaryFallback`（classic/flat）、`modelLeadOnClassicFlat`、`blendThreshold`、`uncoveredPolicy`；“其他组合”由模式预设 + 权重/否决/加成/冲突处理/回退参数组合覆盖（`CONTROL-MODES.md` 给公式/矩阵/自定义方法）。
+**性能**：`model_only`/`shadow_classic` 可用 fastPath；需要经典评估的模式（`classic_only`、`classic_aux`、`classic_primary_model_aux`、`blend`、`model_primary` fallback=classic 等）自动禁用/回退 fastPath，172 标的需 1h+1d bars（并发限流 6、1d TTL 300s、轮询/缓存；实测耗时见 FULLMARKET.md §9；首 tick 可能更慢）。
+**边界**：仲裁不改 plan/ATR/entry/stop/target（来自经典或模型 plan/风控），只改方向/size/是否开仓；有仓/stale/风控/冷却仍原语义；`autoFallback=true` 且全部无信号可能整体回退 rules（旧语义；全市场要模型永不整体让位设 `autoFallback=false`）；`shadow_*` 只观察不影响执行。
+
+## 2.6 隔离训练、模型注册表与“用于实盘/用于模拟盘”一键接入（task-47/48）
+
+- **训练隔离**：训练（旧 macro training room、全市场 `fullmarket-state`、v3）只写自己的隔离状态；**不自动改 deploy、不写默认 state、不切 loop/session、不碰实盘**；训练中模型仅展示进度，未 ready 不可激活。
+- **模型注册表**：`state/yuanxi/model-registry/`（catalog）聚合：旧 macro 版本（`state/yuanxi/macro/models/*.json` sidecar）、隔离训练好的全市场/v3 产物（`fullmarket-state/research/*{report,ckpt}`，含 version/family/featureContract/symbols/threshold/metrics/contract hash/sha256/来源目录与 state 徽标）、训练中任务（macro run/status、可扩展 training manifest）。**每个模型显示：版本、family、特征契约（含 chinese/evidence 等组）、标的数、阈值、test 指标、来源/是否隔离、active/当前用于 paper/live、可激活状态/不可用原因。**
+- **「用于模拟盘」按钮**：校验 ready → 停止当前会话（paper 可选平/保留）→ 停旧 loop → 导入/部署模型（旧 macro `deployMacro`；全市场写 `deploy.symbols`+启动 fullmarket live loop/refresh）→ 写 `config.yuanxi.engine='macro'`、`controlMode`（task-46；默认按当前/`model_primary`）、`universe=模型 symbols`（旧 4 / 全市场 172）、`trading.mode='paper'`、autoFallback/fallback → 启对应 loop → start paper session（初始资金/目标按当前 capital/默认 7 天；返回实际值）→ 核对 running；失败回滚 previous。
+- **「用于实盘」按钮**：必须 liveEnabled + OKX 实盘 key 就绪 + simulated=false；**有持仓时必须 confirm+flatten**（先停会话并市价平仓；用户确认；绝不无确认平仓）→ 同上切换 `trading.mode='live'`、liveEnabled=true、venuе 实盘、`universe=model symbols`、controlMode、部署模型/loop → start live session（venue capital）→ 核对 running/reconcile；失败回滚 previous。**实盘切换是真实交易操作，需要 UI 二次确认/风险提示**；当前默认实盘（1.0.61，AMZN 10x）不会被本开发动作触动。
+- **回退**：`previous` 记录 & `POST /d01/api/yuanxi/models/rollback` / 重新 activate 旧版本；旧「部署/回退到此版本」保留；每步写 audit/execution；模型/数据/契约 hash + lineage。
+- **全市场 live 生产链路**：`fullmarket/live.py --loop --refresh-cmd`（service-dev task-41；once 已通）+ `fullmarket/refresh.py`（collector-dev task-48：每 4h 增量刷 172 bars/重建 context）→ 由 activation 启动；**在全市场刷新/loop 未生产就绪前，activate fullmarket 必须明确返回不可用原因，不假切**；旧 macro 4 币可先用现有 live loop。
+- **UI**：元始「模型与接入」区：训练中（进度）→ 已训练/隔离模型 → 当前 active/paper/live；每个 ready 模型 `用于实盘`、`用于模拟盘`（active 也显示当前状态/可切）；点击确认弹窗（将停止会话/平仓/切模式/loop/universe/控制模式/风险）；旧 `部署/回退到此版本` 保留；172 模型分页/搜索/折叠（task-42 已做 forecast/池；模型区同样要能滚动/分页）；中英。
+
 ## 4. 落地路线（task 编号）
 
 | 阶段 | 内容 | 状态 |
@@ -106,6 +134,9 @@ L0 原始数据        行情/宏观/链上/事件/场景/记忆DB/archive/notes
 | P4 | D-01 172 标的性能（并发限流/covered 快速路径）+ UI 分页/池搜索 + 根 client bundle | 🔄 task-42 market-engine-dev |
 | P5 | 全市场 live loop 真实刷新（每边界 172 bars+context）与安全切流/回退；paper→live 验证 | ⏳ 待做（task-41 once 已有；未切默认） |
 | P6 | 文档/介绍（本文扩充为正式说明）、发布、实测报告、回滚 | 进行中 |
+| P7 | **经典×模型协同控制**（7 模式+权重/否决/加成/冲突/回退；配置 UI；默认旧行为兼容） | 🔄 task-46 market-engine-dev |
+| P8 | **隔离训练 + 模型注册表 + 一键「用于实盘/用于模拟盘」**（导入/部署/切换会话/loop/模式/universe、确认+flatten、回滚、UI） | 🔄 task-47 activation-dev |
+| P9 | **全市场 live 数据刷新**（每 4h 增量 172 bars + context） | 🔄 task-48 collector-dev |
 
 **验收口径**：每个阶段都必须有真实命令/计数/耗时/测试/OOS 指标；未达标如实写；不得把事件 1 条 hit、经验 3 条当“已学习”；不得把 65% 未达说成达成；不把未切实盘的模型说成已参与实盘；不把“经典用了 eventBias”说成全量模型用了。
 
