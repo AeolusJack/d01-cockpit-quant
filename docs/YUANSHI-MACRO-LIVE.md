@@ -6,6 +6,18 @@
 
 **一句话：** 1.0.56 让宏观研究模型可以“上线”到它**自己的独立模拟账户**，并跑 7 天 UTC 边界模拟盘；达到经验门槛后可手动或自动做门控微调。它**不是**主 D-01 纸面账本、**不是**真实下单，也**不改变线上 171257**；warmup 是历史回放，当前权益为负（−6.59%），7 天最终结果还未知。
 
+## 0. 模型版本列表与生效范围（2026-12-18）
+
+元始页「模型版本」只渲染**统一模型注册表** `state/yuanxi/service/unified/registry.json` 里的 `ys-unified-*`；当前是 `171127 / 171221 / 171257` 三个（`171257` 生效，前两个 archived）。**训练室的 `ys-macro-* / ys-macro-ft-*` 属于另一套宏观研究模型，不写入这个注册表**，所以不会出现在该列表里；它们保存在 `state/yuanxi/macro/models/`（`model.pt`、`ft-*.pt`），版本/报告在 `report.json`、`deploy.json`、`evolution.json`。当前部署的是 `ys-macro-ft-20261218-064452`（`deploy.json active=true`）。
+
+| 模型 | 存放/注册 | 当前生效范围 |
+| --- | --- | --- |
+| 统一 `ys-unified-20261217-171257` | unified registry；active map `4h|1 / 8h|1 / 12h|1` | 主 D-01 纸面在 `engine=yuanshi` 时使用（当前 config：`engine=yuanshi`、`timeframe=12h`、`mode=primary`、`trading=paper`）；**主纸面 session 目前 stopped（manual，2026-12-17T17:14:32Z 起没在跑），所以现在没有主纸面交易**；若重新启动主纸面，12h 生效的是 171257 |
+| 宏观 `ys-macro-ft-20261218-064452` | `state/yuanxi/macro/`，**不在** unified registry | **只在独立「元始宏观模拟盘」7 天 loop** 生效（deploy active，loop pid 12580 running）；不接主 D-01 paper、不接主引擎/服务 forecast、不改 171257；warmup 是历史回放；下一 live 预测本地 16:00（UTC 08:00）边界起 |
+| 实盘 | — | 当前 `trading.mode=paper`，**没有真实下单**；主实盘未启用/未验证，macro 也没有接主实盘。实盘即使以后打开主引擎，默认只会用已注册的 unified active（171257），不会自动用 macro；先把 macro 接主纸面并充分验证，再谈实盘 |
+
+要把 macro 变成主量化盘可用的模型，需要额外做（本轮**未做**）：D-01 `engine=macro` 信号桥 / 服务 forecast 适配、macro 版本注册与上线切换、主纸面 runner 的成交/结算/门禁回归；以及把 macro 版本显示在「模型版本」区（目前该区只有 unified）。在完成前，**不要把“上线”理解为主 D-01 纸面或实盘已经切换到宏观模型**。
+
 ## 1. 范围：什么被“上线”，什么没有
 
 - “上线”指把 **YUANSHI-Macro** 的 `MacroCNN`（训练产出的 `ys-macro-*` / 微调后的 `ys-macro-ft-*`）部署到 `<状态根>/state/yuanxi/macro/deploy.json`，供**独立宏观模拟盘**使用；模拟盘有自己的 `live/` 账本、预测、结果与经验文件。
