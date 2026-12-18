@@ -48,16 +48,16 @@
 - 默认实盘仍 1.0.61 原状态：`mode=live`、`liveEnabled=true`、`engine=macro`、`legacy control`（controlMode 空）、universe 20、leverage 10、deploy `ys-macro-20261218-081830`（4 币，无 symbols）；AMZN long 0.03 @260.18、强平 237.256；旧 full macro loop pid 40192、下一 12:03Z（本地 20:00）边界。**安装 1.0.62 不会切换模型/交易模式/平仓**。
 - 新按钮就绪后：`GET /d01/api/yuanxi/models` 只读核对 → 建议先「用于模拟盘」fullmarket v2（172）或旧 macro；实盘切换会停止当前会话并要求 flatten（先平 AMZN）→ 切模型/universe/loop/session；失败回滚；rollback 可回旧 full 4 币。**v3 暂不可切；fullmarket v2 无稳定 edge，先 paper/小仓**。
 - 数据/覆盖限制：Binance fapi 418（OKX-only 172；Binance-only 未纳入）；股票/ETF 仅 2026-02 后上市历史（RKLB 2026-05-12、ORCL 2026-03-11）；funding/OI/taker v1 未接；事件仅当天 163、scenarios 1 hit/0 miss、notes 0、经验 3、真实成交 3 fills；global 无历史；这些是冷启动事实，随积累增长；Evidence Fabric 已按 mask/收缩承接；不伪造。
-- 文档：[YUANSHI-UNIFIED-SYSTEM.md](YUANSHI-UNIFIED-SYSTEM.md)（统一方法论/审计/架构/v3/路线）、[MODEL-ACTIVATION.md](MODEL-ACTIVATION.md)（注册表/激活/安全/切换步骤）、[CONTROL-MODES.md](../packages/d01-quant/quant/yuanxi/CONTROL-MODES.md)、[EVIDENCE-FABRIC.md](../tools/yuanshi_macro/evidence/EVIDENCE-FABRIC.md)（YS 仓库）、[YUNSHI-FULLMARKET]../packages/d01-quant/quant/yuanxi/FULLMARKET.md。
+- 文档：[YUANSHI-UNIFIED-SYSTEM.md](YUANSHI-UNIFIED-SYSTEM.md)（统一方法论/审计/架构/v3/路线）、[MODEL-ACTIVATION.md](MODEL-ACTIVATION.md)（注册表/激活/安全/切换步骤）、[CONTROL-MODES.md](../packages/d01-quant/quant/yuanxi/CONTROL-MODES.md)、[EVIDENCE-FABRIC.md](../tools/yuanshi_macro/evidence/EVIDENCE-FABRIC.md)（YS 仓库）、[FULLMARKET.md](../packages/d01-quant/quant/yuanxi/FULLMARKET.md)。
 
 ## 5. 资产
 
 | 资产 | 大小（字节） | SHA-256 |
 | --- | ---: | --- |
-| `D-01-Cockpit-Setup-1.0.62.exe` | 115,859,205 | `7B5D1EF9884BBC265A1A2ED43780F794210D9DCBD46B6D8DB3005520924FB5D8` |
-| `D-01-Cockpit-Setup-1.0.62.exe.blockmap` | 121,556 | `B82C2F7F4C8D565111400078512B9C668371377CE2497FDFDAA641163B80FE12` |
-| `latest.yml` | 356 | `604C8DA9D1FCA5FCBF4864B7A6AF6AE7989DCCE9812F462232DA15FDCC09EC21` |
+| `D-01-Cockpit-Setup-1.0.62.exe` | 115,859,209 | `BAA76DAF8276E586DC2EAB9A008E9425AF62F963A6B8FE3443A2EC6BB24539BC` |
+| `D-01-Cockpit-Setup-1.0.62.exe.blockmap` | 121,557 | `FCB2E238BA80DFE06EA02DDAE9472CE3A8EB2E21FBD8F6EFE76F5F547FE5B22B` |
+| `latest.yml` | 356 | `3A186B4832BE0A11FB64E982F433D22AF83EFCDB70F6D0845048F47A57A74955` |
 
-latest.yml sha512 `d6JZibJpOk9ETTn5vmzgkD2jELAkwjLGaEjt/Z0ivHWDyz6lesVagtvMpM+0fUjez8tvSAR4I7ZJpU9orGsp8w==`，size 115859205，releaseDate `2026-12-18T11:02:54.602Z`。桌面/下载放最终 1.0.62；1.0.61 保留。
+latest.yml sha512 `4G2CcvtoIHUQQkaQksWgdZDINGtWhSF6KTAC1BuTeCVcjonsFMs/EDLAh2NfGszZGLTIY3D3xxRtJi0csn0ezA==`，size 115859209，releaseDate `2026-12-18T11:04:04.642Z`。桌面/下载放最终 1.0.62；1.0.61 保留。
 
 **提交**：D-01 `74a22c6`（control+models+UI+docs；本轮后续提交 docs/release）；YS 见本版提交（evidence/v3/refresh/evolution）。**测试**：Node 580/579/1（旧 Windows symlink）；模型 99/99；Python 201；bundle up to date。

@@ -146,6 +146,14 @@ test('startFullmarketLoop spawns live.py --loop with data-dir/refresh-cmd, recor
     assert.ok(run.args.includes('--ckpt'))
     assert.ok(run.args.includes(fx.ckpts.fullmarket))
     assert.ok(run.args.includes('--threshold'))
+    // CRITICAL (collector-dev实测): never pass --macro-state-dir. live.py's default
+    // is `fullmarket-state` and dataset reads `fullmarket-state\cache\*.json`;
+    // passing `fullmarket-state\cache` makes it look for `cache\cache` and drops
+    // the macro cache (highConf=0). Our args list simply omits the flag.
+    assert.ok(!run.args.includes('--macro-state-dir'), 'do not pass --macro-state-dir: live.py default fullmarket-state is required')
+    assert.equal(run.args.filter(a => a === '--data-dir').length, 1, 'exactly one --data-dir (live data dir)')
+    assert.equal(run.args[run.args.indexOf('--data-dir') + 1], run.dataDir, '--data-dir points at fullmarket-live-data (refresh out-dir)')
+    assert.ok(!run.args.includes('--at'), 'live loop uses wall clock; --at is replay only')
 
     // loop state is read from run.json pid
     const loop = readLoopState(fx.stateRoot)
