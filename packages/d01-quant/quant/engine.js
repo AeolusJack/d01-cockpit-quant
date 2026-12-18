@@ -1079,6 +1079,13 @@ async function buildSnapshot({ tick = false } = {}) {
   const marks = Object.fromEntries(priced.map(item => [item.key, item.price]))
   let risk = null
   let coreSummary = null
+  // Declared in the outer snapshot scope: the heavy entry block below is
+  // conditional (tick && live && instruments), while the snapshot object is
+  // assembled outside it. Without these outer bindings the snapshot build threw
+  // "playbook is not defined" after paper.step — live orders/session updated but
+  // lastSnapshot never refreshed (UI showed an old snapshot's signals!).
+  let playbook = null
+  let balance = null
 
   // The evaluate phase above can take seconds (network bars), so the run may
   // have been stopped while it ran. Re-read the session right before any
@@ -1146,7 +1153,7 @@ async function buildSnapshot({ tick = false } = {}) {
     // reversion (crypto RSI extremes), 1h volume-spike + pullback-hold. It only
     // tilts new-entry conviction/size/stop and can block chasing; it never
     // overrides the model direction, exits, risk limits or manual/profit-lock.
-    const playbook = evaluatePlaybook({ now: Date.now(), instruments, config })
+    playbook = evaluatePlaybook({ now: Date.now(), instruments, config })
     const playbookBlocks = new Set()
     for (const update of updates) {
       const row = playbook.perSymbol?.[update.key]
@@ -1177,7 +1184,7 @@ async function buildSnapshot({ tick = false } = {}) {
     }
     playbook.blocks = [...playbookBlocks]
     // Long/short balance + hedge tilt + market allocation (crypto vs US/other).
-    const balance = evaluateBalance({
+    balance = evaluateBalance({
       updates, openPositions: Object.values(state.positions ?? {}),
       prices: Object.fromEntries(updates.map(update => [update.key, update.price])),
       equity: Number(state.equity) || 0, config,

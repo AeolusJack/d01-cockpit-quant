@@ -6732,9 +6732,11 @@ function TacticalPanel({ state, t, compact = false }) {
       if (bal?.enabled) {
         const netAbs = Math.abs(Number(bal.netExposurePct ?? 0))
         const maxNet = Number(bal.maxNetExposurePct ?? bcfg.maxNetExposurePct ?? 60)
-        if (bal.dominantSide && netAbs >= maxNet) add('balance_net_exposure', '净敞口上限', `${netAbs.toFixed(1)}%`, `${maxNet}%`, `把「净敞口上限」调到 ≥${Math.ceil(netAbs)}%（当前 ${maxNet}%），或先平/减主导方向仓，或等反向信号加对冲；当前 ${bal.dominantSide === 'short' ? '净空' : '净多'}`, Math.ceil(netAbs), 'balance.maxNetExposurePct')
         const total = Number(bal.total ?? posCount)
         const minBal = Number(bal.minBalancePositions ?? bcfg.minBalancePositions ?? 4)
+        // Net cap is a "book is already built" guard: do NOT block a 1-position
+        // book (a 30% manual position would always exceed a 10–60% cap).
+        if (bal.dominantSide && total >= minBal && netAbs >= maxNet) add('balance_net_exposure', '净敞口上限', `${netAbs.toFixed(1)}%`, `${maxNet}%`, `把「净敞口上限」调到 ≥${Math.ceil(netAbs)}%（当前 ${maxNet}%），或先平/减主导方向仓，或等反向信号加对冲；当前 ${bal.dominantSide === 'short' ? '净空' : '净多'}`, Math.ceil(netAbs), 'balance.maxNetExposurePct')
         if (total >= minBal) {
           const share = Number(bal.dominantSide === 'short' ? bal.sideSharePct?.short : bal.dominantSide === 'long' ? bal.sideSharePct?.long : 0)
           const maxSide = Number(bal.maxSideSharePct ?? bcfg.maxSideSharePct ?? 70)
@@ -6767,6 +6769,22 @@ function TacticalPanel({ state, t, compact = false }) {
         : (posCount === 0
           ? `当前持仓 0（本轮新开 ${opens} · 继承 ${inherited}）；没有触发最大限制（限额见上），不是被仓位/多空/市场配额拦住。0 笔通常是本轮尚无合格信号 / 新 run 首个 tick 还没完成 / 信号未达门槛，或冷却、风控、热度等其它闸门；等下一 tick 或看诊断。`
           : `这 ${posCount} 笔里本轮新开 ${opens} 笔、继承上一轮 ${inherited} 笔；旧仓不自动平/反手；当前没有触发最大限制，是否继续新开看信号与其它闸门。`)
+      // 方向判定可见性：区分“模型空/多/无有效预测(空仓)”与“均衡/限制层”。
+      const inst = snap.instruments ?? []
+      const dc = { long: 0, short: 0, flat: 0, other: 0 }
+      let validModels = 0, noForecast = 0
+      for (const i of inst) {
+        const d = i.signal?.direction
+        if (dc[d] !== undefined) dc[d] += 1; else dc.other += 1
+        if (i.yuanxi?.valid === true) validModels += 1
+        else if (i.yuanxi?.covered === true || i.yuanxi?.reason === 'no_valid_forecast') noForecast += 1
+      }
+      const activeSignals = inst.filter(i => ['long', 'short'].includes(i.signal?.direction)).sort((x, y) => Number(y.signal?.conviction ?? 0) - Number(x.signal?.conviction ?? 0))
+      const us = activeSignals[0]?.yuanxi ?? {}
+      const fmtBatch = ms => Number.isFinite(Number(ms)) && Number(ms) > 0 ? new Date(Number(ms)).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hour12: false }) : '—'
+      const ctlMode = inst.find(i => i.control?.mode)?.control?.mode ?? 'model_primary'
+      const conflicts = activeSignals.filter(i => (i.signal?.direction === 'short' && ((i.regime?.id === 'trendUp') || Number(i.features?.ret24 ?? 0) > 0)) || (i.signal?.direction === 'long' && ((i.regime?.id === 'trendDown') || Number(i.features?.ret24 ?? 0) < 0)))
+      const proxyRate = inst.length ? Math.round((inst.filter(i => i.fastPath).length / inst.length) * 100) : 0
       return h('div', { 'data-limits': 'true', style: { marginTop: 2, border: `1px solid ${WARN}`, borderRadius: 10, background: 'var(--dsw-alias-bg-layer-1)', padding: '8px 10px', display: 'flex', flexDirection: 'column', gap: 5 } },
         h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
           h('span', { style: { fontSize: 11.5, fontWeight: 700, color: INK } }, '当前限制 / 为什么没新开 / 要放开调什么'),
@@ -6775,8 +6793,17 @@ function TacticalPanel({ state, t, compact = false }) {
             ? h('span', { 'data-limit-status': 'blocked', style: { fontSize: 9.5, color: UP, fontWeight: 650, marginLeft: 'auto' } }, `当前同向新开被 ${blockers.length} 项限制拦住`)
             : h('span', { 'data-limit-status': 'ok', style: { fontSize: 9.5, color: DOWN, fontWeight: 650, marginLeft: 'auto' } }, '未触发最大限制（是否开还要看信号/其它闸门）')),
         balStale ? h('div', { 'data-limits-stale': 'true', style: { fontSize: 9.2, color: WARN, lineHeight: 1.55 } }, `多空统计同步中：实时持仓 ${livePos.length} 与旧均衡统计 ${balRaw.total} 不一致（旧快照），已忽略旧的多空/市场配额拦截，不再显示幽灵限制；下一 tick 或 /playbook 刷新后重算。`) : null,
+        h('div', { 'data-direction': 'true', style: { fontSize: 9.2, color: MUTED, lineHeight: 1.6, padding: '5px 7px', borderRadius: 7, border: `1px solid ${LINE}` } },
+          h('b', { style: { color: INK } }, `方向判定（control=${ctlMode}，模型 12h 宏观）：`),
+          `模型有效 ${validModels}/${inst.length} · 多 ${dc.long} / 空 ${dc.short} / 空仓 ${dc.flat}（其中无有效预测 ${noForecast}）· 预测批次 ${fmtBatch(us.entryMs)} → 有效至 ${fmtBatch(us.validUntilMs)}（12h 窗口，非实时翻转）· 本轮 fastPath ${proxyRate}%。`,
+          h('div', { style: { marginTop: 2 } }, activeSignals.length
+            ? `有效方向 Top：${activeSignals.slice(0, 6).map(i => `${i.key.replace('USDT', '')} ${i.signal.direction === 'short' ? '空' : '多'} ${i.yuanxi?.up != null ? `${(Number(i.yuanxi.up) * 100).toFixed(1)}%↑/${(Number(i.yuanxi.down) * 100).toFixed(1)}%↓` : ''} · 短线${i.regime?.id ?? '—'} ${Number(i.features?.ret24 ?? 0).toFixed(1)}%`).join('；')}`
+            : '当前没有多/空有效方向（全部空仓）。'),
+          h('div', { style: { marginTop: 2 } }, `为什么“全是空/空仓”：空仓 ${dc.flat} 个多数是模型无有效预测（no_valid_forecast，reason 字段）→ flat；有效 ${validModels} 个里 多 ${dc.long}/空 ${dc.short}，空来自模型 down 概率 > up（不是均衡/净敞口/单边占比改的方向）。playbook/balance 只做拦截、信心/仓位/止损的辅助，不会把空改成多；没有多头模型输出就不会开多。`),
+          conflicts.length ? h('div', { style: { marginTop: 2, color: WARN } }, `短线涨/模型空（或短线跌/模型多）冲突 ${conflicts.length} 个：${conflicts.slice(0, 8).map(i => i.key.replace('USDT', '')).join('、')}${conflicts.length > 8 ? '…' : ''}。这是 12h 宏观预测 vs 短周期 regime 的窗口差异（例：EIGEN 12h 模型空 67.3%↓，但短线 ret24 +7.7%、RSI 69.6）；不是方向算错。想按短线趋势/经典信号，请把 control 从 model_primary 切到 blend/classic，或等 12h 预测刷新。`) : null,
+        ),
         h('div', { style: { fontSize: 9.3, color: MUTED, lineHeight: 1.6 } },
-          `限额一览：最大持仓 ${posCount}/${maxPositions} · 组合热度 ${heatPct.toFixed(2)}%/${maxHeat}% · 净敞口 ${Math.abs(Number(b.netExposurePct ?? 0)).toFixed(1)}%/${b.maxNetExposurePct ?? bcfg.maxNetExposurePct ?? '—'}% · 单边占比 ${b.sideSharePct ? `${b.sideSharePct.long ?? 0}%多 / ${b.sideSharePct.short ?? 0}%空` : '—'}/${b.maxSideSharePct ?? bcfg.maxSideSharePct ?? '—'}%（≥${b.minBalancePositions ?? bcfg.minBalancePositions ?? '—'} 仓生效）· 市场 crypto ${b.marketCounts?.crypto ?? 0}/${b.marketCaps?.crypto ?? '—'} · us ${b.marketCounts?.us ?? 0}/${b.marketCaps?.us ?? '—'} · other ${b.marketCounts?.other ?? 0}/${b.marketCaps?.other ?? '—'} · 同向最大 ${maxSameSide} · 单市场最大 ${maxPerMarket} · 固定名义 ${Number(siz.manualNotionalUsd ?? 0) > 0 ? `${siz.manualNotionalUsd}U` : '关（按百分比）'} · 权重 crypto ${w.crypto ?? '—'} / us ${w.us ?? '—'} / other ${w.other ?? '—'} · 对冲 +${hedgeBoost}/100、仓位×${hedgeMult / 100}。`),
+          `限额一览：最大持仓 ${posCount}/${maxPositions} · 组合热度 ${heatPct.toFixed(2)}%/${maxHeat}% · 净敞口 ${Math.abs(Number(b.netExposurePct ?? 0)).toFixed(1)}%/${b.maxNetExposurePct ?? bcfg.maxNetExposurePct ?? '—'}% · 单边占比 ${b.sideSharePct ? `${b.sideSharePct.long ?? 0}%多 / ${b.sideSharePct.short ?? 0}%空` : '—'}/${b.maxSideSharePct ?? bcfg.maxSideSharePct ?? '—'}%（净敞口/单边均 ≥${b.minBalancePositions ?? bcfg.minBalancePositions ?? '—'} 仓后生效，建仓期不拦）· 市场 crypto ${b.marketCounts?.crypto ?? 0}/${b.marketCaps?.crypto ?? '—'} · us ${b.marketCounts?.us ?? 0}/${b.marketCaps?.us ?? '—'} · other ${b.marketCounts?.other ?? 0}/${b.marketCaps?.other ?? '—'} · 同向最大 ${maxSameSide} · 单市场最大 ${maxPerMarket} · 固定名义 ${Number(siz.manualNotionalUsd ?? 0) > 0 ? `${siz.manualNotionalUsd}U` : '关（按百分比）'} · 权重 crypto ${w.crypto ?? '—'} / us ${w.us ?? '—'} / other ${w.other ?? '—'} · 对冲 +${hedgeBoost}/100、仓位×${hedgeMult / 100}。`),
         blockers.length
           ? h('div', { 'data-limit-blockers': 'true', style: { display: 'flex', flexDirection: 'column', gap: 4 } },
             blockers.map(bl => h('div', { key: bl.id, 'data-limit-blocker': bl.id, style: { fontSize: 9.3, lineHeight: 1.55, padding: '4px 7px', borderRadius: 7, border: `1px solid ${LINE}`, background: 'rgba(226,164,74,0.06)' } },

@@ -9,7 +9,7 @@
  *
  * Routes use the host session and same-origin JSON under /d01/api.
  */
-import { snapshot as quantSnapshot, setError as setQuantError, catalogOf, recoveryStatus, recoverExecution, closePaper, closePaperShadow, stopPaperShadow, lastGood, runControlView as engineRunControlView, resumeIfNeeded, resetReconcile, UNIVERSE, defOf, libraryDefinitions } from './quant/engine.js'
+import { snapshot as quantSnapshot, setError as setQuantError, errorOf as quantErrorOf, catalogOf, recoveryStatus, recoverExecution, closePaper, closePaperShadow, stopPaperShadow, lastGood, runControlView as engineRunControlView, resumeIfNeeded, resetReconcile, UNIVERSE, defOf, libraryDefinitions } from './quant/engine.js'
 import { normalizeUniverseKeys } from './quant/yuanxi/market.js'
 import { evaluatePlaybook } from './quant/playbook.js'
 import { evaluateBalance } from './quant/balance.js'
@@ -722,6 +722,7 @@ export function apply(ctx) {
         storage: { state: stateDir(), archive: archived.dir },
         archive: { enabled: archived.enabled, sessions: archived.sessions, bytes: archived.bytes, updatedAt: archived.updatedAt },
         lock: lockStatus(),
+        tickError: quantErrorOf(),
       }
     })
 

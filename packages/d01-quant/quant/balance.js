@@ -60,12 +60,15 @@ export function evaluateBalance({ updates = [], openPositions = [], prices = {},
         delta += hedgeBoostPct / 100
         sizeMult = hedgeSizeMultPct / 100
       }
-      // Already net-long/short beyond the cap → no more same-side risk.
-      if (sameDominant && Math.abs(netExposurePct) >= maxNetExposurePct) block = 'balance_net_exposure'
-      // Crowded one side (once book has a minimum number of positions).
-      if (!block && total >= minBalancePositions) {
+      // Build-up grace: while the book has fewer than minBalancePositions, a
+      // single manual 30% position already exceeds a 10-60% net cap; do NOT let
+      // the cap strangle a one-position book. Once the book is built, enforce
+      // both net exposure and side share. (This is why 1 position / net 24.7%
+      // must not be reported as "over 10% limit" when minBalancePositions=4.)
+      if (total >= minBalancePositions) {
+        if (sameDominant && Math.abs(netExposurePct) >= maxNetExposurePct) block = 'balance_net_exposure'
         const sameCount = open.filter(p => p.side === update.direction).length
-        if (sameCount / total * 100 >= maxSideSharePct) block = 'balance_side_share'
+        if (!block && sameCount / total * 100 >= maxSideSharePct) block = 'balance_side_share'
       }
       // Per-market cap; a hedge may exceed the market cap (it reduces net risk).
       if (!block && !hedge && (marketCounts[market] ?? 0) >= marketCaps[market]) block = 'market_quota'

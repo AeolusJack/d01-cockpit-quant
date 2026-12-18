@@ -51,6 +51,22 @@ test('flat book: no balance blocks; US weight 1.1 ranks above crypto at equal co
   assert.ok(b.perSymbol.U.score > b.perSymbol.C.score && b.perSymbol.C.score > b.perSymbol.O.score)
 })
 
+test('build-up grace: one 30% manual short (net ~25%) is NOT blocked by net 10%/side 30% caps until minBalancePositions; adding same-side allowed', () => {
+  const one = [{ key: 'EIGENUSDT', side: 'short', qty: 19, entry: 0.076, market: 'crypto' }]
+  const b = evaluateBalance({ updates: [candidate('EIGENUSDT', 'short'), candidate('BTCUSDT', 'short'), candidate('AAPLUSDT', 'short', 'us')], openPositions: one, prices: { EIGENUSDT: 0.076 }, equity: 5.85, config: cfg })
+  assert.equal(b.total, 1)
+  assert.ok(Math.abs(b.netExposurePct) > 10, 'actual net is >10%')
+  assert.equal(b.minBalancePositions, 4)
+  assert.equal(b.perSymbol.EIGENUSDT.block, null, 'build-up: no hard block on a 1-position book')
+  assert.equal(b.perSymbol.BTCUSDT.block, null)
+  assert.equal(b.perSymbol.AAPLUSDT.block, null)
+  // Once the book has minBalancePositions, the net/side guards apply again.
+  const four = [{ key: 'A', side: 'short', qty: 10, entry: 1, market: 'crypto' }, { key: 'B', side: 'short', qty: 10, entry: 1, market: 'crypto' }, { key: 'C', side: 'short', qty: 10, entry: 1, market: 'crypto' }, { key: 'D', side: 'short', qty: 10, entry: 1, market: 'crypto' }]
+  const b4 = evaluateBalance({ updates: [candidate('E', 'short')], openPositions: four, prices: { A: 1, B: 1, C: 1, D: 1 }, equity: 100, config: cfg })
+  assert.equal(b4.total, 4)
+  assert.equal(b4.perSymbol.E.block, 'balance_side_share') // net 40% < 60% cap here, but side share 100% ≥ 70%
+})
+
 test('manual fixed notional dial supports 5U–50k across account sizes without being strangled by % targets (caps still apply)', () => {
   const perp = { ...PERP_DEFAULTS, maxSymbolPct: 0.2, maxGrossPct: 1.5, minNotional: 25, maxLeverage: 1.5 }
   const at = (equity, usd) => sizeEntry({ equity, price: 100, stopDistance: 20, leverage: 10, perp, positionMode: 'manual', singlePositionPct: 0.3, manualNotionalUsd: usd, liquidityUsd: 1e9 })
@@ -70,12 +86,20 @@ test('balance & fixed-notional dials wired: engine, paper intra-tick gate, API, 
   const client = readFileSync(new URL('../packages/d01-quant/client.js', import.meta.url), 'utf8')
   const portfolio = readFileSync(new URL('../packages/d01-quant/quant/portfolio.js', import.meta.url), 'utf8')
   assert.match(engine, /import \{ evaluateBalance \} from '\.\/balance\.js'/)
-  assert.match(engine, /const balance = evaluateBalance\(/)
+  assert.match(engine, /balance = evaluateBalance\(/)
   assert.match(engine, /balanceBlocks/)
   assert.match(engine, /updates\.sort\(\(a, b\) => Number\(balance\.perSymbol/)
   assert.match(engine, /sizing\.balance = \{ \.\.\.\(config\.balance \?\? \{\}\) \}/)
   assert.match(engine, /manualNotionalUsd = Math\.max/)
   assert.match(engine, /balance,/)
+  // Tick/snapshot scope regression: playbook/balance must be outer-scope bindings,
+  // not const inside the conditional entry block (caused "playbook is not defined"
+  // after paper.step → lastSnapshot never refreshed).
+  assert.match(engine, /let playbook = null\s*\n\s*let balance = null/)
+  assert.match(engine, /playbook = evaluatePlaybook\(/)
+  assert.match(engine, /balance = evaluateBalance\(/)
+  assert.doesNotMatch(engine, /const playbook = evaluatePlaybook\(/)
+  assert.doesNotMatch(engine, /const balance = evaluateBalance\(/)
   assert.match(paper, /const balCfg = sizing\?\.balance/)
   assert.match(paper, /sameDominant && netPct >= maxNet/)
   assert.match(paper, /mktCount >= maxForMarket/)

@@ -422,7 +422,10 @@ export function step(state, updates, { threshold = PAPER_DEFAULTS.threshold, ts 
         const maxForMarket = Math.max(1, Math.floor((sizing?.maxPositions ?? PAPER_DEFAULTS.maxPositions) * capPct / 100))
         const mktCount = openNow.filter(p => (p.market === 'crypto' || p.market === 'us' ? p.market : 'other') === market).length
         const sameCount = update.direction === 'long' ? longCount : shortCount
-        if (sameDominant && netPct >= maxNet) continue
+        // Book build-up grace: net cap and side-share only kick in once the
+        // book has minBalancePositions; a single 30% manual position must not
+        // be strangled by a 10% net dial.
+        if (total >= minBal && sameDominant && netPct >= maxNet) continue
         if (total >= minBal && sameCount / total * 100 >= maxSideShare) continue
         if (!hedge && mktCount >= maxForMarket) continue
       }
