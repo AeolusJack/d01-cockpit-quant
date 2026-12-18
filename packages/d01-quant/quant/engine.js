@@ -20,7 +20,7 @@ import * as paper from './paper.js'
 import { PERP_DEFAULTS, describeBook } from './portfolio.js'
 import { logDecision, logEvent, recentEvents, venueInfo, pendingOrders } from './execution.js'
 import { userStrategies } from './user.js'
-import { buildReview, getSession, markEquity, noteOpen, noteTrade, progressOf, resume as resumeSession, saveReview, stop as stopSession, syncOpens } from './session.js'
+import { buildReview, getSession, markEquity, noteOpen, noteOpens, noteTrade, noteTrades, progressOf, resume as resumeSession, saveReview, sessionView, stop as stopSession, syncOpens, syncTrades } from './session.js'
 import { listSizingPlans, recordEquity as archiveEquity, recordSizingPlan, recordSession } from './archive.js'
 import { loadConfig, publicConfig, universeOf } from './config.js'
 import { assess as assessRisk, reaction as riskReaction, correlations, portfolioRisk } from './risk.js'
@@ -49,6 +49,7 @@ import { composeEntryDecision, yuanxiInstrumentInfo, modelUpdatePolicy } from '.
 import { classifyBase, fullmarketDefs, FULLMARKET_SAMPLE } from './yuanxi/market.js'
 import { envInt, mapSettledLimit } from './yuanxi/concurrency.js'
 import { controlEntryThreshold, controlModelExecutes, controlNeedsClassic } from './yuanxi/arbitration.js'
+import { recordDecisionTraces } from './yuanxi/trace.js'
 
 export function recoveryStatus() {
   const pending = pendingOrders()
@@ -607,6 +608,12 @@ async function closeEverything(state, marks, config, reason, ts, keys) {
     })
   }
   paper.saveState(state)
+  // A manual / flatten close is a closed round trip for the current run. Only a
+  // RUNNING session counts (noteTrades no-ops after stop, so stop/activation/
+  // session-stop flatten never inflate a finished run). Tick automatic exits are
+  // counted separately in the `events` loop of buildSnapshot — closeEverything
+  // is never used for those, so there is no double count.
+  if (closed.length) noteTrades(closed.length)
   return closed
 }
 
@@ -792,7 +799,18 @@ async function buildSnapshot({ tick = false } = {}) {
   const state = paper.loadState()
   const venue = venueInfo()
   const armed = venue.live
+  // Live fills that were pending at the previous tick settle inside replayOrders
+  // (they never appear in paper.step's `events`). Capture the book deltas so a
+  // late close/open is still counted exactly once in session.trades/opens.
+  const keysBeforeReplay = new Set(Object.keys(state.positions ?? {}))
+  const tradesBeforeReplay = Array.isArray(state.trades) ? state.trades.length : 0
   if (tick && armed) await replayOrders(state)
+  if (tick && armed) {
+    const replayedClosed = Math.max(0, (Array.isArray(state.trades) ? state.trades.length : 0) - tradesBeforeReplay)
+    const replayedOpened = Object.keys(state.positions ?? {}).filter(key => !keysBeforeReplay.has(key)).length
+    if (replayedClosed) noteTrades(replayedClosed)
+    if (replayedOpened) noteOpens(replayedOpened)
+  }
   const recovery = recoveryStatus()
   let current = state
   // `paper.step` mutates the book in place and hands the same object back, so
@@ -1255,7 +1273,12 @@ async function buildSnapshot({ tick = false } = {}) {
         paper.saveState(current)
         logEvent({ kind: 'trade', action: 'close', key, label: trade.label, side: trade.side, qty: trade.qty, price: trade.exit, pnl: trade.pnl, fee: trade.fee, funding: trade.funding, status: 'filled', venue: venueLabel(), reason: trade.reason, note: `风险处置 · 平 ${Math.round((act.portion ?? 0.5) * 100)}%` })
       }
-      if (touched) riskActionAt = Date.now()
+      // Risk de-risk / profit-lock closes are realized round-trip portions too;
+      // they never appear in paper.step's `events`, so count them here (once).
+      if (touched) {
+        noteTrades(touched)
+        riskActionAt = Date.now()
+      }
       summary = paper.summarise(current, marks)
     }
     if (act.kind === 'freeze') {
@@ -1289,6 +1312,16 @@ async function buildSnapshot({ tick = false } = {}) {
   }
 
   let session = getSession()
+  // Repair historical under-counting for the CURRENT running run from the book
+  // itself: every closed trade with closedAt >= session.startedAt counts
+  // (manual closes before task-50, risk partial closes, replay-settled closes).
+  // Monotonic syncTrades never lowers/counters again (so it never double-counts
+  // the live noteTrades/events counters), and a stopped run is never rewritten.
+  // Runs before markEquity so a restored trade count can enforce maxTrades now.
+  if (session.status === 'running' && session.startedAt) {
+    const closedThisRun = (current?.trades ?? []).filter(trade => Number(trade?.closedAt ?? 0) >= Number(session.startedAt)).length
+    if (closedThisRun > (session.trades ?? 0)) session = syncTrades(closedThisRun)
+  }
   const fresh = session.review && session.review.sessionStartedAt && session.review.sessionStartedAt === session.startedAt
   let review = fresh ? session.review : null
   if (live && validRun()) {
@@ -1328,16 +1361,22 @@ async function buildSnapshot({ tick = false } = {}) {
     if (liveOpen > (session.opens ?? 0)) session = syncOpens(liveOpen)
   }
 
-  const progress = progressOf(session, summary.equity)
+  // Fresh progress/session projection (used by /snapshot and the run-control
+  // header). `progressOf` returns null for idle/stopped sessions; the session
+  // view still carries positionsCount so the UI can say "held, not running".
+  // Inherited positions were opened before this run started; closedTrades
+  // (= trades) counts this run's closed round trips incl. manual closes.
+  const progressNow = Date.now()
+  const openPositions = summary.openPositions ?? []
+  const positionsCount = openPositions.length
+  const inheritedPositions = session.startedAt
+    ? openPositions.filter(position => Number(position.openedAt ?? 0) < session.startedAt).length
+    : 0
+  const progress = progressOf(session, summary.equity, { positionsCount, inheritedPositions, now: progressNow })
   // A stopped run can keep its positions (exitPolicy.onStop = 'keep'), so the
   // position count may include books this run never opened. Report that split
   // instead of letting "Opened 0 / Positions 2" look like a broken counter.
-  // progressOf returns null for idle/stopped sessions — only annotate a live run.
-  if (progress) {
-    progress.inherited = session.startedAt
-      ? (summary.openPositions ?? []).filter(position => Number(position.openedAt ?? 0) < session.startedAt).length
-      : 0
-  }
+  const sessionOut = sessionView(session, { positionsCount, inheritedPositions, now: progressNow })
 
   // ---- the brain: only while a run is live, at most once per interval ------
   // This is the passive trigger: nothing is asked before a run starts or after
@@ -1524,8 +1563,9 @@ async function buildSnapshot({ tick = false } = {}) {
       last: llmState.last,
       error: llmState.error,
     },
-    session,
+    session: sessionOut,
     progress,
+    serverNow: Date.now(),
     review,
     debug: {
       sessionStatus: getSession().status,
@@ -1542,6 +1582,11 @@ async function buildSnapshot({ tick = false } = {}) {
   if (lastSnapshot.instruments?.length) {
     try { writeFileSync(join(stateDir(), 'last-snapshot.json'), JSON.stringify({ ...lastSnapshot, stale: false })) } catch { /* display cache must never break a tick */ }
   }
+  // Recent decision-trace ring: append only on real ticks (non-tick polls are
+  // read-only); dedupe/trim inside trace.js and never let trace I/O break a tick.
+  if (tick) {
+    try { recordDecisionTraces(lastSnapshot) } catch { /* trace ring is best effort */ }
+  }
   return lastSnapshot
 }
 
@@ -1555,6 +1600,42 @@ export function lastGood({ fromDisk = false } = {}) {
     }
   } catch { /* first boot has no cached snapshot */ }
   return null
+}
+
+/**
+ * Fresh run-control projection (session + progress + stats) computed from the
+ * CURRENT session and paper book, never from a cached snapshot's old progress.
+ * Used by /snapshot's cache path, /session and /close so run-control stays live
+ * between ticks and after a manual close. Exported for tests/other routes.
+ */
+export function runControlView({ now = Date.now() } = {}) {
+  const snapshot = lastGood()
+  const venue = venueInfo()
+  const marks = {}
+  for (const item of snapshot?.instruments ?? []) {
+    if (usableMark(item, venue, now)) marks[item.key] = item.price
+  }
+  const state = paper.loadState()
+  const summary = paper.summarise(state, marks)
+  const session = getSession()
+  const open = summary.openPositions ?? []
+  const positionsCount = open.length
+  const inheritedPositions = session.startedAt
+    ? open.filter(position => Number(position.openedAt ?? 0) < session.startedAt).length
+    : 0
+  const progress = progressOf(session, summary.equity, { positionsCount, inheritedPositions, now })
+  const sessionOut = sessionView(session, { positionsCount, inheritedPositions, now })
+  return {
+    session: sessionOut,
+    progress,
+    stats: summary,
+    equity: summary.equity,
+    positionsCount,
+    inheritedPositions,
+    asOf: now,
+    serverNow: now,
+    snapshotTs: snapshot?.ts ?? null,
+  }
 }
 
 /**

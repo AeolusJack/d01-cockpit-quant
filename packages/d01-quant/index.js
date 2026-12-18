@@ -9,7 +9,7 @@
  *
  * Routes use the host session and same-origin JSON under /d01/api.
  */
-import { snapshot as quantSnapshot, setError as setQuantError, catalogOf, recoveryStatus, recoverExecution, closePaper, lastGood, resumeIfNeeded, resetReconcile, UNIVERSE, defOf, libraryDefinitions } from './quant/engine.js'
+import { snapshot as quantSnapshot, setError as setQuantError, catalogOf, recoveryStatus, recoverExecution, closePaper, lastGood, runControlView as engineRunControlView, resumeIfNeeded, resetReconcile, UNIVERSE, defOf, libraryDefinitions } from './quant/engine.js'
 import { normalizeUniverseKeys } from './quant/yuanxi/market.js'
 import { resolveControlConfig, toStoredControlConfig } from './quant/yuanxi/arbitration.js'
 import { backtest as runBacktestSeries } from './quant/backtest.js'
@@ -19,9 +19,11 @@ import { capitalPlan, venueCapital } from './quant/capital.js'
 import { historyDefaults } from './quant/defaults.js'
 import { logEvent, recentEvents, orderView, venueInfo, pendingOrders } from './quant/execution.js'
 import { getSession, start as startSession, stop as stopSession } from './quant/session.js'
+import { traceView } from './quant/yuanxi/trace.js'
 import { userStrategyInfo } from './quant/user.js'
 import { clearSecrets, isMasked, loadConfig, publicConfig, saveConfig, saveSizing, resetConfig, universeOf, secretsOf } from './quant/config.js'
 import { storageStatus, maintain, trainingInfo, exportTraining, hotBytes, queryCold } from './quant/data-lifecycle.js'
+import { retentionStatus, runRetention, retentionAutoTick, listRetentionBackups } from './quant/retention.js'
 import { applySettings, positions as venuePositions, balance as venueBalance, test as venueTest } from './quant/venue.js'
 import {
   applySettings as okxApplySettings,
@@ -201,6 +203,16 @@ function equityNow() {
   const state = loadState()
   const summary = summarise(state, marksOf())
   return { equity: summary.equity ?? state.equity, summary, state }
+}
+
+/**
+ * Fresh run-control projection for /snapshot (cache path), /close and /session.
+ * Re-reads the current session + paper book so an old lastGood snapshot can
+ * never pin the panel to an old session's progress/counters. elapsedHours uses
+ * server now; trades includes manual closes; positionsCount is the whole book.
+ */
+function freshSessionView(now = Date.now()) {
+  return engineRunControlView({ now })
 }
 
 /**
@@ -418,6 +430,18 @@ export function apply(ctx) {
     timer = setInterval(run, 6 * 60 * 60 * 1000)
     return () => { clearTimeout(first); if (timer) clearInterval(timer) }
   }, 'd01-quant: hot data maintenance')
+
+  // task-49: data-retention auto schedule. Startup + every 30 min; only runs
+  // apply when due (default 6h since lastRun), always backs up first, never
+  // blocks trading (async-ish fire-and-forget, all errors swallowed).
+  ctx.effect(() => {
+    const run = () => { try { retentionAutoTick() } catch { /* retention must never break the host */ } }
+    const first = setTimeout(run, 20 * 1000)
+    const timer = setInterval(run, 30 * 60 * 1000)
+    if (typeof first.unref === 'function') first.unref()
+    if (typeof timer.unref === 'function') timer.unref()
+    return () => { clearTimeout(first); clearInterval(timer) }
+  }, 'd01-quant: retention auto')
 
   ctx.effect(() => {
     const disposers = []
@@ -757,13 +781,30 @@ export function apply(ctx) {
     })
 
     endpoint('snapshot', async (url) => {
-      const wantTick = url.searchParams.get('tick') === '1'
-      const writer = isLockHeld()
-      if (!wantTick || !writer) {
-        const cached = lastGood({ fromDisk: !writer })
-        if (cached) return { ...cached, session: getSession(), recovery: recoveryStatus(), venue: venueInfo(), config: publicConfig() }
-        if (!writer) return { ok: false, stale: true, instruments: [], session: getSession(), venue: venueInfo(), error: '等待主实例首次快照' }
+    const wantTick = url.searchParams.get('tick') === '1'
+    const writer = isLockHeld()
+    if (!wantTick || !writer) {
+      const cached = lastGood({ fromDisk: !writer })
+      if (cached) {
+        // Never return the cached snapshot's old session/progress/stats: merge
+        // the current session + paper book so run-control is live even between
+        // ticks (or when only the disk last-snapshot is available).
+        const now = Date.now()
+        const fresh = freshSessionView(now)
+        return {
+          ...cached,
+          stats: { ...(cached.stats ?? {}), ...fresh.stats },
+          session: fresh.session,
+          progress: fresh.progress,
+          serverNow: now,
+          sessionAsOf: now,
+          recovery: recoveryStatus(),
+          venue: venueInfo(),
+          config: publicConfig(),
+        }
       }
+      if (!writer) return { ok: false, stale: true, instruments: [], session: getSession(), venue: venueInfo(), error: '等待主实例首次快照' }
+    }
       return quantSnapshot({ tick: wantTick })
     })
     endpoint('world', async () => worldView({ includeSectors: false }))
@@ -1175,8 +1216,12 @@ export function apply(ctx) {
     })
 
     endpoint('session', async () => {
-      const { equity, summary } = equityNow()
-      return { session: getSession(), equity, stats: summary, venue: venueInfo(), config: publicConfig(), capital: await capitalPlan() }
+      const fresh = freshSessionView()
+      return {
+        session: fresh.session, equity: fresh.equity, stats: fresh.stats,
+        progress: fresh.progress, serverNow: fresh.asOf,
+        venue: venueInfo(), config: publicConfig(), capital: await capitalPlan(),
+      }
     })
 
     endpoint('capital', async (url) => ({
@@ -1284,7 +1329,10 @@ export function apply(ctx) {
     endpoint('close', async (url) => {
       const key = url.searchParams.get('key')
       const trades = await closePaper(key ? [key] : ['all'], 'manual-close')
-      return { ok: true, trades, stats: equityNow().summary }
+      // Return the fresh run-control projection immediately (manual close
+      // increments session.trades for a running session; stop-flatten does not).
+      const fresh = freshSessionView()
+      return { ok: true, trades, stats: fresh.stats, session: fresh.session, progress: fresh.progress, serverNow: fresh.asOf }
     })
 
     endpoint('execution', async (url) => {
@@ -2065,6 +2113,14 @@ export function apply(ctx) {
       })
     }, 'POST')
     endpoint('storage/training', async () => trainingInfo())
+    endpoint('storage/retention', async () => retentionStatus())
+    endpoint('storage/retention/run', async (_url, req) => {
+      const body = await readJson(req).catch(() => ({}))
+      // Manual "立即整理": apply only (backup first, critical data never deleted).
+      const result = runRetention({ mode: 'apply', backup: body?.backup !== false, log: null })
+      return { ok: result.ok !== false, ...result }
+    }, 'POST')
+    endpoint('storage/retention/backups', async () => ({ ok: true, backups: listRetentionBackups() }))
     endpoint('storage/training/export', async (_url, req) => {
       const body = await readJson(req).catch(() => ({}))
       return exportTraining({ limit: Math.max(1000, Math.min(500000, Number(body?.limit) || 100000)) })
@@ -2119,6 +2175,33 @@ export function apply(ctx) {
         marketVenue: yuanxiMarketVenue(),
         forceService: false,
       })
+    })
+
+    // Model decision trace / "决策链" (task-50): auditable inputs → model output
+    // → arbitration → risk/plan → execution. Read-only: the live chain is
+    // derived from lastGood + live forecasts/orders/cooldowns/paper/session;
+    // only real ticks append to the bounded recent ring. No secrets, no full
+    // feature vectors, no fabricated attention/chain-of-thought.
+    endpoint('yuanxi/decision-trace', async url => {
+      const now = Date.now()
+      try {
+        return traceView({
+          snapshot: lastGood(),
+          symbol: url.searchParams.get('symbol') ?? url.searchParams.get('key') ?? '',
+          limit: url.searchParams.get('limit') ?? undefined,
+          now,
+        })
+      } catch (error) {
+        return {
+          ok: false, schema: 'd01.yuanxi.decision-trace.v1', code: 'trace_unavailable',
+          error: `trace 不可用：${String(error?.message ?? error).slice(0, 180)}`,
+          generatedAt: now, serverNow: now, empty: true,
+          control: null, model: null, attribution: null,
+          selected: null, current: null, symbols: [], recent: [],
+          limits: { ringMax: 300, maxLimit: 200, limit: 50, returned: 0, symbols: 0, current: 0, ringStored: 0 },
+          retention: null, errors: [String(error?.message ?? error).slice(0, 140)],
+        }
+      }
     })
 
     endpoint('yuanxi/config', async (_url, req) => {

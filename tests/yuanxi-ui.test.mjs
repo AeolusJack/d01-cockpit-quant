@@ -408,6 +408,9 @@ function createCockpitHarness() {
   let macroPayload = { ok: true, running: false, pid: null, macro: { progress: null, report: null, online: null, run: null, logTail: [], logLines: 0 } }
   let macroFinetuneResponse = { ok: true, accepted: true, round: { accepted: true, reason: 'holdout improved' }, evolution: {} }
   let macroDeployResponse = { ok: true, pid: 4321 }
+  const emptyTrace = { ok: true, schema: 'd01.yuanxi.decision-trace.v1', empty: true, error: null, current: null, symbols: [], recent: [], selected: null, limits: { ringMax: 300, maxLimit: 200, limit: 50, returned: 0, symbols: 0, current: 0, ringStored: 0 }, retention: { ringMax: 300, maxAgeHours: 24, stored: 0 }, errors: [] }
+  let tracePayload = emptyTrace
+  const traceHolds = []
   // 模型与接入（task-47）fixtures：目录、activate/rollback 响应。默认空目录 + 成功响应。
   let modelsPayload = {
     ok: true, models: [], training: [], previous: null, active: null,
@@ -441,6 +444,11 @@ function createCockpitHarness() {
     if (route === '/d01/api/yuanxi/models' && method === 'GET') return jsonResponse(200, modelsPayload ?? { ok: false, error: 'models not configured' })
     if (route === '/d01/api/yuanxi/models/activate' && method === 'POST') return jsonResponse(200, modelActivateResponse)
     if (route === '/d01/api/yuanxi/models/rollback' && method === 'POST') return jsonResponse(200, { ...modelActivateResponse, rollback: true })
+    if (route.startsWith('/d01/api/yuanxi/decision-trace')) {
+      const hold = traceHolds.shift()
+      if (hold) return hold.promise
+      return jsonResponse(200, typeof tracePayload === 'function' ? tracePayload(route) : tracePayload)
+    }
     if (route === '/d01/api/yuanxi/config' && method === 'POST') return jsonResponse(200, { ok: true, config: statusPayload.config })
     if (route === '/d01/api/config') return jsonResponse(200, { config: { ui: { mode: 'pro' } } })
     if (route === '/d01/api/snapshot') return jsonResponse(200, { session: { status: 'running' }, venue: { mode: 'paper' }, instruments: [] })
@@ -504,6 +512,19 @@ function createCockpitHarness() {
     timer.fn()
     await settle()
   }
+  async function tracePoll() {
+    const timer = [...intervals].reverse().find((item) => item.ms === 5000)
+    assert.ok(timer, 'a decision-trace poll interval (5s) should be registered')
+    timer.fn()
+    await settle()
+  }
+  function holdNextTrace() {
+    let resolve
+    const promise = new Promise((r) => { resolve = r })
+    const entry = { promise, resolve: (payload) => resolve(jsonResponse(200, payload)) }
+    traceHolds.push(entry)
+    return entry
+  }
   function dispatchView(target) {
     windowObj.dispatchEvent({ type: 'd01:view', detail: { view: target } })
   }
@@ -524,13 +545,14 @@ function createCockpitHarness() {
     return out
   }
   return {
-    rt, boot, refresh, settle, requests, timeouts, macroPoll, modelsPoll, dispatchView, dispatchEvent, renderSettings, elementsIn,
+    rt, boot, refresh, settle, requests, timeouts, intervals, macroPoll, modelsPoll, tracePoll, holdNextTrace, dispatchView, dispatchEvent, renderSettings, elementsIn,
     setStatus(payload) { statusPayload = payload },
     setMacroStatus(payload) { macroPayload = payload },
     setMacroFinetuneResponse(payload) { macroFinetuneResponse = payload },
     setMacroDeployResponse(payload) { macroDeployResponse = payload },
     setModelsCatalog(payload) { modelsPayload = payload },
     setModelActivateResponse(payload) { modelActivateResponse = payload },
+    setTrace(payload) { tracePayload = payload ?? emptyTrace },
     pageText, textOf, elementsOf, buttons, rowByKey,
   }
 }
@@ -2600,4 +2622,318 @@ test('模型与接入（动作失败）：API ok:false → 弹窗保留并显示
   await app.settle()
   assertRenderClean(app.rt)
   assert.ok(!accessByData(app, 'data-model-confirm', 'activate'), 'cancel closes the dialog')
+})
+
+// ── Decision-trace fixtures (task-50 schema: d01.yuanxi.decision-trace.v1) ─────
+const TR_LONG_NOTE = '财报后动能延续，'.repeat(60)
+const TR_LONG_PLAN = '入场 260.18，止损 255.0（ATR×2.5）；风险预算 1234.56，单笔风险 1%，杠杆 10x，目标 270 / 280。'.repeat(4)
+const TR_ACTIONS = ['open', 'hold', 'watch', 'skip', 'blocked', 'close', 'rejected', 'cooldown', 'waiting']
+const TR_REASON_BY_ACTION = {
+  open: 'entry', hold: 'position_open', watch: null, skip: 'low_confidence', blocked: 'risk_frozen',
+  close: 'manual_close', rejected: 'order_rejected', cooldown: 'cooldown', waiting: 'awaiting_live',
+}
+const uTraceSymbols = () => [
+  { key: 'AMZNUSDT', label: 'AMZN', action: 'open', direction: 'long', driver: 'model', engine: 'macro', ts: U_T0 + 1000, slotMs: U_T0, reasonCode: 'entry', reason: '模型高置信做多', hasPosition: true, positionSide: 'long', confidence: 0.61, threshold: 0.33975419, controlMode: 'model_primary' },
+  { key: 'BTCUSDT', label: 'BTC', action: 'skip', direction: 'flat', driver: 'flat', engine: 'macro', ts: U_T0 + 1000, slotMs: U_T0, reasonCode: 'low_confidence', reason: '低置信', hasPosition: false, confidence: 0.1, threshold: 0.33975419, controlMode: 'model_primary' },
+  { key: 'ETHUSDT', label: 'ETH', action: 'cooldown', direction: 'long', driver: 'model', engine: 'macro', ts: U_T0 + 1000, slotMs: U_T0, reasonCode: 'cooldown', reason: '拒单冷却', hasPosition: false, confidence: 0.55, threshold: 0.33975419, controlMode: 'model_primary' },
+  { key: 'SOLUSDT', label: 'SOL', action: 'waiting', direction: 'flat', driver: 'flat', engine: 'macro', ts: U_T0 + 1000, slotMs: U_T0, reasonCode: 'awaiting_live', reason: '等待 live', hasPosition: false, confidence: null, threshold: 0.33975419, controlMode: 'model_primary' },
+]
+const uTraceRecentFor = (key = 'AMZNUSDT') => Array.from({ length: 22 }, (_, i) => {
+  const action = TR_ACTIONS[i % TR_ACTIONS.length]
+  const rc = TR_REASON_BY_ACTION[action]
+  return {
+    id: `trc_ring_${key}_${i}`, key, label: key.replace('USDT', ''), ts: U_T0 - i * 60000, slotMs: U_T0 - i * 3600000,
+    profile: '12h|1', action, reasonCode: rc, reason: `${action} · ring #${i}`, direction: (action === 'open' || action === 'hold') ? 'long' : 'flat', confidence: Math.max(0, 0.6 - i * 0.01),
+  }
+})
+const uTraceCurrent = (over = {}) => ({
+  schema: 'd01.yuanxi.decision-trace.v1', id: 'trc_amzn_open', ts: U_T0 + 1000, asOf: U_T0 + 1000, slotMs: U_T0, profile: '12h|1',
+  key: 'AMZNUSDT', label: 'AMZN', market: 'us', kind: 'perp', action: 'open', reasonCode: 'entry', reason: '模型高置信做多（全量模型 v2）', live: true,
+  inputs: {
+    price: 260.18, lastBar: { ts: U_T0 - 60000, open: 259.8, high: 260.5, low: 259.6, close: 260.18, volume: 123456 }, barsQuality: 'live',
+    market: { regime: 'trendUp', regimeLabel: '上涨趋势', worldScore: 0.12, worldScale: 1, worldBlock: false, session: { session: 'us', riskMult: 1 }, flow: { score: 0.3, breadth: 0.62, side: 'long', sniperRisk: null }, breadth: 0.62 },
+    worldEvents: { score: -0.2, count: 1, confirmed: 1, top: [{ id: 'ev1', title: '美联储讲话', layer: 'macro', direction: 'neutral', probability: 0.6, horizon: '1d', confirmed: true }] },
+    memory: { available: true, regime: 'trendUp', exact: true, samples: 12, winRate: 0.58, expectancy: 0.002, quality: 'ok', constraints: [] },
+    experiences: { total: 3, recent: [{ id: 'exp1', title: '类似突破', status: 'accepted', updatedAt: U_T0 - 3600000 }] },
+    notes: { matched: 1, total: 20, recent: [{ id: 'n1', ts: U_T0 - 7200000, text: TR_LONG_NOTE, tags: ['earnings'] }] },
+    evidence: { available: true, source: 'model_report', featureGroups: ['market', 'macro', 'chinese', 'evidence'], evidenceDim: 73, allEvidence: true, coverage: null, coverageNote: 'per-sample coverage not persisted' },
+    featureContract: { name: 'macro-full', featureSet: 'full', hash: 'abc123def4567890', version: 'v1', inputDim: 341, evidenceDim: 73, featureGroups: ['market', 'macro', 'chinese', 'evidence'], allEvidence: true },
+    classic: { direction: 'long', conviction: 0.6, net: 0.6, threshold: 0.24, regime: 'trendUp', topContributions: [{ id: 'c1', family: 'momentum', direction: 'long', score: 0.4, weight: 0.3 }] },
+    fastPath: false, llm: { enabled: false, vetoed: false, adjust: null, adjustIgnored: null, apiKey: 'sk-secret-test-123' },
+  },
+  model: {
+    present: true, valid: true, covered: true, version: 'ys-macro-ft-20261218-064452', family: 'macro', predictionId: 'macro_1',
+    direction: 'long', conviction: 0.61, net: 0.61, size: 0.45, modelNet: 0.61, confidence: 0.61, threshold: 0.33975419, highConf: true,
+    probUp: 0.805, probDown: 0.195, probFlat: null, probSource: 'binary_up_down', entryMs: U_T0, validUntilMs: U_T0 + 4 * 3600000,
+    stale: false, staleReason: null, attention: { available: false, weights: null, reason: 'not_supported_for_family' }, attribution: 'model_output_only',
+    note: '模型输出+输入摘要，不是 LLM 内心独白；attention 未导出，不伪造',
+  },
+  arbitration: {
+    mode: 'model_primary', legacy: false, engine: 'yuanxi', driver: 'model', classic: { direction: 'long', conviction: 0.6, net: 0.6, threshold: 0.24 }, model: { direction: 'long', conviction: 0.61, signed: 0.61, modelNet: 0.61 },
+    agree: 'agree', conflict: 'none', conflictAction: null, agreeBoost: 1.2, conflictSize: null, classicVetoConviction: null, modelVetoConfidence: null,
+    riskMultiplier: 1.1, effectiveSize: 0.495, fallback: null, modelLead: true, vetoed: false, llmAdjust: null, llmAdjustIgnored: null,
+    summary: '模型为主 + 经典辅助：同向加成 ×1.20；driver=model',
+  },
+  risk: {
+    riskBudget: 1234.56, riskBudgetSource: 'position', riskBudgetEstimate: null, riskPerTradePct: 1, bias: 1.1, riskMultiplier: 1.1, effectiveBias: 1.21,
+    cappedBy: 'symbol', atr: 2.1, leverage: 10, portfolio: { ok: true, block: false, scale: 1, notional: 1000, notionalPct: 12.5, heat: 0.2, heatPct: 20, limits: {}, reasons: [] },
+    world: { score: 0.12, scale: 1, block: false }, frozen: false, frozenBy: null, sessionRisk: 1, sniperRisk: null, blockReasons: [],
+  },
+  plan: {
+    present: true, entry: 260.18, stop: 255.0, target1: 270.0, target2: 280.0, stopDistance: 5.18, atr: 2.1, direction: 'long', leverage: 10,
+    planId: 'plan_1', decisionId: 'dec_1', planSource: 'auto', explain: null, planExplain: [TR_LONG_PLAN], note: '',
+  },
+  execution: {
+    session: { runId: 'run-50', status: 'running', startedAt: '2026-12-18T00:00:00.000Z', trades: 1, opens: 2, positionsCount: 2, maxTrades: 99999 },
+    position: { side: 'long', qty: 0.03, entry: 260.18, lastPrice: 260.4, mark: 260.4, unrealised: 0.66, stop: 255.0, target1: 270.0, leverage: 10, openedAt: U_T0 - 60000, riskBudget: 1234.56, cappedBy: 'symbol', planExplain: null, bias: 1.1 },
+    positionSource: 'this-run',
+    order: { clientOrderId: 'cid-1', status: 'filled', side: 'buy', qty: 0.03, filledQty: 0.03, avgPrice: 260.18, price: 260.18, fees: { total: 0.08 }, fee: 0.08, slippageBps: 1.2, deviationUsd: 0.03, error: null, reason: null, reduceOnly: false, venue: 'paper', updatedAt: U_T0, fills: [{ qty: 0.03, price: 260.18, fee: 0.08 }] },
+    events: [
+      { ts: U_T0, kind: 'order', action: 'open', status: 'filled', price: 260.18, qty: 0.03, pnl: null, fee: 0.08, reason: 'entry', note: '开仓成交' },
+      { ts: U_T0 - 60000, kind: 'decision', action: 'entry', status: 'ok', price: 260.18, qty: 0, pnl: null, fee: null, reason: 'entry', note: '模型判定入场' },
+    ],
+    cooldown: null,
+    lastTrade: { ts: U_T0 - 3600000, action: 'close', side: 'long', qty: 0.02, price: 258.0, pnl: 1.5, fee: 0.05, reason: 'manual_close', status: 'filled' },
+    counts: { opens: 2, trades: 1, closedTrades: 1, maxTrades: 99999, positionsCount: 2 }, note: '',
+  },
+  outputs: { action: 'open', direction: 'long', size: 0.495, open: true, orderStatus: 'filled', reasonCode: 'entry', reason: '模型高置信做多（全量模型 v2）' },
+  updates: { positionBefore: 'flat', positionAfter: 'long', opensDelta: 1, tradesDelta: 0, equityDelta: null, note: 'updates 仅当能从上一 tick/事件确认；否则 delta=null 不猜' },
+  attribution: { kind: 'auditable_io_chain_not_llm_cot', modelOutputOnly: true, attentionAvailable: false },
+  ...over,
+})
+const uTraceBtcCurrent = () => ({
+  schema: 'd01.yuanxi.decision-trace.v1', id: 'trc_btc_skip', ts: U_T0 + 2000, asOf: U_T0 + 2000, slotMs: U_T0, profile: '12h|1', key: 'BTCUSDT', label: 'BTC', action: 'skip', reasonCode: 'low_confidence', reason: '低置信，不交易', live: true,
+  inputs: { price: 95000, barsQuality: 'live', market: { regime: 'range', worldScore: 0.05, worldBlock: false }, featureContract: { name: 'macro-full', inputDim: 341 }, classic: null, fastPath: true },
+  model: { version: 'ys-macro-ft-20261218-064452', family: 'macro', direction: 'flat', probUp: 0.55, probDown: 0.45, probFlat: null, probSource: 'binary_up_down', confidence: 0.05, threshold: 0.33975419, highConf: false, staleReason: 'low_confidence' },
+  arbitration: { mode: 'model_primary', driver: 'flat', summary: '低置信 → 不交易' },
+  risk: {}, plan: { present: false },
+  execution: { counts: { opens: 2, trades: 1, positionsCount: 1 }, note: '' },
+  outputs: { action: 'skip', direction: 'flat', size: null, open: false, orderStatus: 'none', reasonCode: 'low_confidence', reason: '低置信，不交易' },
+  attribution: { kind: 'auditable_io_chain_not_llm_cot', modelOutputOnly: true, attentionAvailable: false },
+})
+const uTracePayload = (over = {}) => {
+  const symbols = over.symbols ?? uTraceSymbols()
+  const recent = over.recent ?? uTraceRecentFor('AMZNUSDT')
+  return {
+    ok: true, schema: 'd01.yuanxi.decision-trace.v1', generatedAt: U_T0 + 5000, serverNow: U_T0 + 5000, empty: false,
+    control: { mode: 'model_primary', legacy: false, label: '模型为主', labelEn: 'Model primary', engine: 'macro', modelOwned: true },
+    model: { activeVersion: 'ys-macro-ft-20261218-064452', family: 'macro', featureSet: 'full', featureContract: { name: 'macro-full', featureSet: 'full', hash: 'abc123def4567890', version: 'v1', inputDim: 341, evidenceDim: 73, featureGroups: ['market', 'macro', 'chinese', 'evidence'], allEvidence: true }, threshold: 0.33975419, coveredCount: 4, signalsCount: 2, stalePolicy: 'flatten', attention: { available: false, weights: null, reason: 'not_exported_in_live_forecasts' }, attribution: 'model_output_only' },
+    attribution: { kind: 'auditable_io_chain_not_llm_cot', modelOutputOnly: true, attentionAvailable: false, notes: ['auditable I/O chain; not an LLM inner monologue'] },
+    selected: 'AMZNUSDT', snapshot: { ts: U_T0 + 5000, ageMs: 1000, stale: false },
+    current: over.current !== undefined ? over.current : uTraceCurrent(),
+    symbols, recent,
+    limits: { ringMax: 300, maxLimit: 200, limit: 50, returned: recent.length, symbols: symbols.length, current: 1, ringStored: recent.length },
+    retention: { ringPath: 'yuanxi/decision-traces.jsonl', ringMax: 300, maxAgeHours: 24, stored: recent.length, oldestAt: U_T0 - 3600000, newestAt: U_T0 + 1000, note: 'hot ring' },
+    errors: [], ...over,
+  }
+}
+
+test('模型决策链（渲染）：五段链/无 attention 标注/动作+原因/最近 20 条 ring/多标的/只读 JSON 截断脱敏', async () => {
+  const app = createCockpitHarness()
+  app.setTrace(uTracePayload())
+  await app.boot()
+  assertRenderClean(app.rt)
+  let text = app.pageText()
+  const has = (needle) => assert.ok(text.includes(needle), `missing ${JSON.stringify(needle)}\n--- page ---\n${text.slice(0, 9000)}`)
+  has('模型决策链 · 实时思维链')
+  has('可核查的输入/输出/归因链，不是 LLM 内心独白')
+  has('无 attention 权重')
+  has('不是 LLM 内心独白')
+  assert.ok(app.elementsOf('div').some((el) => el.props['data-trace-panel'] === 'true'), 'data-trace-panel present')
+  assert.ok(app.textOf(app.elementsOf('div').find((el) => el.props['data-trace-panel'] === 'true')).length > 300, 'trace card has content')
+  const stages = app.elementsOf('div').filter((el) => el.props['data-trace-stage'])
+  assert.deepEqual(stages.map((s) => s.props['data-trace-stage']), ['inputs', 'model', 'arbitration', 'risk', 'execution'], 'five stages in order: inputs → model → arbitration → risk/plan → execution')
+  for (const title of ['输入', '模型', '仲裁', '风控 / 计划', '执行 / 输出']) has(title)
+  // inputs
+  has('260.18'); has('0.805'); has('0.195'); has('0.61'); has('0.339754'); has('binary_up_down')
+  has('上涨趋势'); has('World 分数'); has('0.58'); has('特征契约'); has('macro-full'); has('341 维')
+  has('类似突破'); has('已匹配 1 / 20'); has('财报后动能延续')
+  // model / arbitration / risk / plan / execution key values
+  has('模型净分'); has('高置信'); has('控制模式'); has('model_primary'); has('驱动'); has('同向加成'); has('1.2'); has('摘要'); has('模型为主 + 经典辅助')
+  has('风险预算'); has('1234.56'); has('封顶来源'); has('symbol'); has('入场'); has('止损'); has('目标 1'); has('计划说明')
+  has('已平仓 1'); has('已开仓 2'); has('持仓 2'); has('filled'); has('成交'); has('滑点 bps')
+  has('入场信号'); has('模型高置信做多（全量模型 v2）')
+  const noAtt = app.elementsOf('div').find((el) => el.props['data-trace-no-attention'] === 'true')
+  assert.ok(noAtt, 'data-trace-no-attention present')
+  assert.ok(app.textOf(noAtt).includes('无 attention 权重') && app.textOf(noAtt).includes('不是 LLM 内心独白'), 'honest no-attention note')
+
+  // Ring: 22 AMZN entries, latest 20 shown by default; all action labels mapped.
+  let ringBtns = app.elementsOf('button').filter((b) => b.props['data-trace-recent'])
+  assert.equal(ringBtns.length, 20, 'ring shows latest 20 by default')
+  has('显示 20 / 22 条')
+  for (const label of ['开仓', '持有', '观察', '跳过', '阻止', '平仓', '拒单', '冷却中', '等待']) assert.ok(text.includes(label), `ring action label ${JSON.stringify(label)}`)
+  const showAllBtn = app.buttons().find((b) => b.props['data-trace-show-all'] === 'true')
+  assert.ok(showAllBtn, 'show-all button for >20 ring entries')
+  await showAllBtn.props.onClick({ preventDefault() {}, stopPropagation() {} })
+  await app.settle()
+  assertRenderClean(app.rt)
+  ringBtns = app.elementsOf('button').filter((b) => b.props['data-trace-recent'])
+  assert.equal(ringBtns.length, 22, 'show all shows 22 ring entries')
+  assert.ok(app.pageText().includes('显示 22 / 22 条'))
+
+  // Read-only JSON: collapsed by default; expanded shows attribution, redacts secrets, truncates long strings.
+  assert.ok(!app.elementsOf('pre').some((el) => el.props['data-trace-json'] === 'true'), 'JSON collapsed by default')
+  const jsonBtn = app.buttons().find((b) => b.props['data-trace-json-toggle'] === 'true')
+  assert.ok(jsonBtn, 'JSON toggle button')
+  await jsonBtn.props.onClick({ preventDefault() {}, stopPropagation() {} })
+  await app.settle()
+  assertRenderClean(app.rt)
+  const pre = app.elementsOf('pre').find((el) => el.props['data-trace-json'] === 'true')
+  assert.ok(pre, 'read-only JSON expanded')
+  const jsonText = app.textOf(pre)
+  assert.ok(jsonText.includes('auditable_io_chain_not_llm_cot'), 'JSON includes attribution kind')
+  assert.ok(jsonText.includes('[redacted]'), 'secret-like keys redacted')
+  assert.ok(!jsonText.includes('sk-secret-test-123'), 'API key not exposed in JSON')
+  assert.ok(!jsonText.includes(TR_LONG_NOTE), 'very long strings truncated in JSON')
+  assert.ok(jsonText.includes('…'), 'JSON contains truncation ellipsis')
+  assert.ok(!app.pageText().includes(TR_LONG_PLAN), 'long planExplain not rendered in full in stage rows (truncated with title tooltip)')
+  assert.ok(app.pageText().includes('…'), 'stage row shows truncation ellipsis')
+
+  // Switch symbol: new fetch with ?symbol=BTCUSDT, skip/low-confidence chain shown.
+  app.setTrace(uTracePayload({ selected: 'BTCUSDT', current: uTraceBtcCurrent(), recent: uTraceRecentFor('BTCUSDT').slice(0, 2) }))
+  const select = app.elementsOf('select').find((el) => el.props['data-trace-symbol-select'] === 'true')
+  assert.ok(select, 'symbol selector present')
+  assert.equal(select.props.value, 'AMZNUSDT')
+  assert.deepEqual(select.children.map((o) => o.props.value), ['AMZNUSDT', 'BTCUSDT', 'ETHUSDT', 'SOLUSDT'], 'symbol selector lists all current symbols')
+  await select.props.onChange({ target: { value: 'BTCUSDT' } })
+  await app.settle()
+  assertRenderClean(app.rt)
+  assert.ok(app.requests.some((r) => r.method === 'GET' && r.route.startsWith('/d01/api/yuanxi/decision-trace') && r.route.includes('symbol=BTCUSDT')), 'switching symbol requests the trace with ?symbol=BTCUSDT')
+  text = app.pageText()
+  has('BTC · BTCUSDT')
+  has('低置信 · 不交易')
+  has('低置信，不交易')
+  has('跳过')
+  const head = app.elementsOf('div').find((el) => el.props['data-trace-chain-head'] === 'true')
+  assert.ok(head && app.textOf(head).includes('BTC') && !app.textOf(head).includes('AMZN'), 'chain head switched to BTC')
+  assert.equal(app.elementsOf('button').filter((b) => b.props['data-trace-recent']).length, 2, 'ring narrowed to BTC entries')
+  assert.equal(app.elementsOf('div').filter((el) => el.props['data-trace-stage']).length, 5, 'switching keeps the five-stage chain')
+})
+
+test('模型决策链（渲染）：5s 轮询刷新、切标的后旧响应丢弃、失败保留旧数据+提示、空态友好', async () => {
+  const app = createCockpitHarness()
+  app.setTrace(uTracePayload())
+  await app.boot()
+  assertRenderClean(app.rt)
+  const chainHead = () => app.elementsOf('div').find((el) => el.props['data-trace-chain-head'] === 'true')
+  assert.ok(app.textOf(chainHead()).includes('AMZN · AMZNUSDT'))
+  assert.ok(app.pageText().includes('入场信号'))
+  const traceReqs = () => app.requests.filter((r) => r.route.startsWith('/d01/api/yuanxi/decision-trace'))
+  const initialReqs = traceReqs().length
+  assert.ok(initialReqs >= 1, 'initial trace fetch on entering the yuanxi view')
+
+  // 5s poll picks up a new action/reason on the same symbol.
+  app.setTrace(uTracePayload({ current: uTraceCurrent({ action: 'close', reasonCode: 'manual_close', reason: '手动平仓', outputs: { action: 'close', direction: 'flat', size: null, open: false, orderStatus: 'filled', reasonCode: 'manual_close', reason: '手动平仓' } }) }))
+  await app.tracePoll()
+  assertRenderClean(app.rt)
+  assert.ok(traceReqs().length > initialReqs, '5s poll fetched decision-trace again')
+  assert.ok(app.textOf(chainHead()).includes('平仓'), 'new action rendered after poll')
+  assert.ok(app.pageText().includes('手动平仓'), 'new reason rendered after poll')
+  assert.ok(app.pageText().includes('手动平仓'), 'human reason shown')
+
+  // Stale response: hold an AMZN poll, switch to BTC (fresh response applies), then resolve the old AMZN response -> must be ignored.
+  const heldOld = app.holdNextTrace()
+  await app.tracePoll()
+  app.setTrace(uTracePayload({ selected: 'BTCUSDT', current: uTraceBtcCurrent(), recent: uTraceRecentFor('BTCUSDT').slice(0, 2) }))
+  const select = app.elementsOf('select').find((el) => el.props['data-trace-symbol-select'] === 'true')
+  await select.props.onChange({ target: { value: 'BTCUSDT' } })
+  await app.settle()
+  assertRenderClean(app.rt)
+  assert.ok(app.textOf(chainHead()).includes('BTC · BTCUSDT'), 'BTC chain shown')
+  assert.ok(app.pageText().includes('低置信 · 不交易'))
+  heldOld.resolve(uTracePayload()) // old AMZN payload resolves late
+  await app.settle()
+  assertRenderClean(app.rt)
+  assert.ok(app.textOf(chainHead()).includes('BTC · BTCUSDT'), 'stale AMZN response must not overwrite the BTC chain')
+  assert.ok(!app.textOf(chainHead()).includes('AMZN'), 'stale response discarded')
+
+  // Failure: error message shown, old BTC chain retained, retry note shown.
+  app.setTrace({ ok: false, error: 'trace backend temporarily down', code: 'trace_unavailable', generatedAt: U_T0 + 9000, serverNow: U_T0 + 9000, control: null, model: null, selected: null, current: null, symbols: [], recent: [], limits: { ringMax: 300, limit: 50 }, retention: {}, errors: [] })
+  await app.tracePoll()
+  assertRenderClean(app.rt)
+  const errEl = app.elementsOf('div').find((el) => el.props['data-trace-error'] === 'true')
+  assert.ok(errEl, 'error line shown')
+  assert.ok(app.textOf(errEl).includes('trace backend temporarily down'), 'error text shown')
+  assert.ok(app.textOf(errEl).includes('保留上次结果'), 'retry/keep-old note shown')
+  assert.ok(app.textOf(chainHead()).includes('BTC · BTCUSDT'), 'old BTC chain retained on failure')
+  assert.ok(app.pageText().includes('低置信 · 不交易'), 'old chain content retained on failure')
+
+  // Empty: friendly empty state, error cleared, no stale current chain.
+  app.setTrace({ ok: true, empty: true, error: null, schema: 'd01.yuanxi.decision-trace.v1', generatedAt: U_T0 + 12000, serverNow: U_T0 + 12000, selected: null, current: null, symbols: [], recent: [], limits: { ringMax: 300, limit: 50 }, retention: {}, message: '还没有盘面快照，等待下一次 tick 生成判定。', errors: [] })
+  await app.tracePoll()
+  assertRenderClean(app.rt)
+  assert.ok(app.pageText().includes('还没有盘面快照，等待下一次 tick 生成判定。'), 'friendly empty message')
+  assert.ok(!app.elementsOf('div').some((el) => el.props['data-trace-current'] === 'true'), 'no current chain in empty state')
+  assert.ok(!app.elementsOf('div').some((el) => el.props['data-trace-error'] === 'true'), 'error cleared on empty ok response')
+  assert.ok(app.elementsOf('div').some((el) => el.props['data-trace-empty'] === 'true'), 'data-trace-empty shown')
+})
+
+// Real default-state probe shape (legacy control, AMZN hold, model not covered, ring not written yet).
+const uTraceLegacyCurrent = () => ({
+  schema: 'd01.yuanxi.decision-trace.v1', id: 'trc_amzn_hold', ts: U_T0 + 1000, asOf: U_T0 + 1000, slotMs: U_T0, profile: '12h|1', key: 'AMZNUSDT', label: 'AMZN', market: 'us', kind: 'perp',
+  action: 'hold', reasonCode: 'position_open', reason: '已有多持仓（0.0300 @ 260.18），继续持有；止损 258.84 / 目标 263.00；信号方向=flat；未触发退出阈值，继续持有', live: true,
+  inputs: {
+    price: 260.4, barsQuality: 'live', market: { regime: 'trendUp', worldScore: 0.05, breadth: 0.4, worldBlock: false }, worldEvents: { count: 0 },
+    memory: { available: false }, experiences: { total: 0, recent: [] }, notes: { matched: 0, total: 20, recent: [] }, evidence: { available: false, source: 'none' },
+    featureContract: { name: 'ys-macro-baseline', inputDim: 180 }, classic: { direction: 'flat', conviction: 0.2, net: 0.243, threshold: 0.24, regime: 'trendUp' }, fastPath: false, llm: { enabled: false, vetoed: false },
+  },
+  model: { present: false, valid: false, covered: false, version: null, family: null, direction: null, probUp: null, probDown: null, probFlat: null, confidence: null, threshold: null, highConf: null, attention: { available: false, weights: null, reason: 'not_supported_for_family' }, attribution: 'model_output_only', note: '模型未覆盖该标的 / legacy 模式' },
+  arbitration: { mode: 'legacy', legacy: true, engine: 'classic', driver: 'flat', classic: { direction: 'flat', conviction: 0.2, net: 0.243, threshold: 0.24 }, model: null, agree: null, conflict: null, summary: 'legacy 行为：经典规则主导，模型未参与；driver=flat' },
+  risk: { riskBudget: null, riskBudgetSource: 'unavailable', riskBudgetEstimate: null, cappedBy: null, frozen: false, blockReasons: [] },
+  plan: { present: false, note: '未开仓，无 plan' },
+  execution: {
+    session: { runId: 'run-live', status: 'running', startedAt: '2026-12-18T16:35:56+08:00', opens: 2, trades: 0, positionsCount: 1, maxTrades: 99999 },
+    position: { side: 'long', qty: 0.03, entry: 260.18, lastPrice: 260.4, unrealised: 0.66, stop: 258.84, target1: 263.0, leverage: 10 }, positionSource: 'this-run',
+    order: { clientOrderId: 'hist-1', status: 'filled', side: 'buy', qty: 0.03444669, filledQty: 0.03444669, avgPrice: 260.18 }, events: [], cooldown: null,
+    lastTrade: { ts: U_T0 - 3600000, action: 'open', side: 'long', qty: 0.03444669, price: 260.18, pnl: null, reason: 'entry', status: 'filled' },
+    counts: { opens: 2, trades: 0, closedTrades: 0, maxTrades: 99999, positionsCount: 1 },
+    note: 'orderStatus: filled/pending/none/rejected；无订单=未成交，看 action/reason；order 为该 key 最新订单（可能为历史单）',
+  },
+  outputs: { action: 'hold', direction: 'flat', size: null, open: false, orderStatus: 'none', reasonCode: 'position_open', reason: '已有多持仓（0.0300 @ 260.18），继续持有；止损 258.84 / 目标 263.00；信号方向=flat；未触发退出阈值，继续持有' },
+  updates: { positionBefore: 'long', positionAfter: 'long', opensDelta: null, tradesDelta: null, equityDelta: null },
+  attribution: { kind: 'auditable_io_chain_not_llm_cot', modelOutputOnly: true, attentionAvailable: false },
+})
+const uTraceLegacyPayload = () => {
+  const legacySymbols = [{ key: 'AMZNUSDT', label: 'AMZN', action: 'hold', direction: 'flat', driver: 'flat', engine: 'classic', ts: U_T0 + 1000, slotMs: U_T0, reasonCode: 'position_open', reason: '已有多持仓，继续持有', hasPosition: true, positionSide: 'long', confidence: null, threshold: null, controlMode: 'legacy' }]
+  return uTracePayload({
+    selected: 'AMZNUSDT', current: uTraceLegacyCurrent(), symbols: legacySymbols, recent: [],
+    control: { mode: 'legacy', legacy: true, label: '旧行为（primary/advisory）', engine: 'classic', modelOwned: false },
+    model: { activeVersion: null, family: null, featureSet: null, featureContract: null, threshold: null, coveredCount: 0, signalsCount: 0, stalePolicy: null, attention: { available: false, weights: null, reason: 'unknown' }, attribution: 'model_output_only' },
+    limits: { ringMax: 300, maxLimit: 200, limit: 50, returned: 0, symbols: 1, current: 1, ringStored: 0 },
+    retention: { ringPath: 'yuanxi/decision-traces.jsonl', ringMax: 300, maxAgeHours: 24, stored: 0, trackKey: 'tracks.decisionTraces', trackRetention: 'hot-only; never trimmed or compressed by data-retention' },
+  })
+}
+
+test('模型决策链（渲染）：真实默认态 legacy / 模型未覆盖 / 无 ring 也能读懂；无 undefined/NaN、不伪造概率', async () => {
+  const app = createCockpitHarness()
+  app.setTrace(uTraceLegacyPayload())
+  await app.boot()
+  assertRenderClean(app.rt)
+  const text = app.pageText()
+  const has = (needle) => assert.ok(text.includes(needle), `missing ${JSON.stringify(needle)}\n--- page ---\n${text.slice(0, 9000)}`)
+  has('持有')
+  has('已有持仓')
+  has('已有多持仓（0.0300 @ 260.18），继续持有')
+  has('legacy')
+  has('旧行为（primary/advisory）')
+  has('否（未覆盖 / 未参与）')
+  has('经典信号')
+  has('flat')
+  has('0.243')
+  has('已平仓 0')
+  has('已开仓 2')
+  has('持仓 1')
+  has('最近订单（可能为历史单）')
+  has('该标的暂无 ring 记录（仅显示当前判定）')
+  has('无 attention 权重')
+  has('legacy 行为：经典规则主导，模型未参与')
+  assert.ok(!text.includes('undefined'), 'real legacy probe must not render undefined')
+  assert.ok(!text.includes('NaN'), 'real legacy probe must not render NaN')
+  const modelStage = app.elementsOf('div').find((el) => el.props['data-trace-stage'] === 'model')
+  assert.ok(modelStage, 'model stage still present for a legacy / uncovered symbol')
+  const modelText = app.textOf(modelStage)
+  assert.ok(modelText.includes('否（未覆盖 / 未参与）'), 'model presence is shown honestly as no')
+  for (const fabricated of ['涨概率', '跌概率', '横盘概率', 'probUp', 'probDown', '0.805']) assert.ok(!modelText.includes(fabricated), `must not fabricate model probability: ${fabricated}`)
+  assert.equal(app.elementsOf('div').filter((el) => el.props['data-trace-stage']).length, 5, 'still a five-stage chain')
+  assert.ok(app.elementsOf('button').filter((b) => b.props['data-trace-recent']).length === 0, 'no ring entries yet (ring not written)')
 })

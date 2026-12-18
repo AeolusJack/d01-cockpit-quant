@@ -207,6 +207,20 @@ export function noteTrade() {
 }
 
 /**
+ * Count several closed trades at once (manual close / flatten helper). Only a
+ * running session counts: a flatten after stop() or after the session was
+ * already stopped must not inflate the finished run. Returns the session state
+ * (unchanged when not running).
+ */
+export function noteTrades(count = 1) {
+  const state = read()
+  if (state.status !== 'running') return state
+  const n = Math.max(0, Math.floor(Number(count) || 0))
+  if (!n) return state
+  return write({ ...state, trades: (state.trades ?? 0) + n })
+}
+
+/**
  * Count an entry. The trade cap only counts closed round trips, so the panel
  * shows entries separately — otherwise a run that just opened positions looks
  * frozen at "0 / 40".
@@ -215,6 +229,15 @@ export function noteOpen() {
   const state = read()
   if (state.status !== 'running') return state
   return write({ ...state, opens: (state.opens ?? 0) + 1 })
+}
+
+/** Count several entries at once (e.g. pending live entries filled on replay). */
+export function noteOpens(count = 1) {
+  const state = read()
+  if (state.status !== 'running') return state
+  const n = Math.max(0, Math.floor(Number(count) || 0))
+  if (!n) return state
+  return write({ ...state, opens: (state.opens ?? 0) + n })
 }
 
 /**
@@ -231,12 +254,53 @@ export function syncOpens(count) {
   return write({ ...state, opens: target })
 }
 
+/**
+ * Lift `trades` up to the closed round trips the book can prove for this run.
+ * Only ever raises (monotonic), only while running. Used to repair historical
+ * under-counting (e.g. manual closes before task-50, when closePaper never
+ * called noteTrade; risk partial closes too): every trade with
+ * closedAt >= session.startedAt counts. A stopped run is never rewritten, and
+ * a counter that is already equal/higher is left alone (no double count with
+ * the live noteTrades/events counters).
+ */
+export function syncTrades(count) {
+  const state = read()
+  if (state.status !== 'running') return state
+  const target = Math.max(0, Math.floor(Number(count) || 0))
+  if ((state.trades ?? 0) >= target) return state
+  return write({ ...state, trades: target })
+}
+
+/**
+ * Decorated session view for /snapshot & /session (does not mutate/write the
+ * session file). `positionsCount` is the whole current book; inherited positions
+ * were opened before this run started; closedTrades === trades (this run,
+ * including manual closes); opens counts entries this run.
+ */
+export function sessionView(session, { positionsCount = null, inheritedPositions = 0, now = Date.now() } = {}) {
+  if (!session) return null
+  const total = positionsCount == null || !Number.isFinite(Number(positionsCount)) ? null : Math.max(0, Math.floor(Number(positionsCount)))
+  const inherited = total == null ? null : Math.min(total, Math.max(0, Math.floor(Number(inheritedPositions) || 0)))
+  return {
+    ...session,
+    closedTrades: session.trades ?? 0,
+    positionsCount: total,
+    inheritedPositions: inherited,
+    runPositionsCount: total == null || inherited == null ? null : Math.max(0, total - inherited),
+    asOf: now,
+    serverNow: now,
+  }
+}
+
 /** Progress towards the goals, for the panel header. */
-export function progressOf(session, equity) {
+export function progressOf(session, equity, { positionsCount = null, inheritedPositions = 0, now = Date.now() } = {}) {
   if (!session || session.status !== 'running') return null
   const base = session.baselineEquity ?? equity
   const changePct = base ? ((equity - base) / base) * 100 : 0
-  const elapsedHours = (Date.now() - (session.startedAt ?? Date.now())) / 3600000
+  const elapsedHours = (now - (session.startedAt ?? now)) / 3600000
+  const total = positionsCount == null || !Number.isFinite(Number(positionsCount)) ? null : Math.max(0, Math.floor(Number(positionsCount)))
+  const inherited = total == null ? null : Math.min(total, Math.max(0, Math.floor(Number(inheritedPositions) || 0)))
+  const closed = session.trades ?? 0
   return {
     changePct: Number(changePct.toFixed(3)),
     profitTargetPct: session.goals.profitPct,
@@ -244,9 +308,18 @@ export function progressOf(session, equity) {
     progressToProfit: Number(Math.max(0, Math.min(1, changePct / session.goals.profitPct)).toFixed(3)),
     progressToLoss: Number(Math.max(0, Math.min(1, -changePct / session.goals.lossPct)).toFixed(3)),
     elapsedHours: Number(elapsedHours.toFixed(2)),
+    // Freshness: callers must pass `now` (server ms) so a cached snapshot can be
+    // re-projected with the current clock/session instead of showing stale progress.
+    startedAt: session.startedAt ?? null,
+    asOf: now,
+    serverNow: now,
     plannedHours: session.goals.hours,
-    trades: session.trades ?? 0,
+    trades: closed,
+    closedTrades: closed,
     opens: session.opens ?? 0,
+    positionsCount: total,
+    inherited: inherited ?? 0,
+    runPositionsCount: total == null || inherited == null ? null : Math.max(0, total - inherited),
     maxTrades: session.goals.maxTrades,
     extreme: Boolean(session.extreme),
   }

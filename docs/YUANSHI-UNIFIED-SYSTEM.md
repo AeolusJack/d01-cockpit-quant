@@ -123,6 +123,44 @@ L0 原始数据        行情/宏观/链上/事件/场景/记忆DB/archive/notes
 - **全市场 live 生产链路**：`fullmarket/live.py --loop --refresh-cmd`（service-dev task-41；once 已通）+ `fullmarket/refresh.py`（collector-dev task-48：每 4h 增量刷 172 bars/重建 context）→ 由 activation 启动；**在全市场刷新/loop 未生产就绪前，activate fullmarket 必须明确返回不可用原因，不假切**；旧 macro 4 币可先用现有 live loop。
 - **UI**：元始「模型与接入」区：训练中（进度）→ 已训练/隔离模型 → 当前 active/paper/live；每个 ready 模型 `用于实盘`、`用于模拟盘`（active 也显示当前状态/可切）；点击确认弹窗（将停止会话/平仓/切模式/loop/universe/控制模式/风险）；旧 `部署/回退到此版本` 保留；172 模型分页/搜索/折叠（task-42 已做 forecast/池；模型区同样要能滚动/分页）；中英。
 
+## 2.7 数据生命周期治理：高频记录不等于产品数据（task-49）
+
+**问题**：`last-snapshot.json` 每 tick 重写（~155KB）；`memory_events` 1305 条里 1128 是 `market.snapshot`；`archive/equity` ~145KB/天、`archive/events` ~59KB/天；`execution.json`/`orders.json` 有上限但仍会滚动；`forecasts/warmup/outcomes/experience`、`run/log`、model-registry audit、messages、runtime.db 会长期增长。**全部展示既无意义又会撑爆页面/磁盘**。
+
+**分层**（热→温→冷→聚合/丢弃）：
+
+| 层 | 时间/规模 | 内容 | 展示/保留 |
+| --- | --- | --- | --- |
+| **hot** | 最近 ~24h / 200–500 条 | 当前快照、最近决策/订单/事件、当前 session 指标 | 页面实时显示；旧快照不归档原样，只留最新 |
+| **warm** | ~7–14 天明细 | archive equity/events/trades、execution、run log、旧 forecasts | 按天 jsonl；页面只分页显示近期/最近 50；可查审计 |
+| **cold** | 30–90 天 | 按天/小时 **rollup**（equity/交易数/胜率/盈亏/费用/错误/决策数/事件计数）+ `*.jsonl.gz` 压缩明细 | 页面只显示聚合/摘要；不铺原始每 tick 行 |
+| **长期保留（压缩）** | 不删或年度 | orders/成交 fills/笔记/经验/演化/lineage/模型契约/事件/场景/证据快照/关键决策摘要 | 压缩保存，可审计/训练/回滚；不因 TTL 丢失 |
+
+**规则/机制**：①**采集降频**：`market.snapshot` 类按“状态变化或 N 分钟/每 K tick”采样，不每 tick 入 `memory_events`；决策/执行/成交/风险/演化仍记；②**去重**：world/events 用 dedupeKey、trace ring 按 `(slotMs,key,action)`；③**rollup+压缩**：按天生成 `archive/rollup/YYYY-MM-DD.json`（hourly buckets），明细 `gzip`；④**预算/TTL**：hot 行数、单日 archive、总 archive 上限；超限先压缩/聚合，再裁最旧高频明细（关键数据例外）；⑤**备份/可恢复**：apply 前备份（`state/retention-backup/<ts>/`）；原子写/幂等/崩溃安全；⑥**展示原则**：页面只返回/渲染摘要/recent/分页；“演化决策轨迹/历史库/执行 trace”默认最近 50 + 聚合，不展示全量；⑦**调度**：启动/engine tick 按间隔（如每日/每小时，异步不阻塞交易）调用 retention；失败不影响 loop；⑧**可观测**：设置「数据与云」显示 hot/warm/cold/archive 大小、最近 compact、下次 due、策略；API 只给摘要，不列全量日志。
+
+**边界**：retention 不删订单/成交/笔记/经验/演化/模型 lineage/事件/场景/证据快照/当前 run 的 warmup/outcomes/experience；压缩后的 gz 需仍可被 audit/evidence 读取（或保留 manifest/rollup）；不能因清理破坏当前 loop/训练/对账。**当前真实数据量小，但策略必须从架构上先立起来**；真实 `--apply` 需先 dry-run/备份并由 lead 确认。
+
+## 2.8 模型决策透明：实时“决策链/思维链”（task-50/51）
+
+**不是 LLM 的内心独白**；是**可核查的输入→模型输出→仲裁→风控/计划→执行**的关键数据链。每次模型判定都应有可展开的 trace；**只保留最近 N 条摘要 ring（≤300，去重/压缩/按 retention 裁剪），不保存全部历史过程/全量特征/日志**；实时面板 + 历史最近列表。
+
+| 环节 | 展示的关键内容（真实来源；没有则 null/说明，不伪造） |
+| --- | --- |
+| **输入** | 价格/lastBar/数据质量；regime；worldScore/riskScale/block/session/flow；事件（该资产 confirmed 数/净方向/层/概率）；memory_core（samples/win_rate/expectancy/quality/constraints）；经验/notes（若存在）；Evidence 组/覆盖/featureContract（ALL 434：fullmarket+macro+chinese133+time+evidence73；当前证据稀疏如实说明）；经典信号（direction/conviction/net/top3 contributions） |
+| **模型** | 模型版本/家族（macro full / fullmarket v2 / v3）、featureContract、三分类 `probUp/probDown/probFlat`、`confidence`、`threshold`、`highConf`、`direction`、`modelNet`、`modelSize`、`conviction`；**无 attention/归因就如实标 `model_output_only`/无**（v2/macro 无 cross-asset attention；v3 same-entry attention 权重尚未导出；不伪造“注意力”） |
+| **仲裁** | controlMode（legacy/model_only/model_primary/classic_primary_model_aux/blend/...）、经典 vs 模型方向/分数、driver（model/classic/flat）、一致/冲突/加成/否决/riskMultiplier；按 `arbitration.js` 真实结果 |
+| **风控/计划** | riskBudget、sizing/bias/riskMultiplier、cappedBy（gross/symbol cap）、ATR、entry/stop/target1/target2、leverage、planExplain、why skipped |
+| **执行/输出** | action（open/hold/watch/skip/blocked/close/rejected/cooldown/waiting）、reason、order（clientOrderId/status/qty/filled/avgPrice/fees/slippage/error）、execution events、cooldown、持仓/opens/trades/equity 变化 |
+
+**API**：`GET /d01/api/yuanxi/decision-trace?symbol=&limit=&current=1` → `{generatedAt, serverNow, control, model, current, recent, limits}`；实时读 snapshot/lastGood/forecast/orders/cooldowns；5s 轮询（可选 SSE）；响应限长、不暴露密钥/全量 feature；ring 落 `state/yuanxi/decision-traces*`，重启可读、失败忽略、不阻塞 tick。**UI**：元始/决策依据首屏「模型决策链 · 实时思维链」：选标的、5s 刷新、最近 ≤20/50 条、步骤条/折叠只读 JSON、空态/失败态、无 attention 说明、复制当前链；文案用“关键输入/输出与归因”而不是宣称读心。
+
+## 2.9 UI 正确性/对齐/实时（task-51）
+
+- 修 `run.goalLine` zh/en：`{{profit}}/{{loss}}/{{hours}}` → `{profit}/{loss}/{hours}`（DSH locale 单花括号；全仓扫其他 `{{}}` 误用；market-radar 自己的 `{{}}` renderer 保留）。
+- 运行控制卡片：grid 对齐/数值右对齐等宽；`?` 帮助图标从数值行移到标签旁 info/title（不与 `0 / 99999` 混排）；中英一致；截图 `32-run-control-fixed.png`。
+- **实时**：elapsed 用 `session.startedAt` + 客户端 now 每秒/5s 更新（服务端偏差用 snapshot.ts/now 校准）；运行中 5s 刷新 snapshot；切页/visibility 恢复刷新；session start/stop/mode/universe/control 变化后立即刷新；显示“更新于 HH:mm:ss”；不能停留在旧 session 的 100000/1.46h；权益/盈亏/opens/trades/持仓用最新；**`trades` 口径：本轮已平仓（含手动平仓，不含开仓中）**；后端修 manual close 计数（task-50）；`maxTrades` 显示 `x / N`。
+- **同类扫修**：元始/模型接入/经验云/演化/历史库/策略库/轨迹等 `?` 混排、undefined/NaN/—、raw placeholder、全量高频列表→最近/分页/摘要（与 retention 对齐）；`docs/UI-REVIEW.md` 记录问题/根因/修复/截图/未做。
+
 ## 4. 落地路线（task 编号）
 
 | 阶段 | 内容 | 状态 |
@@ -137,6 +175,9 @@ L0 原始数据        行情/宏观/链上/事件/场景/记忆DB/archive/notes
 | P7 | **经典×模型协同控制**（7 模式+权重/否决/加成/冲突/回退；配置 UI；默认旧行为兼容） | 🔄 task-46 market-engine-dev |
 | P8 | **隔离训练 + 模型注册表 + 一键「用于实盘/用于模拟盘」**（导入/部署/切换会话/loop/模式/universe、确认+flatten、回滚、UI） | 🔄 task-47 activation-dev |
 | P9 | **全市场 live 数据刷新**（每 4h 增量 172 bars + context） | 🔄 task-48 collector-dev |
+| P10 | **数据生命周期治理**：高频降频/去重/rollup/gzip/TTL/容量/备份 + 存储摘要（hot/warm/cold；不展示全量高频） | 🔄 task-49 collector-dev |
+| P11 | **模型决策透明**：实时“决策链/思维链”后端 trace + 最近 N 条 ring + 运行控制数据修复（manual close 计数/实时进度） | 🔄 task-50 market-engine-dev |
+| P12 | **UI 修复与透明面板**：占位符/对齐/实时/同类扫修 + 实时决策链面板；截图/UI-REVIEW | 🔄 task-51 ui-dev |
 
 **验收口径**：每个阶段都必须有真实命令/计数/耗时/测试/OOS 指标；未达标如实写；不得把事件 1 条 hit、经验 3 条当“已学习”；不得把 65% 未达说成达成；不把未切实盘的模型说成已参与实盘；不把“经典用了 eventBias”说成全量模型用了。
 

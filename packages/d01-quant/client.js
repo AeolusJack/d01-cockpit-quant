@@ -56,6 +56,27 @@ window.__ModuleLoader__.load({
         minimumFractionDigits: Math.abs(Number(value)) < 1000 ? 2 : 0,
         maximumFractionDigits: Math.abs(Number(value)) < 1000 ? 2 : 0,
       }))
+    // 时间工具：ISO 字符串 / epoch 秒 / epoch 毫秒 都能读；时间显示统一 24h HH:mm:ss（本地时区）。
+    const toMs = value => {
+      if (value == null || value === '') return null
+      if (typeof value === 'number' && Number.isFinite(value)) return value > 0 && value < 1e12 ? value * 1000 : value
+      const n = Date.parse(String(value))
+      return Number.isFinite(n) ? n : null
+    }
+    const fmtCount = value => (value == null || !Number.isFinite(Number(value)) ? '—' : Math.round(Number(value)).toLocaleString('en-US'))
+    const pad2 = value => String(Math.max(0, Math.floor(value))).padStart(2, '0')
+    const fmtClock = ms => {
+      const n = toMs(ms)
+      if (n == null) return '—'
+      const date = new Date(n)
+      return `${pad2(date.getHours())}:${pad2(date.getMinutes())}:${pad2(date.getSeconds())}`
+    }
+    const fmtElapsed = ms => {
+      const n = Number(ms)
+      if (!Number.isFinite(n) || n < 0) return '—'
+      const total = Math.floor(n / 1000)
+      return `${Math.floor(total / 3600)}h ${pad2(Math.floor((total % 3600) / 60))}m ${pad2(total % 60)}s`
+    }
 
     function flattenKeys(source, prefix = '', target = {}) {
       for (const [key, value] of Object.entries(source ?? {})) {
@@ -121,6 +142,7 @@ function createStore(initial) {
       locale: 'zh',
       session: null,
       snapshot: null,
+      snapshotAt: null,
       execution: null,
       catalog: null,
       backtest: null,
@@ -494,6 +516,8 @@ function createStore(initial) {
     }
 
     let refreshRevision = 0
+    // 由 apply() 末尾注入：loadAll 完成后按当前 session 状态重排轮询（运行中 5s / 空闲 300s）。
+    let rearmQuantPoll = null
     function sessionChanged(session) {
       refreshRevision++
       store.patch({ session })
@@ -507,6 +531,7 @@ function createStore(initial) {
         if (revision !== refreshRevision) return
         store.patch({
           snapshot,
+          snapshotAt: Date.now(),
           execution,
           // execution.venue is computed from the current config on every call;
           // snapshot may be the last good cache and can carry the previous mode.
@@ -532,6 +557,8 @@ function createStore(initial) {
       if (current.view === 'notes' && !current.notes) void loadNotes()
       if (current.view === 'rules' && !current.rules) void loadRules()
       if (!current.brainAudits) void loadBrainAudits()
+      // 数据变化（start/stop/mode/universe/控制模式）后立刻按最新 session 状态重排轮询定时器。
+      if (typeof rearmQuantPoll === 'function') rearmQuantPoll()
     }
 
     async function loadConfig() {
@@ -699,6 +726,8 @@ function createStore(initial) {
         const result = await readJson(`${API}/start?${query.toString()}`, 90000)
         if (result.session) sessionChanged(result.session)
         store.patch({ coachOpen: false })
+        // 先取一份即时快照（让权益/时长/仓位立刻刷新），再触发一次 tick 让首笔动作尽快出现。
+        await loadAll({ tick: false })
         void loadAll({ tick: true })
       } catch (error) {
         store.patch({ error: String(error?.message ?? error) })
@@ -1140,6 +1169,51 @@ function createStore(initial) {
       const statusText = running ? t('status.running') : stopped ? t('status.stopped') : t('status.idle')
       const statusColor = running ? UP : stopped ? WARN : MUTED
 
+      // 本地秒表：运行中每秒重算已运行时长（不等 5s 快照）；snapshot 到来时用服务器时间校准偏差。
+      const [nowTick, setNowTick] = useState(() => Date.now())
+      useEffect(() => {
+        if (!running) return undefined
+        const timer = setInterval(() => setNowTick(Date.now()), 1000)
+        return () => clearInterval(timer)
+      }, [running])
+      const serverNowMs = toMs(snapshot.serverNow ?? snapshot.asOf ?? snapshot.ts)
+      // 偏差在「快照到达时刻」固定下来（serverNow - 本地收到快照的 snapshotAt）；不能每次渲染用 Date.now()
+      // 重算，否则快照里的固定 serverNow 会把本地秒表的增量抵消掉，时长看起来不动。
+      const clockOffset = serverNowMs != null && Number.isFinite(Number(state.snapshotAt)) ? serverNowMs - Number(state.snapshotAt) : 0
+      const startedMs = toMs(session.startedAt ?? progress?.startedAt)
+      const endedMs = toMs(session.endedAt ?? session.stoppedAt ?? progress?.endedAt)
+      const fallbackHours = Number(progress?.elapsedHours)
+      const elapsedMs = running
+        ? (startedMs != null ? Math.max(0, nowTick + clockOffset - startedMs) : (Number.isFinite(fallbackHours) ? fallbackHours * 3600000 : null))
+        : (Number.isFinite(fallbackHours) ? fallbackHours * 3600000 : (startedMs != null && endedMs != null ? Math.max(0, endedMs - startedMs) : null))
+      const elapsedText = elapsedMs == null ? '—' : fmtElapsed(elapsedMs)
+      const goalHours = Number(session.goals?.hours)
+      const elapsedValue = `${elapsedText}${Number.isFinite(goalHours) && goalHours > 0 ? ` / ${goalHours}h` : ''}`
+      // 已平仓/已开仓/持仓：优先 task-50 的 progress 新字段（含手动平仓后的 trades、positionsCount）；
+      // 缺失时退回 session 计数 / 当前持仓数组，不显示 undefined。
+      const closedCount = Number.isFinite(Number(progress?.trades)) ? Number(progress.trades) : (Number.isFinite(Number(session.trades)) ? Number(session.trades) : 0)
+      const opensCount = Number.isFinite(Number(progress?.opens)) ? Number(progress.opens) : (Number.isFinite(Number(session.opens)) ? Number(session.opens) : 0)
+      const positionsCount = progress?.positionsCount != null && Number.isFinite(Number(progress.positionsCount)) ? Number(progress.positionsCount) : openPositions.length
+      const inheritedCount = Number(progress?.inherited ?? 0) || 0
+      const maxTradesGoal = Number(session.goals?.maxTrades)
+      const tradesValue = Number.isFinite(maxTradesGoal) && maxTradesGoal > 0 ? `${fmtCount(closedCount)} / ${fmtCount(maxTradesGoal)}` : fmtCount(closedCount)
+      const positionsValue = inheritedCount > 0 ? `${fmtCount(positionsCount)} · ${t('account.inherited')} ${fmtCount(inheritedCount)}` : fmtCount(positionsCount)
+      const cumulativePnl = Number.isFinite(Number(stats.pnl)) ? Number(stats.pnl) : null
+      const updatedAtMs = toMs(snapshot.asOf ?? snapshot.serverNow ?? snapshot.ts) ?? state.snapshotAt ?? null
+      const updatedText = fmtClock(updatedAtMs)
+      const changePct = Number.isFinite(Number(progress?.changePct)) ? Number(progress.changePct) : runPct
+      const tpGoal = Number(session.goals?.profitPct)
+      const slGoal = Number(session.goals?.lossPct)
+      const tpRight = `${Math.max(0, changePct).toFixed(2)}% / ${Number.isFinite(tpGoal) ? tpGoal : '—'}%`
+      const slRight = `${Math.max(0, -changePct).toFixed(2)}% / ${Number.isFinite(slGoal) ? slGoal : '—'}%`
+      // 指标单元：标签行（帮助符只跟在标签旁，带 title/aria-label）+ 数值行（右对齐、等宽、单行省略）。
+      // `?` 永远不会进入数值行；长数值用 title 展示完整内容，不挤坏对齐。
+      const metric = (key, label, hint, value, opts = {}) => h('div', { key, 'data-run-metric': key, style: { display: 'flex', flexDirection: 'column', gap: 2, padding: '6px 8px', borderRadius: 8, border: `1px solid ${LINE}`, minWidth: 0 } },
+        h('div', { style: { display: 'flex', alignItems: 'center', gap: 4, fontSize: 9.5, color: MUTED, minWidth: 0 } },
+          h('span', { title: hint || undefined, style: { cursor: hint ? 'help' : 'default', overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, label),
+          hint ? h(HelpTip, { text: hint }) : null),
+        h('div', { 'data-run-metric-value': key, title: typeof value === 'string' ? value : undefined, style: { fontSize: 13, fontWeight: 650, color: opts.color ?? INK, fontVariantNumeric: 'tabular-nums', textAlign: 'right', alignSelf: 'stretch', whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } }, value))
+
       const setField = (field) => (event) => {
         const value = Number(event.target.value)
         store.patch({ form: { ...store.get().form, [field]: Number.isFinite(value) ? value : 0 } })
@@ -1147,11 +1221,13 @@ function createStore(initial) {
 
       return h(Section, {
         title: t('run.title'),
-        hint: running ? `${t('run.goalLine', {
-          profit: session.goals?.profitPct,
-          loss: session.goals?.lossPct,
-          hours: session.goals?.hours,
-        })}` : t('run.hint'),
+      // DSH's plugin locale `t()` does not fill `{name}` placeholders for us
+      // (the old `{{name}}` form was not filled either and leaked raw braces
+      // into the run card). Fill the three values explicitly and deterministically.
+      hint: running ? t('run.goalLine')
+        .replace('{profit}', String(session.goals?.profitPct ?? '—'))
+        .replace('{loss}', String(session.goals?.lossPct ?? '—'))
+        .replace('{hours}', String(session.goals?.hours ?? '—')) : t('run.hint'),
         right: h('span', {
           style: { fontSize: 10, padding: '1px 9px', borderRadius: 999, border: `1px solid ${statusColor}`, color: statusColor },
         }, statusText),
@@ -1179,27 +1255,18 @@ function createStore(initial) {
               title: t('run.extremeTip'),
             }, h('span', null, t('run.extremeOn')), h('span', { style: { color: MUTED } }, t('run.extremeHint')))
             : null,
-          h('div', { style: { display: 'grid', gridTemplateColumns: 'minmax(0,1fr) auto', gap: 12, alignItems: 'center' } },
-          h('div', null,
-            h('div', { style: { display: 'flex', alignItems: 'flex-end', gap: 10 } },
-              h('span', { style: { fontSize: 24, fontWeight: 650, fontVariantNumeric: 'tabular-nums' } }, fmtMoney(equity)),
-              h('span', { style: { fontSize: 12, color: pctColor(runPnl), paddingBottom: 4 } },
+          h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: 12, alignItems: 'flex-start', justifyContent: 'space-between' } },
+          h('div', { style: { display: 'flex', flexDirection: 'column', gap: 4, minWidth: 170, flex: '1 1 220px' } },
+            h('div', { style: { fontSize: 9.5, color: MUTED } }, t('run.equity')),
+            h('div', { style: { display: 'flex', alignItems: 'flex-end', gap: 10, flexWrap: 'wrap' } },
+              h('span', { 'data-run-equity': 'true', style: { fontSize: 24, fontWeight: 650, fontVariantNumeric: 'tabular-nums' } }, fmtMoney(equity)),
+              h('span', { 'data-run-pnl': 'true', title: t('run.runPnl'), style: { fontSize: 12, color: pctColor(runPnl), paddingBottom: 4, fontVariantNumeric: 'tabular-nums' } },
                 `${runPnl >= 0 ? '+' : ''}${fmtMoney(runPnl)} · ${fmtPct(runPct)}`),
             ),
-            h('div', { style: { display: 'flex', gap: 14, marginTop: 6, flexWrap: 'wrap' } },
-              h(Stat, { label: t('account.elapsed'), value: `${progress?.elapsedHours ?? 0}h / ${session.goals?.hours ?? 0}h` }),
-              h(Stat, { label: t('account.trades'), hint: t('account.tradesHint'), value: `${progress?.trades ?? 0} / ${session.goals?.maxTrades ?? 0}` }),
-              h(Stat, { label: t('account.opens'), hint: t('account.opensHint'), value: `${progress?.opens ?? 0}` }),
-              h(Stat, {
-                label: t('account.positions'),
-                hint: t('account.positionsHint'),
-                value: [
-                  `${openPositions.length}`,
-                  (progress?.inherited ?? 0) > 0
-                    ? h('span', { key: 'inh', style: { fontSize: 10, color: MUTED, fontWeight: 500 } }, ` ${t('account.inherited')} ${progress.inherited}`)
-                    : null,
-                ],
-              }),
+            h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap', fontSize: 9.5, color: MUTED } },
+              h('span', { style: { color: UP, fontWeight: 650 } }, '●'),
+              h('span', null, t('run.liveNow')),
+              h('span', { 'data-run-updated': 'true', title: t('run.updatedHint') }, `${t('run.updatedAt')} ${updatedText}`),
             ),
           ),
           h('div', { style: { display: 'flex', flexDirection: 'column', gap: 7, alignItems: 'flex-end' } },
@@ -1234,17 +1301,16 @@ function createStore(initial) {
               }, t('run.stop')),
           ),
           ),
-          h('div', { style: { display: 'grid', gridTemplateColumns: 'minmax(0,1fr) minmax(0,1fr)', gap: 16 } },
-            h(ProgressBar, {
-              value: progress?.progressToProfit ?? 0,
-              color: UP,
-              label: { left: t('run.toProfit'), right: `${Math.max(0, progress?.changePct ?? 0).toFixed(2)}% / ${session.goals?.profitPct}%` },
-            }),
-            h(ProgressBar, {
-              value: progress?.progressToLoss ?? 0,
-              color: DOWN,
-              label: { left: t('run.toLoss'), right: `${Math.max(0, -(progress?.changePct ?? 0)).toFixed(2)}% / ${session.goals?.lossPct}%` },
-            }),
+          h('div', { 'data-run-metrics': 'true', style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(148px, 1fr))', gap: 8 } },
+            metric('elapsed', t('account.elapsed'), t('account.elapsedHint'), elapsedValue),
+            metric('trades', t('account.trades'), t('account.tradesHint'), tradesValue),
+            metric('opens', t('account.opens'), t('account.opensHint'), fmtCount(opensCount)),
+            metric('positions', t('account.positions'), t('account.positionsHint'), positionsValue),
+            metric('cumPnl', t('run.cumPnl'), t('run.cumPnlHint'), cumulativePnl == null ? '—' : `${cumulativePnl >= 0 ? '+' : ''}${fmtMoney(cumulativePnl)}`, { color: pctColor(cumulativePnl) }),
+          ),
+          h('div', { 'data-run-progress': 'true', style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 12 } },
+            h(ProgressBar, { value: progress?.progressToProfit ?? 0, color: UP, label: { left: t('run.toProfit'), right: tpRight } }),
+            h(ProgressBar, { value: progress?.progressToLoss ?? 0, color: DOWN, label: { left: t('run.toLoss'), right: slRight } }),
           ),
         )
         : h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(4, minmax(0,1fr)) 120px', gap: 10, alignItems: 'end' } },
@@ -5840,6 +5906,7 @@ function createStore(initial) {
       const [traces, setTraces] = useState(null)
       const [selectedId, setSelectedId] = useState(null)
       const [sort, setSort] = useState('time')
+      const [showAll, setShowAll] = useState(false)
       const [message, setMessage] = useState(null)
       const load = async () => {
         try { setTraces(await readJson(`${API}/world/strategy/traces`)) } catch (error) { setMessage(String(error?.message ?? error)) }
@@ -5847,6 +5914,9 @@ function createStore(initial) {
       useEffect(() => { void load() }, [])
       const list = Array.isArray(traces) ? traces : []
       const sorted = sort === 'pnl' ? [...list].sort((a, b) => Number(b.pnl ?? 0) - Number(a.pnl ?? 0)) : list
+      // 高频策略轨迹只渲染最近的 50 条（其余按需展开）；图表同样只取这段，避免全量 DOM/SVG 预算爆掉。
+      const TRACE_LIMIT = 50
+      const visible = showAll ? sorted : sorted.slice(0, TRACE_LIMIT)
       const selected = list.find(item => item.id === selectedId) ?? sorted[0] ?? null
       const best = list.length ? list.reduce((a, b) => Number(b.pnl ?? 0) > Number(a.pnl ?? 0) ? b : a) : null
       const worst = list.length ? list.reduce((a, b) => Number(b.pnl ?? 0) < Number(a.pnl ?? 0) ? b : a) : null
@@ -5865,12 +5935,17 @@ function createStore(initial) {
           ),
         ),
         list.length ? h('div', { style: { border: `1px solid ${LINE}`, borderRadius: 12, background: 'var(--dsw-alias-bg-layer-1)', padding: '8px 12px' } },
-          h(TraceChart, { traces: [...list].reverse(), activeId: selected?.id, onPick: trace => setSelectedId(trace.id) }),
+          h(TraceChart, { traces: [...visible].reverse(), activeId: selected?.id, onPick: trace => setSelectedId(trace.id) }),
         ) : h('div', { style: { padding: 28, textAlign: 'center', color: MUTED, border: `1px dashed ${LINE}`, borderRadius: 12 } }, '还没有轨迹。自动调参或点“保存当前轨迹”后会出现在这里。'),
+        list.length ? h('div', { 'data-trajectory-summary': 'true', style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 9.5, color: MUTED } },
+          h('span', null, `显示 ${visible.length} / 共 ${list.length} 条策略轨迹（默认最近 ${TRACE_LIMIT} 条；完整历史见保留/导出策略，不一次铺满页面）`),
+          list.length > TRACE_LIMIT
+            ? h(Chip, { onClick: () => setShowAll(prev => !prev) }, showAll ? `仅显示最近 ${TRACE_LIMIT} 条` : `显示全部 ${list.length} 条`)
+            : null) : null,
         message ? h('div', { style: { fontSize: 10.5, color: BRAND } }, message) : null,
         h('div', { style: { display: 'grid', gridTemplateColumns: '1.05fr .95fr', gap: 10 } },
           h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6, maxHeight: 420, overflowY: 'auto' } },
-            sorted.map(trace => h('div', {
+            visible.map(trace => h('div', {
               key: trace.id,
               onClick: () => setSelectedId(trace.id),
               style: { padding: '8px 10px', borderRadius: 9, cursor: 'pointer', border: `1px solid ${selected?.id === trace.id ? BRAND : LINE}`, background: 'var(--dsw-alias-bg-layer-1)' },
@@ -6164,6 +6239,7 @@ function createStore(initial) {
       const [info, setInfo] = useState(null)
       const [storage, setStorage] = useState(null)
       const [storageBusy, setStorageBusy] = useState(null)
+      const [retentionBusy, setRetentionBusy] = useState(false)
       const [coldFrom, setColdFrom] = useState(() => new Date(Date.now() - 90 * 86400000).toISOString().slice(0, 10))
       const [coldTo, setColdTo] = useState(() => new Date().toISOString().slice(0, 10))
       const [coldType, setColdType] = useState('')
@@ -6200,6 +6276,18 @@ function createStore(initial) {
           await loadStorage()
         } catch (err) { setError(String(err?.message ?? err)) } finally { setStorageBusy(null) }
       }
+      // task-49: 存储与保留 (data retention) — apply only via API (backup first; critical data never deleted)
+      const runRetentionNow = async () => {
+        setRetentionBusy(true); setError(null); setNotice(null)
+        try {
+          const result = await postJson('storage/retention/run', {}, 600000)
+          const sm = result.summary ?? {}
+          setNotice(result.ok
+            ? `保留治理完成：gzip ${sm.compressedFiles ?? 0} 个文件，TTL ${sm.ttlDroppedFiles ?? 0} 个，快照归档 ${sm.memorySnapshotsArchived ?? 0} 行，归档 ${fmtSize(result.tiers?.archive ?? 0)}`
+            : `保留治理部分失败：${(result.errors ?? []).slice(0, 2).join('；') || '见日志'}`)
+          await loadStorage()
+        } catch (err) { setError(String(err?.message ?? err)) } finally { setRetentionBusy(false) }
+      }
       const save = async () => {
         setBusy('save'); setError(null)
         try {
@@ -6235,6 +6323,17 @@ function createStore(initial) {
             h(Chip, { onClick: () => { void maintain() }, disabled: Boolean(storageBusy) }, storageBusy === 'maintain' ? '整理中…' : '整理热数据'),
             h(Chip, { onClick: () => { void exportTrain() }, disabled: Boolean(storageBusy) }, storageBusy === 'train' ? '导出中…' : '导出训练集'),
             h(Chip, { onClick: () => { void loadStorage() }, disabled: Boolean(storageBusy) }, '刷新')),
+          storage.retention ? h('div', { style: { border: `1px solid ${LINE}`, borderRadius: 9, padding: 10, display: 'flex', flexDirection: 'column', gap: 5, marginTop: 4 } },
+            h('div', { style: { fontWeight: 700, fontSize: 11 } }, '存储与保留'),
+            h('div', { style: { color: MUTED } }, '高频记录自动降频 / 归档 / 压缩：行情快照按 5 分钟或状态变化采样；旧明细按天 gzip + 日/小时 rollup；订单、成交、笔记、经验、演化、证据与当前预测 run 永不删除。'),
+            h('div', null, `热 ${fmtSize(storage.retention.tiers.hot)} · 归档 ${fmtSize(storage.retention.tiers.archive)}（冷 ${fmtSize(storage.retention.tiers.cold)} / 备份 ${fmtSize(storage.retention.tiers.backup)}）· 模型 ${fmtSize(storage.retention.tiers.models)} · 缓存 ${fmtSize(storage.retention.tiers.cache)}`),
+            h('div', { style: { color: MUTED } }, `最近整理：${storage.retention.lastRunAt ? new Date(storage.retention.lastRunAt).toLocaleString() : '尚未运行'} · 下次到期：${storage.retention.nextDueAt ? new Date(storage.retention.nextDueAt).toLocaleString() : '启动后'} · 自动：${storage.retention.enabled ? '开（每 6h 到期检查）' : '关'}`),
+            h('div', { style: { color: MUTED } }, `策略：warm ${storage.retention.policy.warmDays} 天明文 → gzip；高频明细 TTL ${storage.retention.policy.coldDays} 天（有 rollup 才删）；快照热 ${storage.retention.policy.snapshotHotHours}h + 采样 ${storage.retention.policy.snapshotSampleMinutes}min；归档预算 ${storage.retention.policy.archiveBudgetMb}MB。仅展示摘要，不列出原始日志。`),
+            storage.retention.lastError ? h('div', { style: { color: DOWN } }, `最近错误：${storage.retention.lastError}`) : null,
+            h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap', marginTop: 2 } },
+              h(Chip, { onClick: () => { void runRetentionNow() }, disabled: retentionBusy }, retentionBusy ? '整理中…' : '立即整理（备份后压缩）'),
+              h(Chip, { onClick: () => { void loadStorage() }, disabled: retentionBusy }, '刷新存储摘要')),
+          ) : null,
           h('div', { style: { borderTop: `1px solid ${LINE}`, marginTop: 6, paddingTop: 7, display: 'flex', flexDirection: 'column', gap: 5 } },
             h('div', { style: { fontWeight: 700 } }, '冷数据按需查看（不加载进热库）'),
             h('div', { style: { display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap' } },
@@ -6359,6 +6458,15 @@ function createStore(initial) {
         if (!allowed || allowed.includes(state.view)) return
         store.patch({ view: allowed[0] })
       }, [state.view, state.config])
+
+      // 切页签 / 从隐藏恢复：立即拉一份最新快照（不 tick，读 lastGood + 当前 session），
+      // 避免停留在旧 session 的权益/时长/仓位；之后由 armQuantPoll 按运行状态继续 5s 轮询。
+      const lastViewRef = useRef(state.view)
+      useEffect(() => {
+        if (lastViewRef.current === state.view) return
+        lastViewRef.current = state.view
+        void loadAll({ tick: false })
+      }, [state.view])
 
       useEffect(() => {
         const onView = event => {
@@ -6513,7 +6621,11 @@ function createStore(initial) {
         h('span', { style: { fontSize: 13, fontWeight: 650, color: INK } }, t('coach.title')),
         digest
           ? h('span', { style: { fontSize: 9.5, color: MUTED } },
-            t('coach.digest', { chars: digest.chars, runs: digest.runs, trades: digest.trades, notes: digest.notes }))
+          t('coach.digest')
+            .replace('{chars}', String(digest.chars ?? '—'))
+            .replace('{runs}', String(digest.runs ?? '—'))
+            .replace('{trades}', String(digest.trades ?? '—'))
+            .replace('{notes}', String(digest.notes ?? '—')))
           : null,
         h('span', { style: { marginLeft: 'auto' } },
           h(Chip, { onClick: () => store.patch({ coachOpen: false, coachBusy: null }) }, t('coach.closeBtn'))),
@@ -6765,7 +6877,7 @@ function createStore(initial) {
       'panel.footer': '数据来自币安合约与现货；A 股仅用于分析与选股，不参与执行。',
       'run.title': '运行控制',
       'run.hint': '设定目标后启动：达到止盈、触达止损、周期结束或笔数上限会自动停止并写复盘。',
-      'run.goalLine': '目标 止盈 {{profit}}% · 止损 {{loss}}% · 周期 {{hours}}h',
+      'run.goalLine': '目标 止盈 {profit}% · 止损 {loss}% · 周期 {hours}h',
       'run.start': '启动量化',
       'run.stop': '停止',
       'run.confirmStop': '确认停止',
@@ -6788,12 +6900,20 @@ function createStore(initial) {
       'account.title': '账户与盈亏',
       'account.hint': '纸面账本累计（跨轮不清零）；本轮盈亏看右侧复盘',
       'account.elapsed': '已运行',
-      'account.trades': '已平仓',
-      'account.tradesHint': '只统计平掉的来回，用来卡「最多笔数」上限；开仓中不算',
+      'account.trades': '已平仓（含手动）',
+      'account.tradesHint': '本轮已平仓笔数（含手动平仓；不含仍在持仓的开仓），用于「最多笔数」上限',
+      'account.elapsedHint': '按 session.startedAt 实时计算（每秒刷新），并用 snapshot 的服务器时间校准偏差',
       'account.opens': '已开仓',
       'account.opensHint': '本轮（这次点启动之后）累计开仓次数，只增不减；平掉之后也不回退。不含上一轮继承的仓位',
       'account.inherited': '含继承',
       'account.positionsHint': '此刻还开着的仓位数量，最多 6 个；包含上一轮停止时保留下来（设置里「停止时保留仓位」）的仓位，所以可能大于「已开仓」',
+      'run.equity': '本轮权益',
+      'run.runPnl': '本轮盈亏',
+      'run.cumPnl': '累计盈亏',
+      'run.cumPnlHint': '纸面账本累计（跨轮不清零）；本轮盈亏看上方权益旁的数字',
+      'run.updatedAt': '更新于',
+      'run.liveNow': '实时',
+      'run.updatedHint': '运行中每 5 秒拉取最新快照（不触发 tick）；时钟按 snapshot 的服务器时间校准',
     'account.margin': '资金占用',
     'account.gross': '总敞口',
     'account.free': '可用资金',
@@ -7366,7 +7486,7 @@ function createStore(initial) {
       'panel.footer': 'Data from Binance spot and perps; A-shares are analysis-only and never executed.',
       'run.title': 'Run control',
       'run.hint': 'Set goals, then start: profit target, loss limit, planned hours or trade cap stops the run and writes the review.',
-      'run.goalLine': 'Goals: +{{profit}}% / -{{loss}}% / {{hours}}h',
+      'run.goalLine': 'Goals: +{profit}% / -{loss}% / {hours}h',
       'run.start': 'Start',
       'run.stop': 'Stop',
       'run.confirmStop': 'Confirm stop',
@@ -7389,12 +7509,20 @@ function createStore(initial) {
       'account.title': 'Account',
       'account.hint': 'Paper book, cumulative across runs — this run is in the review card',
       'account.elapsed': 'Elapsed',
-      'account.trades': 'Closed',
-      'account.tradesHint': 'Closed round trips only — this is what the trade cap counts; open positions do not count yet',
+      'account.trades': 'Closed (incl. manual)',
+      'account.tradesHint': 'Closed round trips this run, including manual closes; open positions do not count yet — this is what the trade cap counts',
+      'account.elapsedHint': 'Live from session.startedAt (ticks every second) and calibrated to the snapshot server clock',
       'account.opens': 'Opened',
       'account.opensHint': 'Entries opened since this run started; it only grows and excludes positions carried over from the previous run',
       'account.inherited': 'incl. carried',
       'account.positionsHint': 'Positions open right now, capped at 6; includes ones carried over from the previous run ("keep positions on stop"), so it can exceed Opened',
+      'run.equity': 'Run equity',
+      'run.runPnl': 'Run P&L',
+      'run.cumPnl': 'Cumulative P&L',
+      'run.cumPnlHint': 'Cumulative paper ledger across runs (not reset per run); run P&L is next to the equity number above',
+      'run.updatedAt': 'Updated',
+      'run.liveNow': 'live',
+      'run.updatedHint': 'While running the snapshot refreshes every 5s (without ticking); the clock is calibrated to snapshot server time',
     'account.margin': 'Margin used',
     'account.gross': 'Gross exposure',
     'account.free': 'Free margin',
@@ -7866,7 +7994,8 @@ function createStore(initial) {
           runtime.timer = setTimeout(() => {
             if (typeof document === 'undefined' || !document.hidden) {
               const live = store.get().session?.status === 'running'
-              if (live) void loadAll({ tick: true })
+              // 运行中 5s 轮询只读快照（tick=false），不驱动引擎 tick；避免拖慢交易循环。
+              if (live) void loadAll({ tick: false })
               else if (!runtime.lastIdle || Date.now() - runtime.lastIdle > 300000) {
                 runtime.lastIdle = Date.now()
                 void loadAll({ tick: false })
@@ -7875,7 +8004,19 @@ function createStore(initial) {
             armQuantPoll()
           }, wait)
         }
+        rearmQuantPoll = armQuantPoll
         try { window.addEventListener('d01-suite:prefs', armQuantPoll) } catch { /* no window */ }
+        try { window.addEventListener('d01:session', armQuantPoll) } catch { /* no window */ }
+        try {
+          const onWake = () => {
+            if (typeof document === 'undefined' || !document.hidden) {
+              void loadAll({ tick: false })
+              armQuantPoll()
+            }
+          }
+          document.addEventListener('visibilitychange', onWake)
+          window.addEventListener('focus', onWake)
+        } catch { /* no window */ }
         armQuantPoll()
       },
     }

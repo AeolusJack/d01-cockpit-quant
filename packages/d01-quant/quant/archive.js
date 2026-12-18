@@ -15,6 +15,7 @@
  * best-effort: an archive failure must never break trading.
  */
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
+import { gunzipSync } from 'node:zlib'
 import { isAbsolute, join, resolve } from 'node:path'
 
 import { loadConfig } from './config.js'
@@ -280,13 +281,19 @@ export function getSession(id) {
 export function tradesOf(day) {
   const { dir } = settings()
   const target = day ? String(day).slice(0, 10) : dayStamp()
+  // task-49: older critical trade days are gzip-compressed by retention (never deleted).
+  // Read plain `.jsonl` first; fall back to `.jsonl.gz` so history stays readable.
+  const parse = text => text.split('\n').filter(line => line.trim()).map(line => {
+    try { return JSON.parse(line) } catch { return null }
+  }).filter(Boolean)
   try {
-    return readFileSync(join(dir, 'trades', `${target}.jsonl`), 'utf8')
-      .split('\n')
-      .filter(Boolean)
-      .map(line => JSON.parse(line))
+    return parse(readFileSync(join(dir, 'trades', `${target}.jsonl`), 'utf8'))
   } catch {
-    return []
+    try {
+      return parse(gunzipSync(readFileSync(join(dir, 'trades', `${target}.jsonl.gz`))).toString('utf8'))
+    } catch {
+      return []
+    }
   }
 }
 
@@ -333,6 +340,7 @@ export function prune() {
   for (const kind of ['trades', 'equity', 'events']) {
     try {
       for (const name of readdirSync(join(dir, kind))) {
+        if (name.endsWith('.gz')) continue // compressed day files are managed by retention (TTL/budget), not legacy prune
         const stamp = Date.parse(name.replace('.jsonl', 'T00:00:00'))
         if (Number.isFinite(stamp) && stamp < cutoff) {
           try {

@@ -32,6 +32,84 @@ const VERSION = 1
 let lastError = null
 let lastCaptureAt = 0
 const lineageRuns = new Set()
+// task-49: market.snapshot sampling state. Per-tick snapshots are the main
+// memory.db growth source (~19KB/row); decisions/orders/risk/reviews are still
+// written on every tick. The first tick of a run, a state change, or every
+// `snapshotSampleMinutes` writes a snapshot.
+const snapshotSampling = { runId: null, lastAt: 0, fingerprint: null, intervalMs: 300000, skipped: 0, captured: 0 }
+
+/** Sampling policy: config.memory.retention / config.retention.sample + env override. Pure. */
+export function snapshotSamplePolicy(snapshot) {
+  const cfg = snapshot?.config ?? {}
+  const r = (cfg.retention && typeof cfg.retention === 'object' ? cfg.retention.sample : null)
+    ?? (cfg.memory && cfg.memory.retention && typeof cfg.memory.retention === 'object' ? cfg.memory.retention : {})
+    ?? {}
+  let minutes = Number(r.snapshotMinutes ?? r.snapshotSampleMinutes ?? 5)
+  const env = Number(process.env.D01_SNAPSHOT_SAMPLE_MINUTES)
+  if (Number.isFinite(env) && env >= 0) minutes = env
+  if (!Number.isFinite(minutes) || minutes <= 0) return { enabled: false, minutes: 0, intervalMs: 0, onChange: r.onChange !== false }
+  const m = Math.max(0.5, minutes)
+  return { enabled: true, minutes: m, intervalMs: Math.round(m * 60000), onChange: r.onChange !== false }
+}
+
+/**
+ * Fingerprint of the *state* that makes a snapshot worth keeping: run lifecycle,
+ * freeze, risk level, open positions, trade counts, disabled strategies, venue.
+ * Equity/price noise is deliberately excluded (that is what sampling removes).
+ */
+export function snapshotFingerprint(snapshot) {
+  const s = snapshot ?? {}
+  const stats = s.stats ?? {}
+  const positions = (Array.isArray(stats.openPositions) ? stats.openPositions : [])
+    .map(p => `${p.key ?? p.symbol ?? ''}:${p.side ?? ''}:${p.qty ?? ''}`).sort().join('|')
+  const disabled = s.strategies && Array.isArray(s.strategies.disabled) ? s.strategies.disabled.slice().sort().join(',') : ''
+  const risk = s.risk?.level ?? s.risk?.state ?? s.risk?.action ?? (s.core?.level ?? '')
+  const parts = [
+    `run=${s.session?.runId ?? ''}`, `status=${s.session?.status ?? ''}`, `frozen=${s.frozen === true}`, `frozenBy=${s.frozenBy ?? ''}`,
+    `risk=${risk}`, `positions=${positions}`, `posN=${positions ? positions.split('|').length : 0}`,
+    `trades=${stats.trades ?? ''}`, `wins=${stats.wins ?? ''}`, `losses=${stats.losses ?? ''}`,
+    `disabled=${disabled}`, `venue=${s.venue?.live === true ? 'live' : 'paper'}`, `sessionExtreme=${s.session?.extreme === true}`,
+  ]
+  return createHash('sha1').update(parts.join(';')).digest('hex')
+}
+
+/**
+ * Decide whether this tick should persist a market.snapshot event.
+ * Always: first tick of a run (also after process restart), state change,
+ * or when the interval elapsed. Never if sampling is disabled (0 minutes).
+ */
+export function shouldCaptureSnapshot(snapshot, now = Date.now(), state = snapshotSampling) {
+  const policy = snapshotSamplePolicy(snapshot)
+  const runId = snapshot?.session?.runId ?? null
+  const fp = snapshotFingerprint(snapshot)
+  const st = state ?? snapshotSampling
+  const base = { fingerprint: fp, intervalMs: policy.intervalMs }
+  if (!policy.enabled) return { ...base, capture: true, reason: 'sampling_disabled' }
+  if (st.runId !== runId) return { ...base, capture: true, reason: 'first_tick' }
+  if (policy.onChange && st.fingerprint !== fp) return { ...base, capture: true, reason: 'state_changed' }
+  if (now - st.lastAt >= policy.intervalMs) return { ...base, capture: true, reason: 'interval' }
+  return { ...base, capture: false, reason: 'sampled' }
+}
+
+export function recordSnapshotDecision(snapshot, decision, now, state = snapshotSampling) {
+  const st = state ?? snapshotSampling
+  if (!decision.capture) { st.skipped = (st.skipped ?? 0) + 1; return }
+  st.runId = snapshot?.session?.runId ?? null
+  st.lastAt = now
+  st.fingerprint = decision.fingerprint
+  st.intervalMs = decision.intervalMs
+  st.captured = (st.captured ?? 0) + 1
+}
+
+/** Test hook: reset the per-process sampling window. */
+export function resetSnapshotSamplingForTests() {
+  snapshotSampling.runId = null; snapshotSampling.lastAt = 0; snapshotSampling.fingerprint = null; snapshotSampling.skipped = 0; snapshotSampling.captured = 0
+}
+
+/** Observability for /memory/summary + retention docs. */
+export function snapshotSamplingStats() {
+  return { runId: snapshotSampling.runId, lastAt: snapshotSampling.lastAt || null, intervalMs: snapshotSampling.intervalMs, captured: snapshotSampling.captured, skipped: snapshotSampling.skipped }
+}
 
 export function captureHealth() {
   return { ok: !lastError, error: lastError, lastAt: lastCaptureAt || null }
@@ -770,7 +848,14 @@ export function captureTick(snapshot) {
     if (!active) return { captured: 0 }
     const db = memoryDb()
     const after = Number(metaGet(db, 'capture.exec_after', 0)) || 0
-    insertTick(db, snapshot)
+    const nowMs = Date.now()
+    const sample = shouldCaptureSnapshot(snapshot, nowMs)
+    let snapshotCaptured = false
+    if (sample.capture) {
+      insertTick(db, snapshot)
+      snapshotCaptured = true
+    }
+    recordSnapshotDecision(snapshot, sample, nowMs)
     if (!lineageRuns.has(session.runId)) {
       try {
         recordRunVersion(db, { runId: session.runId, config: snapshot.config, startedAt: Number(session.startedAt ?? Date.now()) })
@@ -783,7 +868,7 @@ export function captureTick(snapshot) {
     if (before > 0) metaSet(db, 'capture.exec_after', Date.now())
     lastCaptureAt = Date.now()
     lastError = null
-    return { captured: before }
+    return { captured: before, snapshotCaptured, snapshotSample: sample.reason }
   }, { captured: 0, error: lastError })
 }
 
