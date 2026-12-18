@@ -277,9 +277,10 @@ test('syncTrades repairs historical under-count from the book (manual close befo
   const engineSrc = readFileSync(new URL('../packages/d01-quant/quant/engine.js', import.meta.url), 'utf8')
   assert.match(engineSrc, /syncTrades\b/)
   assert.match(engineSrc, /const closedThisRun = \(current\?\.trades \?\? \[\]\)\.filter\(trade => Number\(trade\?\.closedAt \?\? 0\) >= Number\(session\.startedAt\)\)\.length/)
-  assert.match(engineSrc, /if \(closedThisRun > \(session\.trades \?\? 0\)\) session = syncTrades\(closedThisRun\)/)
+  assert.match(engineSrc, /if \(fullClosedThisRun > \(session\.trades \?\? 0\)\) session = syncTrades\(fullClosedThisRun\)/)
+  assert.match(engineSrc, /else if \(fullClosedThisRun < \(session\.trades \?\? 0\)\) session = setTrades\(fullClosedThisRun\)/)
   // sync happens before markEquity so a restored trade count can enforce maxTrades in the same tick
-  const syncAt = engineSrc.indexOf('session = syncTrades(closedThisRun)')
+  const syncAt = engineSrc.indexOf('session = syncTrades(fullClosedThisRun)')
   const markAt = engineSrc.indexOf('const outcome = markEquity(summary.equity)', syncAt)
   assert.ok(syncAt > 0 && markAt > syncAt, 'syncTrades runs before markEquity')
 })
@@ -323,7 +324,12 @@ test('runControlView re-projects current session/progress/stats even when last s
   assert.match(engineSrc, /if \(closed\.length\) noteTrades\(closed\.length\)/)
   assert.match(engineSrc, /for \(const event of events\) \{[\s\S]{0,120}noteTrade\(\)/)
   assert.match(engineSrc, /replayedClosed[\s\S]{0,160}noteTrades\(replayedClosed\)/)
-  assert.match(engineSrc, /if \(touched\) \{[\s\S]{0,120}noteTrades\(touched\)/)
+  // Risk de-risk / risk-lock closes only a portion of a position: they are
+  // realized P&L but NOT completed round trips, so they increment partialCloses,
+  // never `trades` (which drives 已平仓 / maxTrades).
+  assert.match(engineSrc, /if \(touched\) \{[\s\S]{0,160}notePartial\(touched\)/)
+  assert.match(engineSrc, /setTrades\(fullClosedThisRun, 'paper'\)/)
+  assert.match(engineSrc, /setTrades\(fullClosedThisRun\)/)
   assert.match(engineSrc, /export function runControlView/)
   // session.noteTrades only counts while running
   assert.match(readFileSync(new URL('../packages/d01-quant/quant/session.js', import.meta.url), 'utf8'), /export function noteTrades\(count = 1, account = ''\) \{[\s\S]{0,240}if \(state\.status !== 'running'\) return state/)

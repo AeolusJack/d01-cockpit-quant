@@ -3045,6 +3045,10 @@ function createStore(initial) {
             metric('positions', t('account.positions'), t('account.positionsHint'), positionsValue),
             metric('cumPnl', t('run.cumPnl'), t('run.cumPnlHint'), cumulativePnl == null ? '—' : `${cumulativePnl >= 0 ? '+' : ''}${fmtMoney(cumulativePnl)}`, { color: pctColor(cumulativePnl) }),
           ),
+          Number(progress?.partialCloses ?? 0) > 0
+            ? h('div', { 'data-run-partial': 'true', style: { fontSize: 9, color: MUTED, lineHeight: 1.55 } },
+              `风险部分减仓 / 锁盈：${Number(progress.partialCloses)} 次（已实现盈亏，但不计入“已平仓”和最多笔数上限；当前完整平仓 ${Number(progress?.trades ?? 0)} 笔）`)
+            : null,
           h('div', { 'data-run-progress': 'true', style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(220px, 1fr))', gap: 12 } },
             h(ProgressBar, { value: progress?.progressToProfit ?? 0, color: UP, label: { left: t('run.toProfit'), right: tpRight } }),
             h(ProgressBar, { value: progress?.progressToLoss ?? 0, color: DOWN, label: { left: t('run.toLoss'), right: slRight } }),
@@ -7680,6 +7684,38 @@ function createStore(initial) {
         const [rn, country] = regionMeta(region)
         return { ...summarize(rows, 'group:' + k, 'group', group, region, group, country), label: group, sub: rn }
       }).sort((a, b) => b.count - a.count).slice(0, 10)
+      // 行业/板块聚合：即使东财行业接口不可用，也按资产的行业标签 + 国家/地区
+      // 聚合（只展示行业 tile 与龙头前 4，不逐标的铺开）。有真实行业字段就优先用。
+      const SECTOR_BY_KEY = {
+        NVDA: '半导体', AMD: '半导体', AVGO: '半导体', TSM: '半导体', MU: '存储/半导体', INTC: '半导体',
+        AAPL: '消费电子', MSFT: '软件与云', GOOGL: '互联网平台', META: '互联网平台', AMZN: '电商与云',
+        TSLA: '新能源车', PLTR: '软件与AI', COIN: '加密金融', MSTR: '加密资产', HOOD: '互联网券商',
+        ORCL: '软件与云', RKLB: '航天/卫星', SOXL: '半导体ETF', SOXS: '半导体ETF', SPY: '宽基指数', QQQ: '科技指数',
+        XAU: '黄金', XAG: '白银', CL: '原油', NG: '天然气', '黄金': '黄金', '白银': '白银', '原油': '原油',
+      }
+      const sectorOf = (asset) => {
+        const k = String(asset?.key ?? '').replace(/USDT$/i, '').toUpperCase()
+        if (SECTOR_BY_KEY[k]) return SECTOR_BY_KEY[k]
+        const g = String(asset?.group ?? '')
+        if (asset?.region === '加密') return '加密资产'
+        if (/指数/.test(g)) return '指数'
+        if (/ETF/i.test(g)) return 'ETF'
+        if (/A股/.test(g)) return 'A股个股'
+        if (/美股/.test(g)) return '美股个股'
+        return g || '其他'
+      }
+      const byIndustry = assets.reduce((acc, a) => {
+        const region = a.region || '其他'
+        const sector = sectorOf(a)
+        const k = sector + '|' + region
+        ;(acc[k] ??= []).push(a)
+        return acc
+      }, {})
+      const industryTiles = Object.entries(byIndustry).map(([k, rows]) => {
+        const [sector, region] = k.split('|')
+        const [rn, country] = regionMeta(region)
+        return { ...summarize(rows, 'industry:' + k, 'industry', `${sector} · ${rn}`, region, sector, country), label: sector, sub: rn }
+      }).sort((a, b) => Math.abs(b.pct ?? 0) - Math.abs(a.pct ?? 0) || b.count - a.count).slice(0, 16)
       const sectorTiles = [...(data.sectors ?? [])].filter(row => row && row.name).map(row => {
         const pct = Number.isFinite(Number(row.pct)) ? Number(row.pct) : null
         const netFlow = Number.isFinite(Number(row.netFlow)) ? Number(row.netFlow) : null
@@ -7692,7 +7728,7 @@ function createStore(initial) {
           heat: pct == null ? null : Math.max(-1, Math.min(1, pct / 2.5)), leaders: [],
         }
       }).sort((a, b) => Math.abs(b.netFlow ?? 0) - Math.abs(a.netFlow ?? 0)).slice(0, 18)
-      const heatTiles = [...regionTiles, ...groupTiles, ...sectorTiles]
+      const heatTiles = [...regionTiles, ...groupTiles, ...industryTiles, ...sectorTiles]
       const selected = pick ? heatTiles.find(tile => tile.id === pick) : null
       const tileStyle = (tile) => ({
         border: pick === tile.id ? `1px solid ${BRAND}` : '1px solid rgba(255,255,255,.65)',
@@ -7715,6 +7751,10 @@ function createStore(initial) {
         key: tile.id, 'data-heatmap-tile': 'group', 'data-heatmap-id': tile.id,
         onClick: () => setPick(tile.id), title: `${tile.sub} · ${tile.label} · 涨 ${tile.up} / 跌 ${tile.down}`, style: tileStyle(tile),
       }, tileInner(tile, h('span', { style: { fontSize: 8.5, opacity: 0.86 } }, `${tile.sub} · 涨 ${tile.up}/跌 ${tile.down} · ${tile.count} 个`))))
+      const industryCards = industryTiles.map(tile => h('button', {
+        key: tile.id, 'data-heatmap-tile': 'industry', 'data-heatmap-id': tile.id,
+        onClick: () => setPick(tile.id), title: `${tile.name} · ${tile.country} · 涨 ${tile.up}/跌 ${tile.down} · 龙头 ${tile.leaders.slice(0, 2).map(x => x.name).join('/')}`, style: tileStyle(tile),
+      }, tileInner(tile, h('span', { style: { fontSize: 8.5, opacity: 0.86 } }, `涨 ${tile.up}/跌 ${tile.down} · ${tile.count} 个${tile.leaders?.length ? ` · 龙头 ${tile.leaders.slice(0, 2).map(x => x.name).join('/')}` : ''}`))))
       const detail = selected ? h(Section, { title: `${selected.name} · ${selected.country ?? selected.sub ?? '—'}`, hint: '聚合结果：不逐个列标的，龙头最多展示 4 个' },
         h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(150px,1fr))', gap: 6, fontSize: 9.5 } },
           h('div', {}, `涨跌（加权）：${selected.pct == null ? '未知' : fmtPct(selected.pct)}`),
@@ -7774,7 +7814,11 @@ function createStore(initial) {
           h('div', { 'data-heatmap-regions': 'true', style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(168px,1fr))', gap: 6 } }, regionCards),
           h('div', { style: { fontSize: 9.5, fontWeight: 650, color: MUTED, margin: '10px 0 4px' } }, '国家/地区 × 板块（指数、个股、主流币等）'),
           h('div', { 'data-heatmap-groups': 'true', style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(150px,1fr))', gap: 6 } }, groupCards),
-          h('div', { style: { fontSize: 9.5, fontWeight: 650, color: MUTED, margin: '10px 0 4px' } }, '行业板块 · 中国（按资金净流入强度，前 18；只聚合不列个股）'),
+          h('div', { style: { fontSize: 9.5, fontWeight: 650, color: MUTED, margin: '10px 0 4px' } }, '行业 / 板块（按行业标签 + 国家/地区聚合；龙头最多 2 个；不逐标的铺开）'),
+          industryTiles.length
+            ? h('div', { 'data-heatmap-industries': 'true', style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(150px,1fr))', gap: 6 } }, industryCards)
+            : h('div', { style: { fontSize: 9, color: MUTED } }, '行业标签聚合暂不可用。'),
+          h('div', { style: { fontSize: 9.5, fontWeight: 650, color: MUTED, margin: '10px 0 4px' } }, '东财行业板块 · 中国（按资金净流入强度，前 18；只聚合不列个股）'),
           sectorTiles.length
             ? h('div', { 'data-heatmap-sectors': 'true', style: { position: 'relative', width: '100%', height: 560, background: '#fff', borderRadius: 8, overflow: 'hidden' } },
               treemapLayout(sectorTiles).map(({ row, x, y, w, h: tileH }) => h('button', {
@@ -7790,7 +7834,7 @@ function createStore(initial) {
               h('div', { style: { fontSize: 9.5, fontWeight: 650, lineHeight: 1.15, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, row.name),
               h('div', { style: { fontSize: 11, fontWeight: 750, color: pctColor(row.pct), fontVariantNumeric: 'tabular-nums' } }, fmtPct(row.pct)),
               h('div', { style: { fontSize: 8, color: MUTED, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, `中国 · 净流入 ${fmtMoney(row.netFlow)} · ${row.up}↑/${row.down}↓`))))
-            : h('div', { style: { fontSize: 9, color: MUTED } }, '行业板块数据加载中或暂不可用（不会用假数据填充）。')),
+            : h('div', { style: { fontSize: 9, color: MUTED } }, '东财行业板块源当前不可用（返回 0 条）；不会用假数据填充。上方“行业/板块”仍按资产行业标签聚合。')),
         (() => {
           const rows = (data.sectors ?? []).filter(row => Number.isFinite(Number(row.netFlow)))
           if (!rows.length) return null
@@ -9035,7 +9079,7 @@ function createStore(initial) {
       'account.hint': '纸面账本累计（跨轮不清零）；本轮盈亏看右侧复盘',
       'account.elapsed': '已运行',
       'account.trades': '已平仓（含手动）',
-      'account.tradesHint': '本轮已平仓笔数（含手动平仓；不含仍在持仓的开仓），用于「最多笔数」上限',
+      'account.tradesHint': '本轮完整平仓的来回数（含手动平仓）；开仓中与风险部分减仓不算；用于「最多笔数」上限',
       'account.elapsedHint': '按 session.startedAt 实时计算（每秒刷新），并用 snapshot 的服务器时间校准偏差',
       'account.opens': '已开仓',
       'account.opensHint': '本轮（这次点启动之后）累计开仓次数，只增不减；平掉之后也不回退。不含上一轮继承的仓位',
@@ -9668,7 +9712,7 @@ function createStore(initial) {
       'account.hint': 'Paper book, cumulative across runs — this run is in the review card',
       'account.elapsed': 'Elapsed',
       'account.trades': 'Closed (incl. manual)',
-      'account.tradesHint': 'Closed round trips this run, including manual closes; open positions do not count yet — this is what the trade cap counts',
+      'account.tradesHint': 'Completed round trips this run, including manual closes; open positions and partial risk reductions do not count — this is what the trade cap counts',
       'account.elapsedHint': 'Live from session.startedAt (ticks every second) and calibrated to the snapshot server clock',
       'account.opens': 'Opened',
       'account.opensHint': 'Entries opened since this run started; it only grows and excludes positions carried over from the previous run',

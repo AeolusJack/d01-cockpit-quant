@@ -20,7 +20,7 @@ import * as paper from './paper.js'
 import { PERP_DEFAULTS, describeBook } from './portfolio.js'
 import { logDecision, logEvent, recentEvents, venueInfo, pendingOrders } from './execution.js'
 import { userStrategies } from './user.js'
-import { buildReview, getSession, markEquity, noteOpen, noteOpens, noteTrade, noteTrades, progressOf, resume as resumeSession, saveReview, sessionView, stop as stopSession, syncOpens, syncTrades } from './session.js'
+import { buildReview, getSession, markEquity, noteOpen, noteOpens, notePartial, noteTrade, noteTrades, progressOf, resume as resumeSession, saveReview, sessionView, setPartial, setTrades, stop as stopSession, syncOpens, syncTrades } from './session.js'
 import { listSizingPlans, recordEquity as archiveEquity, recordSizingPlan, recordSession } from './archive.js'
 import { loadConfig, publicConfig, universeOf } from './config.js'
 import { assess as assessRisk, reaction as riskReaction, correlations, portfolioRisk } from './risk.js'
@@ -827,8 +827,12 @@ export async function runPaperShadowTick({ instruments = [], config = loadConfig
   // Repair historical paper-shadow under-counts from its own ledger (monotonic, running only).
   const paperSession = getSession('paper')
   if (paperSession.status === 'running' && paperSession.startedAt) {
-    const closedThisRun = (current.trades ?? []).filter(trade => Number(trade?.closedAt ?? 0) >= Number(paperSession.startedAt)).length
-    if (closedThisRun > (paperSession.trades ?? 0)) syncTrades(closedThisRun, 'paper')
+      const closedThisRun = (current.trades ?? []).filter(trade => Number(trade?.closedAt ?? 0) >= Number(paperSession.startedAt)).length
+      const partialThisRun = (current.trades ?? []).filter(trade => Number(trade?.closedAt ?? 0) >= Number(paperSession.startedAt) && ['risk-derisk', 'risk-lock'].includes(String(trade?.reason ?? ''))).length
+      const fullClosedThisRun = closedThisRun - partialThisRun
+      if (fullClosedThisRun > (paperSession.trades ?? 0)) syncTrades(fullClosedThisRun, 'paper')
+      else if (fullClosedThisRun < (paperSession.trades ?? 0)) setTrades(fullClosedThisRun, 'paper')
+      if (partialThisRun !== (paperSession.partialCloses ?? 0)) paperSession = setPartial(partialThisRun, 'paper')
   }
   let summary = paper.summarise(current, marks)
   const markOutcome = markEquity(summary.equity, 'paper')
@@ -1501,9 +1505,14 @@ async function buildSnapshot({ tick = false } = {}) {
   if (live && validRun()) {
     const act = riskReaction(risk)
     // De-risking and locking only make sense once; repeat the same cut every tick
-    // and the book is drained in a few minutes. Cooldown per action kind.
+    // and the book is drained in a few minutes. Persist the cooldown in the book
+    // (latest risk-derisk/risk-lock trade) so an app restart / crash does not
+    // reset the window and halve the remaining positions again immediately.
+    const lastRiskPartialAt = Math.max(0, ...(current.trades ?? [])
+      .filter(trade => ['risk-derisk', 'risk-lock'].includes(String(trade?.reason ?? '')))
+      .map(trade => Number(trade?.closedAt) || 0))
     const cooling = (act.kind === 'derisk' || act.kind === 'lock')
-      && Date.now() - riskActionAt < RISK_COOLDOWN_MS
+      && Date.now() - Math.max(riskActionAt, lastRiskPartialAt) < RISK_COOLDOWN_MS
     if (act.kind !== 'none' && !cooling) {
       logEvent({ kind: 'risk', action: act.kind, status: risk.group, note: risk.summary, reason: act.reason })
     }
@@ -1524,10 +1533,12 @@ async function buildSnapshot({ tick = false } = {}) {
         paper.saveState(current)
         logEvent({ kind: 'trade', action: 'close', key, label: trade.label, side: trade.side, qty: trade.qty, price: trade.exit, pnl: trade.pnl, fee: trade.fee, funding: trade.funding, status: 'filled', venue: venueLabel(), reason: trade.reason, note: `风险处置 · 平 ${Math.round((act.portion ?? 0.5) * 100)}%` })
       }
-      // Risk de-risk / profit-lock closes are realized round-trip portions too;
-      // they never appear in paper.step's `events`, so count them here (once).
+      // Risk de-risk / profit-lock only close a portion of a position. They are
+      // realized P&L but NOT a completed round trip: count them separately in
+      // `partialCloses`, never in `trades` (which drives 已平仓 / maxTrades).
+      // They never appear in paper.step's `events`, so count them here (once).
       if (touched) {
-        noteTrades(touched)
+        notePartial(touched)
         riskActionAt = Date.now()
       }
       summary = paper.summarise(current, marks)
@@ -1571,7 +1582,11 @@ async function buildSnapshot({ tick = false } = {}) {
   // Runs before markEquity so a restored trade count can enforce maxTrades now.
   if (session.status === 'running' && session.startedAt) {
     const closedThisRun = (current?.trades ?? []).filter(trade => Number(trade?.closedAt ?? 0) >= Number(session.startedAt)).length
-    if (closedThisRun > (session.trades ?? 0)) session = syncTrades(closedThisRun)
+    const partialThisRun = (current?.trades ?? []).filter(trade => Number(trade?.closedAt ?? 0) >= Number(session.startedAt) && ['risk-derisk', 'risk-lock'].includes(String(trade?.reason ?? ''))).length
+    const fullClosedThisRun = closedThisRun - partialThisRun
+    if (fullClosedThisRun > (session.trades ?? 0)) session = syncTrades(fullClosedThisRun)
+    else if (fullClosedThisRun < (session.trades ?? 0)) session = setTrades(fullClosedThisRun)
+    if (partialThisRun !== (session.partialCloses ?? 0)) session = setPartial(partialThisRun)
   }
   const fresh = session.review && session.review.sessionStartedAt && session.review.sessionStartedAt === session.startedAt
   let review = fresh ? session.review : null

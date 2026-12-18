@@ -229,6 +229,42 @@ export function noteTrades(count = 1, account = '') {
 }
 
 /**
+ * Risk de-risk / profit-lock only close a *portion* of a position. They are
+ * real realized P&L, but they are not a completed round trip: they must not
+ * inflate `trades` (the "已平仓" counter and maxTrades cap). Count them in a
+ * separate `partialCloses` counter so the UI can explain them.
+ */
+export function notePartial(count = 1, account = '') {
+  const state = read(account)
+  if (state.status !== 'running') return state
+  const n = Math.max(0, Math.floor(Number(count) || 0))
+  if (!n) return state
+  return write({ ...state, partialCloses: (state.partialCloses ?? 0) + n }, account)
+}
+
+/** Exact correction for the running session's `partialCloses` from the book. */
+export function setPartial(count, account = '') {
+  const state = read(account)
+  if (state.status !== 'running') return state
+  const target = Math.max(0, Math.floor(Number(count) || 0))
+  if ((state.partialCloses ?? 0) === target) return state
+  return write({ ...state, partialCloses: target }, account)
+}
+
+/**
+ * Exact correction for the running session's `trades` counter from the book
+ * (e.g. legacy over-count where risk partial closes were counted as trades).
+ * Only while running; stopped runs are never rewritten.
+ */
+export function setTrades(count, account = '') {
+  const state = read(account)
+  if (state.status !== 'running') return state
+  const target = Math.max(0, Math.floor(Number(count) || 0))
+  if ((state.trades ?? 0) === target) return state
+  return write({ ...state, trades: target }, account)
+}
+
+/**
  * Count an entry. The trade cap only counts closed round trips, so the panel
  * shows entries separately — otherwise a run that just opened positions looks
  * frozen at "0 / 40".
@@ -292,6 +328,7 @@ export function sessionView(session, { positionsCount = null, inheritedPositions
   return {
     ...session,
     closedTrades: session.trades ?? 0,
+    partialCloses: Math.max(0, Math.floor(Number(session.partialCloses) || 0)),
     positionsCount: total,
     inheritedPositions: inherited,
     runPositionsCount: total == null || inherited == null ? null : Math.max(0, total - inherited),
@@ -324,6 +361,7 @@ export function progressOf(session, equity, { positionsCount = null, inheritedPo
     plannedHours: session.goals.hours,
     trades: closed,
     closedTrades: closed,
+    partialCloses: Math.max(0, Math.floor(Number(session.partialCloses) || 0)),
     opens: session.opens ?? 0,
     positionsCount: total,
     inherited: inherited ?? 0,
