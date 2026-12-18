@@ -14,7 +14,7 @@
 import { existsSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join, resolve } from 'node:path'
-import { HARNESS_ROOT, PROJECT_YUANSHI_ROOT } from './util.mjs'
+import { HARNESS_ROOT, PROJECT_YUANSHI_ROOT, readJsonSafe } from './util.mjs'
 
 /** Candidate Python interpreters (mirrors scripts/yuanshi-macro-train.mjs). */
 export function pythonCandidates(env = process.env) {
@@ -101,6 +101,34 @@ export function seedDataStatus(dir) {
 }
 
 /**
+ * Read-only summary of the collector's `<out>/refresh_status.json` (task-48).
+ * Surfaced in the catalog so the operator can see the last boundary refresh
+ * (latestClosedTs vs latestBarTs + tail kind, error count, elapsed) next to
+ * the loop state. A stale/failed refresh does NOT block activation (the first
+ * activation may happen before any boundary refresh; live.py itself reports
+ * `slot not in grid` when data is stale) — it is monitoring, not a fake gate.
+ */
+export function readRefreshStatus(dir) {
+  const raw = readJsonSafe(join(dir, 'refresh_status.json'), null).value
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null
+  const errors = raw.errors && typeof raw.errors === 'object'
+    ? (Array.isArray(raw.errors) ? raw.errors.length : Object.keys(raw.errors).length)
+    : 0
+  return {
+    ok: raw.ok === true,
+    latestClosedTs: raw.latestClosedTs ?? null,
+    latestBarTs: raw.latestBarTs ?? null,
+    boundaryTs: raw.boundaryTs ?? null,
+    elapsedSec: Number.isFinite(Number(raw.elapsedSec)) ? Number(raw.elapsedSec) : null,
+    errors,
+    fatal: raw.fatal ?? null,
+    tailKind: raw.tail?.kind ?? null,
+    tailSymbols: Array.isArray(raw.tail?.symbols) ? raw.tail.symbols.length : null,
+    at: raw.at ?? raw.generatedAt ?? null,
+  }
+}
+
+/**
  * refresh.py flags (task-48 contract): `--once` refreshes the wall-clock latest
  * closed hour into `--out-dir` (live dataset), seeding from `--seed-dir` on the
  * first run. `--data-dir` is an alias of `--out-dir`; never pass both.
@@ -153,6 +181,8 @@ export function fullmarketCapabilities(runtime) {
     intervalSec: runtime.intervalSec,
     graceSec: runtime.graceSec,
     liveDataDirExists: runtime.liveData.ok,
+    // Monitoring only (see readRefreshStatus): last boundary refresh summary.
+    refresh: readRefreshStatus(runtime.liveDataDir) ?? readRefreshStatus(runtime.seedDataDir),
   }
 }
 

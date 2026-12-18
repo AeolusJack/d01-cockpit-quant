@@ -19,7 +19,7 @@ import { makeModelFixture, writeJson, writeText, baseConfig, MACRO_ACTIVE, FULLM
 
 const { buildModelCatalog } = await import('../packages/d01-quant/quant/models/catalog.mjs')
 const loops = await import('../packages/d01-quant/quant/models/loops.mjs')
-const { fullmarketCapabilities, fullmarketRuntime } = await import('../packages/d01-quant/quant/models/fullmarket.mjs')
+const { fullmarketCapabilities, fullmarketRuntime, readRefreshStatus } = await import('../packages/d01-quant/quant/models/fullmarket.mjs')
 const { readJsonSafe, isPidAlive } = await import('../packages/d01-quant/quant/models/util.mjs')
 
 const { deployFullmarketModel, readDeployRaw, restoreDeployRaw, startFullmarketLoop, startModelLoop, stopModelLoop, readLoopState } = loops
@@ -262,4 +262,45 @@ test('fullmarket runtime resolves paths from env overrides (lead can point at is
   assert.ok(caps.reasons.some(r => /live 推理脚本缺失/.test(r)))
   assert.ok(caps.reasons.some(r => /刷新脚本缺失/.test(r)))
   assert.equal(rt.seed.ok, false)
+})
+
+test('refresh_status.json (task-48) is surfaced read-only for monitoring and does not change the activation gate', async () => {
+  await withFixture(async fx => {
+    // Create the live dataset dir + the collector's status shape (latestClosed
+    // B-1h; tail ts=B in-progress; one partial error) — no refresh is executed.
+    writeJson(join(fx.paths.liveDataDir, 'refresh_status.json'), {
+      ok: true, latestClosedTs: 1797588000000, latestBarTs: 1797591600000, boundaryTs: 1797591600000,
+      elapsedSec: 31.2, errors: { OUSDT: 'http 429' }, fatal: null,
+      tail: { ts: 1797591600000, kind: 'in_progress', symbols: ['BTCUSDT', 'OUSDT'] },
+    })
+    const rt = fullmarketRuntime({}, fx.roots)
+    const caps = fullmarketCapabilities(rt)
+    assert.equal(caps.ok, true, 'refresh status is monitoring only, not an activation gate')
+    assert.ok(caps.refresh, 'refresh summary surfaced')
+    assert.equal(caps.refresh.ok, true)
+    assert.equal(caps.refresh.latestClosedTs, 1797588000000)
+    assert.equal(caps.refresh.latestBarTs, 1797591600000)
+    assert.equal(caps.refresh.tailKind, 'in_progress')
+    assert.equal(caps.refresh.tailSymbols, 2)
+    assert.equal(caps.refresh.errors, 1)
+    assert.equal(caps.refresh.fatal, null)
+    assert.match(caps.refreshCmd, /refresh\.py --once --out-dir/)
+    assert.match(caps.refreshCmd, /--seed-dir/)
+    assert.ok(!caps.refreshCmd.includes('--at'), 'live refresh uses wall clock; --at is replay only')
+    assert.ok(!caps.refreshCmd.includes('--data-dir'), 'refresh.py: --data-dir is an out alias; use --out-dir + --seed-dir')
+
+    // Catalog carries the same summary under capabilities.fullmarket.refresh.
+    const catalog = buildModelCatalog({ stateRoot: fx.stateRoot, env: {}, roots: fx.roots, config: baseConfig(), deploy: readDeployRaw(fx.stateRoot), session: undefined, loop: readLoopState(fx.stateRoot) })
+    assert.equal(catalog.capabilities.fullmarket.refresh.ok, true)
+    assert.equal(catalog.capabilities.fullmarket.refresh.tailKind, 'in_progress')
+
+    // A fatal failed refresh is visible (ok:false, fatal/errors) but still only monitoring.
+    writeJson(join(fx.paths.liveDataDir, 'refresh_status.json'), { ok: false, fatal: 'all symbols failed', errors: ['x', 'y'], elapsedSec: 5 })
+    const afterFail = fullmarketCapabilities(fullmarketRuntime({}, fx.roots))
+    assert.equal(afterFail.ok, true)
+    assert.equal(afterFail.refresh.ok, false)
+    assert.equal(afterFail.refresh.fatal, 'all symbols failed')
+    assert.equal(afterFail.refresh.errors, 2)
+    assert.equal(readRefreshStatus(join(fx.root, 'nope')), null)
+  })
 })

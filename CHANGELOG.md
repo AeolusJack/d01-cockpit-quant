@@ -1,3 +1,12 @@
+# 1.0.62
+
+- **经典×模型协同控制**：8 模式 + legacy（未配置旧行为不变）：classic_only/model_only/model_primary/model_primary_classic_aux/classic_primary_model_aux/blend/shadow_model/shadow_classic；权重/agreeBoost/否决/冲突/回退/blendThreshold/modelLead 可配；UI 设置；需要经典的模式禁 fastPath；风控/ATR/止损/结算保留。
+- **隔离训练/模型注册表/一键接入**：模型与接入区列出训练中/已训练隔离/当前 active；「用于实盘」「用于模拟盘」按钮+确认；activate 强制 confirm、live 需 liveEnabled+OKX 实盘 key+simulated=false、有持仓必须 flatten（live→paper 有实盘持仓也须 flatten）；失败回滚；rollback；旧 macro 4 币 & 全市场 v2 172 可切；v3 仅登记不可切（无 live_v3.py，不假切）；OUSDT `{1,24}` 修复。
+- **Evidence Fabric**：8 组 73 维（event/calibration/global/memory/narrative/history/fills/evolution）；evidence.v1；严格 available_at 因果；审计确认模型此前未用事件/全球/命中/经验/笔记/策略/历史/演化/真实成交；当前覆盖 sparse（events 163 仅当天/无 outcome；scenarios 1 hit；notes 0；experiences 3；fills 3）→ train/val 全 mask0、test 仅尾段，不宣称有效。
+- **v3 全证据模型**：ALL 434 维、765,780 参数、same-entry cross-asset attention（2 层 Transformer/4 heads；训练 K=24、评估全 172）；test 96,848；v3_ALL overall .530636 / net −.000563 / hc20 .536218@26.63% / hc10 .535553@13.00%；v3_noev .528612（100% 空）、noattn .529448、nochinese .527683；**65% 未达、无 run 净收益超过 alwaysDown(.528612/−.000515)**；v2 HC 更正：hc20 .518696、hc10 .536681、hc30 .511550（overall/net 不变）；不宣称赚钱/越来越准。
+- **全市场 live 刷新**：refresh.py 每 4h 增量 172 bars + tail + context；11:00Z 实测 28.75s/0 失败；tail 不进边界 B 特征；12:00Z（20:00 本地）待实测；v3 未接 live。
+- 默认实盘未动（旧 full 4 币+16 classic、AMZN 0.03@260.18 10x、下一 20:00 旧 full）；建议先 paper 验证全市场模型。
+- 测试：Node 580/579/1（旧 Windows symlink）、模型 99/99、Python 201、bundle up to date；文档 YUANSHI-UNIFIED-SYSTEM / MODEL-ACTIVATION / CONTROL-MODES / EVIDENCE-FABRIC / SELF-EVOLUTION。
 # 1.0.61
 
 - **逐品种拒单冷却 + AMZN 平掉按 10x 重开**：`reject-cooldown.js` 仅冷却被拒单一标的（`reject-cooldowns.json` 按 key；不阻塞其它标的/平仓）；默认 10 分钟 TTL（`config.rejectCooldownMin` 0.5–120 可调）；available 增加 ≥ max(0.05U,1%)（入金/释放保证金）、新会话/账户、杠杆/保证金模式/sizing/risk/fees/capital/universe、计划数量桶变化 → 自动重置放行；微小 PnL 不重置；成功开仓清除；拒单写冷却并跳过后续 tick。新单测 7 条 + 原 10 = 17/17。AMZN 旧仓 17:47 平掉 @260.22，17:48:12 经典信号仍在 → 自动重开 long 0.03 @260.18，OKX 实际 leverage=10、强平 237.256、margin≈0.78U、available 5.1965（真正 10x）。1.0.61 已静默安装（PID 33208/CDP 9226），实盘 47df… running；安装后 AVGO 转 flat 暂无新拒单，真实冷却触发待下一次（可能在 20:00）；20 品种/10x 高风险。
