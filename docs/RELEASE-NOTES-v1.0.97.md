@@ -49,6 +49,8 @@
 
 ## 6. 其它一并处理
 
+- **一致性检查误报（1.0.97 修复过程中发现）**：1.0.97 新门控让 r6/r7 被拒，`consistency-check` 原来的 `one_last_gate_failed` 只要 `status.lastGate.passed=false` 就报「当前 active 仍是该轮候选」——实际 active 仍是 r5、被拒候选没落地，这是正常状态。已改为：仅当被拒候选版本等于 active（或最近轮 accepted=true 却 gate=false）才报错；否则记 `one_last_gate_rejected_kept_active` 通过项。实测 `/evolution/consistency/tick` 返回 `ok:true / issues:[]`，含该通过项；`tests/consistency-engineering.test.mjs` 增加「rejected round + unchanged active 正常」「被拒候选变成 active 必须报错」断言。
+
 - 宏模型 `valid` 语义修复（见 §1）：`valid` 表示「有原始预测/被覆盖」，可交易高置信用 `highConf`、`lowConfidence`、`tradable` 逻辑；不再让横截面校准把 172 覆盖里的 60% 变 invalid。
 - `runtime-manifest` 9 项（新增 one-gate、audit-classic-robustness）；构建校验通过；安装器沿用 1.0.96 的旧进程检测/清理/产物校验；一致性 `/evolution/consistency/tick` 通过（当前 runtime、champion、ONE active=r5 均一致）。
 - 自进化页回滚/一致性/加载/错误重试仍正常；`rollback-monitor` 保持 classic holding + weak-evidence、ONE collecting。
@@ -57,9 +59,9 @@
 
 ## 7. 资产 / 状态
 
-- exe **116,274,542** / SHA-256 `16288990485855C1C4BF9856C88A64E6029676BA0D084D7B6D325E8A375571BE`
-- blockmap 121,986 / `C2B6F34729E1FD6F151A7D43B4CFDF0EF2EB1369246E8DC753B7B4E5EB98E352`
-- latest.yml `53125CF2E75BB9335497225D651F8D5AD6961FA93B2D28E545DBE63CAA1BD71E`；sha512 `p3qg3VGkar4EZgPuwUggcS3QrjdEChOi9W5gHf5J5HjJVs75g6ZDyVtDl/N64kAOmKdYgFNqYBnvllV0zdEYug==`；releaseDate `2026-12-19T13:28:37.238Z`；桌面/下载 1.0.97；1.0.96/1.0.95 保留。
+- exe **116,274,811** / SHA-256 `3A3F10902ECAE43951B88D329266246C9F263D9E22807EF815ADD05A7E0FC5E4`
+- blockmap 121,973 / `70BCC55D4919069AC871C080EF66D70FE3E0898BF31A12E01F99F3523753640D`
+- latest.yml `D86F6FAA8084E46949B4389CC4A3A496335A7B382ABD46F3F49D5C04856C163D`；sha512 `WlUACIyl+1L4KNtBEEH+C7sk3uYfHV4x3HiKf4FSFUvBYIJjVm8fhuACwSwtGq0g2cJZzI4B0VVMpO9exlth4w==`；releaseDate `2026-12-19T13:35:21.762Z`；桌面/下载 1.0.97；1.0.96/1.0.95 保留。
 - 测试：750 tests / 749 pass / 1 skipped（Windows symlink 权限）/ 0 fail；Python ONE 6 项通过；全量日志在 `C:\deepseek-harness\demo\full-tests4.out.txt`。
 - 报告：`docs/reports/one-class-balance-2026-12-19.md`、`docs/reports/classic-robustness-2026-12-19.md`（1.0.97 补记）；发布说明本文件；论文 `docs/YUANSHI-ONE-PAPER.md` 补记 1.0.97。
 

@@ -117,7 +117,16 @@ export function checkConsistency({ stateRoot = process.env.D01_STATE_DIR || join
     const lastAccepted = [...rounds].reverse().find(r => r?.accepted === true)
     if (lastAccepted && lastAccepted.versionAfter && lastAccepted.versionAfter !== one.version) add('one', 'one_evolution_active_mismatch', `最近 accepted 轮 versionAfter=${lastAccepted.versionAfter} ≠ active.version=${one.version}。`)
     else if (lastAccepted) ok('one', 'one_evolution_matches_active', `最近 accepted 轮 R${lastAccepted.round} → ${one.version}`)
-    if (oneStatus.lastGate && oneStatus.lastGate.passed === false) add('one', 'one_last_gate_failed', 'status.lastGate.passed=false，但当前 active 仍是该轮候选。')
+    if (oneStatus.lastGate && oneStatus.lastGate.passed === false) {
+      // A rejected latest round is NORMAL after the 1.0.97 strict gate: the
+      // candidate is rejected and active intentionally stays on the previous
+      // version. Only flag it if the rejected candidate is actually active.
+      const latestRound = [...rounds].sort((a, b) => Number(b?.round ?? 0) - Number(a?.round ?? 0))[0] ?? null
+      const failedCandidate = latestRound?.candidateVersion ?? null
+      if (failedCandidate && failedCandidate === one.version) add('one', 'one_last_gate_failed', `status.lastGate.passed=false，但被拒候选 ${failedCandidate} 仍是 active。`)
+      else if (latestRound?.accepted === true) add('one', 'one_last_gate_inconsistent', `status.lastGate.passed=false，但最近一轮 R${latestRound.round} 记录 accepted=true。`)
+      else ok('one', 'one_last_gate_rejected_kept_active', `最近一轮 R${latestRound?.round ?? '?'}（候选 ${failedCandidate ?? '—'}）未过门控，已拒绝；active 保持 ${one.version}，未部署被拒候选。`)
+    }
     const prev = one.previousActive
     if (prev?.checkpoint && !existsSync(prev.checkpoint)) add('one', 'one_previous_checkpoint_missing', `previousActive checkpoint 不存在：${prev.checkpoint}`, 'warn')
     else if (prev?.version) ok('one', 'one_previous_available', `previousActive ${prev.version} 可用于回滚`)

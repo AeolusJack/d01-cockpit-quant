@@ -52,6 +52,23 @@ test('champion/ONE/weights consistency: matching artifact passes; legacy missing
     assert.equal(legacy.one.ok, true); assert.equal(legacy.weights.bounded, true)
     assert.ok(legacy.checks.some(c => c.code === 'champion_config_match'))
     assert.ok(legacy.checks.some(c => c.code === 'one_deploy_version_match'))
+    // A rejected newest round with active kept on the previous version is
+    // NORMAL under the strict gate (r6/r7); consistency must not call it drift.
+    wj(join(state, 'yuanxi', 'one', 'status.json'), { lastGate: { passed: false } })
+    writeFileSync(join(state, 'yuanxi', 'one', 'evolution.jsonl'), JSON.stringify({ round: 4, accepted: true, versionAfter: 'one-r4', versionBefore: 'one-r3', gate: { passed: true } }) + '\n' + JSON.stringify({ round: 5, accepted: false, candidateVersion: 'one-r5', versionAfter: 'one-r4', versionBefore: 'one-r4', gate: { passed: false } }) + '\n')
+    const rejectedKept = checkConsistency({ stateRoot: root })
+    assert.equal(rejectedKept.ok, true, JSON.stringify(rejectedKept.issues))
+    assert.ok(rejectedKept.checks.some(c => c.code === 'one_last_gate_rejected_kept_active'), 'rejected round + unchanged active must be reported as normal')
+    // But if the rejected candidate somehow became active, that must fail.
+    const activeRej = JSON.parse(readFileSync(join(state, 'yuanxi', 'one', 'active.json'), 'utf8'))
+    wj(join(state, 'yuanxi', 'one', 'active.json'), { ...activeRej, version: 'one-r5' })
+    wj(join(state, 'yuanxi', 'macro', 'deploy.json'), { version: 'one-r5', modelPath: ckpt, active: true })
+    const rejActive = checkConsistency({ stateRoot: root })
+    assert.ok(rejActive.issues.some(i => i.code === 'one_last_gate_failed'), 'rejected candidate active must be flagged')
+    wj(join(state, 'yuanxi', 'one', 'active.json'), activeRej)
+    wj(join(state, 'yuanxi', 'macro', 'deploy.json'), { version: 'one-r4', modelPath: ckpt, active: true })
+    wj(join(state, 'yuanxi', 'one', 'status.json'), { lastGate: { passed: true } })
+    writeFileSync(join(state, 'yuanxi', 'one', 'evolution.jsonl'), JSON.stringify({ round: 4, accepted: true, versionAfter: 'one-r4', versionBefore: 'one-r3', gate: { passed: true } }) + '\n')
     // config drift = "validated object != deployed object"
     wj(join(state, 'config.json'), { strategies: { ...parent, weights: { ...weights, trend: 1.7 }, tuning }, risk: {}, sizing: {}, margin: { leverage: 10 } })
     const drift = checkConsistency({ stateRoot: root })

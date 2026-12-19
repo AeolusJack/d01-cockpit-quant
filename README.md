@@ -6,7 +6,7 @@
 - **经典硬门控**：validation-robustness.robustnessGate（≥8窗/均值>0/门控通过率≥50%/p<.05/BH≥1）+ promoteCandidate 强制 robustness.passed & artifactHash；autoEvolveClassic 单窗口通过后跑 12 窗口审计（子进程/state/robustness/<id>.json），失败 rejected、网络错误不晋级；runtime 9 脚本含 audit-classic-robustness；已安装 runtime 实跑审计 exit0，对首 champion 返回 passed:false（-211.44U/窗、4/12、p=.968、BH=0）；首 champion 继续 probation，不追认 edge。
 - **真实贡献**：13:09 ARX 新平仓 contributions 8/attribution 4 项/contributors trend,capital,breakout,yuanshi；ALLO 新仓 8 贡献；截至 13:32 journal 67 仅1笔贡献平仓，未达 ≥3笔/单策略≥5 调权门槛，暂无真实贡献候选（不冒充）。
 - 工程：runtime-manifest 9 项；已安装 worker 从 runtime 启动（PID 46392）；一致性 ok；回滚 classic holding+weak evidence、ONE collecting；实盘 tickError null、10 仓。
-- 资产 exe 116,274,542 / 16288990…71BE；blockmap 121,986 / C2B6F347…8E352；桌面/下载 1.0.97；论文补记 1.0.97；完整见 docs/RELEASE-NOTES-v1.0.97.md。
+- 资产 exe 116,274,811 / 3A3F1090…C5E4；blockmap 121,973 / 70BCC55D…640D；桌面/下载 1.0.97；论文补记 1.0.97；完整见 docs/RELEASE-NOTES-v1.0.97.md。
 
 # 1.0.96
 
