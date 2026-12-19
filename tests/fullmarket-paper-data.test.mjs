@@ -328,12 +328,23 @@ test('forecast mapping: 4h is lowConf (model itself), 12h/24h highConf recognize
   assert.ok(Math.abs(low.probDown - 0.28801775) < 1e-6)
   assert.ok(Math.abs(low.probFlat - 0.219594) < 1e-6)
   assert.equal(low.lowConfDirection, 'long')
+  // Low-confidence rows are NOT tradable but must carry the model's raw
+  // direction/size/net/up/down for display (previously all “—”: size/net/up/down null).
+  assert.equal(low.predDirection, 'long')
+  assert.ok(low.size > 0, 'lowConf display-only signed size filled')
+  assert.equal(low.net, 0, 'net = raw netPred (fixture 0); finite, not null')
+  assert.ok(Math.abs(low.up - 0.49238825) < 1e-6, 'up = raw probUp (not marginal prob)')
+  assert.ok(Math.abs(low.down - 0.28801775) < 1e-6, 'down = raw probDown')
+  assert.equal(low.valid, false, 'display values do not make it tradable')
   // 12h: HI12 valid (highConf), LOW12 low_confidence; 24h: HI24 valid
   const v12 = macroStatusView({ cfg: yxConfig('12h').yuanxi, defs, now: NOW })
   assert.equal(v12.forecasts.filter(f => f.valid).length, 1)
   const hi = v12.forecasts.find(f => f.key === 'HI12USDT')
   assert.equal(hi.valid, true); assert.equal(hi.highConf, true); assert.equal(hi.direction, 'short')
   assert.ok(Math.abs(hi.confidence - 0.16359618) < 1e-6)
+  assert.ok(Math.abs(hi.up - 0.30243626) < 1e-6, 'valid row up = raw probUp')
+  assert.ok(Math.abs(hi.down - 0.62962866) < 1e-6, 'valid row down = raw probDown')
+  assert.equal(hi.net, 0, 'valid row net = raw netPred')
   assert.equal(v12.forecasts.find(f => f.key === 'LOW12USDT').reason, 'low_confidence')
   assert.equal(v12.forecasts.find(f => f.key === 'LOW4USDT').reason, 'no_forecast')
   const v24 = macroStatusView({ cfg: yxConfig('24h').yuanxi, defs, now: NOW })

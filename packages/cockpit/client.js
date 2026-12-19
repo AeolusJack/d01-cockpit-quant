@@ -4928,6 +4928,10 @@ window.__ModuleLoader__.load({
                   },
                 }, macroForecastOpen ? t('cockpit.yuanxi.forecasts.collapse') : t('cockpit.yuanxi.forecasts.expand')))
                 : null,
+              (forecastValidCount === 0 || forecasts.some(f => f?.lowConfidence === true)) ? h('div', { 'data-macro-forecast-note': 'true', style: { fontSize: 9.5, color: WARN, lineHeight: 1.55, padding: '4px 7px', border: `1px dashed ${LINE}`, borderRadius: 6 } },
+                forecastValidCount === 0
+                  ? '当前无高置信可交易信号（全部为低置信）：表中方向、仓位、净收益、上行/下行展示的是模型原始预测值，仅作参考、不构成开仓；状态列为“低置信”。'
+                  : '低置信行同样展示模型原始预测值（方向/仓位/净收益/上行/下行），仅作参考、不构成开仓；只有状态为有效的行才参与信号。') : null,
               forecastPaged && !macroForecastOpen
                 ? null
                 : h('div', { style: { overflowX: 'auto' } },
@@ -4939,7 +4943,11 @@ window.__ModuleLoader__.load({
                   th(t('cockpit.yuanxi.col.model')), th(t('cockpit.yuanxi.col.status')))),
                 h('tbody', null, forecastRows.map((f, index) => {
                   const state = forecastState(f)
-                  const dirRaw = typeof f?.direction === 'string' ? f.direction.toLowerCase() : f?.direction
+                  // Low-confidence rows keep direction='flat' for tradability,
+                  // but the table should show the model's raw predicted
+                  // direction (predDirection/lowConfDirection) instead of “—”.
+                  const dispDir = f?.predDirection ?? (f?.lowConfidence ? f?.lowConfDirection : null) ?? f?.direction
+                  const dirRaw = typeof dispDir === 'string' ? dispDir.toLowerCase() : dispDir
                   const ageMin = f?.ageMin != null && Number.isFinite(Number(f.ageMin))
                     ? Number(f.ageMin)
                     : (Number.isFinite(yxEpoch(f?.madeAt)) ? (nowMs - yxEpoch(f?.madeAt)) / 60000 : null)
@@ -4947,6 +4955,7 @@ window.__ModuleLoader__.load({
                   const keyText = yxText(f?.key)
                   const reasonText = [f?.reason, f?.error].filter((v) => v != null && v !== '').map((v) => yxDetail(v)).join(' · ')
                   const netNumber = Number(f?.net)
+                  const lowTag = f?.lowConfidence === true ? '低置信：模型原始预测（仅展示，不交易）' : undefined
                   const statusCell = h('div', { style: { display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 3, whiteSpace: 'normal' } },
                     h('span', { style: { ...chipStyle(state.color, true), background: 'transparent' }, title: reasonText || undefined }, state.label),
                     reasonText && state.key === 'error'
@@ -4959,10 +4968,10 @@ window.__ModuleLoader__.load({
                     td(h('span', { style: { color: MUTED, fontSize: 9.5 } }, forecastLiquidityText(f?.liquidityUsd))),
                     td(h('span', { style: { color: Number(f?.heat) > 0 ? INK : MUTED, fontSize: 9.5 } }, f?.heat != null && Number.isFinite(Number(f.heat)) ? Number(f.heat).toFixed(2) : '—')),
                     td(h('span', { style: { color: dirColor(dirRaw), fontWeight: 650 } }, dirText(dirRaw))),
-                    td(fmtSize(f?.size)),
-                    td(h('span', { style: { color: netNumber > 0 ? UP : netNumber < 0 ? DOWN : MUTED, fontWeight: 600 } }, fmtReturn(f?.net))),
-                    td(h('span', { style: { color: UP } }, fmtReturn(f?.up))),
-                    td(h('span', { style: { color: DOWN } }, fmtReturn(f?.down))),
+                    td(h('span', { title: lowTag }, fmtSize(f?.size))),
+                    td(h('span', { title: lowTag, style: { color: netNumber > 0 ? UP : netNumber < 0 ? DOWN : MUTED, fontWeight: 600 } }, fmtReturn(f?.net))),
+                    td(h('span', { title: lowTag, style: { color: UP } }, fmtReturn(f?.up))),
+                    td(h('span', { title: lowTag, style: { color: DOWN } }, fmtReturn(f?.down))),
                     td(yxTime(f?.entryMs)),
                     td(yxTime(f?.validUntilMs)),
                     td(fmtAge(ageMin)),

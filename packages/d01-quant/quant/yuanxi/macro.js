@@ -350,6 +350,7 @@ function evaluateMacro({ cfg = {}, defs = [], now = Date.now() } = {}) {
             probUp: Number.isFinite(Number(row.probUp)) ? Number(row.probUp) : null,
             probDown: Number.isFinite(Number(row.probDown)) ? Number(row.probDown) : null,
             probFlat: Number.isFinite(Number(row.probFlat)) ? Number(row.probFlat) : null,
+            netPred: Number.isFinite(Number(row.netPred)) ? Number(row.netPred) : null,
             direction,
             highConf: row.highConf === true,
             threshold,
@@ -779,9 +780,13 @@ export function macroStatusView({ cfg = {}, defs = [], now = Date.now(), snapsho
         late: false,
         direction: signal.direction,
         size: signal.size,
-        net: signal.net,
-        up: detail.prob,
-        down: 1 - detail.prob,
+        // Show the model's real expected net return / up-down probabilities
+        // (fullmarket rows: netPred, probUp, probDown). Previously net was the
+        // signed conviction score and up/down were marginal prob, not the
+        // actual up/down probabilities.
+        net: Number.isFinite(Number(detail.raw?.netPred)) ? Number(detail.raw.netPred) : signal.net,
+        up: Number.isFinite(Number(detail.raw?.probUp)) ? Number(detail.raw.probUp) : detail.prob,
+        down: Number.isFinite(Number(detail.raw?.probDown)) ? Number(detail.raw.probDown) : (1 - detail.prob),
         conviction: signal.conviction,
         confidence: detail.confidence,
         prob: detail.prob,
@@ -807,13 +812,23 @@ export function macroStatusView({ cfg = {}, defs = [], now = Date.now(), snapsho
       madeAt: null,
       validUntilMs: slot !== null && span !== null ? slot + span + graceMs : null,
       late: false,
-      direction: 'flat',
+        direction: 'flat',
+        // Display-only model direction/size/net/up/down for low-confidence rows.
+        // direction stays 'flat' and valid=false (never a tradable signal); the
+        // table shows what the model actually predicted instead of all “—”.
+        predDirection: low?.direction ?? null,
+        size: (() => {
+          const d = low?.direction
+          const sign = d === 'long' ? 1 : d === 'short' ? -1 : 0
+          if (!sign) return null
+          const conf = Number.isFinite(Number(low.confidence)) ? Number(low.confidence) : 0
+          return sign * Math.min(MAX_MEANINGFUL_ABS_SIZE, Math.max(0.3, 0.3 + 0.6 * conf))
+        })(),
+        net: low && Number.isFinite(Number(low.netPred)) ? Number(low.netPred) : null,
+        up: low && Number.isFinite(Number(low.probUp)) ? Number(low.probUp) : (low && Number.isFinite(Number(low.prob)) ? Number(low.prob) : null),
+        down: low && Number.isFinite(Number(low.probDown)) ? Number(low.probDown) : (low && Number.isFinite(Number(low.prob)) ? 1 - Number(low.prob) : null),
       lowConfidence: Boolean(low),
       lowConfDirection: low?.direction ?? null,
-      size: null,
-      net: null,
-      up: null,
-      down: null,
       conviction: null,
       confidence: low?.confidence ?? null,
       prob: low?.prob ?? null,
