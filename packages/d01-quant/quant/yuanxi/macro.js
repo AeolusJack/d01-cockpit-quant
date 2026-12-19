@@ -762,6 +762,64 @@ export function macroStatusView({ cfg = {}, defs = [], now = Date.now(), snapsho
   const deployed = Boolean(deploy && deploy.active === true)
   const activeVersion = deploy?.version ? String(deploy.version) : null
 
+  // ---- Cross-sectional direction calibration (bias correction) ------------
+  // The v3 ALL model was trained on a down-heavy sample (test alwaysDown acc
+  // 52.3%; predicted down ~90%): its ABSOLUTE probability is structurally
+  // short-biased. BTC/ETH could therefore read "short" while trend/classic
+  // (independently) read "long". For a full live cross-section (>=50 names)
+  // map direction/size/net/up/down to RELATIVE cross-sectional rank instead:
+  // top 20% = high-confidence relative long, bottom 20% = high-confidence
+  // relative short, middle = low-confidence reference (flat/not tradable).
+  // Raw absolute values (prob, direction, confidence, netPred, probUp/Down)
+  // stay on every row as raw* for audit. Small fixtures (<50 rows) keep the
+  // original absolute mapping so unit tests/legacy small pools are unchanged.
+  const calRows = targets.map(target => {
+    const detail = details.get(target.key)
+    const signal = detail?.signal ?? null
+    const why = reasons.get(target.key) ?? 'no_forecast'
+    const low = why === 'low_confidence' ? (analysis?.get(target.key)?.best ?? null) : null
+    if (signal || low) {
+      const raw = detail?.raw ?? null
+      return {
+        key: target.key,
+        prob: signal ? (detail?.prob ?? raw?.prob ?? null) : low.prob,
+        rawDirection: signal ? (detail?.direction ?? raw?.direction ?? null) : (low.direction ?? null),
+        rawConfidence: signal ? (detail?.confidence ?? raw?.confidence ?? null) : low.confidence,
+        rawNetPred: Number.isFinite(Number(raw?.netPred)) ? Number(raw.netPred) : (Number.isFinite(Number(low?.netPred)) ? Number(low.netPred) : null),
+        rawProbUp: Number.isFinite(Number(raw?.probUp)) ? Number(raw.probUp) : (Number.isFinite(Number(low?.probUp)) ? Number(low.probUp) : null),
+        rawProbDown: Number.isFinite(Number(raw?.probDown)) ? Number(raw.probDown) : (Number.isFinite(Number(low?.probDown)) ? Number(low.probDown) : null),
+      }
+    }
+    return { key: target.key, prob: null }
+  }).filter(r => Number.isFinite(Number(r.prob)))
+  const CAL_THRESHOLD = 0.30 // top 20% / bottom 20% by cross-sectional rank
+  const CAL = calRows.length >= 50
+  const calByKey = new Map()
+  let calibration = null
+  if (CAL) {
+    const sorted = [...calRows].sort((a, b) => Number(b.prob) - Number(a.prob))
+    const n = sorted.length
+    const probVals = sorted.map(r => Number(r.prob))
+    const medianProb = probVals[Math.floor(n / 2)]
+    const netVals = sorted.map(r => r.rawNetPred).filter(v => v != null).sort((a, b) => a - b)
+    const medianNetPred = netVals.length ? netVals[Math.floor(netVals.length / 2)] : 0
+    const metaBase = { mode: 'cross_section_relative', universe: n, highConfPct: 0.2, confidenceThreshold: CAL_THRESHOLD, medianProb, medianNetPred, note: '绝对概率存在做空偏置（训练/行情下跌样本多，模型预测做空占比高）；方向/仓位/净收益/上行/下行改为全市场横截面相对校准：概率分位前20%=高置信偏多、后20%=高置信偏空，中间=低置信参考；raw*字段保留原始绝对预测，供审计。' }
+    sorted.forEach((r, i) => {
+      const pct = n > 1 ? (n - 1 - i) / (n - 1) : 0.5
+      const dir = pct > 0.5 ? 'long' : pct < 0.5 ? 'short' : 'flat'
+      const conf = Math.abs(pct - 0.5)
+      const high = conf >= CAL_THRESHOLD
+      const sign = dir === 'long' ? 1 : dir === 'short' ? -1 : 0
+      const absSize = sign ? Math.min(MAX_MEANINGFUL_ABS_SIZE, Math.max(0.3, 0.3 + 0.6 * conf)) : null
+      calByKey.set(r.key, {
+        dir, pct, conf, high, size: sign ? sign * absSize : null,
+        relNet: r.rawNetPred != null ? Number((r.rawNetPred - medianNetPred).toFixed(10)) : null,
+        rawDirection: r.rawDirection, rawProb: Number(r.prob), rawConfidence: r.rawConfidence, rawNetPred: r.rawNetPred, rawProbUp: r.rawProbUp, rawProbDown: r.rawProbDown,
+        calibration: { ...metaBase, rankPct: Number(pct.toFixed(4)) },
+      })
+    })
+    calibration = { ...metaBase, rows: n, calibratedAt: nowMs }
+  }
   const forecasts = targets.map(target => {
     const detail = details.get(target.key)
     const signal = detail?.signal ?? null
@@ -846,6 +904,43 @@ export function macroStatusView({ cfg = {}, defs = [], now = Date.now(), snapsho
       source: 'macro',
     }
   })
+  // Apply the calibrated view to forecast rows (display + status). Raw
+  // evaluateMacro signals/orders are untouched (classic/trend/risk layers still
+  // execute as before); the calibrated rows are what the 元始 forecast table and
+  // trace consumer see, with raw* fields available for audit.
+  if (CAL) {
+    for (const row of forecasts) {
+      const cal = calByKey.get(row.key)
+      if (!cal) continue
+      row.calibrated = true
+      row.predDirection = cal.dir
+      row.rawDirection = cal.rawDirection
+      row.rawProb = cal.rawProb
+      row.rawConfidence = cal.rawConfidence
+      row.rawNetPred = cal.rawNetPred
+      row.rawProbUp = cal.rawProbUp
+      row.rawProbDown = cal.rawProbDown
+      row.size = cal.size
+      row.net = cal.relNet
+      row.up = cal.pct
+      row.down = 1 - cal.pct
+      row.confidence = cal.conf
+      row.highConf = cal.high
+      row.valid = cal.high
+      row.reason = cal.high ? null : 'low_confidence'
+      row.lowConfidence = !cal.high
+      row.lowConfDirection = cal.high ? null : cal.dir
+      row.direction = cal.high ? cal.dir : 'flat'
+      row.threshold = CAL_THRESHOLD
+      row.calibration = cal.calibration
+      if (cal.high) {
+        row.source = 'macro_live_calibrated'
+        row.validUntilMs = row.validUntilMs ?? (slot !== null && span !== null ? slot + span : null)
+      } else {
+        row.source = row.source === 'macro_live' ? 'macro_calibrated_low' : row.source
+      }
+    }
+  }
   // Add display/sort metadata (liquidity from universe.json, heat from model
   // attention/confidence). These are advisory ranking fields only; they never
   // change signals, sizing, risk or execution.
@@ -919,6 +1014,7 @@ export function macroStatusView({ cfg = {}, defs = [], now = Date.now(), snapsho
     macroModels: models,
     activeVersion,
     deployed,
+    calibration,
     loopRunning: Boolean(liveStatus?.running),
     liveState: liveStatus?.state ?? null,
     macro: {

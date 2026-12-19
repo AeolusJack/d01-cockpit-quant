@@ -16,7 +16,7 @@ test('macro forecast table: low-confidence rows show raw model direction/size/ne
   assert.match(macro, /net: Number\.isFinite\(Number\(detail\.raw\?\.netPred\)\) \? Number\(detail\.raw\.netPred\) : signal\.net/)
   // UI: display direction uses predDirection/lowConfDirection for low-confidence rows.
   assert.match(client, /const dispDir = f\?\.predDirection \?\? \(f\?\.lowConfidence \? f\?\.lowConfDirection : null\) \?\? f\?\.direction/)
-  assert.match(client, /const lowTag = f\?\.lowConfidence === true \? '低置信：模型原始预测（仅展示，不交易）' : undefined/)
+  assert.match(client, /const lowTag = f\?\.lowConfidence === true \? \(f\?\.calibrated \? '低置信：横截面相对校准参考（仅展示，不交易）' : '低置信：模型原始预测（仅展示，不交易）'\) : undefined/)
   assert.match(client, /data-macro-forecast-note/)
   assert.match(client, /当前无高置信可交易信号（全部为低置信）/)
   assert.match(client, /表中方向、仓位、净收益、上行\/下行展示的是模型原始预测值/)

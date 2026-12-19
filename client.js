@@ -15814,9 +15814,11 @@ function Panel({ t, locale }) {
                 }, macroForecastOpen ? t('cockpit.yuanxi.forecasts.collapse') : t('cockpit.yuanxi.forecasts.expand')))
                 : null,
               (forecastValidCount === 0 || forecasts.some(f => f?.lowConfidence === true)) ? h('div', { 'data-macro-forecast-note': 'true', style: { fontSize: 9.5, color: WARN, lineHeight: 1.55, padding: '4px 7px', border: `1px dashed ${LINE}`, borderRadius: 6 } },
-                forecastValidCount === 0
-                  ? '当前无高置信可交易信号（全部为低置信）：表中方向、仓位、净收益、上行/下行展示的是模型原始预测值，仅作参考、不构成开仓；状态列为“低置信”。'
-                  : '低置信行同样展示模型原始预测值（方向/仓位/净收益/上行/下行），仅作参考、不构成开仓；只有状态为有效的行才参与信号。') : null,
+                forecasts.some(f => f?.calibrated === true)
+                  ? `方向校准（横截面）：模型绝对概率有做空偏置（训练样本下跌居多，原始预测做空占比高）；本表方向/仓位/净收益/上行/下行已按全市场概率分位做相对校准——前20%高置信偏多、后20%高置信偏空、中间低置信参考；上行/下行为相对强度分位（%），净收益为相对市场的预期净收益；raw* 字段保留原始绝对预测。${forecastValidCount === 0 ? '当前无高置信可交易信号，低置信仅供参考、不构成开仓。' : `当前高置信 ${forecastValidCount} 个（多空按分位均衡）；低置信行仅参考、不构成开仓。`}`
+                  : (forecastValidCount === 0
+                    ? '当前无高置信可交易信号（全部为低置信）：表中方向、仓位、净收益、上行/下行展示的是模型原始预测值，仅作参考、不构成开仓；状态列为“低置信”。'
+                    : '低置信行同样展示模型原始预测值（方向/仓位/净收益/上行/下行），仅作参考、不构成开仓；只有状态为有效的行才参与信号。')) : null,
               forecastPaged && !macroForecastOpen
                 ? null
                 : h('div', { style: { overflowX: 'auto' } },
@@ -15840,7 +15842,7 @@ function Panel({ t, locale }) {
                   const keyText = yxText(f?.key)
                   const reasonText = [f?.reason, f?.error].filter((v) => v != null && v !== '').map((v) => yxDetail(v)).join(' · ')
                   const netNumber = Number(f?.net)
-                  const lowTag = f?.lowConfidence === true ? '低置信：模型原始预测（仅展示，不交易）' : undefined
+                  const lowTag = f?.lowConfidence === true ? (f?.calibrated ? '低置信：横截面相对校准参考（仅展示，不交易）' : '低置信：模型原始预测（仅展示，不交易）') : undefined
                   const statusCell = h('div', { style: { display: 'flex', flexDirection: 'column', alignItems: 'flex-start', gap: 3, whiteSpace: 'normal' } },
                     h('span', { style: { ...chipStyle(state.color, true), background: 'transparent' }, title: reasonText || undefined }, state.label),
                     reasonText && state.key === 'error'
