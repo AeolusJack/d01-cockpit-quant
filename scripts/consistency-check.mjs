@@ -25,7 +25,7 @@ import { createHash } from 'node:crypto'
 import { strategyArtifactHash } from '../packages/d01-quant/quant/world/strategy-evolve.js'
 import { evaluationPolicy } from '../packages/d01-quant/quant/world/candidate-evaluation.js'
 
-export const RUNTIME_REQUIRED = Object.freeze(['one-core.mjs', 'one-evolve.mjs', 'yuanshi-one.mjs', 'self-evolve.mjs', 'rollback-monitor.mjs', 'rollback-rules.mjs', 'consistency-check.mjs'])
+export const RUNTIME_REQUIRED = Object.freeze(['one-core.mjs', 'one-evolve.mjs', 'one-gate.mjs', 'yuanshi-one.mjs', 'self-evolve.mjs', 'rollback-monitor.mjs', 'rollback-rules.mjs', 'consistency-check.mjs', 'audit-classic-robustness.mjs'])
 const readJson = (f, fb = null) => { try { return JSON.parse(readFileSync(f, 'utf8')) } catch { return fb } }
 const writeJson = (f, v) => { try { mkdirSync(dirname(f), { recursive: true }); writeFileSync(f, JSON.stringify(v, null, 2)) } catch { /* best effort */ } return v }
 const sha = buf => createHash('sha256').update(buf).digest('hex')

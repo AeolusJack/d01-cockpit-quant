@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { gateWindow, summarizeWindows, signPermutationPValue, bootstrapMeanCI, bhAdjust } from '../packages/d01-quant/quant/world/validation-robustness.js'
+import { gateWindow, summarizeWindows, signPermutationPValue, bootstrapMeanCI, bhAdjust, robustnessGate } from '../packages/d01-quant/quant/world/validation-robustness.js'
 import { variantSignal, netForDirection, isDirectionCorrect, selectTrades } from '../scripts/eval-model-signal-options.mjs'
 
 const read = rel => readFileSync(new URL(rel, import.meta.url), 'utf8')
@@ -57,4 +57,33 @@ test('classic robustness audit artifact: reproduction exact, 12 pre-validation w
   const verdict = JSON.parse(read('../docs/reports/classic-robustness-verdict-2026-12-19.json'))
   assert.equal(verdict.stable, false); assert.equal(verdict.championId, 'cand_b38290e68a579193d6c5d013')
   assert.equal(verdict.verdict, 'weak_evidence_fail_robustness')
+})
+
+test('robustnessGate: first champion audit fails the promotion gate; only positive multi-window mean, >=50% gate pass, p<.05 and a BH survivor pass', () => {
+  const a = JSON.parse(read('../docs/reports/classic-robustness-2026-12-19.json'))
+  const g = robustnessGate(a)
+  assert.equal(g.passed, false)
+  assert.equal(g.windows, 12); assert.equal(g.meanNetDiff, -211.44); assert.equal(g.passCount, 4); assert.equal(g.permutationP, a.analysis.primary.permutation.p); assert.equal(g.bh05, 0)
+  assert.ok(g.reasons.some(x => /均值差/.test(x)) && g.reasons.some(x => /门控通过率/.test(x)) && g.reasons.some(x => /置换/.test(x)) && g.reasons.some(x => /BH/.test(x)))
+  assert.equal(robustnessGate({}).passed, false)
+  const good = { analysis: { primary: { summary: { n: 12, meanNetDiff: 12.3, totalNetDiff: 147.6, wins: 9, losses: 3, passCount: 8, passRate: 0.6667 }, permutation: { p: 0.01 }, bootstrapCI: { lo: 1, hi: 20 } }, multipleComparisons: { master: { m: 73, bh05: 1 } } } }
+  const ok = robustnessGate(good); assert.equal(ok.passed, true, ok.reasons.join('; ')); assert.equal(ok.bh05, 1)
+  assert.equal(robustnessGate({ analysis: { primary: good.analysis.primary, multipleComparisons: { master: { m: 73, bh05: 0 } } } }).passed, false, 'no BH survivor must fail')
+})
+
+test('future classic promotion is hard-gated on robustness: promoteCandidate refuses no-audit; classic-evolve audits before promote; runtime ships the audit script', () => {
+  const se = read('../packages/d01-quant/quant/world/strategy-evolve.js')
+  const ce = read('../packages/d01-quant/quant/classic-evolve.js')
+  const build = read('../apps/desktop/build.mjs')
+  const cons = read('../scripts/consistency-check.mjs')
+  assert.match(se, /candidate\.robustness\?\.passed !== true/)
+  assert.match(se, /候选缺少多窗口稳健性审计通过标记/)
+  assert.match(se, /稳健性审计对象与落地对象不一致/)
+  assert.match(se, /export function setCandidateRobustness/)
+  assert.match(ce, /auditCandidateRobustness/)
+  assert.match(ce, /auditThenPromote/)
+  assert.match(ce, /if \(c\.status === 'eligible' && c\.validation\?\.passed === true\) \{\s*\n\s*\/\/ 1\.0\.97:[\s\S]{0,160}await auditThenPromote\(c\)/)
+  assert.match(ce, /setRobustness\(c\.id, verdict\)/)
+  assert.match(build, /audit-classic-robustness\.mjs/)
+  assert.match(cons, /audit-classic-robustness\.mjs/)
 })

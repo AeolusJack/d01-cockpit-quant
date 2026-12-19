@@ -1,5 +1,7 @@
 # ONE 类别平衡重训实验报告（2026-12-19）
 
+> **1.0.97 补记**：本报告揭露的两个问题已修复并验证——① `--train-end/--val-start/...` 覆盖不到 `FMD.build_dataset()`：`v3_data.build_v3_dataset` 现把 `FMD.TRAIN_END/VAL_START/VAL_END/TEST_START` 显式传给 `build_dataset`（回归测试 `tests/test_one_split.py`）；自动训练默认改为 **7 天滚动 holdout**（train≤d-14、val d-13..d-7、test 最近 6 天；约 13,244 测试行/2,180 高置信行，避免 1 天 860 行的噪声），r6（1 天滚动）与 r7（7 天滚动）均被新门控拒绝、r5 保持 active。② `gateCandidate` 只看绝对值会放行 10 组中的 9 组：已抽出纯模块 `scripts/one-gate.mjs`，新增同批 alwaysDown 增量（hc20 Δacc≥0.1pp 且 95%CI 下界>0；overall Δacc CI 下界>0；扣费 net 不差于同批 alwaysDown 超过 0.02pp）与相对当前 active 不退化（overall/hc 降幅≤1pp、net 降幅≤0.05pp）的门槛，并把这些字段从 `one_train.py` 的 ONE_RESULT 透出；`r6/r7` 的拒绝原因与 4 条门控单测见 `tests/one-gate.test.mjs`。本报告主实验（固定 split 的 10 组）保留为发现该问题的证据；默认滚动 split 的复评意味着这些固定窗口数字不再直接代表未来自动训练，但不改变"类别平衡无增量、不上线"的结论。
+
 **结论：类别平衡能力已实现，默认关闭；本轮 9 组类别平衡候选没有一组同时做到「highConf 相对 alwaysDown 有增量」和「扣费后 net 不恶化」。不建议把类别平衡设为自动训练默认，也不建议上线候选 checkpoint；r5（20:53 自动训练、legacy loss）保持 active，本实验未改动 active/deploy/config。**
 
 背景数字：当前 r4 的 highConf20 准确率 53.27%、覆盖 28.6%，看着比 alwaysDown 的 52.27% 高约 1pp；但在 highConf20 选中的同一批行上，alwaysDown 也是 53.27%，配对增量严格为 0（该子集 28,382 行全部被模型判为看空）。r4 相对 alwaysDown 的真实增量在 overall 准确率（+0.47pp，95% CI +0.22~+0.70pp），但 overall 扣费后 netMean 反而低 2.3e-5（CI 含 0）。类别平衡没有改变这个格局，反而把 overall 和 net 拉低。

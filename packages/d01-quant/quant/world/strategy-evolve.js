@@ -321,8 +321,31 @@ export async function verifyCandidate(id) {
   candidate.validation = result
   candidate.validationSample = result.sample
   candidate.status = result.passed ? 'eligible' : 'insufficient'
+  // A new validation of a different artifact invalidates any old robustness
+  // verdict; the same artifact may keep its cached audit (anchored to the same
+  // frozen forward window).
+  if (candidate.robustness && candidate.robustness.artifactHash && candidate.robustness.artifactHash !== result.artifactHash) candidate.robustness = null
   saveCandidates(rows)
   return result
+}
+
+/** Persist a multi-window robustness audit verdict on a candidate. Failing the
+ * audit rejects it (never silent champion); passing marks it eligible but still
+ * requires promoteCandidate() + artifactHash/config checks. */
+export function setCandidateRobustness(id, verdict) {
+  const rows = loadCandidates()
+  const candidate = rows.find(row => row.id === id)
+  if (!candidate) throw new Error('candidate not found')
+  candidate.robustness = { ...verdict, auditedAt: new Date().toISOString() }
+  if (verdict.passed === true) {
+    if (candidate.status !== 'champion') candidate.status = 'eligible'
+  } else {
+    candidate.status = 'rejected'
+    candidate.rejectedAt = new Date().toISOString()
+    candidate.rejectionReason = `多窗口稳健性审计未通过：${verdict.reasons?.join('；') || '未达门槛'}`
+  }
+  saveCandidates(rows)
+  return candidate
 }
 
 export function promoteCandidate(id) {
@@ -330,6 +353,12 @@ export function promoteCandidate(id) {
   const candidate = rows.find(row => row.id === id)
   if (!candidate) throw new Error('candidate not found')
   if (candidate.validation?.independent !== true || !candidate.validation?.passed) throw new Error('候选缺少独立验证')
+  // 1.0.97 hard gate: single-window v3 validation is only an eligibility
+  // filter. A candidate cannot become champion without a passed multi-window /
+  // multi-slippage / multiple-comparison robustness audit for the same artifact.
+  const hashNow = strategyArtifactHash(candidate.weights, candidate.tuning)
+  if (candidate.robustness?.passed !== true) throw new Error('候选缺少多窗口稳健性审计通过标记；单窗口 9 笔改善不能直接晋级 champion')
+  if (candidate.robustness.artifactHash && candidate.robustness.artifactHash !== hashNow) throw new Error('稳健性审计对象与落地对象不一致（artifactHash 不同）')
   // Compare only the tunable surface (weights + tuning): config.strategies also
   // carries fields like `disabled`/metadata that are not part of the frozen
   // baseline; a full JSON compare made every promotion fail with
@@ -337,7 +366,7 @@ export function promoteCandidate(id) {
   const nowStrat = loadConfig().strategies ?? {}
   const parentStrat = candidate.parent ?? {}
   if (JSON.stringify(nowStrat.weights ?? {}) !== JSON.stringify(parentStrat.weights ?? {}) || JSON.stringify(nowStrat.tuning ?? {}) !== JSON.stringify(parentStrat.tuning ?? {})) throw Error('当前策略已偏离冻结基线')
-  const hash = strategyArtifactHash(candidate.weights, candidate.tuning)
+  const hash = hashNow
   if (candidate.validation?.artifactHash && candidate.validation.artifactHash !== hash) throw Error('验证对象与落地对象不一致（artifactHash 不同）')
   if (candidate.artifactHash && candidate.artifactHash !== hash) throw Error('候选 artifactHash 与当前权重/tuning 不一致')
   candidate.validation.artifactHash = candidate.validation.artifactHash ?? hash

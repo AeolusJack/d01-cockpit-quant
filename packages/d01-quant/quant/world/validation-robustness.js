@@ -475,3 +475,47 @@ export function modalRegime(tradesOrCounts, { fallback = 'unknown', order = ['tr
     topShare: entries.length ? round(entries[0][1] / total, 3) : 0,
   }
 }
+
+/**
+ * Pre-promotion hard gate over a multi-window audit result (the shape written
+ * by scripts/audit-classic-robustness.mjs). A single 4h/9-trade validation
+ * window is NOT enough to call a candidate a stable edge; require:
+ *   - at least minWindows pre-validation non-overlapping 4h windows;
+ *   - mean paired net diff > 0 and v3 gate pass rate >= minPassRate;
+ *   - one-sided exact sign-flip permutation p < alpha;
+ *   - at least one BH q<alpha survivor in the master family (or the explicitly
+ *     pre-registered primary family for small grids).
+ * Failing any check → candidate may not become champion (stays rejected /
+ * probation, never silent). This is the gate that the first champion did not
+ * face; it is enforced for all future promotions.
+ */
+export function robustnessGate(result, { minWindows = 8, minPassRate = 0.5, alpha = 0.05 } = {}) {
+  const p = result?.analysis?.primary ?? null
+  const s = p?.summary ?? null
+  const master = result?.analysis?.multipleComparisons?.master ?? null
+  const reasons = []
+  if (!s) return { passed: false, reasons: ['缺少多窗口审计主分析'], windows: null, meanNetDiff: null, passCount: null, passRate: null, permutationP: null, bh05: null, totalNetDiff: null, bootstrapCI: null, alpha, minPassRate, minWindows }
+  if (!(Number(s.n) >= minWindows)) reasons.push(`验证前窗口 ${s.n} < ${minWindows}，样本不足`)
+  if (!(Number(s.meanNetDiff) > 0)) reasons.push(`验证前窗口 challenger 均值差 ${s.meanNetDiff}U/窗口 不 > 0`)
+  if (!(Number(s.passRate) >= minPassRate)) reasons.push(`v3 门控通过率 ${(Number(s.passRate) * 100).toFixed(1)}% < ${(minPassRate * 100).toFixed(0)}%（${s.passCount}/${s.n}）`)
+  if (!(Number(p.permutation?.p) < alpha)) reasons.push(`单侧精确置换 p=${p.permutation?.p} 未 < ${alpha}`)
+  if (!(Number(master?.bh05 ?? 0) > 0)) reasons.push(`多重比较 BH 校正后幸存 ${master?.bh05 ?? 0} 个（master m=${master?.m ?? '?'}）`)
+  return {
+    passed: reasons.length === 0,
+    reasons,
+    windows: s.n,
+    meanNetDiff: s.meanNetDiff,
+    totalNetDiff: s.totalNetDiff,
+    wins: s.wins,
+    losses: s.losses,
+    passCount: s.passCount,
+    passRate: s.passRate,
+    permutationP: p.permutation?.p ?? null,
+    bootstrapCI: p.bootstrapCI ?? null,
+    bh05: master?.bh05 ?? null,
+    masterM: master?.m ?? null,
+    alpha,
+    minPassRate,
+    minWindows,
+  }
+}

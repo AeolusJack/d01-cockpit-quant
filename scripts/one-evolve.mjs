@@ -18,6 +18,7 @@ import { existsSync, readFileSync, writeFileSync, appendFileSync, copyFileSync, 
 import { join } from 'node:path'
 import { onePaths, ensureOneInit, loadOneConfig, readJsonSafe, writeJsonAtomic, collectAndStore, pidAlive, readEvolution, ONE_VERSION } from './one-core.mjs'
 import { startLiveMacro, stopLiveMacro } from './yuanshi-macro-train.mjs'
+import { gateCandidate } from './one-gate.mjs'
 
 const argv = process.argv.slice(2)
 const arg = (name, fallback = null) => { const i = argv.indexOf(`--${name}`); return i >= 0 && i + 1 < argv.length ? argv[i + 1] : fallback }
@@ -67,22 +68,6 @@ async function runTrainer({ round, active, config }) {
   return { ...result, tag, outDir, logs }
 }
 
-function gateCandidate(res, config) {
-  const g = config.gate || {}
-  const reasons = []
-  const acc = Number(res.overallAcc); const hc = Number(res.highConfAcc); const hcN = Number(res.highConfSamples); const net = Number(res.netMean); const samples = Number(res.testSamples)
-  if (res.ok !== true) reasons.push(`候选训练/评估失败：${res.error || 'unknown'}`)
-  if (!(samples >= Number(g.minSamples ?? 300))) reasons.push(`留出样本不足 ${samples} < ${g.minSamples}`)
-  if (!(acc >= Number(g.minOverallAcc ?? 0.50))) reasons.push(`整体准确率 ${Number.isFinite(acc) ? (acc * 100).toFixed(2) : '—'}% < ${(Number(g.minOverallAcc ?? 0.50) * 100).toFixed(1)}%`)
-  if (!(hc >= Number(g.minHighConfAcc ?? 0.50))) reasons.push(`高置信准确率 ${Number.isFinite(hc) ? (hc * 100).toFixed(2) : '—'}% < ${(Number(g.minHighConfAcc ?? 0.50) * 100).toFixed(1)}%`)
-  if (!(hcN >= Number(g.minHighConfSamples ?? 50))) reasons.push(`高置信样本 ${hcN} < ${g.minHighConfSamples ?? 50}`)
-  if (!(net >= Number(g.minNetMean ?? -0.0015))) reasons.push(`净收益均值 ${Number.isFinite(net) ? (net * 100).toFixed(3) : '—'}% < ${(Number(g.minNetMean ?? -0.0015) * 100).toFixed(2)}%`)
-  const baselineBest = Math.max(...Object.values(res.baselines || {}).map(b => Number(b?.acc)).filter(Number.isFinite), -1)
-  const bestName = Object.entries(res.baselines || {}).sort((a, b) => Number(b[1]?.acc || 0) - Number(a[1]?.acc || 0))[0]?.[0] ?? null
-  if (baselineBest > 0 && !(acc >= baselineBest - Number(g.maxBaselineGap ?? 0.01))) reasons.push(`未接近最强基线 ${bestName} ${(baselineBest * 100).toFixed(2)}%（候选 ${(acc * 100).toFixed(2)}%，允许差 ${(Number(g.maxBaselineGap ?? 0.01) * 100).toFixed(1)}pp）`)
-  return { passed: reasons.length === 0, reasons, baselineBest: baselineBest > 0 ? baselineBest : null, baselineBestName: bestName, thresholds: g, candidate: { overallAcc: acc, highConfAcc: hc, highConfSamples: hcN, netMean: net, samples } }
-}
-
 async function deployOneCandidate({ candidate, res, config }) {
   if (config.autoDeploy === false) return { deployed: false, skipped: 'autoDeploy=false' }
   const prevDeploy = readJsonSafe(paths.deploy, null)
@@ -119,7 +104,7 @@ async function trainCycle({ config }) {
   updateStatus({ training: 'training', lastError: null, trainingStartedAt: startedAt, lastRound: round })
   log(`train round ${round} start (init=${active.version}, blocks=${config.maxTrainBlocks}, hours=${config.maxHours})`)
   const res = await runTrainer({ round, active, config })
-  const gate = gateCandidate(res, config)
+  const gate = gateCandidate(res, config, active)
   const candidateVersion = res.version || `one-r${round}`
   const roundRecord = { round, at: new Date().toISOString(), accepted: false, candidateVersion, versionBefore: active.version, versionAfter: active.version, activeVersion: active.version, parentVersion: active.version, metrics: { overallAcc: res.overallAcc, highConfAcc: res.highConfAcc, highConfSamples: res.highConfSamples, netMean: res.netMean, samples: res.testSamples }, baselines: res.baselines || {}, gate, elapsedSec: res.elapsedSec, split: res.split || null, reportPath: res.reportPath || null, checkpointPath: res.checkpointPath || null, logs: res.logs || null, error: res.error || null }
   let promoted = false; let deployResult = null

@@ -2,6 +2,8 @@
 
 日期：2026-12-19 · 脚本：`scripts/audit-classic-robustness.mjs` · 模块：`packages/d01-quant/quant/world/validation-robustness.js` · 数据：`docs/reports/data/classic-robustness-2026-12-19.bars.json` · 机器可读结果：`docs/reports/classic-robustness-2026-12-19.json` · 结论：**首次 champion 的验证窗口改善不具稳健性：12 个验证前窗口门控 4/12、均值差 −211.44U/窗口、单侧置换 p=0.968、BH 校正后无幸存；列为"弱证据、继续观察"，不把 9 笔/4h 的改善当稳定 edge。**
 
+> **1.0.97 补记（硬门控已接入）**：报告 §7 的建议已落地为代码硬门槛，而不再只是报告。`validation-robustness.robustnessGate()` 要求：验证前窗口 ≥8（默认审计 12）、均值差>0、v3 门控通过率≥50%、单侧精确置换 p<.05、master 族 BH q<.05 至少 1 个；`promoteCandidate()` 现在拒绝没有 `robustness.passed===true` 或审计 artifactHash 与落地权重/tuning 不一致的候选；`autoEvolveClassic` 在单窗口 `verified` 通过后先跑 12 窗口审计（`auditCandidateRobustness`，子进程，结果写 `state/robustness/<candidateId>.json` 与 `.bars.json`），通过才晋级，失败标 `rejected` 并写拒绝原因；审计网络/执行失败不晋级、下一轮重试。已装运行时的 `runtime-manifest` 含 `audit-classic-robustness.mjs`（9 个必需脚本）。首次 champion 是旧协议产物：保持 `weak_robustness_keep_on_probation`，不追认稳定 edge，也不追溯将其降为已证明有效；未来候选无法再走"单窗口 9 笔 → champion"路径。`robustnessGate` 对本次审计结果返回 `passed:false`（均值为负、4/12、p=.968、BH=0），单测见 `tests/robustness-and-model-eval.test.mjs`；`promoteCandidate` 无审计拒绝与 audit→promote 流程见 `tests/recovery-evolve.test.mjs`。
+
 ## 1. 为什么还要做这次审计
 
 验证协议 v3（5m 六标的篮子、150 根预热 + 48 根=4h 前瞻、minTrades 5、净>父代、压力净>父代、回撤≤父代）把经典验证从"永远等不到"推进到"能真实晋级"；champion `cand_b38290e6a579193d6c5d013` 于 12:17:55Z 以 9 笔交易、净 −1189.68 对 −1258.42（+68.74U）、压力净 −1303.41 对 −1372.10（+68.69U）、回撤 0.36% 对 0.38% 通过。但这是一个 4 小时、9 笔交易的窗口；一天里 6 个标的可以切出多个 4h 窗口，单一窗口的"赢"完全可能是选择效应。审计的问题不是"再选一个窗口证明它对"，而是：**在验证窗口之前、没有参与选择的一串窗口上，它是否也更好？换滑点、换 regime、按多重比较校正后还站得住吗？**

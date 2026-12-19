@@ -22,6 +22,7 @@
 import { existsSync, mkdirSync, readFileSync, appendFileSync, statSync, copyFileSync, writeFileSync, renameSync, openSync, readdirSync } from 'node:fs'
 import { join, dirname } from 'node:path'
 import { homedir } from 'node:os'
+import { DEFAULT_ONE_GATE } from './one-gate.mjs'
 
 export const ONE_VERSION = 'one-v3-all-20261219'
 export const ONE_MODEL_VERSION = 'ys-macro-v3_all-20261218-104323'
@@ -83,8 +84,11 @@ export function onePaths(stateRoot = process.env.D01_STATE_DIR || join(homedir()
 export const DEFAULT_ONE_CONFIG = {
   enabled: true, autoPromote: true, autoDeploy: true, collectMs: 30000, trainEveryMin: 30,
   firstTrainDelaySec: 90, maxTrainBlocks: 100, valGroups: 24, epochs: 1, maxHours: 0.05,
-  holdout: { trainEndDaysAgo: 2, valStartDaysAgo: 1, valEndDaysAgo: 1, testStartDaysAgo: 0 },
-  gate: { minSamples: 300, minOverallAcc: 0.50, minHighConfAcc: 0.50, minHighConfSamples: 50, minNetMean: -0.0015, maxBaselineGap: 0.01 },
+  // 7-day rolling holdout (~6k test rows) instead of a 1-day holdout (~860
+  // rows auto-rejected as noise). one_train.py uses the same defaults.
+  holdout: { trainEndDaysAgo: 14, valStartDaysAgo: 13, valEndDaysAgo: 7, testStartDaysAgo: 6 },
+  // 1.0.97: same-row edge over alwaysDown + no regression vs active; see one-gate.mjs.
+  gate: { ...DEFAULT_ONE_GATE },
 }
 
 export function readJsonSafe(file, fallback = null) {

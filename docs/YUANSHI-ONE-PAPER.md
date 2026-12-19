@@ -444,6 +444,24 @@ w_m'        = 1 − w_c'
 
 这一版没有新增"收益承诺"，反而把唯一一次 champion 晋级标成弱证据、把类别平衡候选全部挡在上线外、把执行口径切换挡在证据外。系统能这样做，比多一个绿灯更重要：**晋级是假设，稳健性审计才是判决；判决未过时，保留观察、自动回滚阈值与可复现报告，而不是换个说法继续讲故事。**
 
+## 补记（1.0.97）：把"知道的问题"变成"不再发生"
+
+1.0.96 的发布说明列出了一批缺口；不到一小时后，1.0.97 把它们逐项处理，并在修复过程中又抓出两个真实 bug。这一版的关键词不是新功能，而是**让前面说过的话有代码与测试兜底**。
+
+**一、测试面从 38 项失败到 0 失败。** 1.0.96 全量 774 tests 中 38 项失败：31 项是 1.0.89 起已删除的旧版「统一模型效果/元始训练室/模型与接入/模型管理」布局测试，产品已改为 ONE 单模型页，这些测试永久过时；本版删除 100KB 旧测试、保留 12 项当前有效用例，并新增 ONE-only 契约测试（`◆ YUANSHI-ONE · 单一全市场持续进化模型`、旧组件不再存在、构建包含回滚/一致性/错误重试界面）。另 7 项逐项处理：`macro.js` 横截面校准把 `valid` 覆写成 `cal.high`，令 172 全市场预测里 60% 被覆盖行变 invalid——修复为 `valid` 只表示覆盖，高置信靠 `highConf/lowConfidence`；`fullmarket-paper-data` 的 80 根快照固定在旧时间，跨过 2 小时新鲜期后掉到 Binance 假标的 400——改为用墙钟重建新鲜快照；`yuanxi-macro-platform` 3 项仍在断言 v1 live argv——按当前 `--loop --ckpt --data-dir --threshold` 契约更新；`order-settlement` 一项仍要求 fills 滞后时永远 unknown——按当前累计成交 `fillsInferred` fallback 契约更新；`import-export` 符号链接 fixture 在无 Windows 权限时跳过（仅环境限制，1 skipped）。最终 **750 tests / 749 pass / 1 skipped / 0 fail**。
+
+**二、ONE 的 split 覆盖失效是真 bug。** `one_train.py` 改 `dataset.TRAIN_END` 等 globals 后调用 `v3_train.main()`，但 `v3_data.build_v3_dataset()` 调 `dataset.build_dataset()` 不传 split，而默认参数在定义时已绑定——模型始终用固定 2026-09-30 切分，日志和 coverage 却声称 rolling。修复：`v3_data` 显式传四个 split 参数，coverage 与数据一致；回归测试 3 项。修复后 1 天 rolling 暴露新问题：测试仅 860 行/60 高置信行，r6 的 overall 45.35%、hc 35.00%、net −0.865% 全是小样本噪声；若为了"能上线"而放水就本末倒置。故把默认 holdout 加宽为 **7 天滚动**（train≤d-14、val d-13..d-7、test 最近 6 天），r7 得到 13,244 行/2,180 高置信行，overall 49.00%、hc 45.09%、net −0.493%，仍被新门控拒绝，r5 保持 active。r6/r7 两次真实训练均留档；下一次 14:01Z。固定 split 的类别平衡实验保留为发现问题的证据，报告补记说明其窗口与未来默认滚动窗口不同；结论（无 same-row 增量、不上线、默认 none）不变。
+
+**三、旧 ONE 门控会放行 9/10 个无增量候选。** 旧 `gateCandidate` 只看 overall/hc 绝对值：类平衡 10 组里 9 组可过，而 r4/r5/多数候选的 highConf20 子集 100% 全空，`edgeVsAlwaysDown.highConf20.delta.acc` 严格为 0——53.27% 只是选了全部看空行造成的选择效应。本版把门控抽成纯模块 `scripts/one-gate.mjs`，并新增同批 alwaysDown 增量（高置信 Δacc≥0.1pp 且 95%CI 下界>0；overall Δacc CI 下界>0；扣费 net 不差于同批 alwaysDown 超过 0.02pp）与相对当前 active 不退化（overall/hc 降幅≤1pp、net 降幅≤0.05pp）门槛；`one_train` 的 ONE_RESULT 透出 `overallEdgeVsAlwaysDown` 与 `highConfEdgeVsAlwaysDown`。r6/r7 被拒并列出明确原因；4 项单测覆盖旧式零增量、CI 含 0、e3b300 式单点高置信但 overall/net 崩、真实正增量通过、缺失/劣化 active 拒绝。**不是靠调低阈值让自动训练"有产出"，而是让无 edge 的候选无法落地。**
+
+**四、经典稳健性从报告建议变成硬门控。** `robustnessGate()`：≥8 个验证前窗口（默认审计 12）、均值差>0、v3 门控通过率≥50%、单侧精确置换 p<.05、master 族 BH q<.05 至少 1 个。`autoEvolveClassic` 在单窗口验证通过后先以子进程跑 12 窗口审计（结果写 `state/robustness/<id>.json` 与 bars）；通过才 `promoteCandidate`，失败标 `rejected` + 原因，审计执行失败不晋级、下轮重试。`promoteCandidate` 自己再校验 `robustness.passed===true` 且审计 artifactHash 与落地权重/tuning 一致——单窗口 9 笔再也到不了 champion。已安装 runtime 真实执行审计脚本成功（exit 0），对首次 champion 的审计返回 `passed:false`（均值 −211.44U/窗、4/12、p=.968、BH=0）。首次 champion 仍按 `weak_robustness_keep_on_probation` 保留观察（上线后 9 笔、胜率 67%、笔均 +1.35U、回撤 0.10%，未触发回滚），不追认稳定 edge；未来候选无法再走单窗口路径。
+
+**五、贡献归因在真实运行时落地。** 13:09:11Z ARXUSDT 新平仓带 8 条 `contributions`、`attribution` 4 条对齐/非对齐项、`contributors=['trend','capital','breakout','yuanshi']`，`notional/ensemble` 同存；1.0.96 后新开的 ALLOUSDT 影子仓也带 8 条贡献。截至 13:32Z journal 67 笔中只有这 1 笔贡献平仓，尚未满足 ≥3 笔/单策略≥5 的调权门槛，所以还没有"真实贡献候选"；这不是链路失败，旧 66 笔不冒充贡献学习。等下一批平仓自动累计。
+
+**六、运行时与交付。** `runtime-manifest` 从 7 项增至 **9 项**（one-gate、audit-classic-robustness 加入必需脚本），构建/安装校验通过；ONE worker 从已安装 runtime 启动（1.0.97，PID 46392），不再复用旧 repo 进程；一致性 `/evolution/consistency/tick` 通过；安装器沿用旧进程检测/半成品清理/产物校验。1.0.97 资产：exe 116,274,542 / `16288990485855C1C4BF9856C88A64E6029676BA0D084D7B6D325E8A375571BE`；blockmap 121,986；releaseDate 13:28:37Z。
+
+这一版没有新增收益承诺，反而让自动训练更难晋级：r6/r7 被拒、r5 留着、经典新候选必须先过 12 窗口审计、类平衡继续不上线。**"全部修复"不是把所有门都打开，而是把测试、split、门控、覆盖语义和运行时清单里每一个会说谎的地方修到不再说谎；该拒绝的继续拒绝，该等的真实数据继续等。**
+
 ## 附录 A：术语
 
 - **ONE / YUANSHI-ONE**：当前唯一活跃的元始模型（FullMarketNetV3 ALL），输出方向概率与净收益期望。

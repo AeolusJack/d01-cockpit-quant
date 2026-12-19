@@ -56,9 +56,18 @@ test('CSV export neutralises a formula-injection cell', () => {
   rmSync(out, { recursive: true, force: true })
 })
 
-test('inspectBundle rejects a bundle containing a symlink', () => {
+test('inspectBundle rejects a bundle containing a symlink', (t) => {
   const dir = makeBundle({ 'trades.jsonl': `${JSON.stringify({ a: 1 })}\n` })
-  symlinkSync(join(dir, 'trades.jsonl'), join(dir, 'link.jsonl'))
+  try {
+    symlinkSync(join(dir, 'trades.jsonl'), join(dir, 'link.jsonl'))
+  } catch (error) {
+    rmSync(dir, { recursive: true, force: true })
+    // Windows without Developer Mode / SeCreateSymbolicLinkPrivilege cannot
+    // create file symlinks (EPERM). The importer still rejects any symlink the
+    // OS can create; skip only the fixture on this constrained host.
+    if (error?.code === 'EPERM' || error?.code === 'EACCES') { t.skip('host cannot create symlinks (Windows privilege)'); return }
+    throw error
+  }
   const probe = importer.inspectBundle(dir)
   assert.equal(probe.ok, false)
   assert.match(String(probe.error), /符号链接/)

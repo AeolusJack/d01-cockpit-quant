@@ -35,7 +35,7 @@ try {
   await mkdir(join(root, 'runtime', 'scripts'), { recursive: true })
   await copyFile(join(repo, 'scripts', 'yuanshi-macro-train.mjs'), join(root, 'runtime', 'scripts', 'yuanshi-macro-train.mjs'))
   // YUANSHI-ONE single-model continuous evolution: worker + control library + core.
-  const runtimeScripts = ['one-core.mjs', 'one-evolve.mjs', 'yuanshi-one.mjs', 'self-evolve.mjs', 'rollback-monitor.mjs', 'rollback-rules.mjs', 'consistency-check.mjs']
+const runtimeScripts = ['one-core.mjs', 'one-evolve.mjs', 'one-gate.mjs', 'yuanshi-one.mjs', 'self-evolve.mjs', 'rollback-monitor.mjs', 'rollback-rules.mjs', 'consistency-check.mjs', 'audit-classic-robustness.mjs']
   for (const name of runtimeScripts) {
     await copyFile(join(repo, 'scripts', name), join(root, 'runtime', 'scripts', name))
   }

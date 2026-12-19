@@ -249,17 +249,23 @@ test('perpBars (fullmarket paper): fresh collector snapshot → okx-swap live, s
   ] }))
   resetFullmarketCacheForTests()
   // paper (venue not live): our temp state defaults to paper/okx
+  // The snapshot reader in perpBars uses the real wall clock, so refresh the
+  // synthetic snapshot to "now" for this integration check (the earlier fixture
+  // was pinned to SLOT4 and became stale as soon as the wall clock moved on).
+  const wallSlot = Math.floor(Date.now() / HOUR) * HOUR
+  writeFileSync(join(LIVE_DIR, 'bars', 'AAATESTUSDT.npz'), npzBars(Array.from({ length: 80 }, (_, i) => wallSlot - 79 * HOUR + i * HOUR), barClose(1000)))
   const rows = await bars.perpBars('AAATESTUSDT', '1h', 300)
   assert.equal(rows.length, 80)
   assert.equal(rows.at(-1)[6].source, 'okx-swap')
   assert.equal(rows.at(-1)[6].origin, 'fullmarket-live-data')
   const def = { key: 'AAATESTUSDT', symbol: 'AAATESTUSDT', market: 'crypto', kind: 'perp' }
   assert.equal(bars.qualityOf(def), 'live')
-  const ev = barEvidence(def, rows.at(-1), bars.qualityOf(def), SLOT4 + 10 * 60_000)
+  const wallNow = wallSlot + 10 * 60_000
+  const ev = barEvidence(def, rows.at(-1), bars.qualityOf(def), wallNow)
   assert.equal(ev.source, 'okx-swap')
   assert.equal(ev.quality, 'live')
   assert.equal(ev.reason, null)
-  assert.equal(usableMark({ dataQuality: ev.quality, price: rows.at(-1)[4], evidence: ev }, { live: false }, SLOT4 + 10 * 60_000), true)
+  assert.equal(usableMark({ dataQuality: ev.quality, price: rows.at(-1)[4], evidence: ev }, { live: false }, wallNow), true)
   // a daily Tencent fallback row (no verified contract source) is still degraded & unusable — never passed off as 1h live
   const usDaily = [SLOT4 - 10 * HOUR, 100, 101, 99, 100.5, 1000]
   const evDaily = barEvidence({ key: 'AAPLUSDT', market: 'us' }, usDaily, 'live', SLOT4 + 10 * 60_000)

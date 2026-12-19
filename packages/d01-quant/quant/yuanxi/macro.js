@@ -926,7 +926,11 @@ export function macroStatusView({ cfg = {}, defs = [], now = Date.now(), snapsho
       row.down = 1 - cal.pct
       row.confidence = cal.conf
       row.highConf = cal.high
-      row.valid = cal.high
+      // `valid` keeps its original meaning: "this row has a raw model forecast
+      // / is covered". Calibration changes the RELATIVE direction/tradability;
+      // it must not turn a covered forecast into an invalid row (that broke
+      // coverage consumers, e.g. full-market 172-symbol pool assertions and
+      // UI counts). Tradable high-confidence is `highConf` + `lowConfidence`.
       row.reason = cal.high ? null : 'low_confidence'
       row.lowConfidence = !cal.high
       row.lowConfDirection = cal.high ? null : cal.dir

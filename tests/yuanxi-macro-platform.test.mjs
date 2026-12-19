@@ -632,7 +632,14 @@ test('deployMacro writes deploy.json from report and starts fake live; re-deploy
   assert.equal(onDisk.version, 'ys-macro-test')
   // live argv (documented live.py flags only)
   const argv = readJson(join(p.liveDir, 'argv.json'))
-  assert.deepEqual(argv, ['--state-dir', root, '--days', '7', '--interval', '30', '--warmup-days', '14', '--evolve-every', '24', '--min-experience', '24', '--device', 'cuda'])
+  // Current live loop is `--loop` (v3/fullmarket) with explicit ckpt/data-dir/
+  // threshold args; the old v1 argv (--days/--interval/--warmup-days/...) is
+  // obsolete. Assert the documented current flags are actually passed.
+  assert.ok(argv.includes('--loop'), 'live loop flag')
+  assert.equal(argv[argv.indexOf('--state-dir') + 1], root)
+  assert.equal(argv[argv.indexOf('--ckpt') + 1], 'models/model.pt')
+  assert.equal(argv[argv.indexOf('--threshold') + 1], '0.0712')
+  assert.ok(argv.includes('--days') && argv.includes('--interval'))
   const liveRun = readJson(p.liveRun)
   assert.equal(liveRun.pid, dep.live.pid)
   assert.equal(liveRun.liveScript, live)
@@ -655,7 +662,7 @@ test('deployMacro writes deploy.json from report and starts fake live; re-deploy
   assert.equal(again.deploy.threshold, 0.12)
   assert.equal(again.deploy.days, 3)
   await sleep(80)
-  assert.equal(readJson(join(p.liveDir, 'argv.json'))[3], '7', 'no respawn: the running loop keeps its original --days 7 argv')
+  assert.deepEqual(readJson(join(p.liveDir, 'argv.json')), argv, 'no respawn: the running loop keeps its original argv')
   assert.equal(readJson(p.liveRun).pid, dep.live.pid)
 
   // live-start while running -> already_running
@@ -688,7 +695,9 @@ test('deployMacro writes deploy.json from report and starts fake live; re-deploy
   assert.ok(restarted.pid > 0 && restarted.pid !== dep.live.pid)
   trackedPids.push(restarted.pid)
   await sleep(250)
-  assert.equal(readJson(join(p.liveDir, 'argv.json'))[3], '2')
+  const restartedArgv = readJson(join(p.liveDir, 'argv.json'))
+  assert.ok(restartedArgv.includes('--loop'))
+  assert.equal(restartedArgv[restartedArgv.indexOf('--days') + 1], '2')
   assert.equal(readMacroStatus(root).liveRunning, true)
   assert.equal(readMacroStatus(root).deploy.days, 3, 'deploy metadata unchanged by live-start')
 
@@ -766,7 +775,7 @@ test('finetuneMacro runs fake live.py --finetune-once and returns the last evolu
   // resolveLiveScript: explicit override wins; otherwise default candidates are searched
   assert.equal(resolveLiveScript({ env: { YUANSHI_MACRO_LIVE: join(ROOT, 'x-live.py') } }), join(ROOT, 'x-live.py'))
   const autoLive = resolveLiveScript({ env: {} })
-  assert.equal(autoLive === null || autoLive.endsWith('live.py'), true, 'auto-discovery returns live.py or null (never throws)')
+  assert.equal(autoLive === null || /live(?:_v3)?\.py$/.test(autoLive), true, 'auto-discovery returns live.py/live_v3.py or null (never throws)')
 })
 
 test('CLI: deploy/live-status/live-stop/undeploy round-trip with JSON output', async () => {
@@ -868,6 +877,7 @@ test('deployMacro({version}) manual deploy/rollback: named checkpoint, preserve 
   await sleep(260)
   assert.equal(starts(), 1)
   assert.equal(isPidAlive(pid), true)
+  const initialArgv = readJson(join(p.liveDir, 'argv.json'))
   // make the existing deploy carry distinctive fields that a version switch MUST preserve
   const cur = readJson(p.deploy)
   writeJson(p.deploy, {
@@ -900,7 +910,7 @@ test('deployMacro({version}) manual deploy/rollback: named checkpoint, preserve 
   assert.equal(starts(), 1, 'deploying/rolling back a version MUST NOT restart the running live loop')
   assert.equal(isPidAlive(pid), true)
   assert.equal(readJson(p.liveRun).pid, pid)
-  assert.equal(readJson(join(p.liveDir, 'argv.json'))[3], '7', 'the running loop keeps its original argv; the new version takes effect on the next live boundary')
+  assert.deepEqual(readJson(join(p.liveDir, 'argv.json')), initialArgv, 'the running loop keeps its original argv; the new version takes effect on the next live boundary')
   // status view: named checkpoint listed and active
   const stNamed = readMacroStatus(root)
   assert.equal(stNamed.deploy.version, NAMED)

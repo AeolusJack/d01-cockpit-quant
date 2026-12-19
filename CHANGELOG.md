@@ -1,3 +1,13 @@
+# 1.0.97
+
+- **全量回归清零**：1.0.96 的 38 项失败→ **750 tests / 749 pass / 1 skipped / 0 fail**。删 31 项 1.0.89 起已删除旧 UI 布局测试，新增 ONE-only 契约测试；修 7 项：宏模型校准不再覆写 row.valid（172 覆盖语义）、fullmarket-paper-data 快照改墙钟（不再跨 2h 变 stale）、macro-platform 按当前 --loop live argv/live_v3、order-settlement 按累计成交 fillsInferred fallback、import-export 无 symlink 权限仅 skip。
+- **ONE 训练 split 修复**：v3_data 显式传 FMD.TRAIN_END/VAL_START/VAL_END/TEST_START 给 build_dataset（之前默认参数定义时绑定，--train-end/--val-start 覆盖无效），test_one_split.py 3 项；默认改 7 天滚动 holdout（r6 1天 860行/60hc 被拒；r7 7天 13,244行/2,180hc，still rejected），r5 保持 active，next 14:01Z。
+- **ONE 门控加固**：scripts/one-gate.mjs 纯模块；旧门控会放行 9/10 类平衡候选；新增 highConf 同批 alwaysDown Δacc≥0.1pp 且 95%CI 下界>0、overall Δacc CI 下界>0、扣费 net 相对 alwaysDown 容差 0.02pp、相对 active 不退化（overall/hc ≤1pp、net ≤0.05pp）；one_train ONE_RESULT 透出 overallEdge/highConfEdge/split；r6/r7 被拒；one-gate 4 项 + recovery 2 项。
+- **经典硬门控**：validation-robustness.robustnessGate（≥8窗/均值>0/门控通过率≥50%/p<.05/BH≥1）+ promoteCandidate 强制 robustness.passed & artifactHash；autoEvolveClassic 单窗口通过后跑 12 窗口审计（子进程/state/robustness/<id>.json），失败 rejected、网络错误不晋级；runtime 9 脚本含 audit-classic-robustness；已安装 runtime 实跑审计 exit0，对首 champion 返回 passed:false（-211.44U/窗、4/12、p=.968、BH=0）；首 champion 继续 probation，不追认 edge。
+- **真实贡献**：13:09 ARX 新平仓 contributions 8/attribution 4 项/contributors trend,capital,breakout,yuanshi；ALLO 新仓 8 贡献；截至 13:32 journal 67 仅1笔贡献平仓，未达 ≥3笔/单策略≥5 调权门槛，暂无真实贡献候选（不冒充）。
+- 工程：runtime-manifest 9 项；已安装 worker 从 runtime 启动（PID 46392）；一致性 ok；回滚 classic holding+weak evidence、ONE collecting；实盘 tickError null、10 仓。
+- 资产 exe 116,274,542 / 16288990…71BE；blockmap 121,986 / C2B6F347…8E352；桌面/下载 1.0.97；论文补记 1.0.97；完整见 docs/RELEASE-NOTES-v1.0.97.md。
+
 # 1.0.96
 
 - **策略贡献归因**：`attribution.js`；engine→update.contributions/ensemble→paper position/trade attribution→autotrain journal→runPaper真实贡献→evaluateCandidate归因覆盖≥60%门控；`evolveFromJournal`按贡献方向×成交方向×扣费净收益/名义做相对归因，九类权重差异化小步调整（样本<5不调；±8%/0.65–1.58；legacy fallback）；4/4测试。1.0.96刚上线、journal 62笔旧格式，新平仓后生效。
@@ -12,7 +22,7 @@
 - **实盘「仓位与资金目标」模式**：实盘账户与持仓里重做仓位拨盘，输入 目标资金利用率 / 持仓数量（不限或1–20）/ 单笔保证金范围（U）→ 自动解出并写入 sizing/risk/balance 全部相关拨盘；实时预览、不可行时拒绝并给出可达上限；`POST /d01/api/plan/goal`（dryRun 预览）。实测权益5.77U：占用12.3%→36.2%→**48.5%**（已用保证金2.795U、10笔，目标50%），新增META约0.72U保证金/7.16U名义；tickError:null/health running/reconcile remote10。目标模式单笔名义上限300%权益（使~1U保证金单笔可过OKX 0.01张最小合约；旧手动仍50%）；总名义硬限5×权益、maxPositions20、maxHeat25%、组合名义500%、侧集中度100%、净敞口300%、市场配额100%；不改杠杆/止损止盈/熔断/强制/已有持仓。求解器 `quant/goal-preset.js`；新测试 `goal-preset` 覆盖50%/25%/~1U三笔/上限拒绝/60%拒绝/L5可行/接线。
 - **文案去AI味**：去掉「用人话/普通人话/说人话/摆烂/内心独白/全市场学生/模拟考/不偷看未来」等可见文案；元始模型说明改为产品语言；决策链解释改“可核查输入/输出/归因记录”；自进化页去掉“不因相反直接摆烂”；ensemble理由改“按加权胜方缩仓执行”。源码+built bundle已更新。
 - **测试**：goal-preset + quant-view-isolation + portfolio + paper + ensemble-selfevolve + recovery-evolve + world + macro-calibration + macro-forecast-ui-values + yuanxi-one + risk-controls = **54/54** 通过；全量未重跑。
-- 论文补记（1.0.95 资金目标模式）；截图65/66；资产 exe 116,256,049 / 11752B2E…C75E；桌面/下载1.0.95。
+- 论文补记（1.0.95 资金目标模式）；截图65/66；资产 exe 116,222,279 / 11752B2E…C75E；桌面/下载1.0.95。
 - **1.0.64 · 运行控制修复 + 实时“模型决策链·思维链” + 数据生命周期治理（2026-12-18 19:44 本地）**：①修 `run.goalLine` 占位符（DSH `t()` 不插值：`{{}}`/`{}` 都曾原样显示 → 显式 replace；实测 `目标 止盈 999% · 止损 50% · 周期 168h`）；运行控制重排 grid 对齐、`?` 只留标签旁、值右对齐等宽；实时 elapsed（startedAt+秒表+serverNow 校准）、5s 轮询 `tick:false`、切页/visibility/操作后即刷、旧响应丢弃、`更新于 HH:mm:ss`；**手动平仓 `trades` 修复**（`/close` running +1；首 tick `syncTrades` 回填历史：实测 `trades=1, opens=2, positions=1`）；策略轨迹默认 50 条上限；`UI-REVIEW.md`。②**实时模型决策链/思维链**：`GET /yuanxi/decision-trace`（五段：输入/模型/仲裁/风控计划/执行输出；真实来源；legacy 不编造；无 attention/无 LLM 内心独白/无三分类不伪造；ring ≤300/24h 仅摘要、meta 不落全量）；元始页「模型决策链 · 实时思维链」卡：选标的、5s、五步、只读 JSON、最近 20 ring、空/失败/无覆盖/历史单/冷却/拒单等 action/reason；截图 33/34；`MODEL-TRACE.md`。③**数据生命周期**：审计 memory.db 26MB+WAL、market.snapshot 1,229 行/23.6MB（~39MB/天）；5min/状态变化采样；hot/warm/cold、rollup、jsonl.gz、TTL（有 rollup 才删高频）、150MB 预算、备份/恢复、自动调度、存储摘要卡；默认 state 19:24 已 apply（execution 29、world 56 归档不丢、rollup 2 天、备份 32.8MB；关键数据未动）；`DATA-RETENTION.md`。④**memory_lineage 膨胀根因修复**：5 行 76MB + WAL 74MB（`{...existing.meta}` spread JSON 字符串→字符映射写放大）；`parseLineageMeta` 先 parse + 还原旧映射；修复默认 DB 116MB→32.5MB、WAL→0；回归 3/3；备份 `lineage-repair-20261218T113637Z` 保留。⑤默认实盘未切（legacy/旧 full 4 币+16 classic、AMZN 0.03@260.18 10x、旧 loop 40192、下一 20:00 旧 full）；未 activate 新模型。测试：全量 Node **614/613/1**（旧 symlink）、目标 72/72、lineage 3/3、Python 209；bundle up to date。详见 `docs/RELEASE-NOTES-v1.0.92.md`、`DATA-RETENTION.md`、`MODEL-TRACE.md`、`UI-REVIEW.md`。
 # 1.0.63
 
