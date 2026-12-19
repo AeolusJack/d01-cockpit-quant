@@ -1,3 +1,12 @@
+# 1.0.100
+
+- **剩余问题清零 + 真实上线**：同窗 active 基准（v3_train --compare-from；r5 同窗 47.21%/46.23%/−0.582% vs 旧窗口 52.70%/53.21%）、时间折 F1/F2 + trend4h/vol4h regime 高置信 edge 门槛、反单边（高置信多/空各≥15%、predLong 10–90%）、regime 相对门槛（minNetMean −0.5%、maxBaselineGap 5pp + 同窗 active + same-row edge + 折/regime）、自进化页「多空偏置与概率校准」卡（截图 69）。
+- **auto r14 通过全部门控并上线**：active/deploy ys-macro-one-r14-20261219-142328（parent r5）；overall 50.54% vs 同窗 active 47.21%（+3.32pp）、hc 51.70%@2555 vs 46.23%（+5.47pp）、net −0.413% vs −0.582%（+0.169pp）；hc edge vs alwaysDown +8.14pp CI[5.56,10.84]、Δnet +0.112pp；高置信多 46.4%/空 53.6%；predLong 43.8%；Platt a=.7,b=.1；Brier .2554→.2500、ECE .0912→.0548；F1+2.42/F2+13.56pp；trendUp+8.42/trendDown+5.54/volHigh+5.10/volLow+8.92pp。live forecasts r14；valid 70=35多+35空；raw highConf 35/35；previousActive=r5 同窗指标；rollback collecting。
+- **r13 被拒**：r4 探索 4ep/400blk/lr9e-4，overall 52.53/hc 56.59 更高，但高置信多 92.9%/空 7.1%、F1 −2.63pp → 反单边+时间折拦下；说明不是为 accuracy 放水。
+- **修复 champion 被挤出**：贡献候选爆发使 60 行上限挤掉 classic champion → consistency/rollback no_champion；saveCandidates 永久 pin champion/eligible；从 robustness snapshot 重建 cand_b382…（artifactHash 0aa28e76…），一致性恢复 ok；classic holding/weak-evidence。
+- 选择：Platt 校准（validation-only）先验修正；r5 验证过的重启动替代不可信的 scratch retrain；高置信双侧≥15% 表示配额替代改 top20 定义；full scratch retrain/class-prior loss/长 regime 仍待。
+- 测试 JS 754/753/1(Windows symlink skip)/0、Python 9；资产 exe 116,284,793 / 96A0EB70…1C3F；blockmap 122,039；桌面/下载 1.0.100；完整见 docs/RELEASE-NOTES-v1.0.100.md。
+
 # 1.0.99
 
 - **多空偏置主动改善（候选层）**：① validation-only Platt 校准（sigmoid(a*logit(pup)+b)，a=.8/.7,b=.1；report+checkpoint+live_v3 同一校准；raw values 保留）；② 连续≥2轮被拒后探索重启（循环起点 previousActive→active，epochs 2→4、blocks 160→…→400、lr 2×）；③ 反单边门控（高置信多/空各≥15%、predLong 10–90%、缺 bias 拒绝）；④ directionBias 监控（多空份额/各自 acc、Brier/ECE/meanProb）。

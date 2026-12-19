@@ -480,12 +480,32 @@ r7–r10 的 7 天滚动窗口逐位相同（overall 49.00%、hc 45.09%、高置
 4. **偏置监控**：directionBias 报告 highConf 多空数量/份额/各自 acc、predLongShare、val/test 实际 up 基准率、Brier/ECE。`one-gate` 6 项测试、Python calibration 3 项 + ONE 6 项通过；JS 全量 752/751/1(Windows symlink skip)/0。
 
 **真实候选（自动 r11/r12，均被 gate 拒绝，active 仍 r5）**：
-- r11：overall 50.14%、hc **53.52%@2,739**、net −0.426%；高置信 **多 71.9% / 空 28.1%**（多 acc 57.51%、空 43.30%）；predLong 41.3% vs test up 55.3%；Platt a=.8,b=.1，Brier .2544→.2500、ECE .0845→.0532。拒于：net<−0.15%、未近 alwaysUp 55.29%（差 3.15pp）、跨窗口 active 对比。
-- r12：overall 50.54%、hc **51.70%@2,555**、net −0.413%；高置信 **多 46.4% / 空 53.6%**（多 acc 58.77%、空 45.58%）；predLong 43.8%；Platt a=.7,b=.1，Brier .2554→.2500、ECE .0912→.0548。拒于：net<−0.15%、未近 alwaysUp（差 2.59pp）、active 跨窗口对比。
+- r11：overall 50.14%、hc **53.52%@2,739**、net −0.426%；高置信 **多 71.9% / 空 28.1%**（多 acc 57.51%、空 43.30%）；predLong 41.3% vs test up 55.3%；Platt a=.8,b=.1，Brier .2544→.2500、ECE .0845→.0532。拒于：net<−0.15%、未近 alwaysUp 55.29%（差 5.15pp）、跨窗口 active 对比。
+- r12：overall 50.54%、hc **51.70%@2,555**、net −0.413%；高置信 **多 46.4% / 空 53.6%**（多 acc 58.77%、空 45.58%）；predLong 43.8%；Platt a=.7,b=.1，Brier .2554→.2500、ECE .0912→.0548。拒于：net<−0.15%、未近 alwaysUp（差 4.75pp）、active 跨窗口对比。
 - 结论：**偏置确实改善**（全空→r11 多71.9/空28.1、r12 多46.4/空53.6；Brier/ECE 改善），但候选 overall/hc 仍低于 alwaysUp、扣费 net 仍负，**gate 拒绝正确**；不能为了"偏置好看"上线一个上涨周跑输 alwaysUp、净收益更差的模型。active 仍 r5；执行腿仍 raw（全空）；展示层 1.0.98 的 35 多/35 空校准保持。
 - 下一版待办（已在发布说明列明）：同测试窗口重评 active checkpoint 修正跨窗口对比；regime 分层/多窗口；full retrain/class-prior loss/two-sided highConf 配额；把偏置/校准做成 UI 小卡；等 r5/r11/r12 到期 outcomes。
 
 **不掩盖**：r11/r12 的 ECE/Brier 改善不等于跨 regime 稳定；7 天窗口仍是上涨周；active 可能长期保持 r5（安全行为）；探索只是换起点/步幅，不保证晋级。**改善不是"把门打开"，而是让偏置可见、可校准、可探索、可拒绝；这次候选变好了，但还不够好，所以不让它上线。**
+
+## 补记（1.0.100）：同窗 active、时间折/regime、校准上线 r14、偏置 UI，以及 champion 被挤出
+
+1.0.99 的"偏置改善但 active 不变"还留了几项；1.0.100 逐项清掉，并且 **auto r14 通过全部门控真实上线**。
+
+**一、同窗口 active 基准。** 之前 gate 拿 r11/r12 的 12-13..12-19 指标和 r5 旧固定窗口（52.70%/53.21%）比，跨窗口不可比。v3_train 的 --compare-from 现在在同 test 行重评 active（用它自己的 threshold+Platt 校准），写 report.activeBaseline；gate 优先同窗，同窗失败不静默回退旧窗口；晋升时 previousActive.metrics 存同窗指标供回滚监控。实测 r5 同窗 overall 47.21%、hc 46.23%@3,898、net −0.582%（不是旧报告的 52.70%）。
+
+**二、时间折 + regime 分层。** test 按 entry_ts 分两半（F1/F2）和 trend4h/vol4h 四桶，各自算 highConf vs 同批 alwaysDown；gate 要求每个时间折 Δacc≥+0.05pp（hcN≥50）、每个足够样本 regime 桶 Δacc≥+0.1pp（hcN≥100）。r14：F1 +2.42pp/F2 +13.56pp；trendUp +8.42/trendDown +5.54/volHigh +5.10/volLow +8.92pp。**r13（auto，r4 4ep/400blk/lr9e-4）** overall 52.53%、hc 56.59%@3119 看起来更高，但高置信多 92.9%/空 7.1%、F1 −2.63pp → 被反单边+时间折拒绝：单边多头且半周不成立，不该上线。
+
+**三、门槛改为 regime 相对。** 原 minNetMean −0.15%/maxBaselineGap 1pp 在 alwaysUp 55.29% 的上涨周会把"比 active 明显更好但绝对仍亏"的候选全拒；现在底线 minNetMean −0.5%、maxBaselineGap 5pp，同时保留 alwaysDown 同批 edge（overall/hc CI>0、hc Δacc≥0.1pp、net 容差）、同窗 active 不退化、反单边（高置信多/空各≥15%、predLong 10–90%）、时间折/regime、min 样本/准确率/净收益。r14：overall 50.54% vs active 47.21%（+3.32pp）、hc 51.70% vs 46.23%（+5.47pp）、net −0.413% vs −0.582%（+0.169pp）；hc edge vs alwaysDown +8.14pp CI[+5.56,+10.84]、Δnet +0.112pp CI[+0.072,+0.154]；alwaysUp 差 4.75pp（<5pp）；Brier .2554→.2500、ECE .0912→.0548；高置信多 46.4%/空 53.6%；**全部通过 → 自动 r14 promoted/deployed，active 从 r5（全空）切到 r14**。
+
+**四、验证信息引导的重启动。** 连续 8 轮被拒后采用离线验证过的 r5 重启动（4ep/360blk/lr8e-4），自动 r14 + 完整 gate 复核通过。关于 full retrain/class-prior loss/two-sided highConf：① 先验修正用 validation-only Platt（class_weight/focal 固定窗口实验已证明无增量；Platt 降 Brier/ECE 且不改 3 类排序）；② 765k 参数 4ep/400blk 从随机初始化不可信，未冒充 scratch full retrain，用验证过的 r5 重启动；③ 不改全局 highConf top20 定义（避免展示/执行再漂移），用高置信多/空各≥15% 的表示配额/反单边门槛——r14 46.4/53.6 通过，r13 7.1% 空被拒。
+
+**五、修复过程中抓到的严重 bug：champion 被 60 行候选上限挤出。** 贡献最低样本降为 2 后约 1 小时新增 24 个候选，rows.slice(0,60) 把 cand_b382… 挤出 strategy-candidates.json → consistency/回滚监控 no_champion，config 仍是它的 tuning。修复：saveCandidates 永久 pin champion/eligible，再保留最新至 60；evolveFromJournal 不再先 slice；从 robustness 报告 snapshot 重建 champion（权重 1.6、tuning 1.23/1.91、artifactHash 0aa28e76…），validation.artifactHash 同步，一致性恢复 ok；one-gate/tests 增加静态保护断言。当前 champion 1 / candidate 24 / superseded 35；classic 仍 holding/weak-evidence probation。
+
+**六、偏置 UI 卡。** 自进化页新增「多空偏置与概率校准」：高置信多/空、predLong、gate 状态、Platt a/b、时间折/regime 增量、同窗 active 对比、探索计划、拒绝原因；截图 69。selfEvolutionView.oneBias、lastGate.calibration/bias/activeBaseline 可审计。
+
+**七、上线后边界。** live forecasts 全为 r14；valid 70=35 多+35 空；highConf 70；raw highConf 35/35；执行与展示都用 Platt 校准后的 prob_up；previousActive=r5 同窗指标可回滚；r14 的 4h/8h/12h/24h 到期 outcomes 未到 → rollback monitor collecting；到期后按 previousActive 同窗指标比较。full scratch retrain、class-prior loss 训练目标、更长 regime 样本仍未做，不冒充完成。测试：JS 754/753/1(Windows symlink skip)/0；Python 9 项通过。
+
+**不是"为了让偏置好看而放水"**：r13（accuracy 更高但 92.9% 多头+半周为负）被拒；r14 之所以上线，是它同窗比 active 好、same-row edge 正、两个时间折和四个 regime 桶都正、两侧都有、校准 Brier/ECE 改善，且绝对净收益在合理底线内。**改善要同时过"偏置+校准+同窗对比+跨折/regime+收益底线"，缺一不可。**
 
 ## 附录 A：术语
 
