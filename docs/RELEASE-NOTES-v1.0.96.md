@@ -75,3 +75,4 @@
 - 回滚监控已上线但未发生实际回滚；规则与回滚执行用 temp state + 注入测试覆盖；ONE 到期 outcomes 需等 4h/8h/12h/24h。
 - 未实现自动把"多窗口稳健性"作为未来 auto-promote 的硬门控（目前是 verdict/回滚监控弱证据标注 + 报告建议）；建议下一步把 `audit` 接入候选晋级前流程。
 - 全量 38 项已知失败未在本次修复（多为旧 UI 测试/环境，见 §6）。
+- 类别平衡实验的完整版报告（`docs/reports/one-class-balance-2026-12-19.md`，10 组候选 + r4 复评）还指出两个既有问题：`one_train.py` 的 `--train-end/--val-start/...` 覆盖不到 `FMD.build_dataset()`（默认参数在定义时绑定），实际按 dataset.py 默认切分（train≤2026-09-30、val=10 月、test=11-01..12-19 08:00Z；日志里的 trainEnd=12-17 不生效）；现有 `gateCandidate` 会放行 10 组中的 9 组（只看绝对值，不要求高置信相对 alwaysDown 增量/相对 active 不退化）。本轮未改这两处，建议作为后续门控/训练窗口修复项。r4 复评与 r4 原报告差 3e-5 acc（实时 evidence 状态变化），主对照以 r4 复评 52.7404% 为准；hc20 相对同批 alwaysDown 增量 r4/r5/多数候选均严格为 0。

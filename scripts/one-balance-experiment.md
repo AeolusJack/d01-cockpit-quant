@@ -51,7 +51,7 @@ cd C:\deepseek-harness\repos\d01-cockpit-quant
 损失只改 3 类头：`class_weight` = 加权 CE；`focal` = `-(1-p_t)^γ log p_t`；`class_weight_focal` = focal 再乘类别权重；
 net 头 `SmoothL1` 与方向指标公式不变。`config.classBalance` 记录 mode / counts / shares / weights / power / gamma / 公式。
 
-本轮扫的 5 组（同一 r4 warm-start、同一超参，唯一变量是损失）：
+本轮扫的 9 组类别平衡配置（同一 r4 warm-start、同一超参，唯一变量是损失；另加 1 组 legacy 长训对照）：
 
 | tag | 参数 |
 |---|---|
@@ -60,6 +60,11 @@ net 头 `SmoothL1` 与方向指标公式不变。`config.classBalance` 记录 mo
 | `bal-focal2` | `--class-balance focal --focal-gamma 2.0` |
 | `bal-cwf050g2` | `--class-balance class_weight_focal --class-weight-power 0.5 --focal-gamma 2.0` |
 | `bal-cwf100g2` | `--class-balance class_weight_focal --class-weight-power 1.0 --focal-gamma 2.0` |
+| `bal-cw025` | `--class-balance class_weight --class-weight-power 0.25` |
+| `bal-cw100cap12` | `--class-balance class_weight --class-weight-power 1.0 --class-weight-max 1.2` |
+| `bal-focal1` | `--class-balance focal --focal-gamma 1.0` |
+| `bal-cwf050g2-e3b300` | `--class-balance class_weight_focal --class-weight-power 0.5 --focal-gamma 2.0 --epochs 3 --max-train-blocks 300` |
+| `ctrl-none-e3b300`（legacy 长训对照） | `--class-balance none --epochs 3 --max-train-blocks 300` |
 
 单条命令模板：
 
@@ -75,7 +80,12 @@ net 头 `SmoothL1` 与方向指标公式不变。`config.classBalance` 记录 mo
 ```
 
 批量：`powershell.exe -NoProfile -ExecutionPolicy Bypass -File C:\deepseek-harness\repro\one-balance-20261219\run_candidates.ps1`
-（等价于对上面 5 组分别执行 `one_train.py`；输出在 `candidates\<tag>\<tag>_report.json` / `_ckpt.pt` / `train.*.log`）。
+（等价于对上面 10 组分别执行 `one_train.py`；输出在 `candidates\<tag>\<tag>_report.json` / `_ckpt.pt` / `train.*.log`）。
+只跑部分：追加 `-TagList 'bal-cw025,bal-cw050'`。
+
+同期对照：自动训练 worker 在 20:53 本地（12:53Z）从 r4 warm-start 产生了 `r5`（legacy none，1 epoch/100 blocks），报告在
+`C:\Users\peng\.dsh\d01-quant\state\yuanxi\one\candidates\round-005\one-r5_report.json`；该报告已带新版 eval 字段，
+可只读引用。本实验没有触发或修改它，也没有改 active/deploy/config。
 
 ## 3. 读结果
 
