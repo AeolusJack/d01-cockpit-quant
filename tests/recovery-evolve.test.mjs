@@ -64,6 +64,6 @@ test('wiring: recovery auto-orphan, paper-only not blocked, dual start clears st
   assert.match(index, /evolution: classicEvolutionStatus\(\)/)
   assert.match(index, /endpoint\('evolution\/classic'/)
   assert.match(engine, /source: venueInfo\(\)\.live \? 'live' : 'paper'/)
-  assert.match(engine, /recordAutotrain\(\{\s*\n\s*equity: shadow\.equity, closed: shadow\.events \?\? \[\], trades: current\.trades \?\? \[\],\s*\n\s*openPositions: shadow\.positions \?\? Object\.values\(current\.positions \?\? \{\}\), source: 'paper'/)
-  assert.match(engine, /events, positions: Object\.values\(current\.positions \?\? \{\}\), positionCount: Object\.keys\(current\.positions \?\? \{\}\)\.length/)
+  assert.match(engine, /recordAutotrain\(\{\s*\n\s*equity: shadow\.equity, closed: shadow\.events \?\? \[\], trades: shadow\.trades \?\? \[\],\s*\n\s*openPositions: shadow\.positions \?\? \[\], source: 'paper'/)
+  assert.match(engine, /events, positions: Object\.values\(current\.positions \?\? \{\}\), trades: current\.trades \?\? \[\], positionCount: Object\.keys\(current\.positions \?\? \{\}\)\.length/)
 })

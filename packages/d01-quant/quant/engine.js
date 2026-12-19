@@ -812,8 +812,13 @@ export async function runPaperShadowTick({ instruments = [], config = loadConfig
   // Shadow must use the same trend/hedge directions as the primary: override
   // modelUpdatePolicy's direction for stage-aligned (and hedge) rows; otherwise
   // the shadow could stay all-long when the primary has hedge shorts.
+  // runPaperShadowTick has no buildSnapshot-local `trendAlign`; rebuild the
+  // key→stage map from the already-evaluated instruments. (Undefined
+  // `trendAlign` here threw every shadow tick since 1.0.84: paper-parallel
+  // froze, dual.paper stayed 0 while autotrain showed live positions.)
+  const trendAlignByKey = new Map(instruments.filter(item => item.trendAlign).map(item => [item.key, item.trendAlign]))
   for (const update of updates) {
-    const t = trendAlign?.byKey?.[update.key]
+    const t = trendAlignByKey.get(update.key)
     if (!t) continue
     if (t.action === 'align') {
       update.direction = t.direction
@@ -860,7 +865,7 @@ export async function runPaperShadowTick({ instruments = [], config = loadConfig
     if (row.block) shadowBlocks.add(update.key)
   }
   for (const update of updates) {
-    const t = trendAlign?.byKey?.[update.key]
+    const t = trendAlignByKey.get(update.key)
     if (!t?.hedge) continue
     // hedge leg smaller unless balance already applied a hedge size multiplier
     if (sizing.exposureMultByKey[update.key] == null) {
@@ -927,7 +932,7 @@ export async function runPaperShadowTick({ instruments = [], config = loadConfig
   }
   if (events.length) noteTrades(events.length, 'paper')
   // Repair historical paper-shadow under-counts from its own ledger (monotonic, running only).
-  const paperSession = getSession('paper')
+  let paperSession = getSession('paper')
   if (paperSession.status === 'running' && paperSession.startedAt) {
       const closedThisRun = (current.trades ?? []).filter(trade => Number(trade?.closedAt ?? 0) >= Number(paperSession.startedAt)).length
       const partialThisRun = (current.trades ?? []).filter(trade => Number(trade?.closedAt ?? 0) >= Number(paperSession.startedAt) && ['risk-derisk', 'risk-lock'].includes(String(trade?.reason ?? ''))).length
@@ -951,7 +956,7 @@ export async function runPaperShadowTick({ instruments = [], config = loadConfig
       saveReview(review, 'paper')
     } catch { /* best effort */ }
   }
-  return { ran: true, key: 'paper', opened, closed: events.length, events, positions: Object.values(current.positions ?? {}), positionCount: Object.keys(current.positions ?? {}).length, equity: summary.equity, stopped, blockAll, entryThreshold }
+  return { ran: true, key: 'paper', opened, closed: events.length, events, positions: Object.values(current.positions ?? {}), trades: current.trades ?? [], positionCount: Object.keys(current.positions ?? {}).length, equity: summary.equity, stopped, blockAll, entryThreshold }
 }
 
 /**
@@ -1527,7 +1532,20 @@ async function buildSnapshot({ tick = false } = {}) {
     events = result.events
     current = result.state
     paper.saveState(current)
-    try { recordAutotrain({ equity: current.equity, closed: result.events ?? [], trades: current.trades ?? [], openPositions: Object.values(current.positions ?? {}), source: venueInfo().live ? 'live' : 'paper' }) } catch { /* 训练状态写入失败不影响交易 */ }
+    // Training progress/positions ARE the paper shadow in dual mode. The primary
+    // live call must never overwrite them with live positions/equity (if the
+    // shadow tick is skipped/throws, Training used to show live DOT/COIN/GOOGL/
+    // TAO as "训练持仓" while dual.paper showed 0). In dual, read the paper
+    // shadow ledger for this call; only live closes are journaled here.
+    try {
+      const trainingBook = dualCfg ? paper.loadState('paper') : current
+      recordAutotrain({
+        equity: dualCfg ? trainingBook.equity : current.equity,
+        closed: result.events ?? [], trades: dualCfg ? (trainingBook.trades ?? []) : (current.trades ?? []),
+        openPositions: dualCfg ? Object.values(trainingBook.positions ?? {}) : Object.values(current.positions ?? {}),
+        source: venueInfo().live ? 'live' : 'paper',
+      })
+    } catch { /* 训练状态写入失败不影响交易 */ }
     for (const trail of result.trails ?? []) {
       const trailAction = trail.mode === 'profit-lock' ? 'profit-lock' : trail.mode === 'breakeven' ? 'breakeven' : 'trail'
       const trailNote = trail.mode === 'profit-lock'
@@ -1708,8 +1726,8 @@ async function buildSnapshot({ tick = false } = {}) {
         // tracks; the primary live call earlier only records live closes.
         try {
           recordAutotrain({
-            equity: shadow.equity, closed: shadow.events ?? [], trades: current.trades ?? [],
-            openPositions: shadow.positions ?? Object.values(current.positions ?? {}), source: 'paper',
+            equity: shadow.equity, closed: shadow.events ?? [], trades: shadow.trades ?? [],
+            openPositions: shadow.positions ?? [], source: 'paper',
           })
         } catch { /* best effort */ }
       }

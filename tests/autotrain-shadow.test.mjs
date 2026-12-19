@@ -12,8 +12,8 @@ test('auto-train 训练持仓 is linked to the paper shadow: every shadow tick r
   const i = engine.indexOf('if (shadow?.ran) {')
   assert.ok(i > 0, 'shadow ran block present')
   const block = engine.slice(i, i + 1600)
-  assert.match(block, /equity: shadow\.equity, closed: shadow\.events \?\? \[\], trades: current\.trades \?\? \[\],/)
-  assert.match(block, /openPositions: shadow\.positions \?\? Object\.values\(current\.positions \?\? \{\}\), source: 'paper'/)
+  assert.match(block, /equity: shadow\.equity, closed: shadow\.events \?\? \[\], trades: shadow\.trades \?\? \[\],/)
+  assert.match(block, /openPositions: shadow\.positions \?\? \[\], source: 'paper'/)
   assert.doesNotMatch(block, /if \(Array\.isArray\(shadow\.events\) && shadow\.events\.length\)/)
 })
 

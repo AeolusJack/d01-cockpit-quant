@@ -6250,6 +6250,13 @@ function TacticalPanel({ state, t, compact = false }) {
       const journal = [...(train?.journal ?? [])].reverse()
       const side = value => value === 'long' ? '多' : value === 'short' ? '空' : '—'
       const evo = train?.evolution ?? null
+      // Fixed, shared column templates so header and rows align exactly; header
+      // cells use the same alignment as their value cells, and both tables
+      // scroll horizontally as a unit on narrow windows (no misaligned headers).
+      const posCols = 'minmax(96px, 1.25fr) 40px 82px 78px 86px 86px 82px 104px minmax(120px, 1.3fr)'
+      const posAligns = ['left', 'center', 'right', 'right', 'right', 'right', 'right', 'right', 'left']
+      const journalCols = '86px minmax(96px, 1.1fr) 40px 82px 82px 74px 86px minmax(100px, 1fr)'
+      const journalAligns = ['left', 'left', 'center', 'right', 'right', 'right', 'right', 'left']
       return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
         h('div', { 'data-training-scope': 'true', style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 9.5, color: MUTED } },
           onBack ? h('button', { type: 'button', 'data-back-to-desk': 'true', onClick: onBack, style: { fontSize: 10, fontWeight: 650, padding: '3px 10px', borderRadius: 6, border: `1px solid ${BRAND}`, background: 'transparent', color: BRAND, cursor: 'pointer' } }, '← 返回运行台') : null,
@@ -6271,40 +6278,40 @@ function TacticalPanel({ state, t, compact = false }) {
           !sessionRunning && train?.enabled ? h(Chip, { onClick: startSession, disabled: sessionBusy }, sessionBusy ? '启动中…' : '启动训练盘') : null,
           h('span', { style: { color: MUTED } }, sessionRunning ? '正在等趋势；候选出现“做多/做空”才会开仓。' : (train?.enabled ? '训练开关已开，但模拟盘停了；点左侧按钮恢复。' : '未开始训练。'))),
         h(Section, { title: '训练持仓', hint: `当前 ${positions.length} 笔；${shadowTraining ? '影子/模拟训练持仓 = 运行台双轨里的 paper shadow 同一批仓（paper-parallel 账本），不是 live 主轨仓位' : '训练模拟盘持仓'}；现价、止损、止盈、浮动盈亏实时刷新` },
-          positions.length ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 3, fontSize: 9 } },
-            h('div', { style: { display: 'grid', gridTemplateColumns: '1.1fr 34px 78px 66px 80px 80px 78px 92px 1.2fr', gap: 6, color: MUTED, fontSize: 8, padding: '0 4px' } },
-              ['标的', '方向', '开仓价', '数量', '止损', '止盈', '现价', '浮动盈亏', '开仓时间'].map(label => h('span', { key: label }, label))),
+          positions.length ? h('div', { 'data-training-positions': 'true', style: { display: 'flex', flexDirection: 'column', gap: 3, fontSize: 9, overflowX: 'auto', maxWidth: '100%' } },
+            h('div', { 'data-training-positions-header': 'true', style: { display: 'grid', gridTemplateColumns: posCols, gap: 6, minWidth: 920, color: MUTED, fontSize: 8, padding: '0 4px', boxSizing: 'border-box' } },
+              ['标的', '方向', '开仓价', '数量', '止损', '止盈', '现价', '浮动盈亏', '开仓时间'].map((label, index) => h('span', { key: label, style: { textAlign: posAligns[index], whiteSpace: 'nowrap' } }, label))),
             positions.map(position => {
               // Training positions are always paper-shadow/paper marks; never
               // overlay live primary data here (both tracks are independent).
               const live = {}
               const pnl = live.unrealised ?? position.unrealised
               const pnlPct = live.unrealisedPct ?? position.unrealisedPct
-              return h('div', { key: `${position.key}-${position.openedAt}`, style: { display: 'grid', gridTemplateColumns: '1.1fr 34px 78px 66px 80px 80px 78px 92px 1.2fr', gap: 6, padding: '4px 4px', borderTop: `1px solid ${LINE}`, alignItems: 'center' } },
-                h('span', { style: { fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, position.label ?? position.key ?? '—'),
-                h('span', { style: { color: position.side === 'long' ? UP : DOWN } }, side(position.side)),
-                h('span', { style: { fontVariantNumeric: 'tabular-nums', textAlign: 'right' } }, fmtPrice(position.entry)),
-                h('span', { style: { fontVariantNumeric: 'tabular-nums', textAlign: 'right' } }, Number(position.qty ?? 0).toLocaleString('en-US', { maximumFractionDigits: 4 })),
-                h('span', { style: { fontVariantNumeric: 'tabular-nums', textAlign: 'right' } }, (live.stop ?? position.stop) == null ? '—' : fmtPrice(live.stop ?? position.stop)),
-                h('span', { style: { fontVariantNumeric: 'tabular-nums', textAlign: 'right' } }, (live.takeProfit ?? position.takeProfit) == null ? '—' : fmtPrice(live.takeProfit ?? position.takeProfit)),
-                h('span', { style: { fontVariantNumeric: 'tabular-nums', textAlign: 'right' } }, fmtPrice(live.price ?? position.price ?? position.entry)),
-                h('span', { style: { fontVariantNumeric: 'tabular-nums', textAlign: 'right', color: pctColor(pnl), fontWeight: 600 } },
+              return h('div', { key: `${position.key}-${position.openedAt}`, 'data-training-position-row': 'true', style: { display: 'grid', gridTemplateColumns: posCols, gap: 6, minWidth: 920, padding: '4px 4px', borderTop: `1px solid ${LINE}`, alignItems: 'center', boxSizing: 'border-box' } },
+                h('span', { style: { fontWeight: 600, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', textAlign: 'left' } }, position.label ?? position.key ?? '—'),
+                h('span', { style: { color: position.side === 'long' ? UP : DOWN, textAlign: 'center', whiteSpace: 'nowrap' } }, side(position.side)),
+                h('span', { style: { fontVariantNumeric: 'tabular-nums', textAlign: 'right', whiteSpace: 'nowrap' } }, fmtPrice(position.entry)),
+                h('span', { style: { fontVariantNumeric: 'tabular-nums', textAlign: 'right', whiteSpace: 'nowrap' } }, Number(position.qty ?? 0).toLocaleString('en-US', { maximumFractionDigits: 4 })),
+                h('span', { style: { fontVariantNumeric: 'tabular-nums', textAlign: 'right', whiteSpace: 'nowrap' } }, (live.stop ?? position.stop) == null ? '—' : fmtPrice(live.stop ?? position.stop)),
+                h('span', { style: { fontVariantNumeric: 'tabular-nums', textAlign: 'right', whiteSpace: 'nowrap' } }, (live.takeProfit ?? position.takeProfit) == null ? '—' : fmtPrice(live.takeProfit ?? position.takeProfit)),
+                h('span', { style: { fontVariantNumeric: 'tabular-nums', textAlign: 'right', whiteSpace: 'nowrap' } }, fmtPrice(live.price ?? position.price ?? position.entry)),
+                h('span', { style: { fontVariantNumeric: 'tabular-nums', textAlign: 'right', color: pctColor(pnl), fontWeight: 600, whiteSpace: 'nowrap' } },
                   `${Number(pnl ?? 0) >= 0 ? '+' : ''}${fmtMoney(pnl ?? 0)}${pnlPct != null ? ` (${Number(pnlPct) >= 0 ? '+' : ''}${pnlPct}%)` : ''}`),
-                h('span', { style: { color: MUTED } }, position.openedAt ? new Date(position.openedAt).toLocaleString('zh-CN', { hour12: false }) : '—'))
+                h('span', { style: { color: MUTED, whiteSpace: 'nowrap', textAlign: 'left' } }, position.openedAt ? new Date(position.openedAt).toLocaleString('zh-CN', { hour12: false }) : '—'))
             }))
           : h('div', { style: { fontSize: 8.5, color: MUTED } }, sessionRunning ? '训练盘运行中，正在等趋势；上方候选出现“做多/做空”才会开仓。' : '模拟盘未运行，启动训练盘后才会开始观察/开仓。')),
         h(Section, { title: '训练成交明细', hint: '训练期间每次开仓/平仓、位置与盈亏；最新在上' },
-          journal.length ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 3, fontSize: 9 } },
-            h('div', { style: { display: 'grid', gridTemplateColumns: '88px 1.1fr 40px 82px 82px 70px 76px 1fr', gap: 5, color: MUTED, fontSize: 8, padding: '0 4px' } },
-              ['平仓时间', '标的', '方向', '开仓价', '平仓价', '数量', '净盈亏', '原因'].map(label => h('span', { key: label }, label))),
-            journal.slice(0, shown).map((trade, index) => h('div', { key: `${trade.at}-${index}`, style: { display: 'grid', gridTemplateColumns: '88px 1.1fr 40px 82px 82px 70px 76px 1fr', gap: 5, padding: '4px', borderTop: `1px solid ${LINE}`, alignItems: 'baseline' } },
+          journal.length ? h('div', { 'data-training-journal': 'true', style: { display: 'flex', flexDirection: 'column', gap: 3, fontSize: 9, overflowX: 'auto', maxWidth: '100%' } },
+            h('div', { 'data-training-journal-header': 'true', style: { display: 'grid', gridTemplateColumns: journalCols, gap: 5, minWidth: 880, color: MUTED, fontSize: 8, padding: '0 4px', boxSizing: 'border-box' } },
+              ['平仓时间', '标的', '方向', '开仓价', '平仓价', '数量', '净盈亏', '原因'].map((label, index) => h('span', { key: label, style: { textAlign: journalAligns[index], whiteSpace: 'nowrap' } }, label))),
+            journal.slice(0, shown).map((trade, index) => h('div', { key: `${trade.at}-${index}`, 'data-training-journal-row': 'true', style: { display: 'grid', gridTemplateColumns: journalCols, gap: 5, minWidth: 880, padding: '4px', borderTop: `1px solid ${LINE}`, alignItems: 'baseline', boxSizing: 'border-box' } },
               h('span', { style: { color: MUTED, fontVariantNumeric: 'tabular-nums' } }, trade.at ? new Date(trade.at).toLocaleString('zh-CN', { hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }) : '—'),
               h('span', { style: { fontWeight: 600 } }, trade.label ?? trade.key ?? '—'),
-              h('span', { style: { color: trade.side === 'long' ? UP : DOWN } }, side(trade.side)),
-              h('span', { style: { fontVariantNumeric: 'tabular-nums' } }, fmtPrice(trade.entry)),
-              h('span', { style: { fontVariantNumeric: 'tabular-nums' } }, fmtPrice(trade.exit)),
-              h('span', { style: { fontVariantNumeric: 'tabular-nums' } }, Number(trade.qty ?? 0).toFixed(4)),
-              h('span', { style: { color: Number(trade.pnl) >= 0 ? UP : DOWN, fontWeight: 600, fontVariantNumeric: 'tabular-nums' } }, `${Number(trade.pnl) >= 0 ? '+' : ''}${Number(trade.pnl ?? 0).toFixed(2)}`),
+              h('span', { style: { color: trade.side === 'long' ? UP : DOWN, textAlign: 'center', whiteSpace: 'nowrap' } }, side(trade.side)),
+              h('span', { style: { fontVariantNumeric: 'tabular-nums', textAlign: 'right', whiteSpace: 'nowrap' } }, fmtPrice(trade.entry)),
+              h('span', { style: { fontVariantNumeric: 'tabular-nums', textAlign: 'right', whiteSpace: 'nowrap' } }, fmtPrice(trade.exit)),
+              h('span', { style: { fontVariantNumeric: 'tabular-nums', textAlign: 'right', whiteSpace: 'nowrap' } }, Number(trade.qty ?? 0).toFixed(4)),
+              h('span', { style: { color: Number(trade.pnl) >= 0 ? UP : DOWN, fontWeight: 600, fontVariantNumeric: 'tabular-nums', textAlign: 'right', whiteSpace: 'nowrap' } }, `${Number(trade.pnl) >= 0 ? '+' : ''}${Number(trade.pnl ?? 0).toFixed(2)}`),
               h('span', { style: { color: MUTED } }, trade.reason ?? '—'))),
             journal.length > shown ? h('div', { style: { marginTop: 4 } }, h(Chip, { onClick: () => setShown(prev => prev + 20) }, `加载更多（${journal.length - shown}）`)) : null)
           : h('div', { style: { fontSize: 8.5, color: MUTED } }, '还没有训练成交。启动训练并让模拟盘跑出平仓后，这里会出现逐笔明细。')))
@@ -7943,6 +7950,8 @@ function Panel({ t, locale }) {
       'run.hint': '设定目标后启动：达到止盈、触达止损、周期结束或笔数上限会自动停止并写复盘。',
       'run.goalLine': '目标 止盈 {profit}% · 止损 {loss}% · 周期 {hours}h',
       'dual.title': '模拟盘 + 实盘（双轨）',
+      'dual.live': '实盘主轨（live）',
+      'dual.paper': '模拟盘（paper 影子）',
       'dual.running': '双轨运行中（live 主轨 + paper 影子）',
       'dual.onlyPaper': '当前仅模拟盘（paper）',
       'dual.onlyLive': '当前仅实盘（live）',
@@ -8576,6 +8585,8 @@ function Panel({ t, locale }) {
       'run.hint': 'Set goals, then start: profit target, loss limit, planned hours or trade cap stops the run and writes the review.',
       'run.goalLine': 'Goals: +{profit}% / -{loss}% / {hours}h',
       'dual.title': 'Paper + live (dual track)',
+      'dual.live': 'Live primary',
+      'dual.paper': 'Paper shadow',
       'dual.running': 'Dual track running (live primary + paper shadow)',
       'dual.onlyPaper': 'Paper only (current)',
       'dual.onlyLive': 'Live only (current)',

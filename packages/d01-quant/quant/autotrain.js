@@ -174,6 +174,7 @@ export function applyCapitalReset(state, capital, { now = Date.now(), source = '
   next.peakEquity = next.startEquity
   next.startedAt = new Date(now).toISOString()
   next.journalOffset = (state.journal ?? []).length
+  next.openPositions = [] // old run's positions must not linger in 训练持仓 after restart
   next.riskScale = 1
   next.lastAdjustAt = null
   next.status = 'running'
