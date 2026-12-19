@@ -69,7 +69,7 @@ import { loadSectors } from './quant/world/sources.js'
 import { loadJin10News } from './quant/world/news.js'
 import { loadBlockBeats } from './quant/world/blockbeats.js'
 import { loadWorldOverride, saveWorldOverride } from './quant/world/profile.js'
-import { autotrainStatus, checkpointAutotrain, progressOf, setAutoSession, startAutotrain, stopAutotrain } from './quant/autotrain.js'
+import { autotrainStatus, checkpointAutotrain, progressOf, resetAutotrainCapital, setAutoSession, startAutotrain, stopAutotrain } from './quant/autotrain.js'
 import { autoEvolveClassic, classicEvolutionStatus } from './quant/classic-evolve.js'
 import { listInbox, inboxSummary, scanQuoteGaps, resolveInboxTask } from './quant/world/inbox.js'
 import { listMessages, messagesSummary, markAllRead, markRead, pushMessage } from './quant/messages.js'
@@ -1066,10 +1066,11 @@ export function apply(ctx) {
         const result = startSession(trainGoals, 'paper')
         if (!result?.ok) return { ok: false, error: `训练盘启动失败：${result?.error ?? 'unknown'}`, capitalSource: mode, capitalUsd: capital }
         setAutoSession(true)
+        const resetState = resetAutotrainCapital(capital, { source: mode, liveEquity })
         const note = `自动训练资金重设：${capital}U（${mode === 'custom' ? '自定义' : '实盘资金 ' + liveEquity.toFixed(2) + 'U'}）；只重置 paper shadow 训练盘，live 主轨不变`
         logEvent({ kind: 'session', action: 'autotrain-capital', status: 'ok', note })
         try { pushMessage({ category: 'system', title: '训练盘资金已重设', body: `${note}；下一 tick 起训练持仓/权益按新资金计算。`, dedupeKey: `autotrain:capital:${Date.now()}` }) } catch { /* best effort */ }
-        return { ok: true, restarted: true, capitalSource: mode, capitalUsd: capital, trainingSource: 'paper-shadow', trainingEquity: capital, session: getSession('paper'), message: note }
+        return { ok: true, restarted: true, capitalSource: mode, capitalUsd: capital, trainingSource: 'paper-shadow', trainingEquity: capital, session: getSession('paper'), message: note, training: { ...resetState, progress: progressOf(resetState, capital) } }
       }
       if (cfg.trading?.mode === 'live') return { ok: false, error: '当前是仅实盘（parallelPaper=false）；训练资金只能用于 paper shadow/模拟盘。请先开启双轨或补回 paper shadow。', capitalSource: mode }
       // paper-only primary track — may restart the paper training run at chosen capital.
@@ -1078,9 +1079,10 @@ export function apply(ctx) {
       const result = startSession(trainGoals)
       if (!result?.ok) return { ok: false, error: `训练盘启动失败：${result?.error ?? 'unknown'}`, capitalSource: mode, capitalUsd: capital }
       setAutoSession(true)
+      const resetState = resetAutotrainCapital(capital, { source: mode, liveEquity })
       const note = `自动训练资金重设：${capital}U（${mode === 'custom' ? '自定义' : '实盘资金/纸面权益 ' + liveEquity.toFixed(2) + 'U'}）；纸面训练盘已按新资金重启`
       logEvent({ kind: 'session', action: 'autotrain-capital', status: 'ok', note })
-      return { ok: true, restarted: true, capitalSource: mode, capitalUsd: capital, trainingSource: 'paper', trainingEquity: capital, session: getSession(), message: note }
+      return { ok: true, restarted: true, capitalSource: mode, capitalUsd: capital, trainingSource: 'paper', trainingEquity: capital, session: getSession(), message: note, training: { ...resetState, progress: progressOf(resetState, capital) } }
     }, 'POST')
     endpoint('autotrain/stop', async () => {
       const before = autotrainStatus()

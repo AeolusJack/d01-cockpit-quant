@@ -7946,7 +7946,7 @@ function TacticalPanel({ state, t, compact = false }) {
           '读法：先看一片红/绿还是结构性分化，再看资金从哪流向哪；政策/人物/笔记三个拨盘尚未接入，先显示未知，不参与世界分。'))
     }
 
-    function TrainingView({ state, t }) {
+    function TrainingView({ state, t, onBack }) {
       const [train, setTrain] = useState(null)
       const [shown, setShown] = useState(20)
       const [sessionBusy, setSessionBusy] = useState(false)
@@ -7973,15 +7973,17 @@ function TacticalPanel({ state, t, compact = false }) {
         const timer = setInterval(load, 5000)
         return () => { stop = true; clearInterval(timer) }
       }, [])
-      const livePositions = state?.snapshot?.stats?.book?.positions ?? state?.snapshot?.openPositions ?? []
       const shadowTraining = train?.trainingSource === 'paper-shadow'
-      const positions = sessionRunning ? (train?.openPositions ?? []) : livePositions
-      const liveFor = position => livePositions.find(item => item.key === position.key)
-        ?? livePositions.find(item => String(item.key).replace(/USDT$/, '') === String(position.key).replace(/USDT$/, ''))
-        ?? {}
+      // 自动训练页只展示训练盘（paper shadow / paper）持仓；不再混入 live 主轨
+      // 账户/持仓/信号/执行流水（那些在运行台）。两轨共用同一批 signals/学习数据。
+      const positions = train?.openPositions ?? []
       const journal = [...(train?.journal ?? [])].reverse()
       const side = value => value === 'long' ? '多' : value === 'short' ? '空' : '—'
+      const evo = train?.evolution ?? null
       return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
+        h('div', { 'data-training-scope': 'true', style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 9.5, color: MUTED } },
+          onBack ? h('button', { type: 'button', 'data-back-to-desk': 'true', onClick: onBack, style: { fontSize: 10, fontWeight: 650, padding: '3px 10px', borderRadius: 6, border: `1px solid ${BRAND}`, background: 'transparent', color: BRAND, cursor: 'pointer' } }, '← 返回运行台') : null,
+          h('span', null, '自动训练 = paper 训练盘专属：训练资金 / 影子持仓（与运行台并排区块同一批仓）/ 训练成交 / 经典策略自动进化；实盘主轨与实盘账户在运行台。')),
         h(AutotrainCard, { t, sessionRunning }),
         h('div', { 'data-training-capital': 'true', style: { display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', fontSize: 9, padding: '5px 7px', border: `1px solid ${LINE}`, borderRadius: 8 } },
           h('span', { style: { color: INK, fontWeight: 650 } }, '训练资金（每次启动训练前可设）：'),
@@ -7991,21 +7993,21 @@ function TacticalPanel({ state, t, compact = false }) {
           capitalMode === 'custom' ? h('input', { type: 'number', min: 1, step: 10, value: capitalUsd, placeholder: '例如 100', onChange: e => setCapitalUsd(e.target.value), style: { width: 82, fontSize: 9, padding: '2px 4px', border: `1px solid ${LINE}`, borderRadius: 5 } }) : null,
           h('button', { type: 'button', 'data-training-capital-apply': 'true', disabled: capitalBusy || (capitalMode === 'custom' && !(Number(capitalUsd) > 0)), onClick: () => { void applyTrainingCapital() }, style: { fontSize: 9.5, fontWeight: 650, padding: '3px 10px', borderRadius: 6, border: `1px solid ${BRAND}`, background: 'transparent', color: BRAND, cursor: 'pointer' } }, capitalBusy ? '重启中…' : '以该资金重启训练盘'),
           h('span', { style: { color: MUTED } }, capitalMsg || `当前训练资金 ${fmtMoney(train?.trainingEquity ?? 0)}U（${train?.trainingSource === 'paper-shadow' ? 'paper shadow 影子盘' : (train?.trainingSource === 'paper' ? '纸面训练盘' : '—')}）；重启只重置训练盘，live 主轨不变。`)),
+        h('div', { 'data-training-shadow-summary': 'true', 'data-classic-evolution': 'true', style: { fontSize: 9.2, color: MUTED, lineHeight: 1.6, padding: '5px 7px', border: `1px dashed ${LINE}`, borderRadius: 8 } },
+          `训练账户：${fmtMoney(train?.trainingEquity ?? 0)}U（${shadowTraining ? 'paper shadow 影子盘' : (train?.trainingSource === 'paper' ? '纸面训练盘' : '—')}）· 影子持仓 ${positions.length} 笔 · 训练成交累计 ${(train?.journal ?? []).length} 笔（progress.trades=${train?.progress?.trades ?? 0} 本轮）· 与运行台「paper模拟盘/实盘」并排区块是同一批影子仓。`,
+          h('div', { style: { marginTop: 2, color: evo?.candidates?.length ? INK : MUTED } }, `经典策略自动进化：候选 ${evo?.candidates?.length ?? 0} 个 · 最近运行 ${evo?.at ? new Date(evo.at).toLocaleString('zh-CN', { hour12: false }) : '—'} · ${evo?.note ?? '等待调度'}`)),
         h('div', { style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', fontSize: 9, padding: '2px 2px' } },
           h('span', { style: { color: sessionRunning ? DOWN : WARN, fontWeight: 700 } }, sessionRunning ? '● 训练模拟盘运行中' : '● 训练模拟盘未运行'),
           !sessionRunning && train?.enabled ? h(Chip, { onClick: startSession, disabled: sessionBusy }, sessionBusy ? '启动中…' : '启动训练盘') : null,
           h('span', { style: { color: MUTED } }, sessionRunning ? '正在等趋势；候选出现“做多/做空”才会开仓。' : (train?.enabled ? '训练开关已开，但模拟盘停了；点左侧按钮恢复。' : '未开始训练。'))),
-        h(AccountCard, { state, t }),
-        h(Section, { title: '训练盘面', hint: '与运行台共用同一份快照：判定“做多/做空”才会开仓，“临近”表示在等趋势' },
-          h(TacticalPanel, { state, t, compact: true })),
         h(Section, { title: '训练持仓', hint: `当前 ${positions.length} 笔；${shadowTraining ? '影子/模拟训练持仓 = 运行台双轨里的 paper shadow 同一批仓（paper-parallel 账本），不是 live 主轨仓位' : '训练模拟盘持仓'}；现价、止损、止盈、浮动盈亏实时刷新` },
           positions.length ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 3, fontSize: 9 } },
             h('div', { style: { display: 'grid', gridTemplateColumns: '1.1fr 34px 78px 66px 80px 80px 78px 92px 1.2fr', gap: 6, color: MUTED, fontSize: 8, padding: '0 4px' } },
               ['标的', '方向', '开仓价', '数量', '止损', '止盈', '现价', '浮动盈亏', '开仓时间'].map(label => h('span', { key: label }, label))),
             positions.map(position => {
-              // In dual mode these ARE the paper-shadow positions; do NOT overlay
-              // live primary marks/PnL on them (both tracks are independent).
-              const live = shadowTraining ? {} : liveFor(position)
+              // Training positions are always paper-shadow/paper marks; never
+              // overlay live primary data here (both tracks are independent).
+              const live = {}
               const pnl = live.unrealised ?? position.unrealised
               const pnlPct = live.unrealisedPct ?? position.unrealisedPct
               return h('div', { key: `${position.key}-${position.openedAt}`, style: { display: 'grid', gridTemplateColumns: '1.1fr 34px 78px 66px 80px 80px 78px 92px 1.2fr', gap: 6, padding: '4px 4px', borderTop: `1px solid ${LINE}`, alignItems: 'center' } },
@@ -8035,14 +8037,12 @@ function TacticalPanel({ state, t, compact = false }) {
               h('span', { style: { color: Number(trade.pnl) >= 0 ? UP : DOWN, fontWeight: 600, fontVariantNumeric: 'tabular-nums' } }, `${Number(trade.pnl) >= 0 ? '+' : ''}${Number(trade.pnl ?? 0).toFixed(2)}`),
               h('span', { style: { color: MUTED } }, trade.reason ?? '—'))),
             journal.length > shown ? h('div', { style: { marginTop: 4 } }, h(Chip, { onClick: () => setShown(prev => prev + 20) }, `加载更多（${journal.length - shown}）`)) : null)
-          : h('div', { style: { fontSize: 8.5, color: MUTED } }, '还没有训练成交。启动训练并让模拟盘跑出平仓后，这里会出现逐笔明细。')),
-        h(Section, { title: '训练执行流水', hint: '与运行台共用执行事件；观察、开仓、平仓都在这里' },
-          h(ExecutionTable, { state, t })))
+          : h('div', { style: { fontSize: 8.5, color: MUTED } }, '还没有训练成交。启动训练并让模拟盘跑出平仓后，这里会出现逐笔明细。')))
     }
 
     // task-58 B：模拟盘 + 实盘双轨卡片（task-54 schema：snapshot.sessions/dual）。
     // 只有 dual.enabled && 两轨 running 才显示“双轨运行中”；否则按真实 session 显示单轨/未运行，绝不假装。
-    function DualSessionsCard({ state, t }) {
+    function DualSessionsCard({ state, t, onOpenTraining }) {
       const snapshot = state.snapshot ?? {}
       const dual = snapshot.dual && typeof snapshot.dual === 'object' ? snapshot.dual : null
       const sessions = snapshot.sessions && typeof snapshot.sessions === 'object' && !Array.isArray(snapshot.sessions) ? snapshot.sessions : null
@@ -8108,7 +8108,9 @@ function TacticalPanel({ state, t, compact = false }) {
         )
       }
       return h('div', { 'data-dual-sessions': 'true', 'data-dual-state': stateKey, 'data-dual-enabled': dualRunning ? 'true' : 'false' },
-        h(Section, { title: t('dual.title'), right: h('span', { 'data-dual-state-label': 'true', style: { fontSize: 9.5, fontWeight: 600, color: stateColor } }, stateLabel) },
+        h(Section, { title: t('dual.title'), right: h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+          h('span', { 'data-dual-state-label': 'true', style: { fontSize: 9.5, fontWeight: 600, color: stateColor } }, stateLabel),
+          onOpenTraining ? h('button', { type: 'button', 'data-open-training': 'true', title: '查看 paper 影子持仓/训练成交/训练资金 → 自动训练', onClick: onOpenTraining, style: { fontSize: 9.5, fontWeight: 650, padding: '2px 9px', borderRadius: 999, border: `1px solid ${BRAND}`, background: 'transparent', color: BRAND, cursor: 'pointer' } }, '看详情 → 自动训练') : null) },
           hasTracks
             ? h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: 8, alignItems: 'start' } }, trackCard('paper', paper), trackCard('live', live))
             : h('div', { 'data-dual-fallback': 'true', style: { display: 'flex', flexDirection: 'column', gap: 3, padding: '7px 9px', borderRadius: 7, border: `1px dashed ${LINE}`, fontSize: 10.5, color: INK, lineHeight: 1.6 } },
@@ -8624,11 +8626,11 @@ function TacticalPanel({ state, t, compact = false }) {
           h(Chip, { active: tab === 'training', onClick: () => setTab('training') }, '自动训练'),
           h('span', { style: { marginLeft: 'auto' } }, h(AutotrainBadge, null))),
         tab === 'training'
-          ? h(TrainingView, { state, t })
+          ? h(TrainingView, { state, t, onBack: () => setTab('desk') })
           : h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
             h(TacticalPanel, { state, t, compact: true }),
             h(RiskStrip, { risk: state.snapshot?.risk, t }),
-            h(DualSessionsCard, { state, t }),
+            h(DualSessionsCard, { state, t, onOpenTraining: () => setTab('training') }),
             h(RunCard, { state, t }),
             h(LimitStatusPanel, { state }),
             h(BrainCard, { state, t }),

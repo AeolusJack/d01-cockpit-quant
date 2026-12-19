@@ -34,6 +34,7 @@ const DEFAULTS = {
   lastDecision: null,
   history: [],
   journal: [],
+  journalOffset: 0,
   openPositions: [],
   autoSession: false,
   updatedAt: null,
@@ -123,6 +124,13 @@ export function progressOf(state, equity) {
   const profitPct = start ? ((num(equity) - start) / start) * 100 : 0
   const drawdownPct = peak ? ((peak - num(equity)) / peak) * 100 : 0
   const days = state.startedAt ? (Date.now() - Date.parse(state.startedAt)) / 86400000 : 0
+  // Progress (profit %, trades, realised PnL, bySource) is for the CURRENT
+  // training run only. Journal entries before journalOffset stay in journal for
+  // classic-strategy learning, but must not be counted after a capital reset —
+  // otherwise changing training capital from 5.85U to e.g. 100/1000U made
+  // profitPct explode (equity 100 vs old startEquity 5.85 = +1600%).
+  const offset = Math.max(0, Math.min((state.journal ?? []).length, Math.round(num(state.journalOffset, 0))))
+  const runJournal = (state.journal ?? []).slice(offset)
   return {
     days: Number(days.toFixed(1)),
     profitPct: Number(profitPct.toFixed(2)),
@@ -136,11 +144,13 @@ export function progressOf(state, equity) {
     equity: Number(num(equity).toFixed(2)),
     startEquity: Number(num(start).toFixed(2)),
     pnl: Number((num(equity) - num(start)).toFixed(2)),
-    realizedPnl: Number((state.journal ?? []).reduce((sum, trade) => sum + num(trade.pnl), 0).toFixed(2)),
-    trades: (state.journal ?? []).length,
+    realizedPnl: Number(runJournal.reduce((sum, trade) => sum + num(trade.pnl), 0).toFixed(2)),
+    trades: runJournal.length,
+    journalTotal: (state.journal ?? []).length,
+    journalOffset: offset,
     bySource: (() => {
       const groups = {}
-      for (const trade of (state.journal ?? [])) {
+      for (const trade of runJournal) {
         const key = trade.source === 'live' ? 'live' : 'paper'
         const row = groups[key] ?? { trades: 0, realisedPnl: 0 }
         row.trades += 1
@@ -150,6 +160,37 @@ export function progressOf(state, equity) {
       return { live: { trades: 0, realisedPnl: 0, ...groups.live }, paper: { trades: 0, realisedPnl: 0, ...groups.paper } }
     })(),
   }
+}
+
+/**
+ * Pure helper for a capital reset: reset progress baseline (start/peak/now),
+ * keep journal for learning but mark old entries as pre-run (journalOffset).
+ * Used when the user changes training capital before (re)starting training.
+ */
+export function applyCapitalReset(state, capital, { now = Date.now(), source = 'custom', liveEquity = null } = {}) {
+  const cap = Number(capital)
+  const next = { ...state }
+  next.startEquity = Number.isFinite(cap) && cap > 0 ? cap : num(state.startEquity, 0)
+  next.peakEquity = next.startEquity
+  next.startedAt = new Date(now).toISOString()
+  next.journalOffset = (state.journal ?? []).length
+  next.riskScale = 1
+  next.lastAdjustAt = null
+  next.status = 'running'
+  next.enabled = true
+  next.capitalSource = source
+  next.capitalUsd = next.startEquity
+  next.liveEquityAtReset = liveEquity == null ? null : Number(liveEquity)
+  log(next, 'capital_reset', `训练资金重设为 ${next.startEquity}U（${source === 'custom' ? '自定义' : '实盘资金' + (liveEquity != null ? ' ' + Number(liveEquity).toFixed(2) + 'U' : '')}）；盈亏/进度从新基准 0 起算，旧 journal 保留用于经典进化`, { capital: next.startEquity, journalOffset: next.journalOffset })
+  return next
+}
+
+/** Persist a capital reset for autotrain (call after paper ledger was reset). */
+export function resetAutotrainCapital(capital, { now = Date.now(), source = 'custom', liveEquity = null } = {}) {
+  const state = applyCapitalReset(load(), capital, { now, source, liveEquity })
+  save(state)
+  pushMessage({ category: 'system', title: '训练资金已重设', body: `新训练基准 ${state.startEquity}U（${source === 'custom' ? '自定义' : '实盘资金'}）；盈利进度/回撤从 0 重新计算，旧学习样本保留。`, dedupeKey: `autotrain:capital:${now}` })
+  return state
 }
 
 /** 收盘后调用：按本轮结果小步调整风险；达标/超回撤时停手并留痕。 */
