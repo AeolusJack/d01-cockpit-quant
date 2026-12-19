@@ -22,6 +22,7 @@ import { applySizingPolicy } from './sizing-policy.js'
 import { evaluatePlaybook } from './playbook.js'
 import { evaluateBalance } from './balance.js'
 import { applyTrendAlign } from './trend-align.js'
+import { loadEnsembleWeights, resolveEnsemble } from './ensemble.js'
 import { forceEntryPick } from './force-entry.js'
 import { logDecision, logEvent, recentEvents, venueInfo, pendingOrders, resolveStaleOrders } from './execution.js'
 import { userStrategies } from './user.js'
@@ -840,6 +841,29 @@ export async function runPaperShadowTick({ instruments = [], config = loadConfig
       update.closeOnly = false
     }
   }
+  // Shadow uses the SAME ensemble decision as the primary (classic×model
+  // weighted coordination) instead of trendAlign-only; otherwise paper shadow
+  // and live would diverge whenever the model leg changes the selected side.
+  for (const update of updates) {
+    const item = instruments.find(i => i.key === update.key)
+    const e = item?.ensemble
+    if (!e) continue
+    if (!e.direction) {
+      update.direction = null; update.signalDirection = null; update.conviction = 0
+    } else {
+      update.direction = e.direction; update.signalDirection = e.direction
+      update.conviction = Math.max(0.25, Math.min(1, Number(e.conviction) || 0.25))
+      update.closeOnly = false; update.closeReason = null
+      const plan = item.tradePlan
+      if (plan && Number(plan.stop) > 0 && Number(plan.stopDistance) > 0) {
+        update.stop = plan.stop; update.stopDistance = plan.stopDistance
+        update.target1 = plan.target1 ?? plan.target ?? undefined; update.target2 = plan.target2 ?? undefined
+      }
+    }
+    update.modelVersion = 'ensemble'
+    update.planId = `ensemble-${e.direction ?? 'flat'}-${update.key}`
+    update.decisionId = update.planId
+  }
   const sizing = {
     limits: config.risk ?? {}, correlations: correlations(instruments),
     perp: { ...PERP_DEFAULTS, ...(config.sizing ?? {}), leverage: Number(config.margin?.leverage ?? 1) },
@@ -1274,6 +1298,83 @@ async function buildSnapshot({ tick = false } = {}) {
         update.closeReason = null
       }
     }
+    // ---- Classic (trend/classicNet) × YUANSHI-ONE model ensemble ------------
+    // Do not flatten just because the two layers disagree. Use adaptive,
+    // bounded weights (classic 0.60 / model 0.40 default; self-evolve meta
+    // keeps each in 0.35–0.65 and mean-reverts to balance):
+    //   one active leg → follow it (absent view can't veto);
+    //   agree → weighted average + modest size boost;
+    //   opposite → compare weighted net/avg; follow the weighted winner with
+    //     reduced size; if near tie but one leg clearly strong → small probe on
+    //     the strong leg; only both weak & tied → flat.
+    // This replaces the old trendAlign-overrides-model / conflict→flat "摆烂".
+    const ensembleMult = {}
+    let ensembleWeightsRaw = null
+    try { ensembleWeightsRaw = loadEnsembleWeights(process.env.D01_STATE_DIR ?? undefined) } catch { ensembleWeightsRaw = null }
+    const ensembleCfg = {
+      ...(config.ensemble ?? {}),
+      enabled: config.ensemble?.enabled !== false,
+      ...(ensembleWeightsRaw ? { classicWeight: ensembleWeightsRaw.classicWeight, modelWeight: ensembleWeightsRaw.modelWeight } : {}),
+    }
+    for (const update of updates) {
+      const item = instruments.find(i => i.key === update.key)
+      if (!item) continue
+      const t = trendAlign?.byKey?.[update.key]
+      const classicLeg = t?.action === 'align' && ['long', 'short'].includes(t.direction)
+        ? { direction: t.direction, conviction: Number(t.conviction) || 0, classicNet: Number(t.classicNet) || 0 } : null
+      const modelLeg = item.yuanxi?.valid === true && ['long', 'short'].includes(item.yuanxi.direction)
+        ? { direction: item.yuanxi.direction, conviction: Number(item.control?.modelConviction ?? item.yuanxi.conviction ?? 0.5) || 0.5, confidence: Number(item.yuanxi.confidence ?? 0) || 0 } : null
+      const ens = ensembleCfg.enabled
+        ? resolveEnsemble({ classic: classicLeg, model: modelLeg, weights: ensembleCfg, config: ensembleCfg })
+        : (classicLeg ? { direction: classicLeg.direction, conviction: classicLeg.conviction, sizeMult: 1, conflict: false, agree: false, reason: 'ensemble disabled → classic/trend only' } : { direction: null, conviction: 0, sizeMult: 1, conflict: false, agree: false, reason: 'ensemble disabled → classic/trend only' })
+      item.ensemble = ens
+      if (!ens.direction) {
+        update.direction = null
+        update.signalDirection = null
+        update.conviction = 0
+        update.closeOnly = false
+        update.closeReason = null
+      } else {
+        const dir = ens.direction
+        const sign = dir === 'long' ? 1 : -1
+        const useClassicPlan = classicLeg && classicLeg.direction === dir && t?.action === 'align' && Number(t.stop) > 0
+        update.direction = dir
+        update.signalDirection = dir
+        update.conviction = Math.max(0.25, Math.min(1, Number(ens.conviction) || 0.25))
+        update.closeOnly = false
+        update.closeReason = null
+        if (useClassicPlan) {
+          update.stop = t.stop
+          update.stopDistance = t.stopDistance
+          update.target1 = t.target1
+          update.target2 = t.target2
+        } else {
+          const price = Number(update.price) || Number(item.price) || 0
+          const atr = Number(update.atr) || Number(item.features?.atr) || 0
+          const dist = atr > 0 ? atr * 1.2 : price * 0.008
+          if (price > 0 && dist > 0) {
+            update.stop = price - sign * dist
+            update.stopDistance = dist
+            update.target1 = price + sign * dist * 1.5
+            update.target2 = price + sign * dist * 2.2
+          }
+        }
+        update.modelVersion = 'ensemble'
+        update.planId = `ensemble-${dir}-${update.key}`
+        update.decisionId = update.planId
+        if (Number.isFinite(Number(ens.sizeMult)) && Number(ens.sizeMult) > 0) ensembleMult[update.key] = Math.max(0.1, Math.min(1.5, Number(ens.sizeMult)))
+      }
+      // Keep the instrument signal/trace consistent with the ensemble decision
+      // (the 阶段与信号 table shows the coordinated result; trendAlign/classic
+      // and raw yuanxi forecasts remain attached for explanation/audit).
+      const prevSig = item.signal ?? {}
+      item.signal = { ...prevSig, direction: ens.direction ?? 'flat', conviction: ens.direction ? update.conviction : 0, engine: 'ensemble', modelVersion: 'ensemble', originalDirection: prevSig.originalDirection ?? t?.rawDirection ?? 'flat', ensemble: ens, classicDirection: classicLeg?.direction ?? null, classicConviction: classicLeg?.conviction ?? 0, yuanxiDirection: modelLeg?.direction ?? null, yuanxiConviction: modelLeg?.conviction ?? 0 }
+      try {
+        if (ens.direction) {
+          item.tradePlan = { ...(item.tradePlan ?? {}), planId: update.planId, decisionId: update.decisionId, direction: ens.direction, entry: update.price, stop: update.stop, target1: update.target1, target2: update.target2, stopDistance: update.stopDistance, purpose: 'ensemble' }
+        }
+      } catch { /* best effort */ }
+    }
     // Time / pattern auxiliary playbook (advisory): US premarket/open high-vol
     // window (smaller size, higher bar, wider stop, chase guard), weekend range
     // reversion (crypto RSI extremes), 1h volume-spike + pullback-hold. It only
@@ -1395,6 +1496,13 @@ async function buildSnapshot({ tick = false } = {}) {
       if (!Number.isFinite(mult) || mult <= 0 || mult === 1) continue
       const clamped = Math.max(0.05, Math.min(1.5, mult))
       sizing.bias[item.key] = Number(((sizing.bias[item.key] ?? 1) * clamped).toFixed(6))
+    }
+    // Ensemble conflict/size multipliers (conflict→reduced but non-zero; agree→
+    // mild boost; model-only→smaller). Applied as risk-budget bias on top of
+    // caps; the platform risk kernel/circuit-breakers still apply afterwards.
+    for (const [key, mult] of Object.entries(ensembleMult)) {
+      if (!(Number.isFinite(Number(mult)) && Number(mult) !== 1)) continue
+      sizing.bias[key] = Number(((sizing.bias[key] ?? 1) * Math.max(0.1, Math.min(1.5, Number(mult)))).toFixed(6))
     }
     const worldBlock = Boolean(profile?.blockOpen) || strategicScale(worldScore).block
     const fastTraining = Boolean(loadConfig().training?.fast)

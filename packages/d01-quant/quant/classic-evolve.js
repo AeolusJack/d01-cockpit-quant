@@ -40,7 +40,14 @@ export async function autoEvolveClassic({ now = Date.now(), verify = verifyCandi
   let rows = []
   try { rows = list() } catch (e) { out.errors.push(`list: ${String(e?.message ?? e).slice(0, 120)}`); finish(out); return out }
   out.candidates = rows.length
-  for (const c of rows) {
+  // Oldest waiting candidates first (so the 4h window actually gets checked),
+  // but cap network-backed verifications per pass (scheduler every 5min).
+  const ordered = [...rows].sort((a, b) => {
+    if ((a.status === 'eligible') !== (b.status === 'eligible')) return a.status === 'eligible' ? -1 : 1
+    return String(a.createdAt ?? '').localeCompare(String(b.createdAt ?? ''))
+  })
+  let attempts = 0
+  for (const c of ordered) {
     if (!c?.id) continue
     out.checked += 1
     try {
@@ -51,6 +58,8 @@ export async function autoEvolveClassic({ now = Date.now(), verify = verifyCandi
         continue
       }
       if (c.status !== 'candidate') continue
+      if (attempts >= 6) continue
+      attempts += 1
       const result = await verify(c.id)
       out.verified += 1
       if (result?.passed === true) {
@@ -64,7 +73,9 @@ export async function autoEvolveClassic({ now = Date.now(), verify = verifyCandi
     }
   }
   out.errors = out.errors.slice(-6)
-  out.note = out.promoted ? `已自动晋级 ${out.promoted} 个经典策略候选` : (out.errors.length ? `有 ${out.errors.length} 个验证错误，稍后重试` : (rows.length ? '候选等待独立验证窗口/样本' : '暂无经典策略候选（需 ≥5 笔已平仓交易才开始进化）'))
+  const waiting = rows.filter(c => c.status === 'candidate').length
+  out.waiting = waiting
+  out.note = out.promoted ? `已自动晋级 ${out.promoted} 个经典策略候选（4h 独立前瞻验证通过；小步调整+压力/回撤门控）` : (out.errors.length ? `有 ${out.errors.length} 个验证错误，稍后重试` : (rows.length ? `${waiting} 个经典策略候选等待 4h 独立前瞻窗口/样本（自动验证，无需人工批准）` : '暂无经典策略候选（需 ≥5 笔已平仓交易才开始进化）'))
   const prev = load()
   return finish({ ...prev, ...out, history: [...(prev.history ?? []), { at: out.at, verified: out.verified, promoted: out.promoted, errors: out.errors.length }].slice(-40) })
 }

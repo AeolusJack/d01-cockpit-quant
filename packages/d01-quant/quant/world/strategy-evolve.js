@@ -61,6 +61,21 @@ export function evolveFromJournal({ journal = [], context = {} } = {}) {
     }
   }
   const config = loadConfig()
+  // Meta-learning "how to learn": shrink the step when the sample is thin or
+  // recent challengers are being rejected; keep each change small & bounded so
+  // continuous evolution never runs to an extreme. This is deterministic and
+  // auditable (stepScale/meta are written into every candidate).
+  const priorCandidates = loadCandidates()
+  const decided = priorCandidates.slice(0, 30).filter(c => ['champion', 'insufficient', 'eligible'].includes(c.status))
+  const rejected = decided.filter(c => c.status === 'insufficient').length
+  const recentRejectRate = decided.length ? Number((rejected / decided.length).toFixed(3)) : 0
+  const sampleConfidence = Number(Math.min(1, rows.length / 80).toFixed(3))
+  const stepScale = Number(clamp((0.45 + 0.55 * sampleConfidence) * (1 - 0.35 * recentRejectRate), 0.35, 1).toFixed(3))
+  const meta = {
+    stepScale, sampleConfidence, recentRejectRate, recentDecided: decided.length,
+    bounds: { weightMin: 0.65, weightMax: 1.58, stepMaxPct: 8, stopMultiple: [0.9, 2.2], targetMultiple: [1.2, 4] },
+    reason: `学习步幅 ${stepScale}：样本信心 ${sampleConfidence}（${rows.length} 笔），近 ${decided.length} 个已验证候选中拒绝 ${rejected} 个；步幅=基准×(样本信心)×(1−0.35×拒绝率)，限制在 0.35–1.0，避免小样本/连续失败时过度调参。`,
+  }
   const weights = { ...(config.strategies?.weights ?? {}) }
   const changes = []
   for (const [id, group] of groups) {
@@ -68,10 +83,10 @@ export function evolveFromJournal({ journal = [], context = {} } = {}) {
     const stats = statsOf(group)
     const avg = stats.pnl / stats.n
     const confidence = Math.min(1, group.length / 40)
-    const raw = clamp(avg > 0 ? 0.05 : -0.05, -0.08, 0.08) * confidence
+    const raw = clamp(avg > 0 ? 0.05 : -0.05, -0.08, 0.08) * confidence * stepScale
     if (!raw) continue
     const before = num(weights[id], 1)
-    const after = Number(clamp(before * (1 + raw), 0.6, 1.6).toFixed(3))
+    const after = Number(clamp(before * (1 + raw), 0.65, 1.58).toFixed(3))
     if (after !== before) { weights[id] = after; changes.push({ id, before, after, ...stats }) }
   }
 
@@ -86,8 +101,14 @@ export function evolveFromJournal({ journal = [], context = {} } = {}) {
 
   const digest = createHash('sha256').update(JSON.stringify([rows, config.strategies, config.fees, weights, tuning])).digest('hex')
   const id = 'cand_' + digest.slice(0, 24)
-  const previous = loadCandidates().find(row => row.id === id)
+  const previous = priorCandidates.find(row => row.id === id)
   if (previous) return { ...load(), candidate: previous }
+  const newest = priorCandidates[0]
+  if (newest && newest.status === 'candidate' && JSON.stringify(newest.weights) === JSON.stringify(weights) && JSON.stringify(newest.tuning) === JSON.stringify(tuning)) {
+    // Same proposed parameters as the newest waiting candidate — don't spam
+    // duplicate candidates/validation calls with a new id just because journal grew.
+    return { ...load(), candidate: newest, skipped: 'duplicate-params' }
+  }
   const candidate = {
     id,
     createdAt: new Date().toISOString(),
@@ -102,13 +123,14 @@ export function evolveFromJournal({ journal = [], context = {} } = {}) {
     changes,
     weights: { ...weights },
     tuning: { ...tuning },
+    meta,
     context: {
       regimes: Object.fromEntries([...new Set(rows.map(row => row.regime ?? 'unknown'))].map(regime => [regime, rows.filter(row => (row.regime ?? 'unknown') === regime).length])),
       calendar: context.calendar?.score ?? null,
       linkageCorr: context.linkage?.sameDayCorr ?? null,
       dollarRisk: context.dollarRisk ?? null,
     },
-    reason: '候选仅有旧策略归因，等待独立验证和人工批准',
+    reason: `候选由最近 ${rows.length} 笔已平仓交易归因生成；${meta.reason} 拟对 ${changes.length} 个策略权重做小幅调整（上限±8%/单次，范围0.65–1.58）；进入 4h 独立前瞻窗口，过门自动晋级，失败保留旧权重。`,
   }
   saveCandidates([candidate, ...loadCandidates()].slice(0, 60))
 

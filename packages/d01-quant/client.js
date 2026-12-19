@@ -6216,7 +6216,7 @@ function TacticalPanel({ state, t, compact = false }) {
           '读法：先看一片红/绿还是结构性分化，再看资金从哪流向哪；政策/人物/笔记三个拨盘尚未接入，先显示未知，不参与世界分。'))
     }
 
-    function TrainingView({ state, t, onBack }) {
+    function TrainingView({ state, t, onBack, onOpenSelfEvolve }) {
       const [train, setTrain] = useState(null)
       const [shown, setShown] = useState(20)
       const [sessionBusy, setSessionBusy] = useState(false)
@@ -6260,6 +6260,7 @@ function TacticalPanel({ state, t, compact = false }) {
       return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
         h('div', { 'data-training-scope': 'true', style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 9.5, color: MUTED } },
           onBack ? h('button', { type: 'button', 'data-back-to-desk': 'true', onClick: onBack, style: { fontSize: 10, fontWeight: 650, padding: '3px 10px', borderRadius: 6, border: `1px solid ${BRAND}`, background: 'transparent', color: BRAND, cursor: 'pointer' } }, '← 返回运行台') : null,
+          onOpenSelfEvolve ? h('button', { type: 'button', 'data-open-selfevo-from-training': 'true', onClick: onOpenSelfEvolve, style: { fontSize: 10, fontWeight: 650, padding: '3px 10px', borderRadius: 6, border: `1px solid ${WARN}`, background: 'transparent', color: WARN, cursor: 'pointer' } }, '查看自进化过程 →') : null,
           h('span', null, '自动训练 = paper 训练盘专属：训练资金 / 影子持仓（与运行台并排区块同一批仓）/ 训练成交 / 经典策略自动进化；实盘主轨与实盘账户在运行台。')),
         h(AutotrainCard, { t, sessionRunning }),
         h('div', { 'data-training-capital': 'true', style: { display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', fontSize: 9, padding: '5px 7px', border: `1px solid ${LINE}`, borderRadius: 8 } },
@@ -6315,6 +6316,100 @@ function TacticalPanel({ state, t, compact = false }) {
               h('span', { style: { color: MUTED } }, trade.reason ?? '—'))),
             journal.length > shown ? h('div', { style: { marginTop: 4 } }, h(Chip, { onClick: () => setShown(prev => prev + 20) }, `加载更多（${journal.length - shown}）`)) : null)
           : h('div', { style: { fontSize: 8.5, color: MUTED } }, '还没有训练成交。启动训练并让模拟盘跑出平仓后，这里会出现逐笔明细。')))
+    }
+
+    // 自进化过程：经典策略 + ONE 模型 + 两者协调权重，数字→自然语言；只展示最近，早期归并。
+    function SelfEvolutionView({ state, t }) {
+      const [evo, setEvo] = useState(null)
+      const [err, setErr] = useState(null)
+      const [busy, setBusy] = useState(null)
+      const [msg, setMsg] = useState(null)
+      const [expanded, setExpanded] = useState(false)
+      const load = () => readJson(`${API}/evolution/self`).then(next => { setEvo(next); setErr(null) }).catch(e => setErr(String(e?.message ?? e)))
+      useEffect(() => { let stop = false; const tick = () => { if (!stop) void load() }; tick(); const timer = setInterval(tick, 6000); return () => { stop = true; clearInterval(timer) } }, [])
+      const act = async (action, label) => {
+        setBusy(action); setMsg(null)
+        try {
+          const r = await postJson(`${API}/${action}`, {})
+          if (r?.ok === false) throw new Error(r?.error ?? '失败')
+          setMsg(action === 'evolution/self/tick' ? `已运行一轮：${r?.classic?.note ?? '经典候选已检查'}；元控制权重已更新` : label)
+          await load()
+        } catch (e) { setMsg(`失败：${String(e?.message ?? e)}`) } finally { setBusy(null) }
+      }
+      const fmtAt = iso => { try { return iso ? new Date(iso).toLocaleString('zh-CN', { hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }) : '—' } catch { return '—' } }
+      const toneColor = tone => tone === 'good' ? DOWN : tone === 'bad' ? UP : tone === 'info' ? BRAND : WARN
+      const kindLabel = kind => kind === 'classic' ? '经典策略' : kind === 'model' ? 'ONE 模型' : '协调权重'
+      const btn = (label, action, key, primary = false) => h('button', { key, type: 'button', 'data-selfevo-action': key, disabled: Boolean(busy), onClick: () => { void act(action, label) }, style: { cursor: 'pointer', fontSize: 9.5, fontWeight: 650, padding: '3px 10px', borderRadius: 6, border: `1px solid ${primary ? BRAND : LINE}`, background: primary ? BRAND : 'transparent', color: primary ? '#fff' : INK, opacity: busy ? 0.55 : 1 } }, busy === action ? '处理中…' : label)
+      if (!evo) return h('div', { 'data-selfevo-page': 'true', style: { fontSize: 11, color: MUTED, padding: 12 } }, err ? `读取失败：${err}` : '正在读取自进化过程…')
+      const wc = Number(evo.weights?.classicWeight ?? 0.60)
+      const wm = Number(evo.weights?.modelWeight ?? 0.40)
+      const recent = Array.isArray(evo.recent) ? evo.recent : []
+      const shown = expanded ? recent : recent.slice(0, 6)
+      const tone = c => toneColor(c)
+      const summaryCard = h('div', { 'data-selfevo-summary': 'true', style: { padding: '9px 11px', borderRadius: 9, border: `1px solid ${BRAND}`, background: 'rgba(127,127,127,0.05)', display: 'flex', flexDirection: 'column', gap: 6 } },
+        h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+          h('span', { style: { fontSize: 13.5, fontWeight: 750, color: INK } }, '◆ 自进化过程 · 经典策略 × YUANSHI-ONE'),
+          h('span', { style: { fontSize: 9, padding: '2px 8px', borderRadius: 999, border: `1px solid ${BRAND}`, color: BRAND } }, '自然语言解释'),
+          h('div', { style: { marginLeft: 'auto', display: 'flex', gap: 6, flexWrap: 'wrap' } }, btn('刷新', 'evolution/self', 'refresh'), btn('立即检查一轮', 'evolution/self/tick', 'tick', true))),
+        err ? h('div', { role: 'alert', style: { fontSize: 10, color: UP } }, `读取失败：${err}`) : null,
+        msg ? h('div', { role: 'status', style: { fontSize: 10, color: msg.startsWith('失败') ? UP : DOWN } }, msg) : null,
+        h('div', { style: { fontSize: 11, color: INK, lineHeight: 1.75, wordBreak: 'break-word' } }, evo.summary ?? '—'),
+        h('div', { style: { fontSize: 9.5, color: MUTED, lineHeight: 1.6 } }, evo.note ?? ''))
+      const weightRows = (evo.weightsHistory || []).slice(0, 4).map((w, i) => h('span', { key: `wh-${i}`, style: { marginRight: 10 } }, `${fmtAt(w.at)} classic ${Number(w.classicWeight).toFixed(2)} / model ${Number(w.modelWeight).toFixed(2)}`))
+      const coordinationCard = h('div', { 'data-selfevo-coordination': 'true', style: { padding: '9px 11px', borderRadius: 9, border: `1px solid ${LINE}`, display: 'flex', flexDirection: 'column', gap: 7 } },
+        h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+          h('span', { style: { fontSize: 12, fontWeight: 700, color: INK } }, '经典 × 模型：加权协调（不因相反直接摆烂）'),
+          h('span', { style: { fontSize: 9.5, color: MUTED } }, `当前经典 ${wc.toFixed(2)} / 模型 ${wm.toFixed(2)} · 边界 0.35–0.65`)),
+        h('div', { style: { display: 'flex', height: 8, borderRadius: 999, overflow: 'hidden', border: `1px solid ${LINE}` } },
+          h('div', { title: `经典 ${wc.toFixed(2)}`, style: { width: `${Math.round(wc * 100)}%`, background: BRAND } }),
+          h('div', { title: `模型 ${wm.toFixed(2)}`, style: { width: `${Math.round(wm * 100)}%`, background: WARN } })),
+        h('div', { style: { fontSize: 10, color: MUTED, lineHeight: 1.65 } }, evo.meta?.reason ?? '权重自学习：等待样本；默认 classic 0.60 / model 0.40。'),
+        h('div', { 'data-selfevo-rule': 'true', style: { fontSize: 9.8, color: INK, lineHeight: 1.7, display: 'flex', flexDirection: 'column', gap: 2 } },
+          h('span', null, `· 单边有观点：${evo.coordination?.oneLeg ?? ''}`),
+          h('span', null, `· 同向：${evo.coordination?.agree ?? ''}`),
+          h('span', null, `· 相反：${evo.coordination?.opposite ?? ''}`),
+          h('span', null, `· 如何学习：${evo.coordination?.adaptive ?? ''}`)),
+        weightRows.length ? h('div', { style: { fontSize: 9.5, color: MUTED, lineHeight: 1.6 } }, h('b', { style: { color: INK } }, '最近权重调整：'), weightRows) : null)
+      const evCard = (e, i) => h('div', { key: `se-${i}-${e.at}`, 'data-selfevo-event': e.kind, style: { padding: '6px 8px', borderRadius: 7, border: `1px solid ${LINE}`, borderLeft: `3px solid ${tone(e)}`, display: 'flex', flexDirection: 'column', gap: 2 } },
+        h('div', { style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', fontSize: 9.5 } },
+          h('span', { style: { fontWeight: 700, color: tone(e) } }, `[${kindLabel(e.kind)}] ${e.title}`),
+          h('span', { style: { marginLeft: 'auto', color: MUTED } }, fmtAt(e.at))),
+        h('div', { style: { fontSize: 10, color: INK, lineHeight: 1.65, wordBreak: 'break-word' } }, e.text))
+      const recentCard = h('div', { 'data-selfevo-recent': 'true', style: { padding: '9px 11px', borderRadius: 9, border: `1px solid ${LINE}`, display: 'flex', flexDirection: 'column', gap: 6 } },
+        h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+          h('span', { style: { fontSize: 12, fontWeight: 700, color: INK } }, '过程痕迹（自然语言 · 最近/归并）'),
+          h('span', { style: { fontSize: 9.5, color: MUTED } }, `最近 ${shown.length} / ${recent.length} 条 · 更早约 ${evo.olderCount ?? 0} 条已归并`),
+          recent.length > 6 ? h('button', { type: 'button', 'data-selfevo-expand': 'true', onClick: () => setExpanded(v => !v), style: { marginLeft: 'auto', cursor: 'pointer', fontSize: 9.5, padding: '2px 9px', borderRadius: 999, border: `1px solid ${LINE}`, background: 'transparent', color: INK } }, expanded ? '收起' : '展开更多') : null),
+        shown.length ? shown.map(evCard) : h('div', { style: { fontSize: 10, color: MUTED } }, '还没有过程记录；每 5 分钟自动检查经典候选并更新协调权重。'))
+      const cls = evo.classic || {}
+      const classicRows = (cls.recent || []).slice(0, 5).map(c => h('div', { key: c.id, 'data-selfevo-classic-candidate': c.id, style: { fontSize: 9.8, color: INK, lineHeight: 1.65, borderTop: `1px dashed ${LINE}`, paddingTop: 4 } },
+        h('span', { style: { color: tone(c), fontWeight: 650 } }, `${c.title} `), c.text))
+      if (cls.counts?.total > 5) classicRows.push(h('div', { key: 'classic-more', style: { fontSize: 9.5, color: MUTED } }, `更早的 ${cls.counts.total - 5} 个经典候选已归并（等待 ${cls.counts.waiting} / 晋级 ${cls.counts.promoted} / 拒绝 ${cls.counts.rejected}）。`))
+      const classicCard = h('div', { 'data-selfevo-classic': 'true', style: { padding: '9px 11px', borderRadius: 9, border: `1px solid ${LINE}`, display: 'flex', flexDirection: 'column', gap: 6 } },
+        h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+          h('span', { style: { fontSize: 12, fontWeight: 700, color: INK } }, '经典策略自进化'),
+          h('span', { style: { fontSize: 9.5, color: MUTED } }, `候选 ${cls.counts?.total ?? 0} · 等待${cls.windowHours ?? 4}h ${cls.counts?.waiting ?? 0} · 已晋级 ${cls.counts?.promoted ?? 0} · 拒绝 ${cls.counts?.rejected ?? 0}`)),
+        h('div', { style: { fontSize: 9.8, color: MUTED, lineHeight: 1.65 } }, `机制：每≥5笔平仓归因→小步候选（单策略权重每次≤±8%、范围0.65–1.58；stop/target 小幅）；4h独立前瞻+压力/回撤门控；过门自动晋级并留 trace，旧权重可回滚。${cls.metaStepScale != null ? ` 当前学习步幅 ${cls.metaStepScale}（样本少/近拒绝多自动缩小）。` : ''}`),
+        ...classicRows,
+        cls.note ? h('div', { style: { fontSize: 9.5, color: MUTED } }, `最近检查：${cls.note}（${fmtAt(cls.at)}）`) : null)
+      const md = evo.model || {}
+      const mActive = md.active
+      const modelRows = (md.recent || []).slice(0, 5).map(r => h('div', { key: `mr-${r.round}`, 'data-selfevo-model-round': r.round, style: { fontSize: 9.8, color: INK, lineHeight: 1.65, borderTop: `1px dashed ${LINE}`, paddingTop: 4 } },
+        h('span', { style: { color: tone(r), fontWeight: 650 } }, `${r.title} `), r.text))
+      if (md.counts?.total > 5) modelRows.push(h('div', { key: 'model-more', style: { fontSize: 9.5, color: MUTED } }, `更早的 ${md.counts.total - 5} 轮模型进化已归并（通过 ${md.counts.accepted} / 拒绝 ${md.counts.rejected}）。`))
+      const modelCard = h('div', { 'data-selfevo-model': 'true', style: { padding: '9px 11px', borderRadius: 9, border: `1px solid ${LINE}`, display: 'flex', flexDirection: 'column', gap: 6 } },
+        h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+          h('span', { style: { fontSize: 12, fontWeight: 700, color: INK } }, 'YUANSHI-ONE 模型自进化'),
+          h('span', { style: { fontSize: 9.5, color: MUTED } }, `自动训练 ${md.counts?.total ?? 0} 轮 · 通过落地 ${md.counts?.accepted ?? 0} · 拒绝 ${md.counts?.rejected ?? 0}`)),
+        h('div', { style: { fontSize: 9.8, color: MUTED, lineHeight: 1.65 } }, `当前 active ${mActive?.version ?? '—'}${mActive?.parent ? `（parent ${mActive.parent}）` : ''}；准确率 ${mActive?.metrics?.overallAcc != null ? (Number(mActive.metrics.overallAcc) * 100).toFixed(2) + '%' : '—'} / 高置信 ${mActive?.metrics?.highConfAcc != null ? (Number(mActive.metrics.highConfAcc) * 100).toFixed(2) + '%' : '—'} / 净收益均值 ${mActive?.metrics?.netMean != null ? (Number(mActive.metrics.netMean) * 100).toFixed(3) + '%' : '—'}；观察 ${md.observations ?? 0} 次 / ${md.factorCount ?? '—'} 因子；${md.status?.nextTrainAt ? '下轮训练 ' + fmtAt(md.status.nextTrainAt) : ''}。`),
+        h('div', { style: { fontSize: 9.8, color: MUTED, lineHeight: 1.65 } }, '机制：30–60s 观察结构化→每约30分钟滚动留出（train≤前天/val=昨天/test=今天）warm-start GPU 小步训练→门控（准确率/高置信/净收益/基线差距）→过门自动落地并重启 v3 loop；失败不落地，旧 deploy 自动回滚；previousActive 可回滚。'),
+        ...modelRows)
+      return h('div', { 'data-selfevo-page': 'true', style: { display: 'flex', flexDirection: 'column', gap: 10 } },
+        summaryCard,
+        coordinationCard,
+        recentCard,
+        h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: 10, alignItems: 'start' } }, classicCard, modelCard),
+        h('div', { style: { fontSize: 9.5, color: MUTED, lineHeight: 1.6, borderTop: `1px dashed ${LINE}`, paddingTop: 6 } }, '说明：这里的“自进化”= 经典策略权重/tuning 的候选→4h验证→自动晋级 + ONE 模型的持续训练→门控→自动落地 + 两者协调权重的元学习；不会修改风险上限/止损硬闸门/实盘资金，也不保证盈利；旧权重/旧 active 可回滚。'))
     }
 
     // task-58 B：模拟盘 + 实盘双轨卡片（task-54 schema：snapshot.sessions/dual）。
@@ -6901,10 +6996,13 @@ function TacticalPanel({ state, t, compact = false }) {
         h('div', { style: { display: 'flex', gap: 6, alignItems: 'center', borderBottom: `1px solid ${LINE}`, paddingBottom: 6 } },
           h(Chip, { active: tab === 'desk', onClick: () => setTab('desk') }, '运行台'),
           h(Chip, { active: tab === 'training', onClick: () => setTab('training') }, '自动训练'),
+          h(Chip, { active: tab === 'selfevo', onClick: () => setTab('selfevo') }, '自进化'),
           h('span', { style: { marginLeft: 'auto' } }, h(AutotrainBadge, null))),
         tab === 'training'
-          ? h(TrainingView, { state, t, onBack: () => setTab('desk') })
-          : h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
+          ? h(TrainingView, { state, t, onBack: () => setTab('desk'), onOpenSelfEvolve: () => setTab('selfevo') })
+          : tab === 'selfevo'
+            ? h(SelfEvolutionView, { state, t })
+            : h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
             h(TacticalPanel, { state, t, compact: true }),
             h(RiskStrip, { risk: state.snapshot?.risk, t }),
             h(DualSessionsCard, { state, t, onOpenTraining: () => setTab('training') }),

@@ -113,6 +113,7 @@ import {
   finetuneMacro,
 } from '../../scripts/yuanshi-macro-train.mjs'
 import { getOneStatus, startOneEvolve, stopOneEvolve, requestOneTrain, configureOne, rollbackOneActive } from '../../scripts/yuanshi-one.mjs'
+import { runSelfEvolution, selfEvolutionView } from '../../scripts/self-evolve.mjs'
 // Model registry + one-click "用于实盘 / 用于模拟盘" activation (task-47).
 // All paths are stateRoot-scoped; importing/activating never happens at module
 // load, only on an explicit POST from the operator's confirm dialog.
@@ -1019,6 +1020,16 @@ export function apply(ctx) {
       return { ...state, trainingSource, trainingEquity, progress: progressOf(state, trainingEquity), evolution: classicEvolutionStatus() }
     })
     endpoint('evolution/classic', async () => classicEvolutionStatus())
+    endpoint('evolution/self', async () => {
+      try { return selfEvolutionView({ stateRoot: stateRoot() }) } catch (error) { return { ok: false, error: String(error?.message ?? error) } }
+    })
+    endpoint('evolution/self/tick', async () => {
+      try {
+        const classic = await autoEvolveClassic()
+        runSelfEvolution({ stateRoot: stateRoot(), now: Date.now() })
+        return { ok: true, classic, view: selfEvolutionView({ stateRoot: stateRoot() }) }
+      } catch (error) { return { ok: false, error: String(error?.message ?? error) } }
+    }, 'POST')
     endpoint('autotrain/start', async (url, req) => {
       const body = await readJson(req)
       if ('fast' in body) saveConfig({ training: { ...loadConfig().training, fast: Boolean(body.fast) } })
@@ -3621,7 +3632,9 @@ export function apply(ctx) {
     const run = async () => {
       if (busy || !isLockHeld()) return
       busy = true
-      try { await autoEvolveClassic() } catch (error) { ctx.logger?.warn?.(`[d01-quant] classic auto-evolve failed: ${error?.message ?? error}`) } finally { busy = false }
+      try { await autoEvolveClassic() } catch (error) { ctx.logger?.warn?.(`[d01-quant] classic auto-evolve failed: ${error?.message ?? error}`) }
+      try { runSelfEvolution({ stateRoot: stateRoot(), now: Date.now() }) } catch (error) { ctx.logger?.warn?.(`[d01-quant] self-evolve meta failed: ${error?.message ?? error}`) }
+      busy = false
     }
     const first = setTimeout(() => { void run() }, 15000); first.unref?.()
     const timer = setInterval(() => { void run() }, 5 * 60 * 1000); timer.unref?.()
