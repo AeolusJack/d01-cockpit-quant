@@ -1,6 +1,7 @@
 import { build } from 'esbuild'
-import { cp, mkdir, rm, copyFile, stat } from 'node:fs/promises'
-import { existsSync } from 'node:fs'
+import { cp, mkdir, rm, copyFile, stat, writeFile } from 'node:fs/promises'
+import { existsSync, readFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
 import { join, dirname, basename, sep } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
@@ -34,11 +35,28 @@ try {
   await mkdir(join(root, 'runtime', 'scripts'), { recursive: true })
   await copyFile(join(repo, 'scripts', 'yuanshi-macro-train.mjs'), join(root, 'runtime', 'scripts', 'yuanshi-macro-train.mjs'))
   // YUANSHI-ONE single-model continuous evolution: worker + control library + core.
-  for (const name of ['one-core.mjs', 'one-evolve.mjs', 'yuanshi-one.mjs', 'self-evolve.mjs']) {
+  const runtimeScripts = ['one-core.mjs', 'one-evolve.mjs', 'yuanshi-one.mjs', 'self-evolve.mjs', 'rollback-monitor.mjs', 'rollback-rules.mjs', 'consistency-check.mjs']
+  for (const name of runtimeScripts) {
     await copyFile(join(repo, 'scripts', name), join(root, 'runtime', 'scripts', name))
   }
+  // Runtime script manifest: the installed app must never start with a
+  // half-copied runtime again (1.0.89 shipped without one-*.mjs and failed to
+  // start). Every required script is hashed and verified here; the app reads
+  // this manifest for its health/consistency report and the release pipeline
+  // runs scripts/check-runtime-manifest.mjs against the installed runtime.
+  const manifest = { schema: 'd01.runtime-manifest.v1', builtAt: new Date().toISOString(), required: runtimeScripts, scripts: [] }
+  for (const name of runtimeScripts) {
+    const file = join(root, 'runtime', 'scripts', name)
+    if (!existsSync(file)) throw new Error(`runtime script missing after copy: ${name}`)
+    const buf = readFileSync(file)
+    manifest.scripts.push({ name, bytes: buf.length, sha256: createHash('sha256').update(buf).digest('hex') })
+  }
+  await writeFile(join(root, 'runtime', 'runtime-manifest.json'), JSON.stringify(manifest, null, 2) + '\n')
+  console.log(`runtime manifest: ${manifest.scripts.length} required scripts verified`)
 } catch (error) {
-  console.warn(`macro control script not copied: ${error?.message ?? error}`)
+  // Missing runtime scripts used to be only a warning; an installed app then
+  // failed at startup. Make it a hard build failure.
+  throw new Error(`runtime script copy/manifest failed: ${error?.message ?? error}`)
 }
 
 // YUANSHI model service runtime: the desktop app can start the external model

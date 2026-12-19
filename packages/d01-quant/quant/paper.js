@@ -17,6 +17,7 @@ import { stateDir } from './paths.js'
 import { entryRoom } from './risk.js'
 import { PERP_DEFAULTS, sizeEntry } from './portfolio.js'
 import { profitLockTarget } from './profit-lock.js'
+import { computeTradeAttribution } from './attribution.js'
 
 const STATE_DIR = stateDir()
 const STATE_FILE = path.join(STATE_DIR, 'paper.json')
@@ -182,6 +183,12 @@ export function closePosition(state, key, position, price, reason, ts, costs, po
   const exitFee = notional * feeBps / 10000
   const exitSlippage = notional * slipBps / 10000
   const totalFees = entryFee + exitFee + entrySlippage + exitSlippage
+  // Full round-trip net PnL (including the entry fee that was charged at open)
+  // and return on entry notional. Compute BEFORE building `trade`: referencing
+  // `trade.costs` inside the trade object initializer was a TDZ ReferenceError
+  // (broken every close/replay); attribution now uses these local values.
+  const fullNetPnl = Number((gross - totalFees + funding).toFixed(2))
+  const tradePnlPct = Number(((pnl / (position.entry * qty || 1)) * 100).toFixed(3))
   const trade = {
     id: `${key}-${ts}`,
     key,
@@ -191,7 +198,7 @@ export function closePosition(state, key, position, price, reason, ts, costs, po
     exit: price,
     qty: Number(qty.toFixed(8)),
     pnl: Number(pnl.toFixed(2)),
-    pnlPct: Number(((pnl / (position.entry * qty || 1)) * 100).toFixed(3)),
+    pnlPct: tradePnlPct,
     fee: Number(exitCost.toFixed(2)),
     funding: Number(funding.toFixed(2)),
     costs: {
@@ -203,13 +210,20 @@ export function closePosition(state, key, position, price, reason, ts, costs, po
       funding: Number(funding.toFixed(2)),
       totalFees: Number(totalFees.toFixed(2)),
       totalCost: Number((totalFees - funding).toFixed(2)),
-      netPnL: Number((gross - totalFees + funding).toFixed(2)),
+      netPnL: fullNetPnl,
     },
     reason,
     regime: position.regime,
     conviction: position.conviction,
     planId: position.planId ?? null, decisionId: position.decisionId ?? null,
     strategyIds: position.strategyIds ?? [],
+    notional: Number(entryNotional.toFixed(2)),
+    contributions: Array.isArray(position.contributions) ? position.contributions : [],
+    ensemble: position.ensemble ?? null,
+    attribution: computeTradeAttribution({
+      contributions: position.contributions ?? [], side: position.side,
+      pnl: fullNetPnl, notional: entryNotional, pnlPct: tradePnlPct,
+    }),
     openedAt: position.openedAt,
     signalAt: position.signalAt ?? null,
     closedAt: ts,
@@ -484,6 +498,8 @@ export function step(state, updates, { threshold = PAPER_DEFAULTS.threshold, ts 
       planExplain: plan.explain ?? null,
       planId: update.planId ?? null, decisionId: update.decisionId ?? null,
       strategyIds: Array.isArray(update.strategyIds) ? update.strategyIds : [],
+      contributions: Array.isArray(update.contributions) ? update.contributions : [],
+      ensemble: update.ensemble ?? null,
       stop: update.stop,
       target1: update.target1,
       target2: update.target2,

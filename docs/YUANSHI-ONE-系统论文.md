@@ -426,6 +426,24 @@ w_m'        = 1 − w_c'
 
 同一版本清理了页面上的 AI 腔：去掉「用人话 / 普通人话 / 摆烂 / 内心独白 / 全市场学生 / 模拟考 / 不偷看未来」等可见说法，改成“模型说明：YUANSHI-ONE 持续学习全市场数据……持有期结束后才把结果作为标签（按时间顺序切分，避免使用未来数据）……评估通过才自动上线，未通过则保留旧模型，可回滚”这类可以直接放在产品里的文字。自然语言解释仍然是审计接口：每条结论能回到状态字段、验证记录或求解器数字，而不是靠语气制造可信感。
 
+## 补记（1.0.96）：把"看起来学会了"拆成可证伪的几件事
+
+1.0.95 之后，工作重心从"再做一个功能"转向"验证前面声称的东西是否站得住"。六项按优先级完成，其中两项的结论是负面的；这正是系统应有的结果，而不是失败。
+
+**一、真实贡献归因。** 旧 journal 的 `strategyIds` 几乎每笔都列全八类策略，`evolveFromJournal` 只能同比例缩放。1.0.96 起 engine 在 ensemble 后把每策略 `direction/strength/weight/score` 写入 `update.contributions`，paper 开仓保存、平仓计算 `attribution`：`alignedReturn = direction × tradeSide × (扣费后净收益/名义)`，方向与实现盈亏一致记 aligned；journal 保存 contributions、ensemble 与 notional；`runPaper` 回放同样生成真实贡献。`evolveFromJournal` 在 ≥3 笔贡献、≥6 条策略观察时，按"相对全策略平均的对齐收益"对九类策略做差异化小步调权（每策略样本<5 不调、±8%、0.65–1.58、stepScale 缩减）；验证回放汇总真实归因并要求覆盖≥60%。单测证明赢家上调、方向相反且亏损的策略下调，且不是同比例缩放。到本补记时 1.0.96 刚上线，journal 62 笔均为旧格式，尚无新平仓；下一笔平仓后产生首个真实贡献候选——这是部署时点事实，不能拿旧候选充当贡献学习的结果。
+
+**二、执行/展示口径：不切。** 用 656 条旧 warmup outcomes（4 币、164 横截面、扣费 0.16%；r4 的 688 条预测尚无到期结果且与 warmup 零重叠）比较：A raw highConf 方向准确率 66.4%、mean net +0.340%、同组 alwaysDown −0.593%；B 横截面相对校准 50.0%、−0.106%；C raw×相对强度与 A 选样相同，净收益与 A_conf 差 0.0pp（95%CI −0.025~+0.043），无增量。A−B 准确率 +16.4pp（CI +5.6~+25.8）。但 r4 的 raw highConf 是 0 多/252 空，而 warmup 的 highConf 是 234 多/7 空，分布相反——不能把旧样本结论外推到 r4。决策是：**执行保持 raw highConf，不把相对分位乘进强度；展示层继续用相对校准；等 r4/r5 到期 outcomes ≥100、≥2 周/≥2 regime 再按预注册门槛重评。** "不切"不是认为 raw 已正确，而是没有证据支持此刻切。
+
+**三、类别平衡：没有制造出增量。** `v3_train.py` 加入 class-weighted CE / focal / 组合（默认 none），`eval.py` 加同测试行 alwaysDown 配对差/CI、代理 regime 与扣费净收益。8 个隔离候选（r4 warm-start、同 test 窗口 99,256 行）：r4 overall 52.7374%、hc20 53.2748%、净 −0.08693%；r5 52.6971%、53.2124%、−0.08850%。最好的 cw025 为 52.5691%、53.2794%、−0.09283%——overall 与净收益都更差，highConf 只高 0.005pp（噪声量级）；对 alwaysDown overall Δ+0.3012pp < r4 的 +0.4695pp。更要紧的是 `edgeVsAlwaysDown.highConf20.delta.acc` 对多数候选为 **0**：高置信 53.27% 之所以比全样本 alwaysDown 52.27% 高约 1pp，是选择效应；在 highConf 选中的同一批行上 alwaysDown 也是 53.27%。按"高置信相对 alwaysDown 有可重复增量"的标准，当前没有增量，类别平衡也没有。故不部署、默认保持 legacy；下一步试 logit prior adjustment/阈值后处理与按时间构成分层重加权。
+
+**四、稳健性审计把"首次晋级"降级为弱证据。** 用 12 个验证前、不重叠的 4h 窗口（6 标的 5m 篮子、150 预热+48 前瞻、2bp/4bp、5 档滑点、regime/趋势/品种分层、精确置换 p、BH/Bonferroni、bootstrap）审计首次 champion：先逐项复现 −1189.68/−1258.42/stressed −1303.41/−1372.10，datasetHash 一致；随后 12 窗口均值差 **−211.44U/窗口**（总 −2537.30U），5 胜 7 负，v3 门控 **4/12**，单侧置换 **p=0.9680**，bootstrap 95%CI **[−418.95, −28.14]U**；0–6bp 滑点下均为负；trendUp/trendDown、BTC 趋势分层均无稳定优势；窗口级 12 个检验里 2 个 nominal p<.05、60 格网格 8 个（期望约 3）、master m=73 8 个，但 **BH q<.05 与 Bonferroni 均 0**，最小 p=.0156 的 q=.2852。结论：验证窗口 +68.74U/9 笔不能当稳定 edge。当前 champion 上线后 9 笔胜率 67%、笔均 +1.3522U、回撤 0.10%，尚未触发回滚，故**不因回溯窗口单独自动回滚**，而是标为 `weak_robustness_keep_on_probation`，继续按后续 N 笔/回撤监控；未来候选建议以 ≥4 个前窗口、2 档滑点、门控通过率≥50%、均值差>0、单侧 p<.05、BH q<.05 作为 champion 门槛。审计还发现并修复了 `paper.js` 的 TDZ bug（`trade` 初始化器引用 `trade.costs`，所有回放平仓会 ReferenceError）。
+
+**五、自动回滚监控上线。** 经典：上线后 ≥6 笔或 ≥2h 且≥2 笔，与上线前胜率/笔均比较，或训练账本已实现回撤≥6%，或 ≥8 笔且胜率<35%、笔均<0 → 恢复父代权重/tuning、候选标 rolled_back、写 trace/history。ONE：到期 outcomes ≥30 条或 ≥4h 且≥10 条，与 previousActive 的 overall/hc/净收益比较，超阈即调用 `rollbackOneActive`（当前 r5 的 0.1h/0 条到期 → collecting）。回滚执行在 temp state + 注入测试中覆盖；上线后未发生真实回滚。
+
+**六、工程。** 全量 108 文件 774 tests：736 pass / 38 fail；38 项均不在本次修改模块（31 项为 1.0.89 起已改 ONE 页面后未同步的旧版统一模型/训练室 UI 测试，其余为 Windows symlink、Binance 外部符号、旧 live 参数/环境断言等既有问题；新增/修改的贡献归因、回滚、一致性、goal、ensemble、稳健性、模型口径测试全部通过）。运行时清单 7 个必需脚本 sha256 校验（1.0.89 缺 one-*.mjs 的防线）、安装器旧进程检测/半成品清理/产物校验（本次自动停旧 D-01 并生成 116MB exe）、`artifactHash` 验证对象=落地对象（champion 与 config/validation hash 三方一致、ONE active=deploy=最近 accepted 轮、previousActive 存在；`/evolution/consistency/tick` 10 项检查通过）；自进化页错误态含重试、无数据分项显示，并显示回滚监控与一致性行。
+
+这一版没有新增"收益承诺"，反而把唯一一次 champion 晋级标成弱证据、把类别平衡候选全部挡在上线外、把执行口径切换挡在证据外。系统能这样做，比多一个绿灯更重要：**晋级是假设，稳健性审计才是判决；判决未过时，保留观察、自动回滚阈值与可复现报告，而不是换个说法继续讲故事。**
+
 ## 附录 A：术语
 
 - **ONE / YUANSHI-ONE**：当前唯一活跃的元始模型（FullMarketNetV3 ALL），输出方向概率与净收益期望。

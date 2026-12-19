@@ -40,7 +40,7 @@ test('capital reset resets progress baseline (equity 100 vs old 5.85 must NOT sh
 test('IA separation: 运行台 keeps the paper/live side-by-side block with 看详情 → 自动训练; Training is paper-only (no AccountCard/TacticalPanel/ExecutionTable/live positions)', () => {
   const client = readFileSync(new URL('../packages/d01-quant/client.js', import.meta.url), 'utf8')
   const deskStart = client.indexOf('function DeskView({ state, t, running })')
-  const trainingStart = client.indexOf('function TrainingView({ state, t, onBack })')
+  const trainingStart = client.indexOf('function TrainingView({ state, t, onBack, onOpenSelfEvolve })')
   const dualStart = client.indexOf('function DualSessionsCard({ state, t, onOpenTraining })')
   assert.ok(deskStart > 0 && trainingStart > 0 && dualStart > 0)
   const training = client.slice(trainingStart, dualStart)
@@ -59,7 +59,7 @@ test('IA separation: 运行台 keeps the paper/live side-by-side block with 看�
   assert.match(dual, /data-open-training/)
   assert.match(dual, /看详情 → 自动训练/)
   assert.match(client, /h\(DualSessionsCard, \{ state, t, onOpenTraining: \(\) => setTab\('training'\) \}\)/)
-  assert.match(client, /h\(TrainingView, \{ state, t, onBack: \(\) => setTab\('desk'\) \}\)/)
+  assert.match(client, /h\(TrainingView, \{ state, t, onBack: \(\) => setTab\('desk'\), onOpenSelfEvolve: \(\) => setTab\('selfevo'\) \}\)/)
   // Desk still has the live operation essentials (so live control isn't lost) and the dual block.
   const desk = client.slice(deskStart, deskStart + 3000)
   assert.match(desk, /h\(DualSessionsCard/)

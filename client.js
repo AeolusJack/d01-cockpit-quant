@@ -3318,7 +3318,7 @@ h('div', { style: { height: '100%', width: `${(Math.max(0, Math.min(1, value)) *
             )
             : h('div', { style: { fontSize: 10, color: MUTED, padding: '8px 0 2px' } }, '交易所当前没有合约持仓。'),
           h('div', { 'data-live-dial-note': 'true', style: { fontSize: 9.5, color: MUTED, lineHeight: 1.6 } },
-            '资金目标只调整仓位与风控限制，不改杠杆、止损/止盈、熔断和强制开仓；已有持仓不重开、不加仓，新开仓按新拨盘生效。实际占用受信号数量、流动性与交易所最小手数影响，不保证达到目标；占用越高，回撤放大越明显。'),
+            '资金目标只调整仓位与风控限制，不改杠杆、止损/止盈、熔断和强制开仓；已有持仓不重开、不加仓，新开仓按新拨盘生效；新开仓按合约步长就近取整，一手超过目标 1.75× 则跳过（不放大）。实际占用受信号数量、流动性与交易所最小手数影响，不保证达到目标；占用越高，回撤放大越明显。'),
           sizingDial,
         )
       }
@@ -8139,9 +8139,11 @@ function TacticalPanel({ state, t, compact = false }) {
       }
       const fmtAt = iso => { try { return iso ? new Date(iso).toLocaleString('zh-CN', { hour12: false, month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' }) : '—' } catch { return '—' } }
       const toneColor = tone => tone === 'good' ? DOWN : tone === 'bad' ? UP : tone === 'info' ? BRAND : WARN
-      const kindLabel = kind => kind === 'classic' ? '经典策略' : kind === 'model' ? 'ONE 模型' : '协调权重'
+      const kindLabel = kind => kind === 'classic' ? '经典策略' : kind === 'model' ? 'ONE 模型' : kind === 'rollback' ? '回滚监控' : kind === 'consistency' ? '一致性' : '协调权重'
       const btn = (label, action, key, primary = false) => h('button', { key, type: 'button', 'data-selfevo-action': key, disabled: Boolean(busy), onClick: () => { void act(action, label) }, style: { cursor: 'pointer', fontSize: 9.5, fontWeight: 650, padding: '3px 10px', borderRadius: 6, border: `1px solid ${primary ? BRAND : LINE}`, background: primary ? BRAND : 'transparent', color: primary ? '#fff' : INK, opacity: busy ? 0.55 : 1 } }, busy === action ? '处理中…' : label)
-      if (!evo) return h('div', { 'data-selfevo-page': 'true', style: { fontSize: 11, color: MUTED, padding: 12 } }, err ? `读取失败：${err}` : '正在读取自进化过程…')
+      if (!evo) return h('div', { 'data-selfevo-page': 'true', 'data-selfevo-state': err ? 'error' : 'loading', role: err ? 'alert' : 'status', style: { fontSize: 11, color: err ? UP : MUTED, padding: 12, display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+        h('span', null, err ? `读取自进化记录失败：${err}` : '正在读取自进化记录…'),
+        err ? h('button', { type: 'button', 'data-selfevo-retry': 'true', onClick: () => { setErr(null); void load() }, style: { fontSize: 10, padding: '3px 10px', borderRadius: 6, border: `1px solid ${UP}`, background: 'transparent', color: UP, cursor: 'pointer' } }, '重试') : null)
       const wc = Number(evo.weights?.classicWeight ?? 0.60)
       const wm = Number(evo.weights?.modelWeight ?? 0.40)
       const recent = Array.isArray(evo.recent) ? evo.recent : []
@@ -8182,6 +8184,18 @@ function TacticalPanel({ state, t, compact = false }) {
           h('span', { style: { fontSize: 9.5, color: MUTED } }, `最近 ${shown.length} / ${recent.length} 条 · 更早约 ${evo.olderCount ?? 0} 条已归并`),
           recent.length > 6 ? h('button', { type: 'button', 'data-selfevo-expand': 'true', onClick: () => setExpanded(v => !v), style: { marginLeft: 'auto', cursor: 'pointer', fontSize: 9.5, padding: '2px 9px', borderRadius: 999, border: `1px solid ${LINE}`, background: 'transparent', color: INK } }, expanded ? '收起' : '展开更多') : null),
         shown.length ? shown.map(evCard) : h('div', { style: { fontSize: 10, color: MUTED } }, '还没有过程记录；每 5 分钟自动检查经典候选并更新协调权重。'))
+      const rb = evo.rollback || null
+      const rbLine = (label, row, activeVersion) => h('div', { style: { fontSize: 9.8, color: INK, lineHeight: 1.65, borderTop: `1px dashed ${LINE}`, paddingTop: 4 } },
+        h('b', null, `${label} `), h('span', { style: { color: row?.status === 'rolled_back' ? WARN : row?.status === 'rollback_failed' ? UP : MUTED, fontWeight: 650 } }, `${row?.status ?? '未启动'}${activeVersion ? ` · ${activeVersion}` : ''} `), row?.reason ?? '等待首次调度（每 5 分钟检查；champion/ONE 上线后按后续成交或到期 outcomes 判断）。')
+      const rollbackCard = h('div', { 'data-rollback-monitor': 'true', style: { padding: '9px 11px', borderRadius: 9, border: `1px solid ${LINE}`, display: 'flex', flexDirection: 'column', gap: 5 } },
+        h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+          h('span', { style: { fontSize: 12, fontWeight: 700, color: INK } }, '自动回滚监控'),
+          h('span', { style: { fontSize: 9.5, color: MUTED } }, rb ? `最近检查 ${fmtAt(rb.at)}` : '尚未运行') ),
+        rbLine('经典 champion', rb?.classic, rb?.classic?.championId?.slice(0, 14)),
+        rbLine('ONE 模型', rb?.one, rb?.one?.activeVersion),
+        h('div', { 'data-consistency': 'true', style: { fontSize: 9.8, color: INK, lineHeight: 1.65, borderTop: `1px dashed ${LINE}`, paddingTop: 4 } },
+          h('b', null, '一致性检查 '), h('span', { style: { color: evo.consistency && evo.consistency.ok === false ? UP : MUTED, fontWeight: 650 } }, evo.consistency ? (evo.consistency.ok ? `通过（${evo.consistency.checksCount ?? 0} 项检查${evo.consistency.runtime?.skipped ? '；运行时清单未包含' : '；含运行时清单 sha256'}）` : `异常 ${(evo.consistency.issues || []).filter(x => x.severity !== 'warn').length} 项`) : '未运行'), ' ', evo.consistency?.ok === false ? (evo.consistency.issues || []).filter(x => x.severity !== 'warn').map(x => x.message).slice(0, 3).join('；') : '校验：验证对象/落地对象 artifactHash、config 权重与 tuning、ONE active/deploy/evolution 一致、协调权重边界、运行时脚本 sha256。'),
+        h('div', { style: { fontSize: 8.8, color: MUTED, lineHeight: 1.55 } }, `触发条件（默认）：经典上线后 ≥6 笔或 ≥2h 且胜率/笔均显著差于上线前，或训练账本已实现回撤 ≥6%；ONE 到期 outcomes ≥30 条或 ≥4h 且 ≥10 条，overall/高置信/扣费净收益显著差于 previousActive，或触发硬阈值。回滚会恢复父代权重/tuning 或 previousActive，并写入 trace/历史；未达门槛只观察、不动作。`))
       const cls = evo.classic || {}
       const classicRows = (cls.recent || []).slice(0, 5).map(c => h('div', { key: c.id, 'data-selfevo-classic-candidate': c.id, style: { fontSize: 9.8, color: INK, lineHeight: 1.65, borderTop: `1px dashed ${LINE}`, paddingTop: 4 } },
         h('span', { style: { color: tone(c), fontWeight: 650 } }, `${c.title} `), c.text))
@@ -8190,7 +8204,7 @@ function TacticalPanel({ state, t, compact = false }) {
         h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
           h('span', { style: { fontSize: 12, fontWeight: 700, color: INK } }, '经典策略自进化'),
           h('span', { style: { fontSize: 9.5, color: MUTED } }, `候选 ${cls.counts?.total ?? 0} · 等待${cls.windowHours ?? 4}h ${cls.counts?.waiting ?? 0} · 已晋级 ${cls.counts?.promoted ?? 0} · 拒绝 ${cls.counts?.rejected ?? 0} · 基线过期归并 ${cls.counts?.superseded ?? 0}`)),
-        h('div', { style: { fontSize: 9.8, color: MUTED, lineHeight: 1.65 } }, `机制：每≥5笔平仓归因→小步候选（单策略权重每次≤±8%、范围0.65–1.58；stop/target 小幅）；4h独立前瞻+压力/回撤门控；过门自动晋级并留 trace，旧权重可回滚。${cls.metaStepScale != null ? ` 当前学习步幅 ${cls.metaStepScale}（样本少/近拒绝多自动缩小）。` : ''}`),
+        h('div', { style: { fontSize: 9.8, color: MUTED, lineHeight: 1.65 } }, `机制：每≥5笔平仓按真实策略贡献归因（贡献方向×成交方向×实现净收益/名义；仅方向非0的策略计入，按相对全策略平均做差异化小步调权，单策略单次≤±8%、范围0.65–1.58；样本<5不调）；tuning 按 edge-scaled-risk-v2 小幅调整；5m六标的篮子4h独立前瞻+压力/回撤门控；过门自动晋级并留 trace，旧权重可回滚；champion 上线后由回滚监控跟踪后续表现。${cls.metaStepScale != null ? ` 当前学习步幅 ${cls.metaStepScale}（样本少/近拒绝多自动缩小）。` : ''}`),
         ...classicRows,
         cls.note ? h('div', { style: { fontSize: 9.5, color: MUTED } }, `最近检查：${cls.note}（${fmtAt(cls.at)}）`) : null)
       const md = evo.model || {}
@@ -8209,6 +8223,7 @@ function TacticalPanel({ state, t, compact = false }) {
         summaryCard,
         coordinationCard,
         recentCard,
+        rollbackCard,
         h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: 10, alignItems: 'start' } }, classicCard, modelCard),
         h('div', { style: { fontSize: 9.5, color: MUTED, lineHeight: 1.6, borderTop: `1px dashed ${LINE}`, paddingTop: 6 } }, '说明：这里的“自进化”= 经典策略权重/tuning 的候选→4h验证→自动晋级 + ONE 模型的持续训练→门控→自动落地 + 两者协调权重的元学习；不会修改风险上限/止损硬闸门/实盘资金，也不保证盈利；旧权重/旧 active 可回滚。'))
     }

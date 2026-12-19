@@ -99,7 +99,10 @@ function candidateText(c, now) {
   const pt = c.parent?.tuning; const ct = c.tuning
   const tuneText = pt && ct && (Number(pt.stopMultiple) !== Number(ct.stopMultiple) || Number(pt.targetMultiple) !== Number(ct.targetMultiple))
     ? `；tuning stop ${Number(pt.stopMultiple).toFixed(2)}→${Number(ct.stopMultiple).toFixed(2)}、target ${Number(pt.targetMultiple).toFixed(2)}→${Number(ct.targetMultiple).toFixed(2)}${c.meta?.tuningFactor ? `（edge-scaled-risk-v2 ×${c.meta.tuningFactor}，弱edge收紧、不向外放宽）` : ''}` : ''
-  const base = `样本 ${c.sample ?? c.trainSample ?? '—'} 笔；拟调整：${chText || '仅微调 stop/target 包络'}${more}${tuneText}`
+  const attrib = c.meta?.attribution
+  const attribText = attrib?.basis === 'contribution_direction_vs_realized_pnl'
+    ? `；真实贡献归因 ${attrib.rowsWithContributions} 笔 / ${attrib.totalContributions} 条策略贡献（方向×成交方向×净收益，相对全策略平均后差异化调权；样本<${attrib.minSamplePerStrategy ?? 5} 不调）` : ''
+  const base = `样本 ${c.sample ?? c.trainSample ?? '—'} 笔；拟调整：${chText || '仅微调 stop/target 包络'}${more}${tuneText}${attribText}`
   const v = c.validation || null
   if (st === 'candidate') return { tone: 'wait', title: `经典候选 ${shortId(c.id)} · 观察中`, text: `${base}；冻结于 ${fmtTime(c.createdAt)}，正在走 ${evaluationPolicy.hours}h 独立前瞻窗口${remainH != null ? `（还剩约 ${remainH < 1 ? Math.max(1, Math.round(remainH * 60)) + ' 分钟' : remainH.toFixed(1) + ' 小时'}）` : ''}；${c.meta?.reason ? '学习步幅 ' + c.meta.stepScale + '（小样本/失败多时自动缩小）' : '小步调整'}；过门才自动晋级，失败保留旧权重。` }
   if (st === 'eligible') return { tone: 'good', title: `经典候选 ${shortId(c.id)} · 验证通过待晋级`, text: `${base}；4h 独立验证通过（交易 ${v?.sample ?? '—'} 笔，净 ${Number(v?.net ?? 0).toFixed(2)} vs 基线 ${Number(v?.parentNet ?? 0).toFixed(2)}；压力净 ${Number(v?.stressedNet ?? 0).toFixed(2)} vs 基线压力 ${Number(v?.baselineStressedNet ?? 0).toFixed(2)}；回撤 ${Number(v?.drawdownPct ?? 0).toFixed(2)}% ≤ 基线 ${Number(v?.baselineDrawdownPct ?? 0).toFixed(2)}%）→ 下一轮自动晋级。` }
@@ -120,6 +123,8 @@ export function selfEvolutionView({ stateRoot, now = Date.now() } = {}) {
   const oneActive = readJson(p.oneActive, null)
   const oneStatus = readJson(p.oneStatus, {}) || {}
   const collector = readJson(p.collector, {}) || {}
+  const rollback = readJson(join(p.stateRoot, 'state', 'rollback-monitor.json'), null)
+  const consistency = readJson(join(p.stateRoot, 'state', 'consistency.json'), null)
   let rounds = []
   try { rounds = readFileSync(p.oneEvolution, 'utf8').trim().split('\n').filter(Boolean).map(l => { try { return JSON.parse(l) } catch { return null } }).filter(Boolean) } catch { /* no rounds yet */ }
   const weights = self.weights || { classicWeight: 0.60, modelWeight: 0.40 }
@@ -147,11 +152,17 @@ export function selfEvolutionView({ stateRoot, now = Date.now() } = {}) {
   for (const c of candsOrdered.slice(0, 4)) { const t = candidateText(c, now); events.push({ at: c.promotedAt ?? c.createdAt, kind: 'classic', title: t.title, text: t.text, tone: t.tone }) }
   for (const r of rounds.slice(-4)) { const t = modelRecent.find(x => x.round === r.round); if (t) events.push({ at: r.at, kind: 'model', title: t.title, text: t.text, tone: t.tone }) }
   for (const h of wHistory.slice(0, 3)) events.push({ at: h.at, kind: 'weights', title: '协调权重自学习', text: h.reason, tone: 'info' })
+  const rbHistory = Array.isArray(rollback?.history) ? rollback.history.slice(-4) : []
+  for (const h of rbHistory) events.push({ at: h.at, kind: 'rollback', title: `自动回滚监控 · ${h.kind === 'classic' ? '经典 champion' : 'ONE 模型'} · ${h.action === 'rollback' ? '已回滚' : h.action === 'rollback_failed' ? '回滚失败' : h.action === 'holding' ? '跟踪正常' : h.action === 'collecting' ? '采集中' : h.action}`, text: h.reason ?? '', tone: h.action === 'rollback_failed' ? 'bad' : h.action === 'rollback' ? 'bad' : h.action === 'holding' ? 'good' : 'info' })
+  if (consistency && consistency.ok === false) events.push({ at: consistency.at, kind: 'consistency', title: '一致性检查异常', text: (consistency.issues || []).filter(x => x.severity !== 'warn').map(x => x.message).slice(0, 3).join('；'), tone: 'bad' })
   events.sort((a, b) => String(b.at ?? '').localeCompare(String(a.at ?? '')))
   const recent = events.slice(0, 12)
-  const olderCount = Math.max(0, (cands.length + rounds.length + (Array.isArray(self.history) ? self.history.length : 0)) - recent.length)
+  const olderCount = Math.max(0, (cands.length + rounds.length + (Array.isArray(self.history) ? self.history.length : 0) + (Array.isArray(rollback?.history) ? rollback.history.length : 0)) - recent.length)
   const meta = self.meta || {}
-  const summary = `截至 ${fmtTime(new Date(now).toISOString())}：经典策略候选累计 ${clsCounts.total} 个（等待 4h 独立窗口 ${clsCounts.waiting} · 已验证 ${clsCounts.eligible + clsCounts.promoted + clsCounts.rejected} · 已自动晋级 ${clsCounts.promoted} · 拒绝 ${clsCounts.rejected} · 基线过期归并 ${clsCounts.superseded}）；ONE 自动进化 ${modelCounts.total} 轮（通过并落地 ${modelCounts.accepted} · 拒绝 ${modelCounts.rejected}），当前 active ${oneActive?.version ?? '—'}，${oneStatus?.nextTrainAt ? '下轮训练 ' + fmtTime(oneStatus.nextTrainAt) : '等待训练调度'}；协调权重 classic ${Number(weights.classicWeight).toFixed(2)} / model ${Number(weights.modelWeight).toFixed(2)}（0.35–0.65 边界，${meta.mode === 'balanced' ? '双方优势接近→保持均衡' : (meta.mode === 'tilt-classic' ? '略偏经典' : (meta.mode === 'tilt-model' ? '略偏模型' : '预热/样本少→保守'))}）。以下只展示最近 ${recent.length} 条明细，更早的约 ${olderCount} 条已归并。`
+  const rbClassicText = rollback?.classic?.status ?? '未启动'
+  const rbOneText = rollback?.one?.status ?? '未启动'
+  const consText = consistency ? (consistency.ok ? '通过' : `异常 ${(consistency.issues || []).filter(x => x.severity !== 'warn').length} 项`) : '未运行'
+  const summary = `截至 ${fmtTime(new Date(now).toISOString())}：经典策略候选累计 ${clsCounts.total} 个（等待 4h 独立窗口 ${clsCounts.waiting} · 已验证 ${clsCounts.eligible + clsCounts.promoted + clsCounts.rejected} · 已自动晋级 ${clsCounts.promoted} · 拒绝 ${clsCounts.rejected} · 基线过期归并 ${clsCounts.superseded}）；ONE 自动进化 ${modelCounts.total} 轮（通过并落地 ${modelCounts.accepted} · 拒绝 ${modelCounts.rejected}），当前 active ${oneActive?.version ?? '—'}，${oneStatus?.nextTrainAt ? '下轮训练 ' + fmtTime(oneStatus.nextTrainAt) : '等待训练调度'}；协调权重 classic ${Number(weights.classicWeight).toFixed(2)} / model ${Number(weights.modelWeight).toFixed(2)}（0.35–0.65 边界，${meta.mode === 'balanced' ? '双方优势接近→保持均衡' : (meta.mode === 'tilt-classic' ? '略偏经典' : (meta.mode === 'tilt-model' ? '略偏模型' : '预热/样本少→保守'))}）；回滚监控：经典 ${rbClassicText} / ONE ${rbOneText}；一致性检查：${consText}。以下只展示最近 ${recent.length} 条明细，更早的约 ${olderCount} 条已归并。`
   return {
     ok: true, at: new Date(now).toISOString(), summary, weights, weightsHistory: wHistory, meta,
     coordination: {
@@ -165,6 +176,8 @@ export function selfEvolutionView({ stateRoot, now = Date.now() } = {}) {
     classic: { counts: clsCounts, recent: classicRecent, note: evo.note ?? '', at: evo.at ?? null, errors: (evo.errors || []).slice(-3), windowHours: evaluationPolicy.hours, minTrades: evaluationPolicy.minTrades, waiting: evo.waiting ?? clsCounts.waiting, metaStepScale: cands[0]?.meta?.stepScale ?? null, journalTrades: journal.length, autotrain: { status: autotrain.status ?? null, riskScale: autotrain.riskScale ?? null, lastAt: autotrain.lastDecision?.at ?? null, lastAction: autotrain.lastDecision?.action ?? null, lastReason: autotrain.lastDecision?.reason ?? null } },
     model: { counts: modelCounts, recent: modelRecent, active: oneActive ? { version: oneActive.version, parent: oneActive.parent ?? null, initial: Boolean(oneActive.initial), metrics: oneActive.metrics || {}, previous: oneActive.previousActive ? { version: oneActive.previousActive.version, metrics: oneActive.previousActive.metrics || null } : null } : null, status: { state: oneStatus.state ?? null, training: oneStatus.training ?? null, rounds: oneStatus.rounds ?? 0, lastTrainAt: oneStatus.lastTrainAt ?? null, nextTrainAt: oneStatus.nextTrainAt ?? null, lastGate: oneStatus.lastGate ?? null, lastError: oneStatus.lastError ?? null }, observations: collector.observations ?? 0, factorCount: collector.factorCount ?? null, lastCollectAt: collector.lastCollectAt ?? null },
     recent, olderCount, timelineCount: cands.length + rounds.length + (Array.isArray(self.history) ? self.history.length : 0),
+    rollback: rollback ? { at: rollback.at ?? null, classic: rollback.classic ?? null, one: rollback.one ?? null, history: rbHistory } : null,
+    consistency: consistency ? { ok: consistency.ok, at: consistency.at ?? null, issues: (consistency.issues ?? []).slice(0, 6), checksCount: (consistency.checks ?? []).length, backfilled: consistency.backfilled ?? [], runtime: consistency.runtime ?? null } : null,
     note: '所有解释由数字自动生成；仅展示最近明细，早期大量条目归并入汇总；不保证盈利。经典旧权重与 ONE previousActive 均保留回滚。',
   }
 }

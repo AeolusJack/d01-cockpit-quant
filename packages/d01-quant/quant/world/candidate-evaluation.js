@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto'
 import { runPaper } from '../paper-run.js'
+import { summarizeContributionAttribution } from '../attribution.js'
 
 // Champion–challenger validation, fixed before a candidate is generated.
 //
@@ -45,7 +46,7 @@ export function evaluationWindow(candidate) {
 function replay(key, rows, strategies, fees) {
   return runPaper(rows, {
     key, warmup: evaluationPolicy.warmup, execution: 'next-open', fees, strategies,
-  }).summary
+  })
 }
 
 /**
@@ -76,12 +77,17 @@ export function evaluateCandidate(candidate, candles, now = Date.now()) {
   const stressedBaseline = { trades: 0, pnl: 0, drawdownPct: 0 }
   const stressedFees = { ...candidate.fees, slippageBps: Number(candidate.fees?.slippageBps ?? 2) * 2 }
   const perKey = {}
+  const normalTrades = []
+  const baselineTrades = []
   for (const key of keys) {
     const rows = rowsByKey[key]
-    const b = replay(key, rows, candidate.parent, candidate.fees)
-    const bs = replay(key, rows, candidate.parent, stressedFees)
-    const n = replay(key, rows, { ...candidate.parent, weights: candidate.weights, tuning: candidate.tuning }, candidate.fees)
-    const s = replay(key, rows, { ...candidate.parent, weights: candidate.weights, tuning: candidate.tuning }, stressedFees)
+    const bRun = replay(key, rows, candidate.parent, candidate.fees)
+    const bsRun = replay(key, rows, candidate.parent, stressedFees)
+    const nRun = replay(key, rows, { ...candidate.parent, weights: candidate.weights, tuning: candidate.tuning }, candidate.fees)
+    const sRun = replay(key, rows, { ...candidate.parent, weights: candidate.weights, tuning: candidate.tuning }, stressedFees)
+    const b = bRun.summary; const bs = bsRun.summary; const n = nRun.summary; const s = sRun.summary
+    normalTrades.push(...(nRun.trades ?? []).map(t => ({ ...t, key })))
+    baselineTrades.push(...(bRun.trades ?? []).map(t => ({ ...t, key })))
     for (const [agg, v] of [[baseline, b], [stressedBaseline, bs], [normal, n], [stressed, s]]) {
       agg.trades += Number(v.trades) || 0
       agg.pnl += Number(v.pnl) || 0
@@ -90,6 +96,15 @@ export function evaluateCandidate(candidate, candles, now = Date.now()) {
     perKey[key] = { baselineNet: Number(b.pnl.toFixed(2)), normalNet: Number(n.pnl.toFixed(2)), stressedNet: Number(s.pnl.toFixed(2)), baselineStressedNet: Number(bs.pnl.toFixed(2)), normalTrades: n.trades, baselineTrades: b.trades, normalDrawdownPct: n.maxDrawdownPct, baselineDrawdownPct: b.maxDrawdownPct }
   }
   const round2 = v => Number(v.toFixed(2))
+  // Real contribution attribution from the replay trades (not the old
+  // all-eight strategyIds list). Every replayed trade carries contributions and
+  // a per-contribution attribution; validation reports how each classic
+  // strategy's direction aligned with realized net PnL in this forward window.
+  const normalAttribution = summarizeContributionAttribution(normalTrades)
+  const baselineAttribution = summarizeContributionAttribution(baselineTrades)
+  const normalTradesWithContrib = normalTrades.filter(t => Array.isArray(t.attribution?.items) && t.attribution.items.length > 0).length
+  const attributionCoverage = normal.trades > 0 ? Number((normalTradesWithContrib / normal.trades).toFixed(3)) : 1
+  const attributionOk = normal.trades === 0 || normalTradesWithContrib >= Math.ceil(normal.trades * 0.6)
   // Gate: enough trades in the aggregate basket, better net than the frozen
   // parent, better stressed replay than the parent's stressed replay, and no
   // worse drawdown. Relative improvement (not an absolute profit promise) —
@@ -98,6 +113,7 @@ export function evaluateCandidate(candidate, candles, now = Date.now()) {
     && normal.pnl > baseline.pnl + 1e-9
     && stressed.pnl > stressedBaseline.pnl + 1e-9
     && normal.drawdownPct <= baseline.drawdownPct + 1e-9
+    && attributionOk
   return {
     independent: true, passed, policy: evaluationPolicy.version, from: first, to: end,
     venueSource: [...new Set(Object.values(rowsByKey).flatMap(rows => rows.map(r => r[6]?.source)).filter(Boolean))].join('+'),
@@ -106,5 +122,11 @@ export function evaluateCandidate(candidate, candles, now = Date.now()) {
     stressedNet: round2(stressed.pnl), baselineStressedNet: round2(stressedBaseline.pnl),
     drawdownPct: normal.drawdownPct, baselineDrawdownPct: baseline.drawdownPct,
     keys, perKey,
+    attribution: {
+      basis: 'contribution_direction_vs_realized_pnl',
+      coverage: attributionCoverage, tradesWithContributions: normalTradesWithContrib,
+      normal: normalAttribution, baseline: baselineAttribution,
+      note: '验证回放的真实策略贡献（方向×成交方向×实现净收益/名义），不是全量 strategyIds；覆盖<60%时门控不通过。',
+    },
   }
 }

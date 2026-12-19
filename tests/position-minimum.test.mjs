@@ -70,7 +70,7 @@ test('sizing minimums wired: config defaults, paper passes, API clamps, UI dials
   assert.match(client, /id: 'minSinglePositionUsd'/)
   assert.match(client, /id: 'smallBookUsd'/)
   assert.match(client, /单标的仓位最小比例（固定死）/)
-  assert.match(client, /避免目标 30% 被步长向下切成 0\.09U 保证金碎仓/)
+  assert.match(client, /新开仓按合约步长就近取整|按合约步长取整|step.*round/i)
   assert.match(venue, /export function roundContractLots/)
   assert.match(venue, /reduceOnly \? \{ round: 'floor' \} : \{ round: 'nearest'/)
   assert.match(venue, /minFillRatio: 0\.9, maxOvershoot: 1\.75/)

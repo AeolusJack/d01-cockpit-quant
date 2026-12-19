@@ -23,6 +23,7 @@ import { evaluatePlaybook } from './playbook.js'
 import { evaluateBalance } from './balance.js'
 import { applyTrendAlign } from './trend-align.js'
 import { loadEnsembleWeights, resolveEnsemble } from './ensemble.js'
+import { buildDecisionContributions, contributorIds } from './attribution.js'
 import { forceEntryPick } from './force-entry.js'
 import { logDecision, logEvent, recentEvents, venueInfo, pendingOrders, resolveStaleOrders } from './execution.js'
 import { userStrategies } from './user.js'
@@ -863,6 +864,9 @@ export async function runPaperShadowTick({ instruments = [], config = loadConfig
     update.modelVersion = 'ensemble'
     update.planId = `ensemble-${e.direction ?? 'flat'}-${update.key}`
     update.decisionId = update.planId
+    update.contributions = Array.isArray(item.signal?.contributions) ? item.signal.contributions : []
+    update.strategyIds = contributorIds(update.contributions, { includeModel: true })
+    update.ensemble = e
   }
   const sizing = {
     limits: config.risk ?? {}, correlations: correlations(instruments),
@@ -1254,6 +1258,8 @@ async function buildSnapshot({ tick = false } = {}) {
           strategyIds: item.signal.engine === 'yuanxi'
             ? ['yuanshi']
             : (item.signal.contributions ?? []).map(row => row.id).filter(Boolean),
+          contributions: [],
+          ensemble: null,
           // While frozen the engine keeps managing open positions but takes no new
           // entries: dropping `direction` is enough, paper.step only opens on it.
           planId: item.tradePlan.planId, decisionId: item.tradePlan.decisionId,
@@ -1328,6 +1334,25 @@ async function buildSnapshot({ tick = false } = {}) {
         ? resolveEnsemble({ classic: classicLeg, model: modelLeg, weights: ensembleCfg, config: ensembleCfg })
         : (classicLeg ? { direction: classicLeg.direction, conviction: classicLeg.conviction, sizeMult: 1, conflict: false, agree: false, reason: 'ensemble disabled → classic/trend only' } : { direction: null, conviction: 0, sizeMult: 1, conflict: false, agree: false, reason: 'ensemble disabled → classic/trend only' })
       item.ensemble = ens
+      // Real per-strategy contributions for this decision (classic nine +
+      // trendAlign / yuanshi legs when they actually decided). Persisted into
+      // the position/trade/journal and used by contribution-based evolution.
+      const builtContribs = buildDecisionContributions({
+        rawContributions: item.signal?.contributions ?? [],
+        classicLeg: classicLeg && t ? { ...classicLeg, direction: t.direction, conviction: t.conviction } : classicLeg,
+        modelLeg,
+        ensemble: ens,
+        finalDirection: ens.direction,
+      })
+      update.contributions = builtContribs
+      update.strategyIds = contributorIds(builtContribs, { includeModel: true })
+      update.ensemble = {
+        direction: ens.direction ?? null, conflict: Boolean(ens.conflict), agree: Boolean(ens.agree),
+        weights: ens.weights ?? null, avgWeighted: ens.avgWeighted ?? null,
+        classicDirection: classicLeg?.direction ?? null, classicConviction: classicLeg?.conviction ?? null,
+        modelDirection: modelLeg?.direction ?? null, modelConviction: modelLeg?.conviction ?? null,
+        sizeMult: ens.sizeMult ?? 1, reason: ens.reason ?? null,
+      }
       if (!ens.direction) {
         update.direction = null
         update.signalDirection = null
@@ -1368,7 +1393,7 @@ async function buildSnapshot({ tick = false } = {}) {
       // (the 阶段与信号 table shows the coordinated result; trendAlign/classic
       // and raw yuanxi forecasts remain attached for explanation/audit).
       const prevSig = item.signal ?? {}
-      item.signal = { ...prevSig, direction: ens.direction ?? 'flat', conviction: ens.direction ? update.conviction : 0, engine: 'ensemble', modelVersion: 'ensemble', originalDirection: prevSig.originalDirection ?? t?.rawDirection ?? 'flat', ensemble: ens, classicDirection: classicLeg?.direction ?? null, classicConviction: classicLeg?.conviction ?? 0, yuanxiDirection: modelLeg?.direction ?? null, yuanxiConviction: modelLeg?.conviction ?? 0 }
+      item.signal = { ...prevSig, direction: ens.direction ?? 'flat', conviction: ens.direction ? update.conviction : 0, engine: 'ensemble', modelVersion: 'ensemble', originalDirection: prevSig.originalDirection ?? t?.rawDirection ?? 'flat', ensemble: ens, contributions: builtContribs, classicDirection: classicLeg?.direction ?? null, classicConviction: classicLeg?.conviction ?? 0, yuanxiDirection: modelLeg?.direction ?? null, yuanxiConviction: modelLeg?.conviction ?? 0 }
       try {
         if (ens.direction) {
           item.tradePlan = { ...(item.tradePlan ?? {}), planId: update.planId, decisionId: update.decisionId, direction: ens.direction, entry: update.price, stop: update.stop, target1: update.target1, target2: update.target2, stopDistance: update.stopDistance, purpose: 'ensemble' }

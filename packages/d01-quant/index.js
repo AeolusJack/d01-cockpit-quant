@@ -115,6 +115,8 @@ import {
 } from '../../scripts/yuanshi-macro-train.mjs'
 import { getOneStatus, startOneEvolve, stopOneEvolve, requestOneTrain, configureOne, rollbackOneActive } from '../../scripts/yuanshi-one.mjs'
 import { runSelfEvolution, selfEvolutionView } from '../../scripts/self-evolve.mjs'
+import { runRollbackMonitor, rollbackStatus } from '../../scripts/rollback-monitor.mjs'
+import { runConsistencyCheck, consistencyStatus } from '../../scripts/consistency-check.mjs'
 // Model registry + one-click "用于实盘 / 用于模拟盘" activation (task-47).
 // All paths are stateRoot-scoped; importing/activating never happens at module
 // load, only on an explicit POST from the operator's confirm dialog.
@@ -1030,6 +1032,18 @@ export function apply(ctx) {
         runSelfEvolution({ stateRoot: stateRoot(), now: Date.now() })
         return { ok: true, classic, view: selfEvolutionView({ stateRoot: stateRoot() }) }
       } catch (error) { return { ok: false, error: String(error?.message ?? error) } }
+    }, 'POST')
+    endpoint('evolution/rollback', async () => {
+      try { return { ok: true, ...(rollbackStatus(stateRoot()) || {}) } } catch (error) { return { ok: false, error: String(error?.message ?? error) } }
+    })
+    endpoint('evolution/rollback/tick', async () => {
+      try { const rollback = await runRollbackMonitor({ stateRoot: stateRoot(), now: Date.now() }); return { ok: true, rollback } } catch (error) { return { ok: false, error: String(error?.message ?? error) } }
+    }, 'POST')
+    endpoint('evolution/consistency', async () => {
+      try { return { ok: true, ...(consistencyStatus(stateRoot()) || {}) } } catch (error) { return { ok: false, error: String(error?.message ?? error) } }
+    })
+    endpoint('evolution/consistency/tick', async () => {
+      try { const consistency = runConsistencyCheck({ stateRoot: stateRoot(), runtimeRoot: join(import.meta.dirname, '..', '..') }); return { ok: true, consistency } } catch (error) { return { ok: false, error: String(error?.message ?? error) } }
     }, 'POST')
     endpoint('autotrain/start', async (url, req) => {
       const body = await readJson(req)
@@ -3667,6 +3681,8 @@ export function apply(ctx) {
       busy = true
       try { await autoEvolveClassic() } catch (error) { ctx.logger?.warn?.(`[d01-quant] classic auto-evolve failed: ${error?.message ?? error}`) }
       try { runSelfEvolution({ stateRoot: stateRoot(), now: Date.now() }) } catch (error) { ctx.logger?.warn?.(`[d01-quant] self-evolve meta failed: ${error?.message ?? error}`) }
+      try { await runRollbackMonitor({ stateRoot: stateRoot(), now: Date.now() }) } catch (error) { ctx.logger?.warn?.(`[d01-quant] rollback monitor failed: ${error?.message ?? error}`) }
+      try { runConsistencyCheck({ stateRoot: stateRoot(), runtimeRoot: join(import.meta.dirname, '..', '..') }) } catch (error) { ctx.logger?.warn?.(`[d01-quant] consistency check failed: ${error?.message ?? error}`) }
       busy = false
     }
     const first = setTimeout(() => { void run() }, 15000); first.unref?.()

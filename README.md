@@ -1,9 +1,18 @@
+# 1.0.96
+
+- **策略贡献归因**：`attribution.js`；engine→update.contributions/ensemble→paper position/trade attribution→autotrain journal→runPaper真实贡献→evaluateCandidate归因覆盖≥60%门控；`evolveFromJournal`按贡献方向×成交方向×扣费净收益/名义做相对归因，九类权重差异化小步调整（样本<5不调；±8%/0.65–1.58；legacy fallback）；4/4测试。1.0.96刚上线、journal 62笔旧格式，新平仓后生效。
+- **模型口径评估**：`eval-model-signal-options.mjs`；656 warmup outcomes（旧模型、4币）：A raw highConf acc66.4%/net+0.340% vs B calibrated 50.0%/−0.106%；C无增量；A−B acc+16.4pp CI+5.6~+25.8。r4 raw highConf 0多/252空，与旧样本相反；**暂不切换执行（保持raw highConf）**，展示继续相对校准，等r4/r5到期≥100条再评；报告`docs/reports/model-signal-options-2026-12-19.md`。
+- **ONE类别平衡**：v3_train/eval/one_train 加class_weight/focal/组合（默认none）；8隔离候选；r4 overall52.7374/hc53.2748/net−0.08693；r5 52.6971/53.2124/−0.08850；最佳cw025 52.5691/53.2794/−0.09283；**highConf 对同批alwaysDown增量=0（选择效应）**；不部署，r5 active，报告`docs/reports/one-class-balance-2026-12-19.md`。
+- **自动回滚监控**：`rollback-monitor.mjs/rollback-rules.mjs`；经典后续≥6笔/≥2h+回撤≥6%等→恢复parent权重/tuning+rolled_back+trace；ONE到期outcomes≥30或≥4h→对比previousActive→rollbackOneActive；scheduler+`/evolution/rollback`；实测经典holding（9笔胜率67%笔均+1.35U回撤0.10%）+弱稳健性probation；ONE r5 collecting；4/4测试。
+- **稳健性审计/多重比较**：12个验证前4h窗口：均值差−211.44U/窗（总−2537.30）、门控4/12、单侧p=.968、bootstrap CI[−418.95,−28.14]；0–6bp均负；分层无稳定优势；BH/Bonferroni幸存0；验证窗口+68.74U/9笔不能当稳定edge；champion标weak_robustness_keep_on_probation（不回溯单独回滚）；未来候选建议≥4前窗/2滑点/通过率≥50%/p<.05/BH q<.05；报告`docs/reports/classic-robustness-2026-12-19.md`；修paper.js TDZ。
+- **工程**：全量774 tests：736 pass/38 fail（31旧版yuanxi-ui布局+其它既有/外部，见§6；0在新改模块）；runtime-manifest 7脚本sha256（构建校验通过）；make-installer旧进程检测/半成品清理/产物校验（本次自动停旧D-01、exe116MB）；`consistency-check` artifactHash验证对象=落地对象+ONE active=deploy=evolution+权重边界+runtime sha256→实测10项通过；自进化错误态含重试/loading、回滚+一致性UI；截图67。
+- 资产 exe 116,256,049 / C0D00135…4CA8；桌面/下载1.0.96；论文补记1.0.96；提交见release。
 # 1.0.95
 
 - **实盘「仓位与资金目标」模式**：实盘账户与持仓里重做仓位拨盘，输入 目标资金利用率 / 持仓数量（不限或1–20）/ 单笔保证金范围（U）→ 自动解出并写入 sizing/risk/balance 全部相关拨盘；实时预览、不可行时拒绝并给出可达上限；`POST /d01/api/plan/goal`（dryRun 预览）。实测权益5.77U：占用12.3%→36.2%→**48.5%**（已用保证金2.795U、10笔，目标50%），新增META约0.72U保证金/7.16U名义；tickError:null/health running/reconcile remote10。目标模式单笔名义上限300%权益（使~1U保证金单笔可过OKX 0.01张最小合约；旧手动仍50%）；总名义硬限5×权益、maxPositions20、maxHeat25%、组合名义500%、侧集中度100%、净敞口300%、市场配额100%；不改杠杆/止损止盈/熔断/强制/已有持仓。求解器 `quant/goal-preset.js`；新测试 `goal-preset` 覆盖50%/25%/~1U三笔/上限拒绝/60%拒绝/L5可行/接线。
 - **文案去AI味**：去掉「用人话/普通人话/说人话/摆烂/内心独白/全市场学生/模拟考/不偷看未来」等可见文案；元始模型说明改为产品语言；决策链解释改“可核查输入/输出/归因记录”；自进化页去掉“不因相反直接摆烂”；ensemble理由改“按加权胜方缩仓执行”。源码+built bundle已更新。
 - **测试**：goal-preset + quant-view-isolation + portfolio + paper + ensemble-selfevolve + recovery-evolve + world + macro-calibration + macro-forecast-ui-values + yuanxi-one + risk-controls = **54/54** 通过；全量未重跑。
-- 论文补记（1.0.95 资金目标模式）；截图65/66；资产 exe 116,222,279 / 11752B2E…C75E；桌面/下载1.0.95。
+- 论文补记（1.0.95 资金目标模式）；截图65/66；资产 exe 116,256,049 / 11752B2E…C75E；桌面/下载1.0.95。
 # D-01 · 行情与量化驾驶舱
 
 > 系统论文（1.0.92）：[D-01 Cockpit 量化交易系统与 YUANSHI-ONE 金融交易模型](docs/YUANSHI-ONE-PAPER.md) —— 设计原则、架构、实测证据、失败与局限的完整记录。

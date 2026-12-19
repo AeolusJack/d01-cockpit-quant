@@ -12,6 +12,7 @@ import { dirname, join } from 'node:path'
 import { addNote } from './notes.js'
 import { pushMessage } from './messages.js'
 import { evolveFromJournal } from './world/strategy-evolve.js'
+import { computeTradeAttribution } from './attribution.js'
 
 const FILE = join(process.env.D01_STATE_DIR ?? join(homedir(), '.dsh', 'd01-quant', 'state'), 'autotrain.json')
 const clamp = (v, min, max) => Math.max(min, Math.min(max, Number(v) || 0))
@@ -231,6 +232,13 @@ export function recordAutotrain({ equity, closed = [], trades = [], openPosition
       reason: trade.reason ?? null,
       regime: trade.regime ?? null,
       strategyIds: Array.isArray(trade.strategyIds) ? trade.strategyIds : [],
+      notional: num(trade.notional ?? (Number(trade.entry) * Number(trade.qty))),
+      contributions: Array.isArray(trade.contributions) ? trade.contributions : [],
+      ensemble: trade.ensemble ?? null,
+      attribution: trade.attribution ?? computeTradeAttribution({
+        contributions: trade.contributions ?? [], side: trade.side,
+        pnl: trade.costs?.netPnL ?? trade.netPnL ?? trade.pnl, notional: trade.notional ?? (Number(trade.entry) * Number(trade.qty)), pnlPct: trade.pnlPct,
+      }),
       openedAt: trade.openedAt ?? null,
       source: trade.source ?? source,
     }].slice(-200)

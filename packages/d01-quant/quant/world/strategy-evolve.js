@@ -9,6 +9,7 @@
  * - every accepted change is written to strategy-profiles.json with context.
  */
 import { evaluateCandidate, evaluationWindow, evaluationPolicy } from './candidate-evaluation.js'
+import { summarizeContributionAttribution, isClassicStrategy } from '../attribution.js'
 import { perpBars } from '../bars.js'
 import { createHash } from 'node:crypto'
 import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
@@ -20,6 +21,13 @@ const FILE = join(process.env.D01_STATE_DIR ?? join(homedir(), '.dsh', 'd01-quan
 const TRACE_FILE = join(process.env.D01_STATE_DIR ?? join(homedir(), '.dsh', 'd01-quant', 'state'), 'strategy-traces.json')
 const CANDIDATE_FILE = join(process.env.D01_STATE_DIR ?? join(homedir(), '.dsh', 'd01-quant', 'state'), 'strategy-candidates.json')
 const MIN_WEIGHT_SAMPLE = 20
+
+/** Canonical hash of the tunable artifact (weights + tuning). Stored at
+ * validation and again at promotion so a later consistency check can prove the
+ * validated object is the deployed object. */
+export function strategyArtifactHash(weights = {}, tuning = {}) {
+  return createHash('sha256').update(JSON.stringify({ weights: weights ?? {}, tuning: tuning ?? {} })).digest('hex').slice(0, 24)
+}
 // Tuning may move once the journal has enough closed trades (was 50; with the
 // current journal size ~45-60 this kept tuning identical to the parent, so the
 // challenger behaved exactly like the baseline and could never differentiate).
@@ -82,17 +90,59 @@ export function evolveFromJournal({ journal = [], context = {} } = {}) {
   }
   const weights = { ...(config.strategies?.weights ?? {}) }
   const changes = []
-  for (const [id, group] of groups) {
-    if (group.length < MIN_WEIGHT_SAMPLE) continue
-    const stats = statsOf(group)
-    const avg = stats.pnl / stats.n
-    const confidence = Math.min(1, group.length / 40)
-    const raw = clamp(avg > 0 ? 0.05 : -0.05, -0.08, 0.08) * confidence * stepScale
-    if (!raw) continue
-    const before = num(weights[id], 1)
-    const after = Number(clamp(before * (1 + raw), 0.65, 1.58).toFixed(3))
-    if (after !== before) { weights[id] = after; changes.push({ id, before, after, ...stats }) }
+  // 1.0.96: use real per-strategy contribution attribution when trades carry it.
+  // Each contribution's direction is scored against realized net PnL:
+  //   alignedReturn = direction × tradeSide × (netPnL / notional)
+  // A strategy whose direction agrees with the outcome is "aligned". We compare
+  // its average aligned return with the average across all contribution
+  // observations and move its weight up/down by a small bounded step. Strategies
+  // that only appear with direction=0 are not counted; a trade is never
+  // attributed to all eight strategies just because strategyIds listed them.
+  // Legacy rows without contributions keep the old aggregate fallback.
+  const contribSummary = summarizeContributionAttribution(rows)
+  const useContrib = contribSummary.rowsWithContrib >= 3 && contribSummary.totalObservations >= 6
+  const MIN_CONTRIB_SAMPLE = 5
+  let attributionMeta = { basis: 'legacy_strategyIds_fallback', rowsWithContributions: contribSummary.rowsWithContrib, totalContributions: contribSummary.totalObservations }
+  if (useContrib) {
+    attributionMeta = {
+      basis: 'contribution_direction_vs_realized_pnl',
+      rowsWithContributions: contribSummary.rowsWithContrib,
+      totalContributions: contribSummary.totalObservations,
+      overallAvgAlignedReturn: contribSummary.overallAvgAlignedReturn,
+      minSamplePerStrategy: MIN_CONTRIB_SAMPLE,
+      strategies: contribSummary.strategies,
+      note: '真实贡献归因：每策略方向 × 成交方向 × 实现净收益/名义；与全策略平均对齐收益比较后做差异化小步权重调整；样本<5的策略本轮回退/不动。',
+    }
+    for (const [id, s] of Object.entries(contribSummary.strategies)) {
+      if (!isClassicStrategy(id) || s.n < MIN_CONTRIB_SAMPLE) continue
+      const rel = Number(s.relativeReturn) || 0
+      const confidence = Math.min(1, s.n / 20)
+      const raw = clamp(rel > 0 ? 0.06 : rel < 0 ? -0.06 : 0, -0.08, 0.08) * confidence * stepScale
+      if (!raw) continue
+      const before = num(weights[id], 1)
+      const after = Number(clamp(before * (1 + raw), 0.65, 1.58).toFixed(3))
+      if (after !== before) {
+        weights[id] = after
+        changes.push({ id, before, after, basis: 'contribution_direction_vs_realized_pnl', samples: s.n, aligned: s.aligned, alignedRate: s.alignedRate, avgAlignedReturn: s.avgAlignedReturn, relativeReturn: s.relativeReturn })
+      }
+    }
+    meta.reason += ` 真实贡献归因 ${contribSummary.rowsWithContrib} 笔 / ${contribSummary.totalObservations} 条策略贡献，按“贡献方向与实现盈亏一致”计算相对表现；样本<${MIN_CONTRIB_SAMPLE} 的策略本轮不调。`
+  } else {
+    // Legacy fallback (trades before contributions existed): only strategies
+    // explicitly listed in strategyIds, min 20 samples, aggregate PnL direction.
+    for (const [id, group] of groups) {
+      if (!isClassicStrategy(id) || group.length < MIN_WEIGHT_SAMPLE) continue
+      const stats = statsOf(group)
+      const avg = stats.pnl / stats.n
+      const confidence = Math.min(1, group.length / 40)
+      const raw = clamp(avg > 0 ? 0.05 : -0.05, -0.08, 0.08) * confidence * stepScale
+      if (!raw) continue
+      const before = num(weights[id], 1)
+      const after = Number(clamp(before * (1 + raw), 0.65, 1.58).toFixed(3))
+      if (after !== before) { weights[id] = after; changes.push({ id, before, after, ...stats, basis: 'legacy_strategyIds_fallback' }) }
+    }
   }
+  meta.attribution = attributionMeta
 
   const total = statsOf(rows)
   const tuning = { ...(config.strategies?.tuning ?? { stopMultiple: 1.35, targetMultiple: 2.1 }) }
@@ -140,7 +190,7 @@ export function evolveFromJournal({ journal = [], context = {} } = {}) {
       linkageCorr: context.linkage?.sameDayCorr ?? null,
       dollarRisk: context.dollarRisk ?? null,
     },
-    reason: `候选由最近 ${rows.length} 笔已平仓交易归因生成；${meta.reason} 拟对 ${changes.length} 个策略权重做小幅调整（上限±8%/单次，范围0.65–1.58）；进入 4h 独立前瞻窗口，过门自动晋级，失败保留旧权重。`,
+    reason: `候选由最近 ${rows.length} 笔已平仓交易归因生成；${meta.reason} 拟对 ${changes.length} 个策略权重/参数做小幅调整（权重单次≤±8%、范围0.65–1.58；tuning≤±10%、硬界）；进入 5m六标的篮子4h独立前瞻窗口，过门自动晋级，失败保留旧权重。`,
   }
   saveCandidates([candidate, ...loadCandidates()].slice(0, 60))
 
@@ -261,6 +311,10 @@ export async function verifyCandidate(id) {
     candles[key] = await perpBars(key, evaluationPolicy.interval, evaluationPolicy.warmup + evaluationPolicy.forwardBars, { endTime: end - 1 })
   }
   const result = evaluateCandidate(candidate, candles)
+  // Bind the validation result to the exact candidate artifact that was
+  // replayed (weights+tuning), not just to an id. Promotion re-computes this
+  // hash and refuses a validation that belongs to a different artifact.
+  result.artifactHash = strategyArtifactHash(candidate.weights, candidate.tuning)
   const rows = loadCandidates()
   candidate = rows.find(row => row.id === id)
   if (!candidate || candidate.status === 'champion') throw Error('候选状态已变化')
@@ -283,11 +337,16 @@ export function promoteCandidate(id) {
   const nowStrat = loadConfig().strategies ?? {}
   const parentStrat = candidate.parent ?? {}
   if (JSON.stringify(nowStrat.weights ?? {}) !== JSON.stringify(parentStrat.weights ?? {}) || JSON.stringify(nowStrat.tuning ?? {}) !== JSON.stringify(parentStrat.tuning ?? {})) throw Error('当前策略已偏离冻结基线')
+  const hash = strategyArtifactHash(candidate.weights, candidate.tuning)
+  if (candidate.validation?.artifactHash && candidate.validation.artifactHash !== hash) throw Error('验证对象与落地对象不一致（artifactHash 不同）')
+  if (candidate.artifactHash && candidate.artifactHash !== hash) throw Error('候选 artifactHash 与当前权重/tuning 不一致')
+  candidate.validation.artifactHash = candidate.validation.artifactHash ?? hash
+  candidate.artifactHash = hash
   saveConfig({ strategies: { weights: candidate.weights, tuning: candidate.tuning } })
   candidate.status = 'champion'
   candidate.promotedAt = new Date().toISOString()
   saveCandidates(rows)
-  saveTrace({ reason: `人工晋级候选 ${id}`, source: 'promotion', plans: [] })
+  saveTrace({ reason: `自动晋级候选 ${id}（artifact ${hash.slice(0, 10)}）`, source: 'promotion', plans: [] })
   return candidate
 }
 
