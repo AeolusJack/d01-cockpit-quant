@@ -1,4 +1,56 @@
+# 1.0.100
+
+- **剩余问题清零 + 真实上线**：同窗 active 基准（v3_train --compare-from；r5 同窗 47.21%/46.23%/−0.582% vs 旧窗口 52.70%/53.21%）、时间折 F1/F2 + trend4h/vol4h regime 高置信 edge 门槛、反单边（高置信多/空各≥15%、predLong 10–90%）、regime 相对门槛（minNetMean −0.5%、maxBaselineGap 5pp + 同窗 active + same-row edge + 折/regime）、自进化页「多空偏置与概率校准」卡（截图 69）。
+- **auto r14 通过全部门控并上线**：active/deploy ys-macro-one-r14-20261219-142328（parent r5）；overall 50.54% vs 同窗 active 47.21%（+3.32pp）、hc 51.70%@2555 vs 46.23%（+5.47pp）、net −0.413% vs −0.582%（+0.169pp）；hc edge vs alwaysDown +8.14pp CI[5.56,10.84]、Δnet +0.112pp；高置信多 46.4%/空 53.6%；predLong 43.8%；Platt a=.7,b=.1；Brier .2554→.2500、ECE .0912→.0548；F1+2.42/F2+13.56pp；trendUp+8.42/trendDown+5.54/volHigh+5.10/volLow+8.92pp。live forecasts r14；valid 70=35多+35空；raw highConf 35/35；previousActive=r5 同窗指标；rollback collecting。
+- **r13 被拒**：r4 探索 4ep/400blk/lr9e-4，overall 52.53/hc 56.59 更高，但高置信多 92.9%/空 7.1%、F1 −2.63pp → 反单边+时间折拦下；说明不是为 accuracy 放水。
+- **修复 champion 被挤出**：贡献候选爆发使 60 行上限挤掉 classic champion → consistency/rollback no_champion；saveCandidates 永久 pin champion/eligible；从 robustness snapshot 重建 cand_b382…（artifactHash 0aa28e76…），一致性恢复 ok；classic holding/weak-evidence。
+- 选择：Platt 校准（validation-only）先验修正；r5 验证过的重启动替代不可信的 scratch retrain；高置信双侧≥15% 表示配额替代改 top20 定义；full scratch retrain/class-prior loss/长 regime 仍待。
+- **后续 r15 再次通过并上线**：active=r15 ys-macro-one-r15-20261219-143158（parent r14）；overall 50.66%、hc 51.32%@2611、net −0.4136%；高置信多 38.6%/空 61.4%；Platt a=.7,b=.05；F1+3.13/F2+11.74pp；regime +5.02~+8.22pp；previousActive=r14 同窗可回滚。
+- 测试 JS 754/753/1(Windows symlink skip)/0、Python 9；资产 exe 116,284,793 / 96A0EB70…1C3F；blockmap 122,039；桌面/下载 1.0.100；完整见 docs/RELEASE-NOTES-v1.0.100.md。
+
+# 1.0.99
+
+- **多空偏置主动改善（候选层）**：① validation-only Platt 校准（sigmoid(a*logit(pup)+b)，a=.8/.7,b=.1；report+checkpoint+live_v3 同一校准；raw values 保留）；② 连续≥2轮被拒后探索重启（循环起点 previousActive→active，epochs 2→4、blocks 160→…→400、lr 2×）；③ 反单边门控（高置信多/空各≥15%、predLong 10–90%、缺 bias 拒绝）；④ directionBias 监控（多空份额/各自 acc、Brier/ECE/meanProb）。
+- 自动 r11（探索 r4，2ep/200blk，Platt a=.8,b=.1）：overall 50.14%、hc 53.52%@2,739、net −0.426%；高置信多 71.9%/空28.1%（多acc 57.51/空43.30）；Brier .2544→.2500、ECE .0845→.0532。r12（探索 r5，4ep/360blk，a=.7,b=.1）：overall 50.54%、hc 51.70%@2,555、net −0.413%；多46.4%/空53.6%；Brier .2554→.2500、ECE .0912→.0548。**均被 gate 拒绝**（net<−0.15%、未近 alwaysUp 55.29%、active 跨窗口对比）；**active 仍 r5**，执行腿仍 raw；偏置从"全空"变"双侧"，但收益/基线仍不过关，不强行上线。
+- 测试：one-gate 6（反单边/探索/接线）、Python calibration 3 + split 3 + balance 3、JS 全量 752 tests/751 pass/1 skip/0 fail。runtime 9 脚本；截图 68 仍适用；资产 exe 116,279,768 / EBC11042…E657；blockmap 122,036；桌面/下载 1.0.99；完整见 docs/RELEASE-NOTES-v1.0.99.md。
+- 未完成：同窗口 active 重评（当前跨窗口对比有理论缺陷，但本次拒绝还有 net/alwaysUp 绝对理由）；regime 分层/多窗口；full retrain/class-prior loss/two-sided highConf 配额；偏置 UI 小卡；到期 outcomes。
+
+# 1.0.98
+
+- **修复「有效预测全是做空、做多失效/低置信」**：根因是 1.0.97 把校准视图的 `valid` 保留为 raw valid（raw highConf 全空），而 highConf/方向已被横截面校准覆盖：35 条高置信做多来自 raw 低置信行 → valid:false → 失效/低置信；valid:true 61 条全空。1.0.98 校准视图改回 `valid = cal.high`，新增 `covered`（172 行有原始预测）独立表达覆盖；`macro.validSignals` 改为视图有效数 70；raw* 与 `prep.signals` 执行腿不变。
+- 实测 live r5：valid 70 = 35 多 + 35 空；highConf 70；covered 172；lowConfidence 102；UI「有效 70 / 共 172」，NVDA/XAU 等高置信做多显示有效，BTC/ETH 等中间做多仍「低置信 · 不交易」；截图 68。
+- 边界：raw 模型短偏置仍在（raw highConf 61 全空），表里 35 条“有效做多”是相对校准展示/状态口径，不自动等于实盘多头；执行仍 raw（1.0.96 预注册决定），执行/展示统一仍待 r4/r5 到期 outcomes 证据。
+- 测试：yuanxi-macro-fullmarket 改为校准语义（covered 172、valid/highConf 70=35 多+35 空、validSignals 70）；macro 相关 19 项通过；全量 750/749/1(Windows symlink skip)/0。
+- 资产 exe 116,275,608 / 5C1E09CB…9E28；blockmap 121,999 / 411DC9B1…144；latest 81DFC48B…41AD；桌面/下载 1.0.98；论文补记 1.0.98；完整见 docs/RELEASE-NOTES-v1.0.98.md。
+
+# 1.0.97
+
+- **全量回归清零**：1.0.96 的 38 项失败→ **750 tests / 749 pass / 1 skipped / 0 fail**。删 31 项 1.0.89 起已删除旧 UI 布局测试，新增 ONE-only 契约测试；修 7 项：宏模型校准不再覆写 row.valid（172 覆盖语义）、fullmarket-paper-data 快照改墙钟（不再跨 2h 变 stale）、macro-platform 按当前 --loop live argv/live_v3、order-settlement 按累计成交 fillsInferred fallback、import-export 无 symlink 权限仅 skip。
+- **ONE 训练 split 修复**：v3_data 显式传 FMD.TRAIN_END/VAL_START/VAL_END/TEST_START 给 build_dataset（之前默认参数定义时绑定，--train-end/--val-start 覆盖无效），test_one_split.py 3 项；默认改 7 天滚动 holdout（r6 1天 860行/60hc 被拒；r7 7天 13,244行/2,180hc，still rejected），r5 保持 active，next 14:01Z。
+- **ONE 门控加固**：scripts/one-gate.mjs 纯模块；旧门控会放行 9/10 类平衡候选；新增 highConf 同批 alwaysDown Δacc≥0.1pp 且 95%CI 下界>0、overall Δacc CI 下界>0、扣费 net 相对 alwaysDown 容差 0.02pp、相对 active 不退化（overall/hc ≤1pp、net ≤0.05pp）；one_train ONE_RESULT 透出 overallEdge/highConfEdge/split；r6/r7 被拒；one-gate 4 项 + recovery 2 项。
+- **经典硬门控**：validation-robustness.robustnessGate（≥8窗/均值>0/门控通过率≥50%/p<.05/BH≥1）+ promoteCandidate 强制 robustness.passed & artifactHash；autoEvolveClassic 单窗口通过后跑 12 窗口审计（子进程/state/robustness/<id>.json），失败 rejected、网络错误不晋级；runtime 9 脚本含 audit-classic-robustness；已安装 runtime 实跑审计 exit0，对首 champion 返回 passed:false（-211.44U/窗、4/12、p=.968、BH=0）；首 champion 继续 probation，不追认 edge。
+- **真实贡献 + 边界修复**：13:40 真实贡献候选 cand_c86818721a4e03c1c4e38ff4（4笔贡献/12条；trend/capital 1.6→1.618、shock 1.6→1.586；tuning 1.23/1.91→1.15/1.79；changes 3 + tuningChanges 2；candidate 等 4h 验证+12窗审计）；修权重上限 1.58<1.6 导致赢家反被夹回 1.58（上限改1.8）；tuning变化漏记→tuningChanges；贡献最低样本 2（confidence=n/20）；旧无权重候选 superseded。
+- 工程：runtime-manifest 9 项；已安装 worker 从 runtime 启动（PID 46392）；一致性 ok；回滚 classic holding+weak evidence、ONE collecting；实盘 tickError null、10 仓。
+- 资产 exe 116,275,408 / B0F2CD03…0C61；blockmap 121,972 / 1A6BF13F…2B29；桌面/下载 1.0.97；论文补记 1.0.97；完整见 docs/RELEASE-NOTES-v1.0.97.md。
+
+# 1.0.96
+
+- **策略贡献归因**：`attribution.js`；engine→update.contributions/ensemble→paper position/trade attribution→autotrain journal→runPaper真实贡献→evaluateCandidate归因覆盖≥60%门控；`evolveFromJournal`按贡献方向×成交方向×扣费净收益/名义做相对归因，九类权重差异化小步调整（样本<5不调；±8%/0.65–1.58；legacy fallback）；4/4测试。1.0.96刚上线、journal 62笔旧格式，新平仓后生效。
+- **模型口径评估**：`eval-model-signal-options.mjs`；656 warmup outcomes（旧模型、4币）：A raw highConf acc66.4%/net+0.340% vs B calibrated 50.0%/−0.106%；C无增量；A−B acc+16.4pp CI+5.6~+25.8。r4 raw highConf 0多/252空，与旧样本相反；**暂不切换执行（保持raw highConf）**，展示继续相对校准，等r4/r5到期≥100条再评；报告`docs/reports/model-signal-options-2026-12-19.md`。
+- **ONE类别平衡**：v3_train/eval/one_train 加class_weight/focal/组合（默认none）；8隔离候选；r4 overall52.7374/hc53.2748/net−0.08693；r5 52.6971/53.2124/−0.08850；最佳cw025 52.5691/53.2794/−0.09283；**highConf 对同批alwaysDown增量=0（选择效应）**；不部署，r5 active，报告`docs/reports/one-class-balance-2026-12-19.md`。
+- **自动回滚监控**：`rollback-monitor.mjs/rollback-rules.mjs`；经典后续≥6笔/≥2h+回撤≥6%等→恢复parent权重/tuning+rolled_back+trace；ONE到期outcomes≥30或≥4h→对比previousActive→rollbackOneActive；scheduler+`/evolution/rollback`；实测经典holding（9笔胜率67%笔均+1.35U回撤0.10%）+弱稳健性probation；ONE r5 collecting；4/4测试。
+- **稳健性审计/多重比较**：12个验证前4h窗口：均值差−211.44U/窗（总−2537.30）、门控4/12、单侧p=.968、bootstrap CI[−418.95,−28.14]；0–6bp均负；分层无稳定优势；BH/Bonferroni幸存0；验证窗口+68.74U/9笔不能当稳定edge；champion标weak_robustness_keep_on_probation（不回溯单独回滚）；未来候选建议≥4前窗/2滑点/通过率≥50%/p<.05/BH q<.05；报告`docs/reports/classic-robustness-2026-12-19.md`；修paper.js TDZ。
+- **工程**：全量774 tests：736 pass/38 fail（31旧版yuanxi-ui布局+其它既有/外部，见§6；0在新改模块）；runtime-manifest 7脚本sha256（构建校验通过）；make-installer旧进程检测/半成品清理/产物校验（本次自动停旧D-01、exe116MB）；`consistency-check` artifactHash验证对象=落地对象+ONE active=deploy=evolution+权重边界+runtime sha256→实测10项通过；自进化错误态含重试/loading、回滚+一致性UI；截图67。
+- 资产 exe 116,256,049 / C0D00135…4CA8；桌面/下载1.0.96；论文补记1.0.96；提交见release。
+# 1.0.95
+
+- **实盘「仓位与资金目标」模式**：实盘账户与持仓里重做仓位拨盘，输入 目标资金利用率 / 持仓数量（不限或1–20）/ 单笔保证金范围（U）→ 自动解出并写入 sizing/risk/balance 全部相关拨盘；实时预览、不可行时拒绝并给出可达上限；`POST /d01/api/plan/goal`（dryRun 预览）。实测权益5.77U：占用12.3%→36.2%→**48.5%**（已用保证金2.795U、10笔，目标50%），新增META约0.72U保证金/7.16U名义；tickError:null/health running/reconcile remote10。目标模式单笔名义上限300%权益（使~1U保证金单笔可过OKX 0.01张最小合约；旧手动仍50%）；总名义硬限5×权益、maxPositions20、maxHeat25%、组合名义500%、侧集中度100%、净敞口300%、市场配额100%；不改杠杆/止损止盈/熔断/强制/已有持仓。求解器 `quant/goal-preset.js`；新测试 `goal-preset` 覆盖50%/25%/~1U三笔/上限拒绝/60%拒绝/L5可行/接线。
+- **文案去AI味**：去掉「用人话/普通人话/说人话/摆烂/内心独白/全市场学生/模拟考/不偷看未来」等可见文案；元始模型说明改为产品语言；决策链解释改“可核查输入/输出/归因记录”；自进化页去掉“不因相反直接摆烂”；ensemble理由改“按加权胜方缩仓执行”。源码+built bundle已更新。
+- **测试**：goal-preset + quant-view-isolation + portfolio + paper + ensemble-selfevolve + recovery-evolve + world + macro-calibration + macro-forecast-ui-values + yuanxi-one + risk-controls = **54/54** 通过；全量未重跑。
+- 论文补记（1.0.95 资金目标模式）；截图65/66；资产 exe 116,222,279 / 11752B2E…C75E；桌面/下载1.0.95。
 # D-01 · 行情与量化驾驶舱
+
+> 系统论文（1.0.92）：[D-01 Cockpit 量化交易系统与 YUANSHI-ONE 金融交易模型](docs/YUANSHI-ONE-PAPER.md) —— 设计原则、架构、实测证据、失败与局限的完整记录。
 
 开发分支的纸面验收、兼容性与已知限制见[本机验收报告](docs/acceptance/2026-12-09.md)。
 
@@ -68,6 +120,25 @@ npm run dmg         # universal .app + DMG
 
 产物在 `apps/desktop/dist/`。当前版本 **1.0.6**，支持 Intel 与 Apple Silicon，ad-hoc 签名、不公证。完整架构、启动链路、打包流水线、安全边界和验证清单见 [`docs/DESKTOP-APP.md`](docs/DESKTOP-APP.md)。
 
+- **1.0.59 · 主动数据刷新（2026-12-18 17:08 本地）**：full live loop 现在每个边界强制刷新 1h perp+spot 上下文；`macro_daily/aux_daily/policy_daily/full_extra` 任一缺失或 >6h 时自动重建（19 基础 Yahoo/FNG/稳定币/hashrate/Federal Register → 额外 10 Yahoo + OI/多空/taker + DVOL BTC/ETH），force 正确传递；失败非致命用旧缓存、下一边界重试。实测 warmup `full_refresh`：`ctxTfs=[1h], refreshedDaily=true, refreshedFull=true`，但 4 个 1h perp 在批内失败 4 次（429/超时，旧缓存继续；下一边界重试），首轮重建+warmup 约 4 分钟；`macro_daily` 17:04:44、`full_extra` 17:06:28 已更新；loop 新 run pid 40192（09:02:13Z→12-25 09:02:13Z），warmup 656/176、eq 100,886.86、acc 59.15%、hc 66.39%@36.74%，下一 20:00 本地；实盘会话 runId 47df… 未变、0 订单/0 交易；首次自动微调预计在累计 ≥24 新 outcomes（约 12-19 12:00 本地前后，状态驱动）；**真实成交/滑点/手续费仍未回灌 experience**；7 天到期不自动续跑、应用需开着。
+
+- **1.0.60 · 杠杆同步修复（2026-12-18 17:35 本地）**：现象：用户 16:47 把杠杆改为 20x、量化池扩到 20 品种；17:17 AMZN 开多时 OKX 实际 **3x**（保证金约 2.6 U、强平 175.71），本地账本却按 20x 记（margin 0.39）。原因：改杠杆只保存 config；启动时只对当时 4 个品种下发 2x；新加入的 AMZN 不在其中，OKX 保持默认 3x；且 AMZN **不是全量 macro 模型开的**（macro 只覆盖 BTC/ETH/SOL/BNB；其余 16 个由经典规则交易，`strategyIds` 为经典规则）。修复：`venue-okx.js marketOrder` 每笔**开仓前**按 config 杠杆（cap 到 spec.maxLever）调用 `setLeverage`，失败则该开仓单不发送；平仓/reduceOnly 不受影响；UI 保存 leverage/margin 后自动 `venue/apply`（live 时）。17:34 已执行 `/venue/apply`：20/20 品种 `ok=true, leverage=20`（含 AMZN），`venue/positions` 显示 AMZN `leverage=20`；但**旧仓保证金/强平不追溯**（available 仍 3.3808、liq 175.71，经济上仍 3x）——要真正 20x 需平掉旧仓重开（未擅自平仓，等用户决定）。当前实盘 running：runId 47df…，AMZN long 0.03 @260.13，mark≈260.4，+0.008 U，0 平仓交易/1 开仓；权益 5.983 U；下一 20:00 本地 full live 只覆盖 4 个币；20x 风险高。
+
+- **1.0.61 · 逐品种拒单冷却 + AMZN 平掉按 10x 重开（2026-12-18 17:55 本地）**：① 冷却模块 `reject-cooldown.js`：只冷却被拒单一品种（`reject-cooldowns.json` 按 key；不阻塞其它标的/平仓）；默认 **10 分钟** TTL（`config.rejectCooldownMin` 可调 0.5–120）；**存入保证金/available 增加 ≥ max(0.05U,1%)、新会话/账户、杠杆/保证金模式、sizing/risk/fees/capital/universe、计划数量桶变化** 自动清除冷却并放行；PnL 微小漂移不重置；成功开仓清除；开仓前检查，拒单后写冷却，不再每 tick 重试。单测 7 条 + 原 10 条 = 17/17。② AMZN 旧仓 17:47 平掉 @260.22（reduceOnly filled），17:48:12 经典信号仍在 → 自动重开 long 0.03 @260.18，**OKX 实际 leverage=10、强平 237.256、margin≈0.78U（available 5.1965）**，非旧仓 3x。③ 1.0.61 已静默安装（server/shell/runtime 校验）、应用 PID 33208/CDP 9226；实盘会话 47df… running；1.0.61 安装后 AVGO 信号回落到 flat（net .2422 < .264），尚未出现新的真实拒单，**冷却真实触发待下一次拒单（可能在 20:00 宏观/经典信号）；单测已覆盖**。20 品种/10x 仍高风险，约 5.97U，可能全亏。
+- **1.0.62 · 经典×模型可配置协同控制 + 模型注册/一键接入 + Evidence Fabric/v3（2026-12-18 19:04 本地）**：①设置新增「经典 × 模型 协同控制」：legacy + `classic_only / model_only / model_primary / model_primary_classic_aux / classic_primary_model_aux / blend / shadow_model / shadow_classic`；权重、agreeBoost、veto/冲突、fallback、blendThreshold、modelLeadOnClassicFlat 等可配；未配置时旧行为逐字段不变；仲裁只改方向/size/是否开仓，风控/ATR/止损/冷却/结算保留；需要经典的模式自动禁用 fastPath。②元始「模型与接入」：训练中/已训练隔离模型/当前 active；每个 ready 模型「用于实盘」「用于模拟盘」按钮 + 确认/风险/平仓；activate 强制 confirm、live 需 liveEnabled+OKX 实盘 key+simulated=false、有持仓 live 切换必须 flatten（live→paper 有实盘持仓也须 flatten）；失败自动回滚；rollback。旧 macro 4 币与全市场 v2 172 可切；**v3 系列缺 live_v3.py 只登记不可切（不假切）**；OUSDT 单字符 base 修复。③Evidence Fabric：8 组 73 维 `ev_*`（事件/命中校准/全球/记忆/叙述/历史/成交/演化），严格 available_at 因果；审计确认全量模型此前没用这些源，classic 仅 eventBias/worldScore/memory_core；当前事件 163 仅当天、场景 1 hit/0 miss、笔记 0、经验 3、真实成交 3 fills → evidence 历史 train/val 全 mask0、test 仅尾段 → **不宣称有效**。④v3 ALL（434 维、765,780 参数、真 same-entry cross-asset attention、2 层 Transformer/4 heads；K=24 训练、评估全 172；test 96,848）：overall **0.530636**、net −0.000563、hc20 0.536218@26.63%、hc10 0.535553@13.00%；v3_noev 0.528612（100% 做空）、noattn 0.529448、nochinese 0.527683；**65% 未达、无任何 run 净收益超过 alwaysDown(0.528612/−0.000515)**；v2 HC 更正：hc20 0.518696、hc10 0.536681、hc30 0.511550（overall/net 不变）→ **不宣称赚钱/越来越准**。⑤全市场 refresh.py 每 4h 增量 172 bars+tail+context（11:00Z 实测 28.75s/0 失败；tail 不进入边界 B 特征；12:00Z 本地 20:00 待实测）；⑥默认实盘未动：仍旧 full 4 币+16 classic、AMZN 0.03@260.18 10x、下一 20:00 旧 full；全市场模型无稳定 edge，建议先 paper；按钮由用户确认后才切。⑦自进化 v2（真实成交反馈/事件命中校准/全数据回放/walk-forward 门控/lineage）在收尾；详见 `docs/RELEASE-NOTES-v1.0.92.md`、`docs/YUANSHI-UNIFIED-SYSTEM.md`、`docs/MODEL-ACTIVATION.md`、`CONTROL-MODES.md`、`EVIDENCE-FABRIC.md`。测试：Node 580/579/1（旧 symlink）、模型 99/99、Python 201、bundle up to date。
+## Windows 桌面应用
+
+**安装版（推荐）**：`D-01-Cockpit-Setup-1.0.92.exe`（当前版本；116,213,883 字节，SHA-256 `4553350BEF4366E8E4E19F361F5918266D6CDCB8120C517F2E1B454DD92103E0`；见 [v1.0.92 Release](https://github.com/AeolusJack/d01-cockpit-quant/releases/tag/v1.0.92) 与 [RELEASE-NOTES-v1.0.92.md](docs/RELEASE-NOTES-v1.0.92.md)）。按用户安装到 `%LOCALAPPDATA%\Programs\`，无需管理员，创建桌面/开始菜单快捷方式。上一版 [v1.0.57 Release](https://github.com/AeolusJack/d01-cockpit-quant/releases/tag/v1.0.57)（以及 v1.0.56、v1.0.55、v1.0.54）保留，供手动重装/回滚。
+
+- **应用内更新**：安装一次后，标题栏右上角的更新按钮会显示 `v1.0.64 · 已是最新` / `发现新版本 vX · 点击更新` / `正在下载 xx%` / `重启安装`；点击后自动下载并重启安装，不需要再下载 zip/解压。已装 1.0.60 可直接更新到 1.0.61（已实测：09:30:33 下载 → 09:30:34 installing `updater ready: current=1.0.60`；静默重装后发 CDP 9224（PID 1612）；`/health` cuda；7 天 loop/主纸面继续；详见 [RELEASE-NOTES-v1.0.92.md](docs/RELEASE-NOTES-v1.0.92.md)）；已装 1.0.58/1.0.57/1.0.56/1.0.55/1.0.54/1.0.53 也可经更新通道到 1.0.60。升级保留状态目录里的模型、缓存、纸面账本与配置。
+- 旧版 Windows x64 便携包仍在 `apps/desktop/dist/`（`D-01 Cockpit-win32-x64/`、`D-01 Cockpit-1.0.51-win32-x64.zip`，约 144 MiB）；便携包不参与应用内更新。
+- 应用自动探测/复用 `http://127.0.0.1:8787` 的 YUANSHI 服务；没有则用本机带 `torch`/`numpy` 的 Python 启动（随包 `runtime/yuanxi`，不内嵌 Python/torch，找不到时不阻塞开窗）。
+- 与 DSH 插件共用状态根与账本（`D01_STATE_DIR`，默认 `~/.dsh/d01-quant`）；`YUANSHI_PYTHON` 指定 Python，`YUANSHI_DEVICE=cpu` 强制 CPU；单写者锁与只读语义不变。
+- 应用只启动服务，不改 `yuanxi.engine`；统一模型训练/切换用仓库脚本或预置演示状态。1.0.54 起元始页有「运行与回退」控件与提示：默认优先 GPU + `engine=yuanshi`，无 CUDA 自动用 CPU（仍跑统一模型），模型无有效信号时按 `autoFallback`/`fallbackEngine` 回退经典规则（`rules`）或不开新仓（`flat`）；也可直接 `engine=rules`。矩阵、配置和提示见 [`docs/RUNTIME-COMPATIBILITY.md`](docs/RUNTIME-COMPATIBILITY.md)。
+- 完整说明、打包、验证与限制见 [`docs/WINDOWS-APP.md`](docs/WINDOWS-APP.md)；演示流程见 [`docs/YUANSHI-DEMO.md`](docs/YUANSHI-DEMO.md)；发版步骤见 [`docs/RELEASING.md`](docs/RELEASING.md)；1.0.58 改动见 [`docs/RELEASE-NOTES-v1.0.92.md`](docs/RELEASE-NOTES-v1.0.92.md)；1.0.57 见 [`docs/RELEASE-NOTES-v1.0.57.md`](docs/RELEASE-NOTES-v1.0.57.md)；1.0.56 见 [`docs/RELEASE-NOTES-v1.0.56.md`](docs/RELEASE-NOTES-v1.0.56.md)；1.0.55 见 [`docs/RELEASE-NOTES-v1.0.55.md`](docs/RELEASE-NOTES-v1.0.55.md)；1.0.54 见 [`docs/RELEASE-NOTES-v1.0.54.md`](docs/RELEASE-NOTES-v1.0.54.md)。
+
+发布新版本：改 `apps/desktop/package.json` 的 `version` → 在 `apps/desktop` 先 `node build.mjs`（更新 runtime/、runtime/yuanxi/；`make-installer` 不会自动跑）→ `node scripts/make-installer.mjs` → 把 `dist-installer/` 的 `D-01-Cockpit-Setup-<version>.exe`、`.exe.blockmap`、`latest.yml` 上传到新的非 draft、非 prerelease GitHub Release。完整步骤、检查清单与常见失败见 [`docs/RELEASING.md`](docs/RELEASING.md)，机制细节见 [WINDOWS-APP.md](docs/WINDOWS-APP.md) 第 11–14 节。
+
 ---
 
 ## 装完得到
@@ -113,6 +184,21 @@ node packages/d01-quant/mcp/server.js
 ```
 
 工具名为 `mcp__d01-quant__<tool>`。接管走 `native → 待批准 → 活跃 → 暂停` 的租约状态机，必须人工批准；决策提交要过确定性风险门，`live` 环境一律拒绝，模型自报的信心换不来风险额度。安全边界见 [`packages/d01-quant/mcp/README.md`](packages/d01-quant/mcp/README.md)。
+
+### YUANSHI 模型接入（可选）
+
+D-01 通过独立运行的 YUANSHI 模型服务使用三类模型：`engine=yuanshi`（统一模型：一套 `538→384→192→3` 权重覆盖 8 个周期与持有期，默认；旧值 `engine=unified` 仍可读、归一化为 `yuanshi`）、`engine=mtf`（逐周期多周期模型族，legacy）与 `engine=ys`（43 因子、1 小时 bar、8 小时持有的三 seed 永续模型，legacy；预测到期后回传标签并训练挑战者）。另有 `engine=rules`：直接用 D-01 经典规则策略，不使用模型预测。服务只输出方向、预期收益、上下行风险与相对仓位；账户、风控、纸面账本与执行仍由 D-01 负责。
+
+- **默认关闭**：`yuanxi.enabled=false`，未启用时旧策略与原账本行为不变；`advisory` 只记录与展示，`primary` 下被覆盖标的（BTC/ETH/SOL/BNB 永续）的方向由 active 模型决定。盘面大脑只保留 veto / freeze / trail，不能翻转方向或改变仓位。
+- **一键脚本**：`scripts/yuanshi-unified-train.ps1` 一次训练 8 个 profile；`scripts/start-yuanshi-paper.ps1` 启动模型服务与无头纸面 runner（默认 `yuanshi` / `auto`：演示快照 171257 选 4h、17:26Z 复跑选 12h；持有 1 根），不会把 `trading.mode` 改成 `live`；`yuanshi-mtf-train.ps1` 与 `-Engine mtf|ys` 保留为 legacy；`-Engine rules` 走经典规则。统一模型默认用 GPU（CUDA，可用时；无 CUDA 自动用 CPU，仍跑统一模型），历史缓存在 `<状态根>/state/yuanxi/cache/bars`（首次约 60 秒、缓存命中约 29 秒）。runner 需要独占 runtime lock，`live` 下拒绝启动。
+- **命名与回退**：引擎名 `yuanshi` 与模型版本 `ys-unified-*` 是两个命名；模型版本前缀、`kind:"unified"`、`/v1/unified/*`、`train-unified` 命令名不变。引擎默认 `yuanshi`、`autoFallback=true`、`fallbackEngine=rules`；模型无有效信号时回退经典规则，`flat` 不开新仓，`autoFallback:false` 不回退；恢复后自动切回模型。配置走元始页「运行与回退」或 `POST /d01/api/yuanxi/config` 的 `{engine, autoFallback, fallbackEngine}`。机器矩阵与常见问题见 [运行环境与回退](docs/RUNTIME-COMPATIBILITY.md)。
+- **当前结果**：2026-12-17 17:13Z 演示快照下，统一模型 8 个 profile 中 **`4h`、`8h`、`12h` 通过验证门并 active**（`12h` acc≈0.5350、`val_net_mean`≈+2.85e−4；`4h`≈0.5174/+4.86e−5；`8h`≈0.5342/+8.14e−5），`3m/5m/15m/1h/24h` 为 `rejected`，不是可交易模型（24h 净收益转正但方向准确率 0.4932 < 0.50）。**过门集合不是固定的**：17:26Z 无 active 干净状态 + 旧缓存复跑得到 `ys-unified-20261217-172623`，仅 `12h`、`24h` 过门（4h/8h 本次未过），auto 选 12h。逐周期上下文版 MTF（legacy）只有 `12h` 过门；`ys` 永续模型 2026-11 至 12 的样本外研究为负。单次留出、15m/5m 仍需改进；默认不自动晋升、不自动开通实盘，不保证收益。
+- **效果界面**：驾驶舱「元始」页新增「统一模型效果」：GPU/CPU、版本、架构、输入维度、8 周期表（准确率、`val_net_mean`、`val_loss`、验证样本、交易数、gate），点击周期看验证累计收益曲线、训练损失与低/高波动分桶。
+- **元始训练室（1.0.55，研究预览）**：元始页新增「元始训练室 · 宏观增强模型」：多源宏观 + 1D CNN 研究模型，可开始 4 小时长训/快速验证/停止，实时看 epoch、loss、val acc、高置信度 acc+覆盖、逐 profile 与 online 回放。只写 `<状态根>/state/yuanxi/macro/`，**不改变线上 171257、不参与 paper**；**65% 目标未达到**（真实 test overall 0.492–0.524、20% 高置信档 0.485–0.571、10% 档最高 0.586、netMean 全负），详见 [YUANSHI-MACRO.md](docs/YUANSHI-MACRO.md)。
+- **上线与 7 天模拟盘（1.0.56，独立研究账户）**：元始训练室可「上线模型并启动 7 天模拟盘」、下线/启动/停止、手动微调；模拟盘有自己的 `state/yuanxi/macro/live/ledger.json`，**不与主 D-01 纸面账本混用、不真实下单、不改变线上 171257**。真实 7 天 run（2026-12-17 19:14:52Z → 12-24 19:14:52Z）已启动：warmup 回放 656 预测/656 结果/149 笔模拟交易，权益 100,000→93,410.26（−6.59%），acc 52.13%，高置信 51.96%@31.10%（204）；首轮门控微调 ACCEPTED（holdout 128；0.5469→0.6953），部署切到 `ys-macro-ft-20261217-191516`。warmup 是历史回放、当前为负收益，7 天最终结果未知；进程不保活，7 天后需重新上线/启动。详见 [YUANSHI-MACRO-LIVE.md](docs/YUANSHI-MACRO-LIVE.md)。
+- **主引擎 `engine=macro`（1.0.57）**：宏观模型已接成 D-01 主引擎；当前主 config：`enabled=true, engine=macro, timeframe=4h, horizonBars=1, mode=primary, autoFallback=false, fallbackEngine=flat, stalePolicy=flatten`，`universe=[BTCUSDT,ETHUSDT,SOLUSDT,BNBUSDT]`，`trading.mode=paper`；主纸面已 reset 为 100,000、无仓无交易、session running（约 07:06Z→12-25 07:06Z，goals 999/999/168h/99999）。主引擎**只吃 `source='live'` 的宏观 live 预测**（warmup 不进主交易信号），仅高置信（`highConf && confidence>=0.1928419`）且 `deploy.active` 才生成信号；下一 4h/8h 边界 2026-12-18T08:00Z（本地 16:00，grace→约 08:03Z），主纸面下一 tick 起使用，实际以 state 为准。**实盘未启用**：无交易所密钥、`trading.mode=paper`，没有真实下单；同一 `engine=macro` 已接实盘路径，但不能写成“已实盘/已赚钱”。模型版本区现显示统一 3 个 + 宏观组（当前部署 `ys-macro-ft-20261218-064452`；`191405` baseline archived、`ft-191516` archived）；`engine=macro` 时统一效果卡隐藏；宏观版本没有统一 promote，由部署/微调门控管理。**65% 仍未达**；warmup 是历史回放、独立模拟盘当前为负；7 天最终未知。详见 [YUANSHI-MACRO-LIVE.md](docs/YUANSHI-MACRO-LIVE.md)。- **全量模型 v2 与手动部署/回退（1.0.58）**：当前 `engine=macro` 部署 full `ys-macro-20261218-081830`（341 维、440,354 参数；含 133 维中国术数/历法、上下文 45、衍生品 17、额外宏观 30；详见 [YUANSHI-ALL](docs/YUANSHI-ALL.md)）。真实对照：full overall 0.5193 / hc10 0.5649@15.6% / netMean −0.001864；base 0.51155/0.5446；no-cn 0.50875/0.5258；**65% 未达、full 非全面优（hc20/hc30 base 略高、24h 更弱、过拟合更重）、术数无科学证据**。模型版本区宏观组 4 个（full active；`191405`/`ft-064452`/`ft-191516` archived），archived 行有「部署 / 回退到此版本」；回退=deploy 旧版本（无单独 rollback 路由），按 sidecar 自动切阈值（full .20618413；base/ft .1928419），主引擎下一 tick、loop 下一 live 边界生效，运行中 loop 不因 deploy 重启；full 需新 `live.py`（旧 loop 手动 stop/start）。当前 loop 新 run 08:25:39Z→12-25 08:25:39Z、pid 42032；warmup 历史回放 656/176、eq 100,886.86（+0.89%）、acc 59.15%、hc 66.39%@36.74%（241）——full 训练见过部分段，非干净未来样本外；evolution accepted 2/rejected 1。主纸面仍 100,000/0 交易；08:00Z 首 8 条 live 全部低于阈值（highConf 0/traded 0，不是故障）；下一 20:00 本地/12:00Z 边界 full 生效，是否开仓未知。**实盘仍未启用**（无密钥、paper、无真实下单）。行情/驾驶舱不再显示 `v3.8.4`；设置新增元始入口；无 live/低置信/版本切换改为灰显提示。
+用法见 [YUANSHI 快速开始](docs/YUANSHI-QUICKSTART.md)；统一模型架构、真实结果、GPU/缓存/接口/界面见 [YUANSHI 统一模型](docs/YUANSHI-UNIFIED.md)；宏观增强研究模型见 [YUANSHI-MACRO](docs/YUANSHI-MACRO.md)；7 天模拟盘/微调见 [YUANSHI-MACRO-LIVE](docs/YUANSHI-MACRO-LIVE.md)；无 GPU/Mac/规则引擎/回退见 [运行环境与回退](docs/RUNTIME-COMPATIBILITY.md)；发版与安装版见 [发版手册](docs/RELEASING.md)、[1.0.58 Release 说明](docs/RELEASE-NOTES-v1.0.92.md)；演示见 [YUANSHI 演示](docs/YUANSHI-DEMO.md)；legacy 见 [YUANSHI 接入（ys）](docs/YUANSHI-INTEGRATION.md) 与 [YUANSHI 多周期（mtf）](docs/YUANSHI-MULTI-TIMEFRAME.md)。
+- **实盘启用（2026-12-18 16:35Z，用户配置 OKX 实盘密钥后，覆盖上文“实盘未启用”）**：`venue/test` 实测 `ok=true, env=live, simulated=false`，OKX 实盘账户 **5.9788 USDT、0 持仓**；`capital.source='venue'`（不用 100,000 纸面本金）、`trading.mode='live'`、`liveEnabled=true`、`okx.simulated=false`、`shadow=false`、`engine=macro`。主纸面（runId `8c2c4dfb…`，100,000 U、0 交易）于 16:35Z 手动停止并备份 `C:\deepseek-harness\pre-live-20261218`；**实盘会话 `runId=47df0075-1b3c-416f-9c9d-9163cf1962a8` 已运行**（goals `{profitPct:999, lossPct:50, hours:168, maxTrades:99999}`，baselineEquity 5.98，约 16:35:56Z 起，7 天/-50% 上限；2x isolated 未改；risk derisk 仍在）；首 tick `reconcile.ok=true`、`recovery.blocked=false`、0 订单/0 交易。**截至 16:37Z 没有真实订单**：full 新 run（08:25:39Z 起）下一 live 4h/8h 边界 12:00Z（本地 20:00，grace→约 12:03Z）才生成，只有 `|p−0.5| ≥ 0.20618413` 且主引擎 tick 消费时才可能真实开仓；结果以 state/OKX 为准。**小账户提醒**：约 5.98 U、2x；OKX 最小名义约 BTC 4.46 / ETH 1.43 / SOL 0.55 / BNB 4.32 U，BTC/BNB 可能因分配不足被跳过/拒单，ETH/SOL 更可能成交；可能亏损全部 5.98 U，不保证盈利。实盘成交/滑点/手续费仍未回灌 experience。截图 `docs/demo/27-live-okx-session.png`、`28-live-yuanxi-full.png`。**以本条覆盖上文及 08:26Z 的“实盘未启用/主纸面仍运行”状态。**
 
 ---
 
@@ -183,12 +269,13 @@ d01-suite/
 ├── host.js                    # 裸行宿主：让 dsh.client 进入浏览器图谱
 ├── client.js                  # 浏览器包（生成物，不要手改）
 ├── scripts/bundle-client.mjs  # 生成器 + --check
+├── scripts/yuanshi-*          # YUANSHI 服务/训练/纸面 runner 一键脚本与 yuanshi-control.mjs
 ├── icon.svg  locale/{zh,en}.json
 ├── README.md / README.en.md / CHANGELOG.md / LICENSE
 ├── compatibility-matrix.json  # DSH/Node/上游 commit 兼容矩阵
-├── docs/                      # CORE-DESIGN / ARCHITECTURE / DATA-SOURCES / DESKTOP-APP / STRATEGY-AUTHORING / PROGRESS
+├── docs/                      # CORE-DESIGN / ARCHITECTURE / WINDOWS-APP / YUANSHI-* / PROGRESS ...
 ├── apps/desktop/              # macOS 独立应用（Electron + 复用 Host/Client）
-├── tests/                     # 245 项回归测试
+├── tests/                     # 411 项回归测试
 └── packages/
     ├── cockpit/               # 驾驶舱 Client 源（双屏 + 信号条 + 研究 + 智能体 + 关于）
     ├── market-radar/          # 面板「D-01 行情」
@@ -202,6 +289,7 @@ d01-suite/
         ├── client.js          #   Client 源
         ├── mcp/               #   MCP stdio 服务器（27 工具）
         └── quant/             #   引擎模块
+            ├── yuanxi/        #   YUANSHI 外部模型桥：unified 统一模型 / ys 8h / mtf 多周期：采集/协议/缓存/学习（默认关闭）
             ├── engine.js / paper.js / risk.js / execution.js / archive.js
             ├── session.js / config.js / paths.js / runtime-lock.js
             ├── strategies.js / user.js / library.js / notes.js / export.js / importer.js
@@ -220,7 +308,7 @@ d01-suite/
 - Host 侧没有构建：改 `packages/*/index.js` 后重载插件行；
 - 浏览器侧共用一个产物：改 `packages/<pkg>/client.js` → `node scripts/bundle-client.mjs` → 等 Client HMR 更新；
 - 桌面应用：`cd apps/desktop && node build.mjs`，再 `npm run dmg`；
-- 自检：`npm run check`（bundle --check + node --check）+ `npm test`（307 项）；
+- 自检：`npm run check`（bundle --check + node --check）+ `npm test`（411 项）；
 - 调试接口（只读、匿名）：`/market-radar/api/health|caps`、`/d01/api/health|snapshot|session|execution|catalog|archive|about|caps`；
 - 发版：改 `package.json` 的 `version` + 写 `CHANGELOG.md` → 提交 → `git tag vX.Y.Z && git push --tags` → GitHub 按标签写发布说明。
 

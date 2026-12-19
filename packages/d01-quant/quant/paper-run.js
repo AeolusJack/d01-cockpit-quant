@@ -21,6 +21,7 @@ import { analyze as chanAnalyze } from './chan.js'
 import { combine } from './strategies.js'
 import { reverseDirection } from './signal-transform.js'
 import { step as paperStep, summarise as paperSummarise, PAPER_DEFAULTS } from './paper.js'
+import { contributorIds } from './attribution.js'
 
 /**
  * @param {number[][]} candles  OHLCV array
@@ -101,6 +102,9 @@ export function runPaper(candles = [], options = {}) {
       regime: regime.id,
       conviction: combined.conviction,
       direction: (index - warmup) % stride === 0 ? direction : null,
+      strategyIds: contributorIds(combined.contributions ?? [], { includeModel: false }),
+      contributions: Array.isArray(combined.contributions) ? combined.contributions.map(c => ({ id: c.id, family: c.family ?? null, direction: Number(c.direction) || 0, strength: Number(c.strength ?? 0) || 0, weight: Number(c.weight ?? 0) || 0, score: Number(c.score ?? 0) || 0, reason: c.reason ?? null })) : [],
+      ensemble: null,
       stopDistance,
       stop: direction ? price - sign * stopDistance : null,
       target1: direction ? price + sign * stopDistance * (options.strategies?.tuning?.targetMultiple ?? 2.1) : null,

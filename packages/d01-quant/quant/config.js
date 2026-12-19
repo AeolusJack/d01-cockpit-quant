@@ -9,6 +9,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from '
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { stateDir } from './paths.js'
+import { resolveControlConfig, toStoredControlConfig } from './yuanxi/arbitration.js'
 
 const STATE_DIR = stateDir()
 const FILE = join(STATE_DIR, 'config.json')
@@ -41,12 +42,32 @@ export const CONFIG_DEFAULTS = {
   // Position sizing envelope. `margin.leverage` decides the multiplier; these
   // cap how much one symbol and the whole book may occupy. The engine scales
   // the risk budget by the tape's regime before applying them.
-  sizing: { maxSymbolPct: 0.2, maxGrossPct: 1.5, minNotional: 25, maintenanceMarginRate: 0.005 },
+  sizing: { maxSymbolPct: 0.2, maxGrossPct: 1.5, minNotional: 25, maintenanceMarginRate: 0.005, positionMode: 'auto', singlePositionPct: 0.15, minPositionPct: 0.05, maxPositionPct: 0.30, maxVolumeParticipationPct: 0.0005, riskPerTrade: 0.01, smallBookRiskPct: 0.05, mediumBookRiskPct: 0.02, riskHardCapMult: 2, maxLeverage: 1.5, profitLockEnabled: true, profitLockTriggerPct: 20, profitLockRatioPct: 50, manualNotionalUsd: 0, minSinglePositionPct: 0.20, minSinglePositionUsd: 25, smallBookUsd: 100 },
   fees: { takerBps: 4, slippageBps: 2, fundingAware: true },
   risk: {
+    maxPositions: 6, maxHeatPct: 8, maxPortfolioNotionalPct: 150, maxPerMarket: 8, maxSameSide: 10, maxFactorHeatPct: 4,
+    cooldownMinutes: 20, freezeMinutes: 45, brainFreezeMinutes: 20,
     negative: { action: 'derisk', drawdownPct: 2.5, velocityPct: 1.2, fundingApr: 120, basisBps: 45 },
     positive: { action: 'notify', givebackPct: 1.2, armPct: 1.5 },
   },
+  // Time / pattern auxiliary playbook (advisory only; see quant/playbook.js).
+  playbook: {
+    usVolatileEnabled: true, usStartHour: 7.5, usSplitHour: 10.5, usEndHour: 11.5,
+    usSizeMult: 0.7, usThresholdAddPct: 3, usStopWidenPct: 120, usChaseGuardAtr: 2,
+    weekendModeEnabled: true, weekendSizeMult: 0.85, weekendRsiLow: 32, weekendRsiHigh: 68, weekendBoostPct: 5,
+    volumeRetestEnabled: true, volumeSpikeMult: 1.8, volumeProxyAtr: 1.6, volumeRetestMinPct: 0.15, volumeRetestMaxPct: 1.2, volumeRetestBoostPct: 5,
+  },
+  // Long/short balance + hedge tilt + market allocation (crypto vs US/other).
+  balance: {
+    enabled: true, maxSideSharePct: 70, maxNetExposurePct: 60, minBalancePositions: 4,
+    hedgeBoostPct: 5, hedgeSizeMultPct: 100,
+    cryptoWeight: 1, usWeight: 1.1, otherWeight: 0.9,
+    cryptoMaxSharePct: 70, usMaxSharePct: 70, otherMaxSharePct: 40,
+  },
+  // Stage/trend direction alignment (trendUp→long, trendDown→short; classicNet confirmation).
+  trendAlign: { enabled: true, minClassic: 0.08, flatNonTrend: true, stopAtrMult: 1.2, target1R: 1.5, target2R: 2.2, hedgeEnabled: true, hedgeMax: 3, hedgeRsiHigh: 68, hedgeRsiLow: 32, hedgeConviction: 0.42 },
+  // Forced-entry valve: don't wait forever; and one-sided book → small hedge leg.
+  forcedEntry: { enabled: true, afterMinutes: 15, minPositions: 2, bothSides: true, sideMinPositions: 1, hedgeSizePct: 30, maxPriceUsd: 50, convictionBonus: 0.02 },
   // Rule library tuning: which built-in rules are off, and per-rule weight nudges.
   strategies: {
     disabled: [],
@@ -95,6 +116,53 @@ export const CONFIG_DEFAULTS = {
     // right, and did we follow it". Off means the run leaves no files behind.
     keepAudit: true,
     auditMax: 200,
+  },
+  // YUANSHI model bridge. Disabled by default: when off, the classic combiner
+  // and every existing execution path behave exactly as before. See
+  // docs/YUANSHI-INTEGRATION.md for the data/forecast/outcome contract.
+  yuanxi: {
+    enabled: false,
+    // 'yuanshi' = the single parameter-conditioned unified model family
+    // (one weight set for every timeframe/horizon; versions are
+    // `ys-unified-*`). 'mtf' = separately trained per-timeframe models.
+    // 'ys' = frozen 1h-bar/8h-horizon 43-factor ensemble. 'rules' = classic
+    // D-01 strategies only (no model calls). Legacy 'unified' is accepted as
+    // an alias of 'yuanshi'.
+    engine: 'yuanshi',
+    // When a model engine (yuanshi/mtf/ys) produces no valid signal for the
+    // slot: 'rules' hands control back to the classic D-01 combiner; 'flat'
+    // keeps the model bridge in charge and lets stalePolicy flatten/hold.
+    // Only a real "no signal" condition triggers this; a CPU-only service is
+    // NOT a fallback reason (the service runs on CPU when CUDA is absent).
+    autoFallback: true,
+    fallbackEngine: 'rules',
+    timeframe: '12h',
+    horizonBars: 1,
+    delaySec: 5,
+    graceSec: 30,
+    historyBars: null,
+    // 'primary' lets the active YUANSHI model own direction/size for covered
+    // crypto perps; 'advisory' only records and displays its forecasts.
+    mode: 'primary',
+    baseUrl: 'http://127.0.0.1:8787',
+    token: null,
+    // 'auto': paper uses Binance public data (matching paper marks), live
+    // follows the armed execution venue. Explicit 'binance' / 'okx' pins it.
+    venue: 'auto',
+    // What to do with a covered symbol when no valid forecast exists:
+    // 'flatten' closes it and blocks new entries; 'hold' keeps the old
+    // position under its stops but blocks new entries.
+    stalePolicy: 'flatten',
+    prewindowMin: 58,
+    settleDelayMin: 120,
+    requestTimeoutMs: 7000,
+    minAbsSize: 0,
+    allowLateResearch: false,
+    // null → display the service's own flags (authoritative). The model
+    // service is started with --auto-train / --auto-promote; the cockpit does
+    // not silently flip training policy from a settings save.
+    autoTrainEnabled: null,
+    autoPromote: null,
   },
   // Out-of-band push so a stop-loss never happens silently.
   notify: {
@@ -273,6 +341,7 @@ const SECRET_PATHS = [
   ['trading', 'okx', 'apiSecret'],
   ['trading', 'okx', 'passphrase'],
   ['llm', 'apiKey'],
+  ['yuanxi', 'token'],
 ]
 
 export function isMasked(value) {
@@ -352,7 +421,39 @@ export function saveSizing(sizing) {
 }
 
 export function saveConfig(patch) {
-  const next = deepMerge(loadConfig(), guardChannelKeys(guardSecrets(patch)))
+  const guarded = guardChannelKeys(guardSecrets(patch))
+  // "Classic × model" control: clamp/validate on every write path (UI route,
+  // /yuanxi/config, scripts, direct saveConfig). Legacy: mode '' / absent.
+  // The flat `controlMode` alias is folded into `control.mode` and cleared to
+  // '' so a stale flat alias can never override a later control-object save.
+  if (guarded && typeof guarded === 'object' && guarded.yuanxi && typeof guarded.yuanxi === 'object') {
+    const yx = guarded.yuanxi
+    const hasControl = yx.control !== undefined && yx.control !== null
+    const flatMode = yx.controlMode !== undefined ? yx.controlMode : yx.control_mode
+    const hasFlat = flatMode !== undefined
+    if (hasControl || hasFlat) {
+      const incoming = hasControl
+        ? (typeof yx.control === 'object' && !Array.isArray(yx.control)
+          ? yx.control
+          : (typeof yx.control === 'string' ? { mode: yx.control } : {}))
+        : {}
+      const merged = {
+        ...resolveControlConfig(loadConfig().yuanxi ?? {}),
+        ...incoming,
+        // A non-empty flat controlMode overrides the nested mode (activation
+        // writes both with the same value). An empty flat value with a non-empty
+        // nested mode (rollback restore: controlMode:'' + control.mode:<old>)
+        // must not wipe the restored nested mode; only a bare controlMode:''
+        // (no nested mode) clears control to legacy.
+        ...(hasFlat && !(
+          (flatMode === null || flatMode === undefined || String(flatMode).trim() === '')
+          && typeof incoming.mode === 'string' && incoming.mode.trim() !== ''
+        ) ? { mode: flatMode === null || flatMode === undefined ? '' : flatMode } : {}),
+      }
+      guarded.yuanxi = { ...yx, control: toStoredControlConfig({ control: merged }), controlMode: '', control_mode: '' }
+    }
+  }
+  const next = deepMerge(loadConfig(), guarded)
   return writeRaw(next)
 }
 
@@ -434,6 +535,16 @@ export function publicConfig() {
       keyMask: config.llm.apiKey ? mask(config.llm.apiKey) : null,
       hasKey: Boolean(config.llm.apiKey),
     },
+    yuanxi: (() => {
+      const yx = config.yuanxi ?? {}
+      const token = process.env.D01_YUANXI_TOKEN || yx.token || null
+      return {
+        ...yx,
+        token: null,
+        tokenMask: token ? mask(token) : null,
+        hasToken: Boolean(token),
+      }
+    })(),
   }
 }
 

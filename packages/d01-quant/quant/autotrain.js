@@ -12,6 +12,7 @@ import { dirname, join } from 'node:path'
 import { addNote } from './notes.js'
 import { pushMessage } from './messages.js'
 import { evolveFromJournal } from './world/strategy-evolve.js'
+import { computeTradeAttribution } from './attribution.js'
 
 const FILE = join(process.env.D01_STATE_DIR ?? join(homedir(), '.dsh', 'd01-quant', 'state'), 'autotrain.json')
 const clamp = (v, min, max) => Math.max(min, Math.min(max, Number(v) || 0))
@@ -34,6 +35,7 @@ const DEFAULTS = {
   lastDecision: null,
   history: [],
   journal: [],
+  journalOffset: 0,
   openPositions: [],
   autoSession: false,
   updatedAt: null,
@@ -123,6 +125,13 @@ export function progressOf(state, equity) {
   const profitPct = start ? ((num(equity) - start) / start) * 100 : 0
   const drawdownPct = peak ? ((peak - num(equity)) / peak) * 100 : 0
   const days = state.startedAt ? (Date.now() - Date.parse(state.startedAt)) / 86400000 : 0
+  // Progress (profit %, trades, realised PnL, bySource) is for the CURRENT
+  // training run only. Journal entries before journalOffset stay in journal for
+  // classic-strategy learning, but must not be counted after a capital reset —
+  // otherwise changing training capital from 5.85U to e.g. 100/1000U made
+  // profitPct explode (equity 100 vs old startEquity 5.85 = +1600%).
+  const offset = Math.max(0, Math.min((state.journal ?? []).length, Math.round(num(state.journalOffset, 0))))
+  const runJournal = (state.journal ?? []).slice(offset)
   return {
     days: Number(days.toFixed(1)),
     profitPct: Number(profitPct.toFixed(2)),
@@ -136,11 +145,13 @@ export function progressOf(state, equity) {
     equity: Number(num(equity).toFixed(2)),
     startEquity: Number(num(start).toFixed(2)),
     pnl: Number((num(equity) - num(start)).toFixed(2)),
-    realizedPnl: Number((state.journal ?? []).reduce((sum, trade) => sum + num(trade.pnl), 0).toFixed(2)),
-    trades: (state.journal ?? []).length,
+    realizedPnl: Number(runJournal.reduce((sum, trade) => sum + num(trade.pnl), 0).toFixed(2)),
+    trades: runJournal.length,
+    journalTotal: (state.journal ?? []).length,
+    journalOffset: offset,
     bySource: (() => {
       const groups = {}
-      for (const trade of (state.journal ?? [])) {
+      for (const trade of runJournal) {
         const key = trade.source === 'live' ? 'live' : 'paper'
         const row = groups[key] ?? { trades: 0, realisedPnl: 0 }
         row.trades += 1
@@ -152,6 +163,38 @@ export function progressOf(state, equity) {
   }
 }
 
+/**
+ * Pure helper for a capital reset: reset progress baseline (start/peak/now),
+ * keep journal for learning but mark old entries as pre-run (journalOffset).
+ * Used when the user changes training capital before (re)starting training.
+ */
+export function applyCapitalReset(state, capital, { now = Date.now(), source = 'custom', liveEquity = null } = {}) {
+  const cap = Number(capital)
+  const next = { ...state }
+  next.startEquity = Number.isFinite(cap) && cap > 0 ? cap : num(state.startEquity, 0)
+  next.peakEquity = next.startEquity
+  next.startedAt = new Date(now).toISOString()
+  next.journalOffset = (state.journal ?? []).length
+  next.openPositions = [] // old run's positions must not linger in 训练持仓 after restart
+  next.riskScale = 1
+  next.lastAdjustAt = null
+  next.status = 'running'
+  next.enabled = true
+  next.capitalSource = source
+  next.capitalUsd = next.startEquity
+  next.liveEquityAtReset = liveEquity == null ? null : Number(liveEquity)
+  log(next, 'capital_reset', `训练资金重设为 ${next.startEquity}U（${source === 'custom' ? '自定义' : '实盘资金' + (liveEquity != null ? ' ' + Number(liveEquity).toFixed(2) + 'U' : '')}）；盈亏/进度从新基准 0 起算，旧 journal 保留用于经典进化`, { capital: next.startEquity, journalOffset: next.journalOffset })
+  return next
+}
+
+/** Persist a capital reset for autotrain (call after paper ledger was reset). */
+export function resetAutotrainCapital(capital, { now = Date.now(), source = 'custom', liveEquity = null } = {}) {
+  const state = applyCapitalReset(load(), capital, { now, source, liveEquity })
+  save(state)
+  pushMessage({ category: 'system', title: '训练资金已重设', body: `新训练基准 ${state.startEquity}U（${source === 'custom' ? '自定义' : '实盘资金'}）；盈利进度/回撤从 0 重新计算，旧学习样本保留。`, dedupeKey: `autotrain:capital:${now}` })
+  return state
+}
+
 /** 收盘后调用：按本轮结果小步调整风险；达标/超回撤时停手并留痕。 */
 export function recordAutotrain({ equity, closed = [], trades = [], openPositions = [], source = 'paper' } = {}) {
   const state = load()
@@ -161,16 +204,19 @@ export function recordAutotrain({ equity, closed = [], trades = [], openPosition
     label: position.label ?? null,
     side: position.side ?? null,
     entry: num(position.entry),
-    price: num(position.price),
+    price: num(position.price ?? position.lastPrice ?? position.entry),
     qty: num(position.qty),
     notional: num(position.notional),
-    unrealised: num(position.unrealised),
-    unrealisedPct: num(position.unrealisedPct),
+    // paper ledger's position.unrealised is often a stale 0 between marks;
+    // compute from lastPrice so 训练持仓 shows real floating PnL, not +0.00.
+    unrealised: num((num(position.lastPrice ?? position.price, num(position.entry)) - num(position.entry)) * num(position.qty) * (position.side === 'short' ? -1 : 1)),
+    unrealisedPct: num(position.entry > 0 ? (((num(position.lastPrice ?? position.price, num(position.entry)) - num(position.entry)) / num(position.entry)) * (position.side === 'short' ? -100 : 100)) : 0),
     stop: num(position.stop),
-    takeProfit: num(position.takeProfit),
+    takeProfit: num(position.takeProfit ?? position.target1 ?? position.targets?.[0]),
     liquidation: num(position.liquidation),
     leverage: num(position.leverage),
     openedAt: position.openedAt ?? null,
+    source: position.source ?? 'paper',
   }))
   for (const trade of (Array.isArray(closed) ? closed : [])) {
     state.journal = [...(state.journal ?? []), {
@@ -186,6 +232,13 @@ export function recordAutotrain({ equity, closed = [], trades = [], openPosition
       reason: trade.reason ?? null,
       regime: trade.regime ?? null,
       strategyIds: Array.isArray(trade.strategyIds) ? trade.strategyIds : [],
+      notional: num(trade.notional ?? (Number(trade.entry) * Number(trade.qty))),
+      contributions: Array.isArray(trade.contributions) ? trade.contributions : [],
+      ensemble: trade.ensemble ?? null,
+      attribution: trade.attribution ?? computeTradeAttribution({
+        contributions: trade.contributions ?? [], side: trade.side,
+        pnl: trade.costs?.netPnL ?? trade.netPnL ?? trade.pnl, notional: trade.notional ?? (Number(trade.entry) * Number(trade.qty)), pnlPct: trade.pnlPct,
+      }),
       openedAt: trade.openedAt ?? null,
       source: trade.source ?? source,
     }].slice(-200)

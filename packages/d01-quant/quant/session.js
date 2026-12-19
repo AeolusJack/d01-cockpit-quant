@@ -16,6 +16,13 @@ import { stateDir } from './paths.js'
 
 const STATE_DIR = stateDir()
 const FILE = join(STATE_DIR, 'session.json')
+// Parallel paper-shadow session (task-54). The legacy/primary slot keeps
+// `session.json`; only the paper shadow uses this second file. Default calls
+// (no account argument) are untouched.
+const FILE_PAPER = join(STATE_DIR, 'session-paper.json')
+function fileFor(account = '') {
+  return account === 'paper' ? FILE_PAPER : FILE
+}
 
 export const DEFAULT_GOALS = { profitPct: 3, lossPct: 2, hours: 24, maxTrades: 40 }
 
@@ -48,9 +55,9 @@ function ensureDir() {
   if (!existsSync(STATE_DIR)) mkdirSync(STATE_DIR, { recursive: true })
 }
 
-function read() {
+function read(account = '') {
   try {
-    const parsed = JSON.parse(readFileSync(FILE, 'utf8'))
+    const parsed = JSON.parse(readFileSync(fileFor(account), 'utf8'))
     const merged = { ...BLANK, ...parsed, goals: { ...DEFAULT_GOALS, ...(parsed.goals ?? {}) } }
     // Files written before `desired` existed only carry status. Infer the
     // intent from it once, so an upgrade does not mistake a live run for a
@@ -62,20 +69,21 @@ function read() {
   }
 }
 
-function write(state) {
+function write(state, account = '') {
   ensureDir()
-  const tmp = `${FILE}.tmp`
+  const file = fileFor(account)
+  const tmp = `${file}.tmp`
   writeFileSync(tmp, JSON.stringify(state))
-  renameSync(tmp, FILE)
+  renameSync(tmp, file)
   return state
 }
 
-export function getSession() {
-  return read()
+export function getSession(account = '') {
+  return read(account)
 }
 
-export function start({ profitPct, lossPct, hours, maxTrades, equity, extreme }) {
-  const state = read()
+export function start({ profitPct, lossPct, hours, maxTrades, equity, extreme }, account = '') {
+  const state = read(account)
   if (state.status === 'running') return { ok: false, error: 'already running', session: state }
   const goals = {
     profitPct: numberOr(profitPct, DEFAULT_GOALS.profitPct),
@@ -100,7 +108,7 @@ export function start({ profitPct, lossPct, hours, maxTrades, equity, extreme })
     opens: 0,
     review: null,
   }
-  write(next)
+  write(next, account)
   return { ok: true, session: next }
 }
 
@@ -113,8 +121,8 @@ function numberOr(value, fallback) {
  * Called after every tick with the current equity.
  * Returns { stopped, reason } when a goal boundary is crossed.
  */
-export function markEquity(equity) {
-  const state = read()
+export function markEquity(equity, account = '') {
+  const state = read(account)
   if (state.status !== 'running') return { stopped: false, session: state }
   const base = state.baselineEquity ?? equity
   const peak = Math.max(state.peakEquity ?? equity, equity)
@@ -130,8 +138,8 @@ export function markEquity(equity) {
   else if (changePct >= state.goals.profitPct) reason = 'profit'
   else if (changePct <= -state.goals.lossPct) reason = 'loss'
   else if (state.trades >= state.goals.maxTrades) reason = 'trades'
-  const next = write({ ...state, peakEquity: peak, troughEquity: trough })
-  if (reason) return stop(reason, equity)
+  const next = write({ ...state, peakEquity: peak, troughEquity: trough }, account)
+  if (reason) return stop(reason, equity, account)
   return { stopped: false, session: next, changePct }
 }
 
@@ -147,8 +155,8 @@ export function markEquity(equity) {
  * file, and the time goal keeps counting from the original start so a restart
  * cannot buy extra hours.
  */
-export function resume(reason = 'runtime-restart', equity = null) {
-  const state = read()
+export function resume(reason = 'runtime-restart', equity = null, account = '') {
+  const state = read(account)
   if (state.status === 'running') return { ok: false, error: 'already running', session: state }
   if (state.desired !== 'running') return { ok: false, error: 'not-requested', session: state }
   const at = Date.now()
@@ -164,12 +172,12 @@ export function resume(reason = 'runtime-restart', equity = null) {
     resumeCount: (state.resumeCount ?? 0) + 1,
     history: [...(state.history ?? []), { kind: 'resume', at, reason, equity: equity ?? null }].slice(-20),
   }
-  write(next)
+  write(next, account)
   return { ok: true, reason, session: next }
 }
 
-export function stop(reason, equity) {
-  const state = read()
+export function stop(reason, equity, account = '') {
+  const state = read(account)
   if (state.status !== 'running') return { stopped: false, session: state }
   const stoppedAt = Date.now()
   // One atomic write: the previous double-write left a window where the file
@@ -196,14 +204,64 @@ export function stop(reason, equity) {
       },
     ].slice(-20),
   }
-  write(next)
+  write(next, account)
   return { stopped: true, reason: next.stopReason, runId: next.runId, session: next }
 }
 
-export function noteTrade() {
-  const state = read()
+export function noteTrade(account = '') {
+  const state = read(account)
   if (state.status !== 'running') return state
-  return write({ ...state, trades: (state.trades ?? 0) + 1 })
+  return write({ ...state, trades: (state.trades ?? 0) + 1 }, account)
+}
+
+/**
+ * Count several closed trades at once (manual close / flatten helper). Only a
+ * running session counts: a flatten after stop() or after the session was
+ * already stopped must not inflate the finished run. Returns the session state
+ * (unchanged when not running).
+ */
+export function noteTrades(count = 1, account = '') {
+  const state = read(account)
+  if (state.status !== 'running') return state
+  const n = Math.max(0, Math.floor(Number(count) || 0))
+  if (!n) return state
+  return write({ ...state, trades: (state.trades ?? 0) + n }, account)
+}
+
+/**
+ * Risk de-risk / profit-lock only close a *portion* of a position. They are
+ * real realized P&L, but they are not a completed round trip: they must not
+ * inflate `trades` (the "已平仓" counter and maxTrades cap). Count them in a
+ * separate `partialCloses` counter so the UI can explain them.
+ */
+export function notePartial(count = 1, account = '') {
+  const state = read(account)
+  if (state.status !== 'running') return state
+  const n = Math.max(0, Math.floor(Number(count) || 0))
+  if (!n) return state
+  return write({ ...state, partialCloses: (state.partialCloses ?? 0) + n }, account)
+}
+
+/** Exact correction for the running session's `partialCloses` from the book. */
+export function setPartial(count, account = '') {
+  const state = read(account)
+  if (state.status !== 'running') return state
+  const target = Math.max(0, Math.floor(Number(count) || 0))
+  if ((state.partialCloses ?? 0) === target) return state
+  return write({ ...state, partialCloses: target }, account)
+}
+
+/**
+ * Exact correction for the running session's `trades` counter from the book
+ * (e.g. legacy over-count where risk partial closes were counted as trades).
+ * Only while running; stopped runs are never rewritten.
+ */
+export function setTrades(count, account = '') {
+  const state = read(account)
+  if (state.status !== 'running') return state
+  const target = Math.max(0, Math.floor(Number(count) || 0))
+  if ((state.trades ?? 0) === target) return state
+  return write({ ...state, trades: target }, account)
 }
 
 /**
@@ -211,10 +269,19 @@ export function noteTrade() {
  * shows entries separately — otherwise a run that just opened positions looks
  * frozen at "0 / 40".
  */
-export function noteOpen() {
-  const state = read()
+export function noteOpen(account = '') {
+  const state = read(account)
   if (state.status !== 'running') return state
-  return write({ ...state, opens: (state.opens ?? 0) + 1 })
+  return write({ ...state, opens: (state.opens ?? 0) + 1 }, account)
+}
+
+/** Count several entries at once (e.g. pending live entries filled on replay). */
+export function noteOpens(count = 1, account = '') {
+  const state = read(account)
+  if (state.status !== 'running') return state
+  const n = Math.max(0, Math.floor(Number(count) || 0))
+  if (!n) return state
+  return write({ ...state, opens: (state.opens ?? 0) + n }, account)
 }
 
 /**
@@ -223,20 +290,62 @@ export function noteOpen() {
  * paper.step mutated the book in place) can be recovered from `openedAt`,
  * but a counter that is already higher is left alone.
  */
-export function syncOpens(count) {
-  const state = read()
+export function syncOpens(count, account = '') {
+  const state = read(account)
   if (state.status !== 'running') return state
   const target = Math.max(0, Number(count) || 0)
   if ((state.opens ?? 0) >= target) return state
-  return write({ ...state, opens: target })
+  return write({ ...state, opens: target }, account)
+}
+
+/**
+ * Lift `trades` up to the closed round trips the book can prove for this run.
+ * Only ever raises (monotonic), only while running. Used to repair historical
+ * under-counting (e.g. manual closes before task-50, when closePaper never
+ * called noteTrade; risk partial closes too): every trade with
+ * closedAt >= session.startedAt counts. A stopped run is never rewritten, and
+ * a counter that is already equal/higher is left alone (no double count with
+ * the live noteTrades/events counters).
+ */
+export function syncTrades(count, account = '') {
+  const state = read(account)
+  if (state.status !== 'running') return state
+  const target = Math.max(0, Math.floor(Number(count) || 0))
+  if ((state.trades ?? 0) >= target) return state
+  return write({ ...state, trades: target }, account)
+}
+
+/**
+ * Decorated session view for /snapshot & /session (does not mutate/write the
+ * session file). `positionsCount` is the whole current book; inherited positions
+ * were opened before this run started; closedTrades === trades (this run,
+ * including manual closes); opens counts entries this run.
+ */
+export function sessionView(session, { positionsCount = null, inheritedPositions = 0, now = Date.now() } = {}) {
+  if (!session) return null
+  const total = positionsCount == null || !Number.isFinite(Number(positionsCount)) ? null : Math.max(0, Math.floor(Number(positionsCount)))
+  const inherited = total == null ? null : Math.min(total, Math.max(0, Math.floor(Number(inheritedPositions) || 0)))
+  return {
+    ...session,
+    closedTrades: session.trades ?? 0,
+    partialCloses: Math.max(0, Math.floor(Number(session.partialCloses) || 0)),
+    positionsCount: total,
+    inheritedPositions: inherited,
+    runPositionsCount: total == null || inherited == null ? null : Math.max(0, total - inherited),
+    asOf: now,
+    serverNow: now,
+  }
 }
 
 /** Progress towards the goals, for the panel header. */
-export function progressOf(session, equity) {
+export function progressOf(session, equity, { positionsCount = null, inheritedPositions = 0, now = Date.now() } = {}) {
   if (!session || session.status !== 'running') return null
   const base = session.baselineEquity ?? equity
   const changePct = base ? ((equity - base) / base) * 100 : 0
-  const elapsedHours = (Date.now() - (session.startedAt ?? Date.now())) / 3600000
+  const elapsedHours = (now - (session.startedAt ?? now)) / 3600000
+  const total = positionsCount == null || !Number.isFinite(Number(positionsCount)) ? null : Math.max(0, Math.floor(Number(positionsCount)))
+  const inherited = total == null ? null : Math.min(total, Math.max(0, Math.floor(Number(inheritedPositions) || 0)))
+  const closed = session.trades ?? 0
   return {
     changePct: Number(changePct.toFixed(3)),
     profitTargetPct: session.goals.profitPct,
@@ -244,9 +353,19 @@ export function progressOf(session, equity) {
     progressToProfit: Number(Math.max(0, Math.min(1, changePct / session.goals.profitPct)).toFixed(3)),
     progressToLoss: Number(Math.max(0, Math.min(1, -changePct / session.goals.lossPct)).toFixed(3)),
     elapsedHours: Number(elapsedHours.toFixed(2)),
+    // Freshness: callers must pass `now` (server ms) so a cached snapshot can be
+    // re-projected with the current clock/session instead of showing stale progress.
+    startedAt: session.startedAt ?? null,
+    asOf: now,
+    serverNow: now,
     plannedHours: session.goals.hours,
-    trades: session.trades ?? 0,
+    trades: closed,
+    closedTrades: closed,
+    partialCloses: Math.max(0, Math.floor(Number(session.partialCloses) || 0)),
     opens: session.opens ?? 0,
+    positionsCount: total,
+    inherited: inherited ?? 0,
+    runPositionsCount: total == null || inherited == null ? null : Math.max(0, total - inherited),
     maxTrades: session.goals.maxTrades,
     extreme: Boolean(session.extreme),
   }
@@ -368,7 +487,7 @@ export function buildReview({ session, summary, events, instruments }) {
   }
 }
 
-export function saveReview(review) {
-  const state = read()
-  return write({ ...state, review })
+export function saveReview(review, account = '') {
+  const state = read(account)
+  return write({ ...state, review }, account)
 }

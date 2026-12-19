@@ -16,9 +16,21 @@ import path from 'node:path'
 import { stateDir } from './paths.js'
 import { entryRoom } from './risk.js'
 import { PERP_DEFAULTS, sizeEntry } from './portfolio.js'
+import { profitLockTarget } from './profit-lock.js'
+import { computeTradeAttribution } from './attribution.js'
 
 const STATE_DIR = stateDir()
 const STATE_FILE = path.join(STATE_DIR, 'paper.json')
+// Parallel paper-shadow ledger (task-54). The legacy/primary ledger stays
+// `paper.json` (paper-only book, or the live mirror when running live). Only
+// account='paper' reads/writes this second file; default calls are untouched.
+const STATE_FILE_PAPER = path.join(STATE_DIR, 'paper-parallel.json')
+function fileFor(account = '') {
+  return account === 'paper' ? STATE_FILE_PAPER : STATE_FILE
+}
+export function ledgerFile(account = '') {
+  return fileFor(account)
+}
 
 export const PAPER_DEFAULTS = {
   startEquity: 100000,
@@ -64,10 +76,28 @@ function blankState(startEquity = PAPER_DEFAULTS.startEquity) {
   }
 }
 
-export function loadState() {
+export function loadState(account = '') {
   try {
-    const raw = fs.readFileSync(STATE_FILE, 'utf8')
+    const raw = fs.readFileSync(fileFor(account), 'utf8')
     const parsed = JSON.parse(raw)
+    // Self-heal a legacy non-finite equity (pre-1.0.72 reconcile close with a
+    // missing feeBps produced pnl/equity NaN → JSON null). Derive from
+    // startEquity + finite realised trade PnL and persist; never brick the loop.
+    if (parsed && typeof parsed.positions === 'object' && parsed.positions && !Number.isFinite(parsed.equity)) {
+      const startEq = Number(parsed.startEquity)
+      if (Number.isFinite(startEq) && startEq > 0) {
+        const realized = (Array.isArray(parsed.trades) ? parsed.trades : []).reduce((sum, trade) => {
+          const pnl = Number(trade?.pnl)
+          return sum + (Number.isFinite(pnl) ? pnl : 0)
+        }, 0)
+        parsed.equity = Number((startEq + realized).toFixed(4))
+        if (!Number.isFinite(Number(parsed.cash))) parsed.cash = parsed.equity
+        parsed.peakEquity = Math.max(parsed.equity, ...(Array.isArray(parsed.curve) ? parsed.curve : []).map(point => Number(point?.equity) || 0), Number(parsed.peakEquity) || 0)
+        parsed.repairedAt = Date.now()
+        parsed.repairReason = 'non-finite equity repaired from startEquity + finite trade pnl (1.0.72)'
+        try { saveState(parsed, account) } catch { /* keep in-memory repair */ }
+      }
+    }
     if (!parsed || typeof parsed.positions !== 'object' || !parsed.positions || !Number.isFinite(parsed.equity)) throw new Error('账本格式异常')
     return {
       ...blankState(),
@@ -82,12 +112,13 @@ export function loadState() {
   }
 }
 
-export function saveState(state) {
+export function saveState(state, account = '') {
   ensureDir()
   const payload = { ...state, updatedAt: Date.now() }
-  const tmp = `${STATE_FILE}.tmp`
+  const file = fileFor(account)
+  const tmp = `${file}.tmp`
   fs.writeFileSync(tmp, JSON.stringify(payload))
-  fs.renameSync(tmp, STATE_FILE)
+  fs.renameSync(tmp, file)
   return payload
 }
 
@@ -97,9 +128,9 @@ export function canInitializeCapital(book, plan) {
   return book.equity === book.startEquity && book.curve.every(point => point.equity === book.startEquity)
 }
 
-export function resetState(startEquity = PAPER_DEFAULTS.startEquity) {
+export function resetState(startEquity = PAPER_DEFAULTS.startEquity, account = '') {
   const state = blankState(Number(startEquity) > 0 ? Number(startEquity) : PAPER_DEFAULTS.startEquity)
-  saveState(state)
+  saveState(state, account)
   return state
 }
 
@@ -129,10 +160,15 @@ export function closePosition(state, key, position, price, reason, ts, costs, po
   const sign = position.side === 'long' ? 1 : -1
   const ratio = Math.min(1, Math.max(0, portion))
   if (!(ratio > 0)) return null
+  // Accept either {feeBps} or {takerBps}; a missing cost key must never turn
+  // pnl/equity into NaN (reconcile closes pass zero costs).
+  const feeBps = Number.isFinite(Number(costs?.feeBps)) ? Number(costs.feeBps) : (Number.isFinite(Number(costs?.takerBps)) ? Number(costs.takerBps) : 0)
+  const slipBps = Number.isFinite(Number(costs?.slippageBps)) ? Number(costs.slippageBps) : 0
+  if (!Number.isFinite(Number(price)) || !Number.isFinite(Number(position.entry)) || !Number.isFinite(Number(position.qty))) return null
   const qty = position.qty * ratio
   const gross = (price - position.entry) * qty * sign
   const notional = Math.abs(price * qty)
-  const exitCost = notional * (costs.feeBps + costs.slippageBps) / 10000
+  const exitCost = notional * (feeBps + slipBps) / 10000
   const funding = (position.accruedFunding ?? 0) * ratio
   const pnl = gross - exitCost + funding
   state.equity += pnl
@@ -142,11 +178,17 @@ export function closePosition(state, key, position, price, reason, ts, costs, po
   // exit fee + slippage and funding settle here, so the complete round-trip net
   // PnL is gross - totalFees + funding (equivalently pnl - entryCost).
   const entryNotional = Math.abs(position.entry * qty)
-  const entryFee = entryNotional * (position.entryRates?.feeBps ?? costs.feeBps) / 10000
-  const entrySlippage = entryNotional * (position.entryRates?.slippageBps ?? costs.slippageBps) / 10000
-  const exitFee = notional * costs.feeBps / 10000
-  const exitSlippage = notional * costs.slippageBps / 10000
+  const entryFee = entryNotional * (position.entryRates?.feeBps ?? feeBps) / 10000
+  const entrySlippage = entryNotional * (position.entryRates?.slippageBps ?? slipBps) / 10000
+  const exitFee = notional * feeBps / 10000
+  const exitSlippage = notional * slipBps / 10000
   const totalFees = entryFee + exitFee + entrySlippage + exitSlippage
+  // Full round-trip net PnL (including the entry fee that was charged at open)
+  // and return on entry notional. Compute BEFORE building `trade`: referencing
+  // `trade.costs` inside the trade object initializer was a TDZ ReferenceError
+  // (broken every close/replay); attribution now uses these local values.
+  const fullNetPnl = Number((gross - totalFees + funding).toFixed(2))
+  const tradePnlPct = Number(((pnl / (position.entry * qty || 1)) * 100).toFixed(3))
   const trade = {
     id: `${key}-${ts}`,
     key,
@@ -156,7 +198,7 @@ export function closePosition(state, key, position, price, reason, ts, costs, po
     exit: price,
     qty: Number(qty.toFixed(8)),
     pnl: Number(pnl.toFixed(2)),
-    pnlPct: Number(((pnl / (position.entry * qty || 1)) * 100).toFixed(3)),
+    pnlPct: tradePnlPct,
     fee: Number(exitCost.toFixed(2)),
     funding: Number(funding.toFixed(2)),
     costs: {
@@ -168,13 +210,20 @@ export function closePosition(state, key, position, price, reason, ts, costs, po
       funding: Number(funding.toFixed(2)),
       totalFees: Number(totalFees.toFixed(2)),
       totalCost: Number((totalFees - funding).toFixed(2)),
-      netPnL: Number((gross - totalFees + funding).toFixed(2)),
+      netPnL: fullNetPnl,
     },
     reason,
     regime: position.regime,
     conviction: position.conviction,
     planId: position.planId ?? null, decisionId: position.decisionId ?? null,
     strategyIds: position.strategyIds ?? [],
+    notional: Number(entryNotional.toFixed(2)),
+    contributions: Array.isArray(position.contributions) ? position.contributions : [],
+    ensemble: position.ensemble ?? null,
+    attribution: computeTradeAttribution({
+      contributions: position.contributions ?? [], side: position.side,
+      pnl: fullNetPnl, notional: entryNotional, pnlPct: tradePnlPct,
+    }),
     openedAt: position.openedAt,
     signalAt: position.signalAt ?? null,
     closedAt: ts,
@@ -288,6 +337,34 @@ export function step(state, updates, { threshold = PAPER_DEFAULTS.threshold, ts 
           })
         }
       }
+      // Per-symbol auto profit lock: trigger on leveraged/margin return
+      // (favourable price move × leverage); ratchet stop up to lock a ratio of
+      // peak margin profit. Runs after trailing stop; only ever raises (long)
+      // / lowers (short) the stop, never loosens it.
+      const pl = sizing?.profitLock
+      if (pl?.enabled) {
+        const beforeLock = position.stop
+        const lock = profitLockTarget({
+          position, price: update.price, leverage: position.leverage ?? sizing?.perp?.leverage ?? 1,
+          triggerPct: pl.triggerPct, ratioPct: pl.ratioPct,
+        })
+        position.profitLockPeakPct = lock.peakPct
+        if (lock.triggered && lock.targetStop > 0) {
+          position.stop = sign > 0 ? Math.max(position.stop, lock.targetStop) : Math.min(position.stop, lock.targetStop)
+          if (position.stop !== beforeLock) {
+            position.profitLock = 'locked'
+            position.profitLockAt = ts
+            position.profitLockedPct = lock.lockedPct
+            if (!position.trail) position.trail = 'profit-lock'
+            trails.push({
+              key: update.key, label: position.label, side: position.side,
+              from: Number(beforeLock.toFixed(6)), to: Number(position.stop.toFixed(6)),
+              peakR: position.peakR ?? 0, mode: 'profit-lock', price: update.price,
+              peakPct: lock.peakPct, lockedPct: lock.lockedPct, leverage: lock.leverage,
+            })
+          }
+        }
+      }
       let exit = null
       let reason = null
       if (sign > 0 ? update.low <= position.stop : update.high >= position.stop) {
@@ -297,6 +374,13 @@ export function step(state, updates, { threshold = PAPER_DEFAULTS.threshold, ts 
       } else if (sign > 0 ? update.high >= position.target1 : update.low <= position.target1) {
         exit = position.target1
         reason = 'target'
+      } else if (update.closeOnly) {
+        // A model-driven target of zero (or an expired model signal) is an
+        // explicit exit, not a flip: close at the mark and stay flat until a
+        // fresh forecast arrives. Kept after stop/target so the tighter price
+        // still wins when both happen inside the same bar.
+        exit = update.price
+        reason = update.closeReason ?? 'model-flat'
       } else if (update.direction && update.direction !== position.side && update.conviction >= threshold) {
         exit = update.price
         reason = 'flip'
@@ -310,10 +394,11 @@ export function step(state, updates, { threshold = PAPER_DEFAULTS.threshold, ts 
       position.lastPrice = update.price
       continue
     }
+    if (update.closeOnly) continue
     if (!canExecute(update, update.direction === 'long', true)) continue
     if (!Number.isFinite(state.equity) || state.equity <= 0 || !['long','short'].includes(update.direction) || !Number.isFinite(update.conviction) || update.conviction < threshold) continue
     if (foreignBook || blockAll || blockOpen === true || (blockOpen && blockOpen.has?.(update.key))) continue
-    if (Object.keys(state.positions).length >= PAPER_DEFAULTS.maxPositions) continue
+    if (Object.keys(state.positions).length >= (sizing?.maxPositions ?? PAPER_DEFAULTS.maxPositions)) continue
     if (!(update.stopDistance > 0) || !Number.isFinite(update.price) || update.price <= 0) continue
     const entryPrice = Number(update.price)
     const stopPrice = Number(update.stop)
@@ -326,6 +411,39 @@ export function step(state, updates, { threshold = PAPER_DEFAULTS.threshold, ts 
     const override = sizing?.overrides?.[update.key] ?? null
     const perp = { ...PERP_DEFAULTS, ...(sizing?.perp ?? {}), ...(override?.perp ?? {}) }
     const { equity, grossUsed, positions } = markedBook(state, marks)
+    // Intra-tick long/short balance + hedge + market quota: opens are sequential
+    // so re-evaluate against the current book (including positions opened earlier
+    // in this same tick). Opposite-side hedge signals are allowed to exceed a
+    // market cap; same-side crowding is blocked.
+    const balCfg = sizing?.balance
+    if (balCfg?.enabled) {
+      const openNow = Object.values(state.positions)
+      const total = openNow.length
+      if (total > 0) {
+        const markOf = p => Number(marks[p.key] ?? p.lastPrice ?? p.entry) || 0
+        const longCount = openNow.filter(p => p.side === 'long').length
+        const shortCount = openNow.filter(p => p.side === 'short').length
+        const net = openNow.reduce((s, p) => s + (p.side === 'long' ? 1 : -1) * Math.abs(Number(p.qty) || 0) * markOf(p), 0)
+        const netPct = equity > 0 ? Math.abs(net) / equity * 100 : 0
+        const dominant = net > 0 ? 'long' : net < 0 ? 'short' : null
+        const sameDominant = dominant === update.direction
+        const hedge = Boolean(dominant && update.direction !== dominant)
+        const maxNet = Math.max(10, Math.min(300, Number(balCfg.maxNetExposurePct ?? 60)))
+        const maxSideShare = Math.max(30, Math.min(100, Number(balCfg.maxSideSharePct ?? 70)))
+        const minBal = Math.max(2, Math.min(20, Number(balCfg.minBalancePositions ?? 4)))
+        const market = update.market === 'crypto' || update.market === 'us' ? update.market : 'other'
+        const capPct = market === 'crypto' ? Number(balCfg.cryptoMaxSharePct ?? 70) : market === 'us' ? Number(balCfg.usMaxSharePct ?? 70) : Number(balCfg.otherMaxSharePct ?? 40)
+        const maxForMarket = Math.max(1, Math.floor((sizing?.maxPositions ?? PAPER_DEFAULTS.maxPositions) * capPct / 100))
+        const mktCount = openNow.filter(p => (p.market === 'crypto' || p.market === 'us' ? p.market : 'other') === market).length
+        const sameCount = update.direction === 'long' ? longCount : shortCount
+        // Book build-up grace: net cap and side-share only kick in once the
+        // book has minBalancePositions; a single 30% manual position must not
+        // be strangled by a 10% net dial.
+        if (total >= minBal && sameDominant && netPct >= maxNet) continue
+        if (total >= minBal && sameCount / total * 100 >= maxSideShare) continue
+        if (!hedge && mktCount >= maxForMarket) continue
+      }
+    }
     const plan = sizeEntry({
       equity,
       price: update.price,
@@ -337,11 +455,23 @@ export function step(state, updates, { threshold = PAPER_DEFAULTS.threshold, ts 
       grossUsed,
       riskRoom: sizing?.limits ? entryRoom(equity, positions, { ...update, stopDistance }, sizing.limits, sizing.correlations) : Infinity,
       riskPerTrade: override?.riskPerTrade ?? sizing?.riskPerTrade ?? PAPER_DEFAULTS.riskPerTrade,
-      maxPositions: PAPER_DEFAULTS.maxPositions,
-      maxLeverage: PAPER_DEFAULTS.maxLeverage,
+      maxPositions: sizing?.maxPositions ?? PAPER_DEFAULTS.maxPositions,
+      maxLeverage: sizing?.maxLeverage ?? PAPER_DEFAULTS.maxLeverage,
       // Manual / model nudges multiply the risk budget; 1 means untouched.
       bias: (override?.bias ?? 1) * (sizing?.bias?.[update.key] ?? 1),
       source: override ? 'override' : (sizing?.bias?.[update.key] ? 'bias' : 'auto'),
+      positionMode: override?.positionMode ?? sizing?.positionMode ?? 'risk',
+      singlePositionPct: override?.singlePositionPct ?? sizing?.singlePositionPct ?? 0,
+      minPositionPct: sizing?.minPositionPct ?? 0.05,
+      maxPositionPct: sizing?.maxPositionPct ?? 0.30,
+      liquidityUsd: sizing?.liquidity?.[update.key] ?? update.liquidityUsd ?? null,
+      maxVolumeParticipationPct: sizing?.maxVolumeParticipationPct ?? 0.0005,
+      performance: sizing?.performance?.[update.key] ?? null,
+      exposureMult: sizing?.exposureMultByKey?.[update.key] ?? sizing?.exposureMult ?? 1,
+      manualNotionalUsd: override?.manualNotionalUsd ?? sizing?.manualNotionalUsd ?? 0,
+      minSinglePositionPct: sizing?.minSinglePositionPct ?? 0.20,
+      minSinglePositionUsd: sizing?.minSinglePositionUsd ?? 25,
+      smallBookUsd: sizing?.smallBookUsd ?? 100,
     })
     const qty = plan.qty
     if (!(qty > 0)) continue
@@ -368,6 +498,8 @@ export function step(state, updates, { threshold = PAPER_DEFAULTS.threshold, ts 
       planExplain: plan.explain ?? null,
       planId: update.planId ?? null, decisionId: update.decisionId ?? null,
       strategyIds: Array.isArray(update.strategyIds) ? update.strategyIds : [],
+      contributions: Array.isArray(update.contributions) ? update.contributions : [],
+      ensemble: update.ensemble ?? null,
       stop: update.stop,
       target1: update.target1,
       target2: update.target2,

@@ -9,17 +9,26 @@
  *
  * Routes use the host session and same-origin JSON under /d01/api.
  */
-import { snapshot as quantSnapshot, setError as setQuantError, catalogOf, recoveryStatus, recoverExecution, closePaper, lastGood, resumeIfNeeded, resetReconcile, UNIVERSE } from './quant/engine.js'
+import { snapshot as quantSnapshot, setError as setQuantError, errorOf as quantErrorOf, catalogOf, recoveryStatus, recoverExecution, closePaper, closePaperShadow, stopPaperShadow, lastGood, runControlView as engineRunControlView, resumeIfNeeded, resetReconcile, UNIVERSE, defOf, libraryDefinitions } from './quant/engine.js'
+import { normalizeUniverseKeys } from './quant/yuanxi/market.js'
+import { evaluatePlaybook } from './quant/playbook.js'
+import { evaluateBalance } from './quant/balance.js'
+import { buildDualView, dualEnabled, migratePaperToShadow, shadowFiles, PAPER_SESSION_FILE } from './quant/dual.js'
+import { liveTradingReadiness } from './quant/models/contracts.mjs'
+import { resolveControlConfig, toStoredControlConfig } from './quant/yuanxi/arbitration.js'
 import { backtest as runBacktestSeries } from './quant/backtest.js'
 import { ashareBars, cryptoBars, flowWindows, perpBars } from './quant/bars.js'
 import { PAPER_DEFAULTS, canInitializeCapital, loadState, resetState as resetPaperState, summarise } from './quant/paper.js'
 import { capitalPlan, venueCapital } from './quant/capital.js'
 import { historyDefaults } from './quant/defaults.js'
-import { logEvent, recentEvents, orderView, venueInfo, pendingOrders } from './quant/execution.js'
+import { logEvent, recentEvents, orderView, venueInfo, pendingOrders, resolveStaleOrders } from './quant/execution.js'
 import { getSession, start as startSession, stop as stopSession } from './quant/session.js'
+import { traceView } from './quant/yuanxi/trace.js'
+import { explainView } from './quant/yuanxi/explain.js'
 import { userStrategyInfo } from './quant/user.js'
 import { clearSecrets, isMasked, loadConfig, publicConfig, saveConfig, saveSizing, resetConfig, universeOf, secretsOf } from './quant/config.js'
 import { storageStatus, maintain, trainingInfo, exportTraining, hotBytes, queryCold } from './quant/data-lifecycle.js'
+import { retentionStatus, runRetention, retentionAutoTick, listRetentionBackups } from './quant/retention.js'
 import { applySettings, positions as venuePositions, balance as venueBalance, test as venueTest } from './quant/venue.js'
 import {
   applySettings as okxApplySettings,
@@ -60,7 +69,9 @@ import { loadSectors } from './quant/world/sources.js'
 import { loadJin10News } from './quant/world/news.js'
 import { loadBlockBeats } from './quant/world/blockbeats.js'
 import { loadWorldOverride, saveWorldOverride } from './quant/world/profile.js'
-import { autotrainStatus, checkpointAutotrain, progressOf, setAutoSession, startAutotrain, stopAutotrain } from './quant/autotrain.js'
+import { autotrainStatus, checkpointAutotrain, progressOf, resetAutotrainCapital, setAutoSession, startAutotrain, stopAutotrain } from './quant/autotrain.js'
+import { autoEvolveClassic, classicEvolutionStatus } from './quant/classic-evolve.js'
+import { solveGoalPreset } from './quant/goal-preset.js'
 import { listInbox, inboxSummary, scanQuoteGaps, resolveInboxTask } from './quant/world/inbox.js'
 import { listMessages, messagesSummary, markAllRead, markRead, pushMessage } from './quant/messages.js'
 import { knowledgeSnapshot } from './quant/memory/knowledge-snapshot.js'
@@ -71,7 +82,7 @@ import { saveEvent, removeEvent, eventView, ingestNewsEvents, confirmEvents } fr
 import { recordScenarioOutcome } from './quant/world/scenarios.js'
 import { listScenarios as worldScenarios, saveScenario as saveWorldScenario, removeScenario as removeWorldScenario } from './quant/world/scenarios.js'
 import { cacheKeys, proxyInfo } from './net.js'
-import { stateDir } from './quant/paths.js'
+import { stateDir, stateRoot } from './quant/paths.js'
 import { sizeEntry, PERP_DEFAULTS } from './quant/portfolio.js'
 import { entryRoom, correlations } from './quant/risk.js'
 import { markedBook } from './quant/paper.js'
@@ -80,10 +91,66 @@ import { acquireLock, clearHandoff, forceReleaseLockFile, isLockHeld, lockStatus
 import { createControlPlane } from './quant/agent-control.js'
 import { openAgentDb, closeAgentDb } from './quant/agent-db.js'
 import { createRequire } from 'node:module'
-import { readFileSync } from 'node:fs'
+import { copyFileSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import {
+  yuanxiStatus,
+  manualYuanxiRefresh,
+  performYuanxiMaintenance,
+  startYuanxiTraining,
+  promoteYuanxiVersion,
+  rejectYuanxiVersion,
+} from './quant/yuanxi/provider.js'
+import { normalizeBaseUrl } from './quant/yuanxi/client.js'
+import { MTF_TIMEFRAMES } from './quant/yuanxi/mtf-collector.js'
+import {
+  readMacroStatus,
+  startTraining as startMacroTraining,
+  stopTraining as stopMacroTraining,
+  deployMacro,
+  undeployMacro,
+  startLiveMacro,
+  stopLiveMacro,
+  finetuneMacro,
+} from '../../scripts/yuanshi-macro-train.mjs'
+import { getOneStatus, startOneEvolve, stopOneEvolve, requestOneTrain, configureOne, rollbackOneActive } from '../../scripts/yuanshi-one.mjs'
+import { runSelfEvolution, selfEvolutionView } from '../../scripts/self-evolve.mjs'
+import { runRollbackMonitor, rollbackStatus } from '../../scripts/rollback-monitor.mjs'
+import { runConsistencyCheck, consistencyStatus } from '../../scripts/consistency-check.mjs'
+// Model registry + one-click "用于实盘 / 用于模拟盘" activation (task-47).
+// All paths are stateRoot-scoped; importing/activating never happens at module
+// load, only on an explicit POST from the operator's confirm dialog.
+import { buildModelCatalog } from './quant/models/catalog.mjs'
+import { buildEvolutionView, readDecisionLog } from './quant/evolution-view.js'
+import { importModel, registerArtifact, appendModelAudit, readRegistry, saveLastActivation } from './quant/models/registry.mjs'
+import { activateModel, rollbackModel } from './quant/models/activation.mjs'
+// task-53: hide/load/detail lifecycle + training-room retrain / auto-gate.
+import { getModelDetail, hideModel, loadModel } from './quant/models/lifecycle.mjs'
+import { cancelRetrain, getAutoSettings, getRetrainStatus, runAutoTick, setAutoSettings, startRetrain } from './quant/models/training.mjs'
+import {
+  readDeployRaw,
+  writeDeployRaw,
+  restoreDeployRaw,
+  deployFullmarketModel,
+  startModelLoop,
+  stopModelLoop,
+  readLoopState,
+} from './quant/models/loops.mjs'
+import { waitFor as waitModelLoop } from './quant/models/util.mjs'
 
 const BASE = '/d01/api'
+
+/**
+ * Single source of truth for the activation `deployFullmarket` wrapper (the
+ * 1.0.65 bug dropped `entry` here and threw "Cannot read properties of
+ * undefined (reading 'version')"). Exported so the real wiring path can be
+ * exercised by tests with target=paper AND target=live, without touching the
+ * default state (callers pass stateRoot/env/roots through opts).
+ */
+export function deployFullmarketThroughIndex(entry, opts = {}, env = process.env) {
+  return deployFullmarketModel({ stateRoot: stateRoot(), env, entry, ...opts })
+}
+
 const listPlanHistory = limit => listSizingPlans(limit)
 const importPlanHistory = plans => importSizingPlans(plans)
 
@@ -166,6 +233,181 @@ function equityNow() {
 }
 
 /**
+ * Fresh run-control projection for /snapshot (cache path), /close and /session.
+ * Re-reads the current session + paper book so an old lastGood snapshot can
+ * never pin the panel to an old session's progress/counters. elapsedHours uses
+ * server now; trades includes manual closes; positionsCount is the whole book.
+ */
+function freshSessionView(now = Date.now()) {
+  return engineRunControlView({ now })
+}
+
+// ---- task-54 dual-track (live primary + parallel paper shadow) helpers ------
+function dualGoalsFromUrl(url, fallback = {}) {
+  const g = fallback?.goals ?? fallback ?? {}
+  const num = (param, def, min = 0.01) => {
+    const raw = url.searchParams.get(param)
+    if (raw === null || raw === '') return def
+    const n = Number(raw)
+    return Number.isFinite(n) && n >= min ? n : def
+  }
+  return {
+    profitPct: num('profit', Number(g.profitPct) > 0 ? Number(g.profitPct) : 3),
+    lossPct: num('loss', Number(g.lossPct) > 0 ? Number(g.lossPct) : 2),
+    hours: num('hours', Number(g.hours) > 0 ? Number(g.hours) : 24),
+    maxTrades: num('trades', Number(g.maxTrades) > 0 ? Number(g.maxTrades) : 40),
+  }
+}
+
+async function livePositionsForDual() {
+  try {
+    const venue = venueInfo().venue === 'binance' ? 'binance' : 'okx'
+    const rows = venue === 'okx' ? await okxPositions() : await venuePositions()
+    const list = Array.isArray(rows) ? rows : []
+    return { ok: true, venue, positions: list.map(row => row.key ?? row.symbol ?? row.instId ?? '?').filter(Boolean) }
+  } catch (error) {
+    return { ok: false, error: String(error?.message ?? error).slice(0, 160), positions: [] }
+  }
+}
+
+/**
+ * POST /start?target=both — first explicit enable of both tracks.
+ * live primary + parallel paper shadow; same model/loop/forecasts (loop is NOT
+ * restarted). Requires confirm=1 + live readiness (keys/liveEnabled/non-sim).
+ * Refuses when the real account has positions or pending orders (never silently
+ * flattens/closes). Current paper session/ledger is copied to the shadow slots
+ * so paper history is preserved; the live primary starts a fresh session/ledger.
+ */
+async function startBothTrack(url) {
+  const confirm = ['1', 'true', 'yes'].includes(String(url.searchParams.get('confirm') ?? '').toLowerCase())
+  if (!confirm) {
+    return { ok: false, code: 'confirm_required', error: '开启双轨会启用真实实盘执行（live 主轨 + paper shadow）；请传 confirm=1 明确确认。' }
+  }
+  const config = loadConfig()
+  const probe = { ...config, trading: { ...(config.trading ?? {}), mode: 'live', liveEnabled: true } }
+  const readiness = liveTradingReadiness(probe, process.env)
+  if (!readiness.ok || !readiness.keysReady) {
+    return { ok: false, code: 'live_not_ready', error: `实盘条件未满足：${readiness.reasons.join('；')}`, reasons: readiness.reasons }
+  }
+  const plan = await capitalPlan({ force: false })
+  const mode = config.trading?.mode === 'live' ? 'live' : 'paper'
+  const alreadyDual = dualEnabled(config)
+  // The real-account flatness / pending checks guard a NEW enable only. If both
+  // is already on/running (idempotent /start?target=both), normal live positions
+  // or pending orders must not make the call look like a dangerous flatten.
+  if (!alreadyDual) {
+    const livePositions = await livePositionsForDual()
+    if (!livePositions.ok) {
+      return { ok: false, code: 'live_positions_unknown', error: `读不到真实账户持仓（${livePositions.error}）；无法确认安全，拒绝开启双轨。` }
+    }
+    if (livePositions.positions.length) {
+      return {
+        ok: false, code: 'live_positions_require_flatten',
+        error: `真实账户仍有 ${livePositions.positions.length} 个持仓（${livePositions.positions.slice(0, 6).join(', ')}）；双轨不会静默平仓。请先在实盘平仓或通过 models/activate 的 flatten 流程处理后再开启。`,
+        positions: livePositions.positions,
+      }
+    }
+    // A historical unconfirmed order (>10min, no exchange position in that
+    // symbol) must not block enabling dual-track forever: archive it as orphan
+    // (audit kept) before the pending check. Only when the real account is flat.
+    try { resolveStaleOrders({ olderThanMs: 10 * 60_000, remoteKeys: new Set(livePositions.positions) }) } catch { /* best effort */ }
+    if (pendingOrders().length) {
+      return { ok: false, code: 'live_pending_orders', error: `仍有 ${pendingOrders().length} 笔待成交/待回放订单；先等结算或处理后再开启双轨。` }
+    }
+  }
+  const dir = stateDir()
+  const liveSessionBefore = getSession()
+  const paperSessionBefore = getSession('paper')
+  // Independent goals per track: first paper->both reuses the current paper
+  // goals for the live run and preserves the paper shadow's own goals; live-only
+  // -> both keeps live goals and starts the shadow from defaults/current shadow.
+  const liveGoals = dualGoalsFromUrl(url, liveSessionBefore)
+  const paperGoals = dualGoalsFromUrl(url, mode === 'paper' ? liveSessionBefore : (alreadyDual ? paperSessionBefore : liveGoals))
+  const backups = {
+    paper: existsSync(join(dir, 'paper.json')) ? readFileSync(join(dir, 'paper.json')) : null,
+    session: existsSync(join(dir, 'session.json')) ? readFileSync(join(dir, 'session.json')) : null,
+  }
+  let configTouched = false
+  try {
+    if (mode === 'paper') {
+      // Preserve the current paper run as the paper shadow BEFORE resetting the
+      // primary ledger for live. The current paper primary is authoritative on
+      // a paper-only -> both enable (overwrite a stale shadow left by an older
+      // both run); if the current paper files are absent, start the shadow fresh.
+      if (!existsSync(join(dir, 'paper.json'))) { try { rmSync(join(dir, 'paper-parallel.json'), { force: true }) } catch { /* best effort */ } }
+      if (!existsSync(join(dir, 'session.json'))) { try { rmSync(join(dir, 'session-paper.json'), { force: true }) } catch { /* best effort */ } }
+      migratePaperToShadow({ overwrite: true })
+      if (!existsSync(join(dir, 'paper-parallel.json'))) resetPaperState(plan.equity, 'paper')
+    } else if (!alreadyDual) {
+      // live-only -> both: brand-new paper shadow ledger/session; live untouched.
+      resetPaperState(plan.equity, 'paper')
+      try { rmSync(join(dir, 'session-paper.json'), { force: true }) } catch { /* best effort */ }
+    } else if (!existsSync(join(dir, 'paper-parallel.json'))) {
+      resetPaperState(plan.equity, 'paper')
+    }
+    // Paper shadow session: keep a migrated running paper run; otherwise start.
+    if (getSession('paper').status !== 'running') {
+      const ps = loadState('paper')
+      const startedPaper = startSession({ ...paperGoals, equity: Number(ps.equity ?? plan.equity) }, 'paper')
+      if (!startedPaper?.ok) throw new Error(`paper shadow 会话启动失败：${startedPaper?.error ?? 'unknown'}`)
+    }
+    // Live primary: fresh ledger/session when coming from paper-only; when
+    // already live, keep the existing live run if running, else start it.
+    if (mode === 'paper') {
+      resetPaperState(plan.equity)
+      // The legacy session.json still holds the paper run (already copied to
+      // session-paper.json above). Remove it so startSession() creates a clean
+      // live primary run instead of refusing "already running"; backups restore
+      // it if anything fails before the switch completes.
+      try { rmSync(join(dir, 'session.json'), { force: true }) } catch { /* best effort */ }
+      const startedLive = startSession({ ...liveGoals, equity: plan.equity })
+      if (!startedLive?.ok) throw new Error(`live 主轨会话启动失败：${startedLive?.error ?? 'unknown'}`)
+    } else if (getSession().status !== 'running') {
+      const lstate = loadState()
+      if (canInitializeCapital(lstate, plan)) resetPaperState(plan.equity)
+      const startedLive = startSession({ ...liveGoals, equity: plan.equity })
+      if (!startedLive?.ok) throw new Error(`live 主轨会话启动失败：${startedLive?.error ?? 'unknown'}`)
+    }
+    if (config.trading?.mode !== 'live' || config.trading?.liveEnabled !== true || config.trading?.parallelPaper !== true) {
+      saveConfig({ trading: { mode: 'live', liveEnabled: true, parallelPaper: true } })
+      configTouched = true
+    }
+    if (!alreadyDual && mode === 'paper') {
+      try { logEvent({ kind: 'session', action: 'dual-enable', status: 'ok', note: `双轨开启：live 主轨 + paper shadow；paper 历史已迁移保留；同一模型/loop 复用；confirm=1` }) } catch { /* best effort */ }
+    }
+    const fresh = freshSessionView()
+    return {
+      ok: true, target: 'both', primary: 'live', alreadyDual,
+      session: fresh.session, sessions: fresh.sessions, dual: fresh.dual, progress: fresh.progress, stats: fresh.stats,
+      goals: liveGoals, liveGoals, paperGoals, migratedPaperHistory: mode === 'paper', note: 'live 主轨 + paper shadow；同一 active 模型/loop/forecasts；不重启 loop；paper 不触真实资金。',
+    }
+  } catch (error) {
+    // Roll back the primary legacy files/config if we failed before returning.
+    try {
+      if (mode === 'paper' && backups.paper) writeFileSync(join(dir, 'paper.json'), backups.paper)
+      if (mode === 'paper' && backups.session) writeFileSync(join(dir, 'session.json'), backups.session)
+    } catch { /* best effort */ }
+    if (configTouched) {
+      try { saveConfig({ trading: { mode: config.trading?.mode === 'live' ? 'live' : 'paper', liveEnabled: config.trading?.liveEnabled === true, parallelPaper: config.trading?.parallelPaper === true } }) } catch { /* best effort */ }
+    }
+    return { ok: false, code: 'dual_enable_failed', error: `开启双轨失败，已尽力回滚主轨文件：${String(error?.message ?? error).slice(0, 200)}` }
+  }
+}
+
+/** POST /start?target=paper while both is active: start ONLY the paper shadow. */
+async function startPaperShadowTrack(url) {
+  if (getSession('paper').status === 'running') {
+    const fresh = freshSessionView()
+    return { ok: false, error: 'already running', target: 'paper', primary: 'live', session: fresh.sessions?.paper?.session ?? null, sessions: fresh.sessions, dual: fresh.dual, progress: fresh.progress }
+  }
+  const goals = dualGoalsFromUrl(url, getSession('paper'))
+  const ps = loadState('paper')
+  const result = startSession({ ...goals, equity: Number(ps.equity ?? PAPER_DEFAULTS.startEquity) }, 'paper')
+  const fresh = freshSessionView()
+  return { ...result, target: 'paper', primary: 'live', sessions: fresh.sessions, dual: fresh.dual, progress: fresh.progress }
+}
+
+/**
  * Local capability / entitlement contract (spec 19.1 feature gates, 24.1 local
  * capability contract, 28.2 entitlement matrix). The community edition ships
  * the engine + research + local import/export, and leaves every gated or
@@ -196,11 +438,50 @@ const CAPABILITIES = {
     cost_engine: false,
     research_lab: false,
     agent_control: false,
+    yuanxi_model_bridge: true,
   },
 }
 
+// "Classic × model" control: flat API/UI param -> control field names.
+// `controlMode` (and every other control* param) is accepted on /config/save
+// and as `body.control` on /yuanxi/config; server-side resolveControlConfig
+// clamps numbers/enums and an empty mode means legacy (`mode:''` is stored
+// because deepMerge cannot clear a key with null).
+const CONTROL_PARAMS = Object.freeze({
+  controlMode: 'mode',
+  controlModelWeight: 'modelWeight',
+  controlClassicWeight: 'classicWeight',
+  controlConflictAction: 'conflictAction',
+  controlAgreeBoost: 'agreeBoost',
+  controlConflictSize: 'conflictSize',
+  controlClassicVetoConviction: 'classicVetoConviction',
+  controlModelVetoConfidence: 'modelVetoConfidence',
+  controlModelPrimaryFallback: 'modelPrimaryFallback',
+  controlAuxPolicy: 'auxPolicy',
+  controlBlendThreshold: 'blendThreshold',
+  controlModelLeadOnClassicFlat: 'modelLeadOnClassicFlat',
+  controlUncoveredPolicy: 'uncoveredPolicy',
+})
+function controlPatchFromParams(params, current = {}) {
+  const patch = {}
+  let touched = false
+  for (const [param, key] of Object.entries(CONTROL_PARAMS)) {
+    if (!params.has(param)) continue
+    touched = true
+    const raw = params.get(param)
+    patch[key] = raw === '' ? null : raw
+  }
+  if (!touched) return null
+  // `current` is the raw yuanxi config (may use flat controlMode / no control
+  // object yet) — normalise it first so editing one field never drops the mode.
+  const merged = { ...resolveControlConfig(current), ...patch }
+  return toStoredControlConfig({ control: merged })
+}
+
 async function runBacktest(key, limit, step, transformMode) {
-  const def = UNIVERSE.find(item => item.key === key) ?? UNIVERSE[0]
+  // defOf knows the curated universe, every *USDT perp (crypto/stock/ETF/
+  // commodity) and A-share codes; UNIVERSE alone only had the curated 22.
+  const def = defOf(key) ?? UNIVERSE[0]
   const config = loadConfig()
   const bars = def.market === 'cn'
     ? await ashareBars(def.secid ?? def.key, limit, 101)
@@ -226,7 +507,8 @@ function buildBacktest(def, config, bars, step, transformMode) {
 }
 
 const readOnlyViews = new Set(['health', 'about', 'capabilities', 'session', 'capital', 'knowledge', 'config', 'defaults', 'catalog',
-  'snapshot', 'execution', 'archive', 'archive/session', 'archive/trades', 'messages', 'notes', 'memory/summary', 'autotrain/status'])
+  'snapshot', 'execution', 'archive', 'archive/session', 'archive/trades', 'messages', 'notes', 'memory/summary', 'memory/concept', 'memory/evolution', 'memory/decision-log', 'autotrain/status', 'yuanxi/status',
+  'yuanxi/macro/status', 'yuanxi/models', 'yuanxi/models/detail'])
 
 function readOnlyRoute(suffix, url) {
   if (suffix === 'config') return !url.search
@@ -341,6 +623,18 @@ export function apply(ctx) {
     return () => { clearTimeout(first); if (timer) clearInterval(timer) }
   }, 'd01-quant: hot data maintenance')
 
+  // task-49: data-retention auto schedule. Startup + every 30 min; only runs
+  // apply when due (default 6h since lastRun), always backs up first, never
+  // blocks trading (async-ish fire-and-forget, all errors swallowed).
+  ctx.effect(() => {
+    const run = () => { try { retentionAutoTick() } catch { /* retention must never break the host */ } }
+    const first = setTimeout(run, 20 * 1000)
+    const timer = setInterval(run, 30 * 60 * 1000)
+    if (typeof first.unref === 'function') first.unref()
+    if (typeof timer.unref === 'function') timer.unref()
+    return () => { clearTimeout(first); clearInterval(timer) }
+  }, 'd01-quant: retention auto')
+
   ctx.effect(() => {
     const disposers = []
     const endpoint = (suffix, load, method = 'GET') => {
@@ -432,9 +726,13 @@ export function apply(ctx) {
         proxy: proxyInfo(),
         cached: cacheKeys(),
         universe: UNIVERSE.length,
+        // curated UNIVERSE + the collector's fullmarket universe.json (~172 OKX
+        // perps incl. stocks/ETFs/commodities); the pool the panel can tick.
+        library: libraryDefinitions().length,
         storage: { state: stateDir(), archive: archived.dir },
         archive: { enabled: archived.enabled, sessions: archived.sessions, bytes: archived.bytes, updatedAt: archived.updatedAt },
         lock: lockStatus(),
+        tickError: quantErrorOf(),
       }
     })
 
@@ -676,13 +974,32 @@ export function apply(ctx) {
     })
 
     endpoint('snapshot', async (url) => {
-      const wantTick = url.searchParams.get('tick') === '1'
-      const writer = isLockHeld()
-      if (!wantTick || !writer) {
-        const cached = lastGood({ fromDisk: !writer })
-        if (cached) return { ...cached, session: getSession(), recovery: recoveryStatus(), venue: venueInfo(), config: publicConfig() }
-        if (!writer) return { ok: false, stale: true, instruments: [], session: getSession(), venue: venueInfo(), error: '等待主实例首次快照' }
+    const wantTick = url.searchParams.get('tick') === '1'
+    const writer = isLockHeld()
+    if (!wantTick || !writer) {
+      const cached = lastGood({ fromDisk: !writer })
+      if (cached) {
+        // Never return the cached snapshot's old session/progress/stats: merge
+        // the current session + paper book so run-control is live even between
+        // ticks (or when only the disk last-snapshot is available).
+        const now = Date.now()
+        const fresh = freshSessionView(now)
+        return {
+          ...cached,
+          stats: { ...(cached.stats ?? {}), ...fresh.stats },
+          session: fresh.session,
+          progress: fresh.progress,
+          sessions: fresh.sessions,
+          dual: fresh.dual,
+          serverNow: now,
+          sessionAsOf: now,
+          recovery: recoveryStatus(),
+          venue: venueInfo(),
+          config: publicConfig(),
+        }
       }
+      if (!writer) return { ok: false, stale: true, instruments: [], session: getSession(), venue: venueInfo(), error: '等待主实例首次快照' }
+    }
       return quantSnapshot({ tick: wantTick })
     })
     endpoint('world', async () => worldView({ includeSectors: false }))
@@ -695,7 +1012,39 @@ export function apply(ctx) {
       return { sectors }
     })
     endpoint('world/override', async () => loadWorldOverride())
-    endpoint('autotrain/status', async () => { const state = autotrainStatus(); return { ...state, progress: progressOf(state, loadState().equity) } })
+    endpoint('autotrain/status', async () => {
+      const state = autotrainStatus()
+      const cfg = loadConfig()
+      const dual = dualEnabled(cfg)
+      // Auto-train is the paper training track: in dual mode its equity/positions
+      // are the paper shadow ledger (paper-parallel.json), not the live primary.
+      const trainingEquity = dual ? Number(loadState('paper').equity ?? 0) : Number(loadState().equity ?? 0)
+      const trainingSource = dual ? 'paper-shadow' : (cfg.trading?.mode === 'paper' ? 'paper' : 'live')
+      return { ...state, trainingSource, trainingEquity, progress: progressOf(state, trainingEquity), evolution: classicEvolutionStatus() }
+    })
+    endpoint('evolution/classic', async () => classicEvolutionStatus())
+    endpoint('evolution/self', async () => {
+      try { return selfEvolutionView({ stateRoot: stateRoot() }) } catch (error) { return { ok: false, error: String(error?.message ?? error) } }
+    })
+    endpoint('evolution/self/tick', async () => {
+      try {
+        const classic = await autoEvolveClassic()
+        runSelfEvolution({ stateRoot: stateRoot(), now: Date.now() })
+        return { ok: true, classic, view: selfEvolutionView({ stateRoot: stateRoot() }) }
+      } catch (error) { return { ok: false, error: String(error?.message ?? error) } }
+    }, 'POST')
+    endpoint('evolution/rollback', async () => {
+      try { return { ok: true, ...(rollbackStatus(stateRoot()) || {}) } } catch (error) { return { ok: false, error: String(error?.message ?? error) } }
+    })
+    endpoint('evolution/rollback/tick', async () => {
+      try { const rollback = await runRollbackMonitor({ stateRoot: stateRoot(), now: Date.now() }); return { ok: true, rollback } } catch (error) { return { ok: false, error: String(error?.message ?? error) } }
+    }, 'POST')
+    endpoint('evolution/consistency', async () => {
+      try { return { ok: true, ...(consistencyStatus(stateRoot()) || {}) } } catch (error) { return { ok: false, error: String(error?.message ?? error) } }
+    })
+    endpoint('evolution/consistency/tick', async () => {
+      try { const consistency = runConsistencyCheck({ stateRoot: stateRoot(), runtimeRoot: join(import.meta.dirname, '..', '..') }); return { ok: true, consistency } } catch (error) { return { ok: false, error: String(error?.message ?? error) } }
+    }, 'POST')
     endpoint('autotrain/start', async (url, req) => {
       const body = await readJson(req)
       if ('fast' in body) saveConfig({ training: { ...loadConfig().training, fast: Boolean(body.fast) } })
@@ -720,23 +1069,47 @@ export function apply(ctx) {
       }
       return { ...state, progress: progressOf(state, loadState().equity), session: getSession() }
     }, 'POST')
-    endpoint('autotrain/session/start', async () => {
+    // 启动/重设自动训练资金：可在每次启动训练前选「实盘资金」或自定义 U。
+    // 双轨时只重置 paper shadow（训练盘），live 主轨完全不动；纸面单轨时重置
+    // paper 主账本；live-only（无 paper shadow）不允许用训练资金改真实账户。
+    endpoint('autotrain/session/start', async (_url, req) => {
+      const body = await readJson(req).catch(() => ({}))
       const train = autotrainStatus()
       if (!train.enabled) return { ok: false, error: '训练未开启' }
-      if (getSession().status === 'running') return { ok: true, session: getSession() }
-      const equity = loadState().equity
-      const result = startSession({
-        profitPct: train.targetProfitPct,
-        lossPct: train.maxDrawdownPct,
-        hours: Math.max(1, Math.round(train.targetDays * 24)),
-        maxTrades: 100000,
-        equity,
-      })
-      if (result.ok) {
+      const cfg = loadConfig()
+      const dual = dualEnabled(cfg)
+      const liveEquity = Number(loadState().equity ?? 0)
+      const mode = body?.capitalMode === 'custom' ? 'custom' : 'live'
+      let capital = mode === 'custom' ? Number(body?.capitalUsd) : liveEquity
+      if (!Number.isFinite(capital) || capital <= 0) return { ok: false, error: '训练资金无效：请填 >0 的 U 数', capitalSource: mode }
+      capital = Number(Math.min(1e7, Math.max(1, capital)).toFixed(4))
+      const trainGoals = { profitPct: train.targetProfitPct, lossPct: train.maxDrawdownPct, hours: Math.max(1, Math.round(train.targetDays * 24)), maxTrades: 100000, equity: capital }
+      if (dual) {
+        // Restart ONLY the paper shadow training ledger/session at chosen capital.
+        try {
+          if (getSession('paper').status === 'running') stopSession('autotrain-restart', Number(loadState('paper').equity ?? capital), 'paper')
+        } catch { /* best effort */ }
+        resetPaperState(capital, 'paper')
+        const result = startSession(trainGoals, 'paper')
+        if (!result?.ok) return { ok: false, error: `训练盘启动失败：${result?.error ?? 'unknown'}`, capitalSource: mode, capitalUsd: capital }
         setAutoSession(true)
-        logEvent({ kind: 'session', action: 'start', status: 'running', note: '自动训练 · 恢复训练模拟盘' })
+        const resetState = resetAutotrainCapital(capital, { source: mode, liveEquity })
+        const note = `自动训练资金重设：${capital}U（${mode === 'custom' ? '自定义' : '实盘资金 ' + liveEquity.toFixed(2) + 'U'}）；只重置 paper shadow 训练盘，live 主轨不变`
+        logEvent({ kind: 'session', action: 'autotrain-capital', status: 'ok', note })
+        try { pushMessage({ category: 'system', title: '训练盘资金已重设', body: `${note}；下一 tick 起训练持仓/权益按新资金计算。`, dedupeKey: `autotrain:capital:${Date.now()}` }) } catch { /* best effort */ }
+        return { ok: true, restarted: true, capitalSource: mode, capitalUsd: capital, trainingSource: 'paper-shadow', trainingEquity: capital, session: getSession('paper'), message: note, training: { ...resetState, progress: progressOf(resetState, capital) } }
       }
-      return { ...result, session: getSession() }
+      if (cfg.trading?.mode === 'live') return { ok: false, error: '当前是仅实盘（parallelPaper=false）；训练资金只能用于 paper shadow/模拟盘。请先开启双轨或补回 paper shadow。', capitalSource: mode }
+      // paper-only primary track — may restart the paper training run at chosen capital.
+      try { if (getSession().status === 'running') stopSession('autotrain-restart', Number(loadState().equity ?? capital)) } catch { /* best effort */ }
+      resetPaperState(capital)
+      const result = startSession(trainGoals)
+      if (!result?.ok) return { ok: false, error: `训练盘启动失败：${result?.error ?? 'unknown'}`, capitalSource: mode, capitalUsd: capital }
+      setAutoSession(true)
+      const resetState = resetAutotrainCapital(capital, { source: mode, liveEquity })
+      const note = `自动训练资金重设：${capital}U（${mode === 'custom' ? '自定义' : '实盘资金/纸面权益 ' + liveEquity.toFixed(2) + 'U'}）；纸面训练盘已按新资金重启`
+      logEvent({ kind: 'session', action: 'autotrain-capital', status: 'ok', note })
+      return { ok: true, restarted: true, capitalSource: mode, capitalUsd: capital, trainingSource: 'paper', trainingEquity: capital, session: getSession(), message: note, training: { ...resetState, progress: progressOf(resetState, capital) } }
     }, 'POST')
     endpoint('autotrain/stop', async () => {
       const before = autotrainStatus()
@@ -876,7 +1249,7 @@ export function apply(ctx) {
           fundingAware: params.has('fundingAware') ? params.get('fundingAware') === '1' : current.fundingAware,
         }
       }
-      if (params.has('uiMode') || params.has('uiTabs') || params.has('uiTop')) {
+      if (params.has('uiMode') || params.has('uiTabs') || params.has('uiTop') || params.has('uiMenuV2')) {
         const current = loadConfig().ui ?? {}
         const rawMode = params.get('uiMode')
         const mode = ['simple', 'pro', 'custom'].includes(rawMode) ? rawMode : (current.mode ?? 'pro')
@@ -886,11 +1259,20 @@ export function apply(ctx) {
           mode,
           ...(params.has('uiTabs') ? { tabs: list('uiTabs') } : {}),
           ...(params.has('uiTop') ? { top: list('uiTop') } : {}),
+          ...(params.has('uiMenuV2') ? { menuV2: params.get('uiMenuV2') === '1' } : {}),
         }
       }
       if (params.has('universe')) {
         const list = String(params.get('universe') ?? '').split(',').map(item => item.trim().toUpperCase()).filter(Boolean)
-        patch.universe = [...new Set(list)].slice(0, 40)
+        // Full-market pool (~172 OKX USDT perps incl. stocks/ETFs/commodities).
+        // 300 is the hard bound; the old 40 silently dropped most of the pool.
+        patch.universe = normalizeUniverseKeys(list)
+      }
+      if (Object.keys(CONTROL_PARAMS).some(key => params.has(key))) {
+        // Classic × model arbitration config (see yuanxi/arbitration.js).
+        // Empty controlMode => legacy (stored as mode:'' so deepMerge can clear).
+        const control = controlPatchFromParams(params, loadConfig().yuanxi ?? {})
+        if (control) patch.yuanxi = { ...(patch.yuanxi ?? {}), control }
       }
       if (params.has('venue') || params.has('okxSimulated') || params.has('testnet') || params.has('liveEnabled')) {
         const current = loadConfig().trading
@@ -1055,7 +1437,10 @@ export function apply(ctx) {
         logEvent({ kind: 'venue', action: 'apply', status: 'ok', note: `${ok}/${rows.length} 个合约已下发 ${config.margin.leverage}x / ${config.margin.mode}（OKX）` })
         return { ok: true, rows, margin: config.margin, venue: 'okx' }
       }
-      const perps = symbols.filter(key => UNIVERSE.find(def => def.key === key && def.kind === 'perp'))
+      const perps = symbols.filter(key => {
+        const def = defOf(key)
+        return Boolean(def && def.kind !== 'index' && def.market !== 'cn')
+      })
       const rows = await applySettings(perps, config)
       logEvent({ kind: 'venue', action: 'apply', status: 'ok', note: `${rows.length} 个合约已下发 ${config.margin.leverage}x / ${config.margin.mode}（币安）` })
       return { ok: true, rows, margin: config.margin, venue: 'binance' }
@@ -1083,8 +1468,13 @@ export function apply(ctx) {
     })
 
     endpoint('session', async () => {
-      const { equity, summary } = equityNow()
-      return { session: getSession(), equity, stats: summary, venue: venueInfo(), config: publicConfig(), capital: await capitalPlan() }
+      const fresh = freshSessionView()
+      return {
+        session: fresh.session, equity: fresh.equity, stats: fresh.stats,
+        progress: fresh.progress, serverNow: fresh.asOf,
+        sessions: fresh.sessions, dual: fresh.dual,
+        venue: venueInfo(), config: publicConfig(), capital: await capitalPlan(),
+      }
     })
 
     endpoint('capital', async (url) => ({
@@ -1119,6 +1509,16 @@ export function apply(ctx) {
     }, 'POST')
 
     endpoint('start', async (url) => {
+      // Dual-track entry (task-54): both = live primary + parallel paper shadow.
+      // Explicit target only; paper-only/live-only legacy flow below is unchanged.
+      const targetRaw = String(url.searchParams.get('target') ?? '').trim().toLowerCase()
+      const target = ['paper', 'live', 'both'].includes(targetRaw) ? targetRaw : ''
+      const targetConfig = loadConfig()
+      if (target === 'both') return await startBothTrack(url)
+      if (target === 'paper' && dualEnabled(targetConfig)) return await startPaperShadowTrack(url)
+      if (target === 'live' && targetConfig.trading?.mode !== 'live') {
+        return { ok: false, code: 'live_mode_required', error: '当前是模拟盘模式；/start?target=live 不会自动从 paper 切到 live。请用 /start?target=both（confirm=1）或 models/activate target=live。' }
+      }
       // A new explicit run must not inherit a previous 50101/reconcile failure.
       resetReconcile()
       // Use the cached venue balance so the button responds immediately; the
@@ -1143,7 +1543,10 @@ export function apply(ctx) {
       })
       const config = loadConfig()
       if (config.margin && venueInfo().live) {
-        const symbols = universeOf(config).filter(key => UNIVERSE.find(def => def.key === key && def.kind === 'perp'))
+        const symbols = universeOf(config).filter(key => {
+          const def = defOf(key)
+          return Boolean(def && def.kind !== 'index' && def.market !== 'cn')
+        })
         const apply = venueInfo().venue === 'okx' ? okxApplySettings : applySettings
         apply(symbols, config).catch(() => null)
       }
@@ -1160,14 +1563,36 @@ export function apply(ctx) {
         status: 'running',
         note: `${extreme ? '极端模式 · ' : ''}止盈 ${result.session?.goals?.profitPct ?? '—'}% · 止损 ${result.session?.goals?.lossPct ?? '—'}% · 周期 ${result.session?.goals?.hours ?? '—'}h · 最多 ${result.session?.goals?.maxTrades ?? '—'} 笔`,
       })
-      return result
+      const fresh = freshSessionView()
+      return { ...result, primary: target === 'paper' && targetConfig.trading?.mode === 'paper' ? 'paper' : (targetConfig.trading?.mode === 'live' ? 'live' : targetConfig.trading?.mode === 'paper' ? 'paper' : 'paper'), sessions: fresh.sessions, dual: fresh.dual }
     })
 
     endpoint('stop', async (url) => {
       const reason = url.searchParams.get('reason') ?? 'manual'
       const config = loadConfig()
+      const targetRaw = String(url.searchParams.get('target') ?? '').trim().toLowerCase()
+      const target = ['paper', 'live', 'both'].includes(targetRaw) ? targetRaw : ''
+      const dual = dualEnabled(config)
+      const modeLive = config.trading?.mode === 'live'
+      // Stop ONLY the paper shadow (dual) — live primary untouched.
+      if (target === 'paper' && dual) {
+        const paperResult = await stopPaperShadow(reason)
+        const fresh = freshSessionView()
+        return {
+          ...paperResult, closed: (paperResult.closed ?? []).length,
+          target: 'paper', primary: 'live', paperStopped: paperResult.stopped === true, paperClosed: (paperResult.closed ?? []).length,
+          sessions: fresh.sessions, dual: fresh.dual, progress: fresh.progress,
+        }
+      }
+      // target=paper on a live-only setup: there is no paper track to stop.
+      if (target === 'paper' && modeLive) {
+        const fresh = freshSessionView()
+        return { stopped: false, stoppedAny: false, idempotent: true, target: 'paper', primary: 'live', error: 'paper shadow 未启用（parallelPaper=false）', sessions: fresh.sessions, dual: fresh.dual, progress: fresh.progress }
+      }
+      // Primary stop (paper-only or live primary; default/live/both).
       const { equity, state } = equityNow()
       const result = stopSession(reason, equity)
+      let primaryOut
       // Idempotent: if the run was already stopped (e.g. a goal boundary fired,
       // then a stale panel poll asked to stop again), do not close positions a
       // second time and do not log a spurious session event.
@@ -1178,18 +1603,79 @@ export function apply(ctx) {
         }
         logEvent({ kind: 'session', action: 'stop', status: reason, note: `权益 ${Math.round(equity)} U${closed.length ? ` · 平掉 ${closed.length} 个仓位` : ''}` })
         try { captureSession('stop', result.session, { reason, equity }) } catch { /* never block */ }
-        const snap = await quantSnapshot({ tick: false })
-        return { ...result, closed: closed.length, review: snap.review ?? null }
+        primaryOut = { ...result, closed: closed.length }
+      } else {
+        // Already stopped: surface the existing review without mutating anything.
+        primaryOut = { ...result, closed: 0, idempotent: true }
       }
-      // Already stopped: surface the existing review without mutating anything.
-      const snap = await quantSnapshot({ tick: false })
-      return { ...result, closed: 0, review: snap.review ?? null, idempotent: true }
+      let paperStopped = false
+      let paperClosed = 0
+      if (target === 'both') {
+        // Stop the paper shadow independently too (its own exitPolicy flatten only).
+        if (dual && getSession('paper').status === 'running') {
+          const paperResult = await stopPaperShadow(reason)
+          paperStopped = paperResult.stopped === true
+          paperClosed = (paperResult.closed ?? []).length
+        }
+      }
+      // `target=both` in paper-only is just the primary paper stop (no live track).
+      try {
+        const snap = await quantSnapshot({ tick: false })
+        const fresh = freshSessionView()
+        return {
+          ...primaryOut, review: snap.review ?? null, target: target || (modeLive ? 'live' : 'paper'),
+          primary: modeLive ? 'live' : 'paper', paperStopped, paperClosed,
+          sessions: fresh.sessions, dual: fresh.dual, progress: fresh.progress,
+        }
+      } catch {
+        return { ...primaryOut, target: target || (modeLive ? 'live' : 'paper'), paperStopped, paperClosed }
+      }
     })
 
     endpoint('close', async (url) => {
       const key = url.searchParams.get('key')
+      const targetRaw = String(url.searchParams.get('target') ?? '').trim().toLowerCase()
+      const target = ['paper', 'live', 'both'].includes(targetRaw) ? targetRaw : ''
+      const config = loadConfig()
+      const dual = dualEnabled(config)
+      const modeLive = config.trading?.mode === 'live'
+      // target=paper: close ONLY the paper shadow (never the live ledger/venue).
+      if (target === 'paper') {
+        if (dual) {
+          const paperTrades = await closePaperShadow(key ? [key] : ['all'], 'manual-close')
+          const fresh = freshSessionView()
+          return {
+            ok: true, target: 'paper', primary: 'live', trades: paperTrades, paperTrades,
+            stats: fresh.sessions?.paper?.stats ?? fresh.stats, session: fresh.sessions?.paper?.session ?? null,
+            progress: fresh.sessions?.paper?.progress ?? null, sessions: fresh.sessions, dual: fresh.dual, serverNow: fresh.asOf,
+          }
+        }
+        if (modeLive) {
+          const fresh = freshSessionView()
+          return { ok: false, code: 'paper_track_inactive', error: 'paper shadow 未启用（parallelPaper=false）；未平任何仓位', target: 'paper', sessions: fresh.sessions, dual: fresh.dual }
+        }
+        // paper-only: target=paper is the primary paper ledger → legacy closePaper below.
+      }
+      if (target === 'live' && !modeLive) {
+        const fresh = freshSessionView()
+        return { ok: false, code: 'live_track_inactive', error: '当前是模拟盘模式；target=live 不会平 paper 账本，也不存在 live 轨', target: 'live', sessions: fresh.sessions, dual: fresh.dual }
+      }
+      if (target === 'both') {
+        // Paper shadow first (isolated, no real orders), then live primary via closePaper.
+        const paperTrades = dual ? await closePaperShadow(key ? [key] : ['all'], 'manual-close') : []
+        const trades = await closePaper(key ? [key] : ['all'], 'manual-close')
+        const fresh = freshSessionView()
+        return {
+          ok: true, target: 'both', primary: modeLive ? 'live' : 'paper', trades, paperTrades,
+          stats: fresh.stats, session: fresh.session, progress: fresh.progress, serverNow: fresh.asOf,
+          sessions: fresh.sessions, dual: fresh.dual,
+        }
+      }
       const trades = await closePaper(key ? [key] : ['all'], 'manual-close')
-      return { ok: true, trades, stats: equityNow().summary }
+      // Return the fresh run-control projection immediately (manual close
+      // increments session.trades for a running session; stop-flatten does not).
+      const fresh = freshSessionView()
+      return { ok: true, target: target || (modeLive ? 'live' : 'paper'), primary: modeLive ? 'live' : 'paper', trades, stats: fresh.stats, session: fresh.session, progress: fresh.progress, sessions: fresh.sessions, dual: fresh.dual, serverNow: fresh.asOf }
     })
 
     endpoint('execution', async (url) => {
@@ -1225,8 +1711,9 @@ export function apply(ctx) {
 
     endpoint('research/replay', async url => {
       const key = url.searchParams.get('key') ?? 'BTCUSDT'
-      const def = UNIVERSE.find(item => item.key === key && item.kind === 'perp')
+      const def = defOf(key)
       if (!def) return { ok: false, error: '合约不在研究标的列表' }
+      if (def.kind === 'index' || def.market === 'cn') return { ok: false, error: '研究回放只支持永续合约（OKX USDT perp）' }
       const { fees, strategies } = loadConfig()
       const bars = await perpBars(def.symbol, '1h', 420)
       return replayInWorker({ key, bars, fees, strategies, now: Date.now() })
@@ -1244,7 +1731,7 @@ export function apply(ctx) {
       const key = url.searchParams.get('key') ?? 'BTCUSDT'
       const limit = Number(url.searchParams.get('limit') ?? '700')
       const step = Number(url.searchParams.get('step') ?? '1')
-      const def = UNIVERSE.find(item => item.key === key) ?? UNIVERSE[0]
+      const def = defOf(key) ?? UNIVERSE[0]
       const config = loadConfig()
       const bars = def.market === 'cn'
         ? await ashareBars(def.secid ?? def.key, limit, 101)
@@ -1343,6 +1830,14 @@ export function apply(ctx) {
       if (num(body?.maxSymbolPct) !== undefined) sizing.maxSymbolPct = Math.max(0.01, Math.min(1, num(body.maxSymbolPct)))
       if (num(body?.maxGrossPct) !== undefined) sizing.maxGrossPct = Math.max(0.1, Math.min(5, num(body.maxGrossPct)))
       if (num(body?.minNotional) !== undefined) sizing.minNotional = Math.max(1, num(body.minNotional))
+      // 单标的仓位拨盘：自动（资金档+流动性+近期胜率）或手动（占权益 %）。
+      if (body?.positionMode === 'auto' || body?.positionMode === 'manual') sizing.positionMode = body.positionMode
+      if (num(body?.singlePositionPct) !== undefined) sizing.singlePositionPct = Math.max(0.02, Math.min(0.5, num(body.singlePositionPct)))
+      if (num(body?.minPositionPct) !== undefined) sizing.minPositionPct = Math.max(0.02, Math.min(0.3, num(body.minPositionPct)))
+      if (num(body?.maxPositionPct) !== undefined) sizing.maxPositionPct = Math.max(0.05, Math.min(0.6, num(body.maxPositionPct)))
+      if (num(body?.maxVolumeParticipationPct) !== undefined) sizing.maxVolumeParticipationPct = Math.max(0.0001, Math.min(0.02, num(body.maxVolumeParticipationPct)))
+      if (sizing.positionMode === 'manual') sizing.singlePositionPct = Math.max(0.02, Math.min(0.5, num(sizing.singlePositionPct) ?? 0.15))
+      if (num(sizing.minPositionPct) !== undefined && num(sizing.maxPositionPct) !== undefined && sizing.maxPositionPct < sizing.minPositionPct) sizing.maxPositionPct = sizing.minPositionPct
       // 人为 / 模型给单个标的加权重（bias）或直接覆盖参数（overrides）。
       if (body?.bias && typeof body.bias === 'object') {
         const bias = { ...(sizing.bias ?? {}) }
@@ -1372,6 +1867,239 @@ export function apply(ctx) {
         note: `规划参数更新：风险 ${((sizing.riskPerTrade ?? 0.01) * 100).toFixed(2)}% · 单标的 ${((sizing.maxSymbolPct ?? 0.2) * 100).toFixed(0)}% · 总敞口 ${((sizing.maxGrossPct ?? 1.5) * 100).toFixed(0)}%`,
       })
       return { ok: true, sizing: loadConfig().sizing, leverage: loadConfig().margin?.leverage ?? 1 }
+    }, 'POST')
+
+    // ---- 资金目标模式：从“想用多少资金/单笔范围/仓位数”反解风控与仓位拨盘 ----
+    // 只调整 sizing/risk/balance 的可调拨盘；不改杠杆、止损/止盈、熔断、强制开仓与已有持仓。
+    // dryRun:true 只返回预览（不写配置），UI 在输入变化时调用；不带 dryRun 才落盘。
+    endpoint('plan/goal', async (_url, req) => {
+      const body = await readJson(req).catch(() => ({}))
+      const current = loadConfig()
+      const info = venueInfo()
+      if (!info.live) return { ok: false, error: '资金目标模式只适用于实盘账户；模拟盘可在下方手动微调单笔占权益。' }
+      let wallet = null; let rows = []
+      try {
+        if (info.venue === 'okx') [wallet, rows] = await Promise.all([okxBalance(), okxPositions()])
+        else [wallet, rows] = await Promise.all([venueBalance(), venuePositions()])
+      } catch (error) { return { ok: false, error: `读取交易所账户失败：${String(error?.message ?? error).slice(0, 140)}` } }
+      const accEquity = Number.isFinite(Number(wallet?.balance)) ? Number(wallet.balance) : Number(wallet?.available ?? 0)
+      const accAvailable = Number(wallet?.available ?? 0)
+      if (!(accEquity > 0)) return { ok: false, error: '交易所权益无效，无法计算资金目标。' }
+      const plan = solveGoalPreset({
+        equity: accEquity, leverage: Number(current.margin?.leverage ?? 10),
+        usedMargin: Math.max(0, accEquity - accAvailable), openPositions: Array.isArray(rows) ? rows.length : 0,
+        sizing: current.sizing ?? {}, risk: current.risk ?? {}, balance: current.balance ?? {},
+        goals: body?.goals && typeof body.goals === 'object' ? body.goals : {},
+      })
+      if (body?.dryRun === true) return { ok: true, dryRun: true, feasible: plan.feasible, error: plan.error ?? null, plan }
+      if (!plan.feasible) return { ok: false, feasible: false, error: plan.error ?? plan.warnings?.[0] ?? '目标不可行', plan }
+      try {
+        saveConfig({ sizing: plan.patch.sizing, risk: plan.patch.risk, balance: plan.patch.balance })
+      } catch (error) { return { ok: false, error: `保存失败：${String(error?.message ?? error).slice(0, 140)}` } }
+      logEvent({ kind: 'plan', action: 'goal', status: 'ok', note: `资金目标已应用：占用 ${plan.result.targetUtilizationPct}% · ${plan.result.positions} 笔 × 单笔保证金 ${plan.result.perPositionMarginUsd}U · 仓位上限 ${plan.result.maxPositionsSetting}` })
+      const latest = loadConfig()
+      return { ok: true, applied: true, plan, config: { sizing: latest.sizing, risk: latest.risk, balance: latest.balance } }
+    }, 'POST')
+
+    // ── 风控 & 仓位限制拨盘（所有限制可手动；保存后下一 tick 热生效）─────────
+    const CONTROLS_RECOMMENDED = {
+      risk: { maxPositions: 6, maxHeatPct: 8, maxPortfolioNotionalPct: 150, maxPerMarket: 8, maxSameSide: 10, maxFactorHeatPct: 4,
+        cooldownMinutes: 20, freezeMinutes: 45, brainFreezeMinutes: 20,
+        negative: { action: 'derisk', drawdownPct: 2.5, velocityPct: 1.2, fundingApr: 120, basisBps: 45 },
+        positive: { action: 'notify', givebackPct: 1.2, armPct: 1.5 } },
+      sizing: { maxSymbolPct: 0.2, maxGrossPct: 1.5, minNotional: 25, minPositionPct: 0.05, maxPositionPct: 0.30,
+        maxVolumeParticipationPct: 0.0005, riskPerTrade: 0.01, smallBookRiskPct: 0.05, mediumBookRiskPct: 0.02,
+        riskHardCapMult: 2, maxLeverage: 1.5 },
+      leverage: 10, entryThreshold: 0.24,
+    }
+    endpoint('controls', async () => {
+      const c = loadConfig()
+      return { ok: true, risk: c.risk ?? {}, sizing: c.sizing ?? {}, playbook: c.playbook ?? {}, balance: c.balance ?? {}, trendAlign: c.trendAlign ?? {}, forcedEntry: c.forcedEntry ?? {}, leverage: Number(c.margin?.leverage ?? 1),
+        entryThreshold: Number(c.yuanxi?.control?.entryThreshold ?? 0.24), recommended: CONTROLS_RECOMMENDED,
+        effective: 'next_tick', tickMs: 60000 }
+    })
+    // 时段/形态辅助的可见性兜底：会话停止/未 tick 时也能用最近快照+当前时间显示
+    // “此刻窗口是否生效、会怎么调”（仅展示/预估，不会下单；重启 run 后实际生效）。
+    endpoint('playbook', async () => {
+      const snap = lastGood({ fromDisk: true }) || lastGood() || {}
+      const config = loadConfig()
+      const playbook = evaluatePlaybook({ now: Date.now(), instruments: snap.instruments ?? [], config })
+      const inst = snap.instruments ?? []
+      // 关键：多空均衡必须按“此刻交易所真实持仓/权益”计算，不能再用旧快照。
+      // 平掉所有仓后旧快照仍可能是 6 笔 → 会出现“持仓 0 但净敞口 82.7%/crypto 6/1”的幽灵限制。
+      let liveNow = null
+      try {
+        const info = venueInfo()
+        if (info.live) {
+          const [wallet, rows] = info.venue === 'okx'
+            ? await Promise.all([okxBalance(), okxPositions()])
+            : await Promise.all([venueBalance(), venuePositions()])
+          const mkt = new Map(inst.map(i => [i.key, i.market]))
+          liveNow = {
+            equity: Number.isFinite(wallet?.balance) ? Number(wallet.balance) : Number(wallet?.available ?? 0),
+            positions: (Array.isArray(rows) ? rows : []).map(row => {
+              const key = String(row.key ?? row.symbol ?? '')
+              return { key, side: row.side, qty: row.baseQty ?? Math.abs(row.amt ?? row.qty ?? 0), entry: row.entryPrice ?? row.entry ?? 0, price: row.markPrice ?? row.price ?? 0, market: mkt.get(key) ?? 'other' }
+            }).filter(p => p.key),
+          }
+        }
+      } catch { liveNow = null }
+      const prices = { ...Object.fromEntries(inst.map(i => [i.key, i.price])), ...Object.fromEntries((liveNow?.positions ?? []).map(p => [p.key, p.price])) }
+      const openPositions = liveNow ? liveNow.positions : (snap.stats?.openPositions?.length ? snap.stats.openPositions : (snap.stats?.book?.positions?.length ? snap.stats.book.positions : (snap.stats?.openPositions ?? [])))
+      const equityNow = liveNow && Number.isFinite(liveNow.equity) ? liveNow.equity : Number(snap.stats?.equity ?? snap.reconcile?.equity ?? 0)
+      const balance = evaluateBalance({
+        updates: inst.map(i => ({ key: i.key, direction: i.signal?.direction, market: i.market, conviction: i.signal?.conviction, price: i.price })),
+        openPositions, prices, equity: equityNow, config,
+      })
+      const session = getSession()
+      return { ok: true, playbook, balance, asOf: Date.now(), session: session.status, stopReason: session.stopReason ?? null,
+        balanceSource: liveNow ? 'live' : 'snapshot', liveEquity: liveNow?.equity ?? null,
+        note: session.status === 'running' ? 'next tick applies' : 'session not running: advisory estimate only; restart a run to apply' }
+    })
+    endpoint('controls/apply', async (_url, req) => {
+      const body = await readJson(req)
+      const current = loadConfig()
+      const num = value => (Number.isFinite(Number(value)) ? Number(value) : undefined)
+      const clamp = (v, lo, hi, fb) => { const n = num(v); return n === undefined ? fb : Math.max(lo, Math.min(hi, n)) }
+      const risk = { ...(current.risk ?? {}) }
+      const br = body?.risk && typeof body.risk === 'object' ? body.risk : {}
+      if (num(br.maxPositions) !== undefined) risk.maxPositions = Math.round(clamp(br.maxPositions, 1, 20, 6))
+      if (num(br.maxHeatPct) !== undefined) risk.maxHeatPct = clamp(br.maxHeatPct, 1, 25, 8)
+      if (num(br.maxPortfolioNotionalPct) !== undefined) risk.maxPortfolioNotionalPct = clamp(br.maxPortfolioNotionalPct, 20, 500, 150)
+      if (num(br.maxPerMarket) !== undefined) risk.maxPerMarket = Math.round(clamp(br.maxPerMarket, 1, 30, 8))
+      if (num(br.maxSameSide) !== undefined) risk.maxSameSide = Math.round(clamp(br.maxSameSide, 1, 30, 10))
+      if (num(br.maxFactorHeatPct) !== undefined) risk.maxFactorHeatPct = clamp(br.maxFactorHeatPct, 0.5, 20, 4)
+      if (num(br.cooldownMinutes) !== undefined) risk.cooldownMinutes = clamp(br.cooldownMinutes, 0, 180, 20)
+      if (num(br.freezeMinutes) !== undefined) risk.freezeMinutes = clamp(br.freezeMinutes, 1, 240, 45)
+      if (num(br.brainFreezeMinutes) !== undefined) risk.brainFreezeMinutes = clamp(br.brainFreezeMinutes, 1, 240, 20)
+      const neg = { ...(risk.negative ?? {}) }
+      const bn = br.negative && typeof br.negative === 'object' ? br.negative : {}
+      if (['derisk', 'freeze', 'notify', 'stop'].includes(bn.action)) neg.action = bn.action
+      if (num(bn.drawdownPct) !== undefined) neg.drawdownPct = clamp(bn.drawdownPct, 0.2, 30, 2.5)
+      if (num(bn.velocityPct) !== undefined) neg.velocityPct = clamp(bn.velocityPct, 0.1, 20, 1.2)
+      if (num(bn.fundingApr) !== undefined) neg.fundingApr = clamp(bn.fundingApr, 1, 1000, 120)
+      if (num(bn.basisBps) !== undefined) neg.basisBps = clamp(bn.basisBps, 1, 500, 45)
+      risk.negative = neg
+      const pos = { ...(risk.positive ?? {}) }
+      const bp = br.positive && typeof br.positive === 'object' ? br.positive : {}
+      if (['notify', 'lock', 'freeze', 'stop'].includes(bp.action)) pos.action = bp.action
+      if (num(bp.givebackPct) !== undefined) pos.givebackPct = clamp(bp.givebackPct, 0.1, 20, 1.2)
+      if (num(bp.armPct) !== undefined) pos.armPct = clamp(bp.armPct, 0.1, 30, 1.5)
+      risk.positive = pos
+      const sizing = { ...(current.sizing ?? {}) }
+      const bs = body?.sizing && typeof body.sizing === 'object' ? body.sizing : {}
+      if (bs.positionMode === 'auto' || bs.positionMode === 'manual') sizing.positionMode = bs.positionMode
+      if (num(bs.singlePositionPct) !== undefined) sizing.singlePositionPct = clamp(bs.singlePositionPct, 0.02, 0.5, 0.15)
+      if (num(bs.minPositionPct) !== undefined) sizing.minPositionPct = clamp(bs.minPositionPct, 0.01, 0.3, 0.05)
+      if (num(bs.maxPositionPct) !== undefined) sizing.maxPositionPct = clamp(bs.maxPositionPct, 0.05, 0.6, 0.3)
+      if (num(bs.maxVolumeParticipationPct) !== undefined) sizing.maxVolumeParticipationPct = clamp(bs.maxVolumeParticipationPct, 0.0001, 0.02, 0.0005)
+      if (num(bs.riskPerTrade) !== undefined) sizing.riskPerTrade = clamp(bs.riskPerTrade, 0.001, 0.2, 0.01)
+      if (num(bs.smallBookRiskPct) !== undefined) sizing.smallBookRiskPct = clamp(bs.smallBookRiskPct, 0.001, 0.3, 0.05)
+      if (num(bs.mediumBookRiskPct) !== undefined) sizing.mediumBookRiskPct = clamp(bs.mediumBookRiskPct, 0.001, 0.2, 0.02)
+      if (num(bs.riskHardCapMult) !== undefined) sizing.riskHardCapMult = clamp(bs.riskHardCapMult, 1, 5, 2)
+      if (num(bs.maxSymbolPct) !== undefined) sizing.maxSymbolPct = clamp(bs.maxSymbolPct, 0.01, 1, 0.2)
+      if (num(bs.maxGrossPct) !== undefined) sizing.maxGrossPct = clamp(bs.maxGrossPct, 0.1, 5, 1.5)
+      if (num(bs.minNotional) !== undefined) sizing.minNotional = clamp(bs.minNotional, 1, 1000, 25)
+      if (num(bs.maxLeverage) !== undefined) sizing.maxLeverage = clamp(bs.maxLeverage, 1, 5, 1.5)
+      if (bs.profitLockEnabled !== undefined) sizing.profitLockEnabled = bs.profitLockEnabled === true || bs.profitLockEnabled === 'on' || bs.profitLockEnabled === 'true'
+      if (num(bs.profitLockTriggerPct) !== undefined) sizing.profitLockTriggerPct = clamp(bs.profitLockTriggerPct, 5, 100, 20)
+      if (num(bs.profitLockRatioPct) !== undefined) sizing.profitLockRatioPct = clamp(bs.profitLockRatioPct, 10, 100, 50)
+      if (num(bs.manualNotionalUsd) !== undefined) sizing.manualNotionalUsd = clamp(bs.manualNotionalUsd, 0, 1000000, 0)
+      if (num(bs.minSinglePositionPct) !== undefined) sizing.minSinglePositionPct = clamp(bs.minSinglePositionPct, 0.05, 0.50, 0.20)
+      if (num(bs.minSinglePositionUsd) !== undefined) sizing.minSinglePositionUsd = clamp(bs.minSinglePositionUsd, 0, 5000, 25)
+      if (num(bs.smallBookUsd) !== undefined) sizing.smallBookUsd = clamp(bs.smallBookUsd, 10, 5000, 100)
+      if (num(sizing.maxPositionPct) !== undefined && num(sizing.minPositionPct) !== undefined && sizing.maxPositionPct < sizing.minPositionPct) sizing.maxPositionPct = sizing.minPositionPct
+      if (num(body?.entryThreshold) !== undefined) {
+        const entryThreshold = clamp(body.entryThreshold, 0.05, 0.9, 0.24)
+        saveConfig({ yuanxi: { control: { ...(current.yuanxi?.control ?? {}), entryThreshold } } })
+      }
+      const leverage = num(body?.margin?.leverage ?? body?.leverage)
+      // 时段/形态辅助拨盘（playbook）：美股高波动窗口、周末区间、1h 放量回踩。
+      let playbookPatch = {}
+      if (body?.playbook && typeof body.playbook === 'object') {
+        const book = { ...(current.playbook ?? {}) }
+        const bp = body.playbook
+        if (bp.usVolatileEnabled !== undefined) book.usVolatileEnabled = bp.usVolatileEnabled === true || bp.usVolatileEnabled === 'on' || bp.usVolatileEnabled === 'true'
+        if (num(bp.usStartHour) !== undefined) book.usStartHour = clamp(bp.usStartHour, 0, 23.75, 7.5)
+        if (num(bp.usSplitHour) !== undefined) book.usSplitHour = clamp(bp.usSplitHour, 0, 23.75, 10.5)
+        if (num(bp.usEndHour) !== undefined) book.usEndHour = clamp(bp.usEndHour, 0.25, 24, 11.5)
+        if (num(book.usSplitHour) <= num(book.usStartHour)) book.usSplitHour = Math.min(23.75, num(book.usStartHour) + 0.5)
+        if (num(book.usEndHour) <= num(book.usSplitHour)) book.usEndHour = Math.min(24, num(book.usSplitHour) + 0.5)
+        if (num(bp.usSizeMult) !== undefined) book.usSizeMult = clamp(bp.usSizeMult, 0.2, 1.2, 0.7)
+        if (num(bp.usThresholdAddPct) !== undefined) book.usThresholdAddPct = clamp(bp.usThresholdAddPct, 0, 20, 3)
+        if (num(bp.usStopWidenPct) !== undefined) book.usStopWidenPct = clamp(bp.usStopWidenPct, 80, 200, 120)
+        if (num(bp.usChaseGuardAtr) !== undefined) book.usChaseGuardAtr = clamp(bp.usChaseGuardAtr, 1, 5, 2)
+        if (bp.weekendModeEnabled !== undefined) book.weekendModeEnabled = bp.weekendModeEnabled === true || bp.weekendModeEnabled === 'on' || bp.weekendModeEnabled === 'true'
+        if (num(bp.weekendSizeMult) !== undefined) book.weekendSizeMult = clamp(bp.weekendSizeMult, 0.2, 1.2, 0.85)
+        if (num(bp.weekendRsiLow) !== undefined) book.weekendRsiLow = clamp(bp.weekendRsiLow, 5, 50, 32)
+        if (num(bp.weekendRsiHigh) !== undefined) book.weekendRsiHigh = clamp(bp.weekendRsiHigh, 50, 95, 68)
+        if (num(bp.weekendBoostPct) !== undefined) book.weekendBoostPct = clamp(bp.weekendBoostPct, 0, 20, 5)
+        if (num(book.weekendRsiHigh) <= num(book.weekendRsiLow)) book.weekendRsiHigh = Math.min(95, num(book.weekendRsiLow) + 5)
+        if (bp.volumeRetestEnabled !== undefined) book.volumeRetestEnabled = bp.volumeRetestEnabled === true || bp.volumeRetestEnabled === 'on' || bp.volumeRetestEnabled === 'true'
+        if (num(bp.volumeSpikeMult) !== undefined) book.volumeSpikeMult = clamp(bp.volumeSpikeMult, 1, 5, 1.8)
+        if (num(bp.volumeProxyAtr) !== undefined) book.volumeProxyAtr = clamp(bp.volumeProxyAtr, 0.5, 4, 1.6)
+        if (num(bp.volumeRetestMinPct) !== undefined) book.volumeRetestMinPct = clamp(bp.volumeRetestMinPct, 0, 3, 0.15)
+        if (num(bp.volumeRetestMaxPct) !== undefined) book.volumeRetestMaxPct = clamp(bp.volumeRetestMaxPct, 0.2, 6, 1.2)
+        if (num(book.volumeRetestMaxPct) <= num(book.volumeRetestMinPct)) book.volumeRetestMaxPct = Math.min(6, num(book.volumeRetestMinPct) + 0.2)
+        if (num(bp.volumeRetestBoostPct) !== undefined) book.volumeRetestBoostPct = clamp(bp.volumeRetestBoostPct, 0, 20, 5)
+        playbookPatch = { playbook: book }
+      }
+      // 多空均衡 / 对冲 & 市场权重 / 市场配额（加密 vs 美股/其它）。
+      let balancePatch = {}
+      if (body?.balance && typeof body.balance === 'object') {
+        const b = { ...(current.balance ?? {}) }
+        const bb = body.balance
+        if (bb.enabled !== undefined) b.enabled = bb.enabled === true || bb.enabled === 'on' || bb.enabled === 'true'
+        if (num(bb.maxSideSharePct) !== undefined) b.maxSideSharePct = clamp(bb.maxSideSharePct, 30, 100, 70)
+        if (num(bb.maxNetExposurePct) !== undefined) b.maxNetExposurePct = clamp(bb.maxNetExposurePct, 10, 300, 60)
+        if (num(bb.minBalancePositions) !== undefined) b.minBalancePositions = Math.round(clamp(bb.minBalancePositions, 2, 20, 4))
+        if (num(bb.hedgeBoostPct) !== undefined) b.hedgeBoostPct = clamp(bb.hedgeBoostPct, 0, 30, 5)
+        if (num(bb.hedgeSizeMultPct) !== undefined) b.hedgeSizeMultPct = clamp(bb.hedgeSizeMultPct, 30, 200, 100)
+        if (num(bb.cryptoWeight) !== undefined) b.cryptoWeight = clamp(bb.cryptoWeight, 0.1, 3, 1)
+        if (num(bb.usWeight) !== undefined) b.usWeight = clamp(bb.usWeight, 0.1, 3, 1.1)
+        if (num(bb.otherWeight) !== undefined) b.otherWeight = clamp(bb.otherWeight, 0.1, 3, 0.9)
+        if (num(bb.cryptoMaxSharePct) !== undefined) b.cryptoMaxSharePct = clamp(bb.cryptoMaxSharePct, 5, 100, 70)
+        if (num(bb.usMaxSharePct) !== undefined) b.usMaxSharePct = clamp(bb.usMaxSharePct, 5, 100, 70)
+        if (num(bb.otherMaxSharePct) !== undefined) b.otherMaxSharePct = clamp(bb.otherMaxSharePct, 5, 100, 40)
+        balancePatch = { balance: b }
+      }
+      saveConfig({ risk, ...(leverage !== undefined ? { margin: { ...(current.margin ?? {}), leverage: Math.max(1, Math.min(20, leverage)) } } : {}), ...playbookPatch, ...balancePatch })
+      // 阶段趋势对齐（trendUp→多 / trendDown→空；经典净分同向确认）。
+      let trendPatch = {}
+      if (body?.trendAlign && typeof body.trendAlign === 'object') {
+        const t = { ...(current.trendAlign ?? {}) }
+        const bt = body.trendAlign
+        if (bt.enabled !== undefined) t.enabled = bt.enabled === true || bt.enabled === 'on' || bt.enabled === 'true'
+        if (num(bt.minClassic) !== undefined) t.minClassic = clamp(bt.minClassic, 0, 0.5, 0.08)
+        if (bt.flatNonTrend !== undefined) t.flatNonTrend = bt.flatNonTrend === true || bt.flatNonTrend === 'on' || bt.flatNonTrend === 'true'
+        if (num(bt.stopAtrMult) !== undefined) t.stopAtrMult = clamp(bt.stopAtrMult, 0.5, 3, 1.2)
+        if (num(bt.target1R) !== undefined) t.target1R = clamp(bt.target1R, 0.8, 4, 1.5)
+        if (num(bt.target2R) !== undefined) t.target2R = clamp(bt.target2R, 0.8, 6, 2.2)
+        if (num(t.target2R) < num(t.target1R)) t.target2R = Math.min(6, num(t.target1R) + 0.5)
+        trendPatch = { trendAlign: t }
+      }
+      if (Object.keys(trendPatch).length) saveConfig(trendPatch)
+      // 强制开仓阀门 / 多空对冲腿。
+      let forcePatch = {}
+      if (body?.forcedEntry && typeof body.forcedEntry === 'object') {
+        const f = { ...(current.forcedEntry ?? {}) }
+        const bf = body.forcedEntry
+        if (bf.enabled !== undefined) f.enabled = bf.enabled === true || bf.enabled === 'on' || bf.enabled === 'true'
+        if (num(bf.afterMinutes) !== undefined) f.afterMinutes = Math.round(clamp(bf.afterMinutes, 1, 240, 15))
+        if (num(bf.minPositions) !== undefined) f.minPositions = Math.round(clamp(bf.minPositions, 1, 10, 2))
+        if (bf.bothSides !== undefined) f.bothSides = bf.bothSides === true || bf.bothSides === 'on' || bf.bothSides === 'true'
+        if (num(bf.sideMinPositions) !== undefined) f.sideMinPositions = Math.round(clamp(bf.sideMinPositions, 1, 10, 2))
+        if (num(bf.hedgeSizePct) !== undefined) f.hedgeSizePct = clamp(bf.hedgeSizePct, 10, 100, 30)
+        if (num(bf.maxPriceUsd) !== undefined) f.maxPriceUsd = clamp(bf.maxPriceUsd, 0.000001, 100000, 50)
+        if (num(bf.convictionBonus) !== undefined) f.convictionBonus = clamp(bf.convictionBonus, 0, 0.2, 0.02)
+        forcePatch = { forcedEntry: f }
+      }
+      if (Object.keys(forcePatch).length) saveConfig(forcePatch)
+      saveSizing(sizing)
+      const fresh = loadConfig()
+      logEvent({ kind: 'controls', action: 'apply', status: 'ok', note: `风控拨盘更新：maxPositions=${fresh.risk?.maxPositions} maxHeatPct=${fresh.risk?.maxHeatPct}% maxPortfolioNotionalPct=${fresh.risk?.maxPortfolioNotionalPct}% minPositionPct=${Number((fresh.sizing?.minPositionPct ?? 0.05) * 100).toFixed(1)}% leverage=${fresh.margin?.leverage} entryThreshold=${fresh.yuanxi?.control?.entryThreshold ?? 0.24}` })
+      return { ok: true, risk: fresh.risk, sizing: fresh.sizing, playbook: fresh.playbook, balance: fresh.balance, trendAlign: fresh.trendAlign, forcedEntry: fresh.forcedEntry, leverage: fresh.margin?.leverage ?? 1,
+        entryThreshold: Number(fresh.yuanxi?.control?.entryThreshold ?? 0.24), appliedAt: Date.now(), effective: 'next_tick', tickMs: 60000 }
     }, 'POST')
 
     endpoint('plan/history', async url => {
@@ -1855,8 +2583,18 @@ export function apply(ctx) {
     endpoint('memory/concept', async (url) => {
       const from = Number(url.searchParams.get('from') ?? 0) || 0
       const to = Number(url.searchParams.get('to') ?? 0) || Date.now()
-      return { ok: true, ...conceptGraph(mem(), { from, to }) }
+      return buildEvolutionView({ stateRoot: stateRoot(), db: mem(), config: loadConfig(), from, to })
     })
+    endpoint('memory/evolution', async (url) => {
+      const from = Number(url.searchParams.get('from') ?? 0) || 0
+      const to = Number(url.searchParams.get('to') ?? 0) || Date.now()
+      return buildEvolutionView({ stateRoot: stateRoot(), db: mem(), config: loadConfig(), from, to })
+    })
+    endpoint('memory/decision-log', async (url) => readDecisionLog({
+      stateRoot: stateRoot(),
+      limit: bounded(url.searchParams.get('limit'), 100, 500),
+      format: url.searchParams.get('format') === 'jsonl' ? 'jsonl' : 'json',
+    }))
     endpoint('memory/concept/rebuild', async () => ({ ok: true, ...conceptGraph(mem(), { force: true }) }), 'POST')
 
     endpoint('memory/growth', async () => ({ ok: true, ...growthOf(mem()) }))
@@ -1969,6 +2707,14 @@ export function apply(ctx) {
       })
     }, 'POST')
     endpoint('storage/training', async () => trainingInfo())
+    endpoint('storage/retention', async () => retentionStatus())
+    endpoint('storage/retention/run', async (_url, req) => {
+      const body = await readJson(req).catch(() => ({}))
+      // Manual "立即整理": apply only (backup first, critical data never deleted).
+      const result = runRetention({ mode: 'apply', backup: body?.backup !== false, log: null })
+      return { ok: result.ok !== false, ...result }
+    }, 'POST')
+    endpoint('storage/retention/backups', async () => ({ ok: true, backups: listRetentionBackups() }))
     endpoint('storage/training/export', async (_url, req) => {
       const body = await readJson(req).catch(() => ({}))
       return exportTraining({ limit: Math.max(1000, Math.min(500000, Number(body?.limit) || 100000)) })
@@ -1997,6 +2743,874 @@ export function apply(ctx) {
       const result = await restoreCloud({ repoPath: cloudOf().repoPath, snapshot: body.snapshot ?? 'latest' })
       return { ok: true, ...result }
     }, 'POST')
+
+    // ---- YUANSHI external-model bridge ------------------------------------
+    // The model is a separate Python service. These routes are the only bridge
+    // between it and the cockpit: observations go out, forecasts come back, and
+    // outcomes/training are operator-visible. No route here sends an order.
+    const yuanxiError = error => ({
+      ok: false,
+      error: String(error?.message ?? error),
+      code: error?.code ?? null,
+      details: error?.details ?? null,
+    })
+    const yuanxiDefsNow = config => universeOf(config).map(defOf).filter(Boolean)
+    const yuanxiMarketVenue = () => {
+      const info = venueInfo()
+      return info.live ? info.venue : 'binance'
+    }
+
+    endpoint('yuanxi/status', async () => {
+      const config = loadConfig()
+      return yuanxiStatus({
+        config,
+        defs: yuanxiDefsNow(config),
+        now: Date.now(),
+        marketVenue: yuanxiMarketVenue(),
+        forceService: false,
+      })
+    })
+
+    // Model decision trace / "决策链" (task-50): auditable inputs → model output
+    // → arbitration → risk/plan → execution. Read-only: the live chain is
+    // derived from lastGood + live forecasts/orders/cooldowns/paper/session;
+    // only real ticks append to the bounded recent ring. No secrets, no full
+    // feature vectors, no fabricated attention/chain-of-thought.
+    endpoint('yuanxi/decision-trace', async url => {
+      const now = Date.now()
+      try {
+        return traceView({
+          snapshot: lastGood(),
+          symbol: url.searchParams.get('symbol') ?? url.searchParams.get('key') ?? '',
+          limit: url.searchParams.get('limit') ?? undefined,
+          now,
+          // task-56: plain-language explanation layer (additive; explain=0 disables).
+          locale: url.searchParams.get('locale') ?? 'zh',
+          explain: url.searchParams.get('explain') ?? 'all',
+        })
+      } catch (error) {
+        return {
+          ok: false, schema: 'd01.yuanxi.decision-trace.v1', code: 'trace_unavailable',
+          error: `trace 不可用：${String(error?.message ?? error).slice(0, 180)}`,
+          generatedAt: now, serverNow: now, empty: true,
+          control: null, model: null, attribution: null,
+          selected: null, current: null, symbols: [], recent: [],
+          limits: { ringMax: 300, maxLimit: 200, limit: 50, returned: 0, symbols: 0, current: 0, ringStored: 0 },
+          retention: null, errors: [String(error?.message ?? error).slice(0, 140)],
+        }
+      }
+    })
+
+    // task-56: plain-language decision explanation (human-readable layer over the
+    // same traceView; no duplicate rules, no LLM call, no attention/CoT fabrication).
+    // GET /d01/api/yuanxi/decision-explain?symbol=&limit=10&locale=zh|en
+    // Returns {ok, schema:'d01.yuanxi.decision-explain.v1', locale, selected,
+    //          current:{id,key,label,action,reasonCode,ts,headline,explain},
+    //          recent:[same, ...], control, model, snapshot, limits, errors}
+    endpoint('yuanxi/decision-explain', async url => {
+      const now = Date.now()
+      try {
+        const locale = url.searchParams.get('locale') ?? 'zh'
+        const rawLimit = Number(url.searchParams.get('limit') ?? 10)
+        const limit = Math.max(1, Math.min(50, Number.isFinite(rawLimit) ? Math.floor(rawLimit) : 10))
+        const view = traceView({
+          snapshot: lastGood(),
+          symbol: url.searchParams.get('symbol') ?? url.searchParams.get('key') ?? '',
+          limit,
+          now,
+          locale,
+          explain: 'all',
+        })
+        const out = explainView(view, { locale, limit, now })
+        return { ...out, ok: view?.ok !== false, errors: [...(out.errors ?? []), ...(view?.errors ?? [])].slice(0, 8) }
+      } catch (error) {
+        return {
+          ok: false, schema: 'd01.yuanxi.decision-explain.v1', code: 'explain_unavailable',
+          error: `decision explain 不可用：${String(error?.message ?? error).slice(0, 180)}`,
+          generatedAt: now, serverNow: now, locale: 'zh', selected: null, current: null, recent: [],
+          control: null, model: null, snapshot: null, limits: { limit: 10, returned: 0, recentAvailable: 0 },
+          errors: [String(error?.message ?? error).slice(0, 140)],
+        }
+      }
+    })
+
+    endpoint('yuanxi/config', async (_url, req) => {
+      const body = await readJson(req).catch(() => ({}))
+      const patch = {}
+      if ('enabled' in body) patch.enabled = body.enabled === true
+      if ('mode' in body) patch.mode = body.mode === 'advisory' ? 'advisory' : 'primary'
+      // Canonical engine ids: yuanshi | macro | mtf | ys | rules. Legacy
+      // 'unified' is stored as 'yuanshi'; unknown values normalize to 'yuanshi'.
+      // 'macro' = main engine trades the deployed YUANSHI-Macro live model.
+      if ('engine' in body) patch.engine = body.engine === 'macro' || body.engine === 'mtf' || body.engine === 'ys' || body.engine === 'rules' ? body.engine : 'yuanshi'
+      if ('autoFallback' in body) patch.autoFallback = body.autoFallback === true
+      if ('fallbackEngine' in body) patch.fallbackEngine = body.fallbackEngine === 'flat' ? 'flat' : 'rules'
+      if ('timeframe' in body) {
+        if (!MTF_TIMEFRAMES[body.timeframe]) return { ok: false, error: `不支持的周期 ${String(body.timeframe)}；可用：${Object.keys(MTF_TIMEFRAMES).join(' / ')}` }
+        patch.timeframe = body.timeframe
+      }
+      if ('horizonBars' in body) patch.horizonBars = Math.max(1, Math.min(24, Math.round(Number(body.horizonBars) || 1)))
+      if ('delaySec' in body) patch.delaySec = Math.max(0, Math.min(60, Number(body.delaySec) || 0))
+      if ('graceSec' in body) patch.graceSec = Math.max(0, Math.min(300, Number(body.graceSec) || 0))
+      if ('historyBars' in body) patch.historyBars = body.historyBars == null || body.historyBars === '' ? null : Math.max(120, Math.min(10000, Math.round(Number(body.historyBars) || 0)))
+      if ('venue' in body) patch.venue = ['auto', 'binance', 'okx'].includes(body.venue) ? body.venue : 'auto'
+      if ('stalePolicy' in body) patch.stalePolicy = body.stalePolicy === 'hold' ? 'hold' : 'flatten'
+      if ('baseUrl' in body) {
+        try { patch.baseUrl = normalizeBaseUrl(body.baseUrl) } catch (error) { return yuanxiError(error) }
+      }
+      if ('prewindowMin' in body) patch.prewindowMin = Math.max(20, Math.min(120, Number(body.prewindowMin) || 58))
+      if ('settleDelayMin' in body) patch.settleDelayMin = Math.max(0, Math.min(1440, Number(body.settleDelayMin) || 0))
+      if ('requestTimeoutMs' in body) patch.requestTimeoutMs = Math.max(1000, Math.min(60000, Number(body.requestTimeoutMs) || 7000))
+      if ('minAbsSize' in body) patch.minAbsSize = Math.max(0, Math.min(0.6, Number(body.minAbsSize) || 0))
+      if ('allowLateResearch' in body) patch.allowLateResearch = body.allowLateResearch === true
+      // Classic × model control (object or flat control* fields). Empty/absent
+      // mode means legacy; clamping/enum validation lives in arbitration.js.
+      if ('control' in body || Object.keys(CONTROL_PARAMS).some(key => key in body)) {
+        const flat = {}
+        for (const [param, key] of Object.entries(CONTROL_PARAMS)) {
+          if (param in body) flat[key] = body[param] === '' || body[param] === null ? null : body[param]
+        }
+        if (body.control === '' || body.control === null) flat.mode = null
+        if (typeof body.control === 'string' && body.control !== '') flat.mode = body.control
+        const incoming = body.control && typeof body.control === 'object' && !Array.isArray(body.control) ? body.control : {}
+        // Start from the resolved current config (supports flat controlMode and
+        // avoids dropping the mode when only one field is patched).
+        const merged = { ...resolveControlConfig(loadConfig().yuanxi ?? {}), ...incoming, ...flat }
+        patch.control = toStoredControlConfig({ control: merged })
+      }
+      if (typeof body.token === 'string') patch.token = body.token
+      if (!Object.keys(patch).length) return { ok: false, error: '没有可保存的 YUANSHI 配置' }
+      saveConfig({ yuanxi: patch })
+      logEvent({ kind: 'yuanxi', action: 'config', status: 'ok', note: `enabled=${Boolean(patch.enabled ?? loadConfig().yuanxi?.enabled)} mode=${patch.mode ?? loadConfig().yuanxi?.mode ?? 'primary'}` })
+      return { ok: true, config: publicConfig().yuanxi }
+    }, 'POST')
+
+    endpoint('yuanxi/refresh', async (_url, req) => {
+      const body = await readJson(req).catch(() => ({}))
+      const config = loadConfig()
+      try {
+        const result = await manualYuanxiRefresh({
+          config,
+          defs: yuanxiDefsNow(config),
+          now: Date.now(),
+          allowLate: body?.allowLate === true,
+          marketVenue: yuanxiMarketVenue(),
+        })
+        logEvent({
+          kind: 'yuanxi', action: 'refresh', status: result.ok ? 'ok' : 'warn',
+          note: `entry=${result.entryMs ?? '—'} saved=${result.saved ?? 0}/${result.expected ?? 0}${result.late ? ' late' : ''}${result.error ? ` · ${String(result.error).slice(0, 120)}` : ''}`,
+        })
+        return result
+      } catch (error) {
+        logEvent({ kind: 'yuanxi', action: 'refresh', status: 'error', note: String(error?.message ?? error).slice(0, 160) })
+        return yuanxiError(error)
+      }
+    }, 'POST')
+
+    endpoint('yuanxi/train', async (_url, req) => {
+      const body = await readJson(req).catch(() => ({}))
+      const source = body?.overrides && typeof body.overrides === 'object' ? body.overrides : body
+      const keys = ['min_samples', 'min_train_samples', 'min_val_samples', 'min_new', 'min_improve', 'direction_tolerance', 'steps', 'lr', 'weight_decay', 'batch_size', 'val_fraction', 'auto_promote', 'reason',
+        'timeframe', 'timeframes', 'horizonBars', 'historyBars', 'symbols', 'options', 'mtf', 'unified']
+      const overrides = {}
+      for (const key of keys) if (source && source[key] !== undefined) overrides[key] = source[key]
+      try {
+        const result = await startYuanxiTraining({ config: loadConfig(), overrides })
+        logEvent({ kind: 'yuanxi', action: 'train', status: 'ok', note: `job=${result.job?.id ?? '—'} status=${result.job?.status ?? '—'}` })
+        return { ok: true, job: result.job, raw: result.raw }
+      } catch (error) {
+        logEvent({ kind: 'yuanxi', action: 'train', status: 'error', note: String(error?.message ?? error).slice(0, 160) })
+        return yuanxiError(error)
+      }
+    }, 'POST')
+
+    endpoint('yuanxi/mtf/train', async (_url, req) => {
+      const body = await readJson(req).catch(() => ({}))
+      const config = loadConfig()
+      const base = config.yuanxi ?? {}
+      const timeframe = body?.timeframe ?? base.timeframe ?? '15m'
+      const horizonBars = body?.horizonBars ?? base.horizonBars ?? 1
+      if (!MTF_TIMEFRAMES[timeframe]) return { ok: false, error: `不支持的周期 ${String(timeframe)}` }
+      const forced = {
+        ...config,
+        yuanxi: {
+          ...base,
+          engine: 'mtf',
+          timeframe,
+          horizonBars: Math.max(1, Math.min(24, Math.round(Number(horizonBars) || 1))),
+        },
+      }
+      const overrides = {
+        timeframe,
+        horizonBars: forced.yuanxi.horizonBars,
+        historyBars: body?.historyBars ?? body?.bars ?? null,
+        symbols: body?.symbols ?? null,
+        options: body?.options ?? null,
+      }
+      try {
+        const result = await startYuanxiTraining({ config: forced, overrides })
+        const model = result?.raw?.model ?? null
+        logEvent({ kind: 'yuanxi', action: 'mtf-train', status: model?.status === 'active' ? 'ok' : 'warn', note: `tf=${timeframe} H=${forced.yuanxi.horizonBars} version=${model?.version ?? '—'} gate=${model?.gate?.passed ?? false}` })
+        return { ok: true, model, raw: result?.raw ?? null, job: result?.job ?? null }
+      } catch (error) {
+        logEvent({ kind: 'yuanxi', action: 'mtf-train', status: 'error', note: String(error?.message ?? error).slice(0, 160) })
+        return yuanxiError(error)
+      }
+    }, 'POST')
+
+    endpoint('yuanxi/unified/train', async (_url, req) => {
+      const body = await readJson(req).catch(() => ({}))
+      const config = loadConfig()
+      const base = config.yuanxi ?? {}
+      const requested = body?.timeframes ?? body?.timeframe ?? null
+      const timeframes = Array.isArray(requested)
+        ? requested
+        : typeof requested === 'string' && requested.trim()
+          ? requested.split(',').map(s => s.trim()).filter(Boolean)
+          : Object.keys(MTF_TIMEFRAMES)
+      const horizonBars = Math.max(1, Math.min(24, Math.round(Number(body?.horizonBars ?? 1) || 1)))
+      const forced = {
+        ...config,
+        yuanxi: {
+          ...base,
+          engine: 'yuanshi',
+          timeframe: MTF_TIMEFRAMES[timeframes[0]] ? timeframes[0] : (base.timeframe ?? '12h'),
+          horizonBars,
+        },
+      }
+      const overrides = {
+        timeframes,
+        horizonBars,
+        historyBars: body?.historyBars ?? body?.bars ?? null,
+        symbols: body?.symbols ?? null,
+        options: body?.options ?? null,
+        unified: true,
+      }
+      try {
+        const result = await startYuanxiTraining({ config: forced, overrides })
+        const model = result?.raw?.model ?? null
+        logEvent({ kind: 'yuanxi', action: 'unified-train', status: model?.gate?.passed ? 'ok' : 'warn', note: `unified version=${model?.version ?? '—'} profiles=${Object.keys(model?.profiles ?? {}).length} passed=${(model?.gate?.passed_profiles ?? []).length}` })
+        return { ok: true, model, raw: result?.raw ?? null, job: result?.job ?? null }
+      } catch (error) {
+        logEvent({ kind: 'yuanxi', action: 'unified-train', status: 'error', note: String(error?.message ?? error).slice(0, 160) })
+        return yuanxiError(error)
+      }
+    }, 'POST')
+
+    endpoint('yuanxi/promote', async (_url, req) => {
+      const body = await readJson(req).catch(() => ({}))
+      if (!body?.version) return { ok: false, error: '缺少要晋升的模型版本 version' }
+      try {
+        const result = await promoteYuanxiVersion({ config: loadConfig(), version: String(body.version), reason: body.reason })
+        logEvent({ kind: 'yuanxi', action: 'promote', status: 'ok', note: `version=${body.version}` })
+        pushMessage({ category: 'system', title: 'YUANSHI 模型已晋升', body: `active → ${body.version}。旧版本已归档，可在模型列表回退。`, action: { type: 'open-panel', view: 'yuanxi' }, dedupeKey: `yuanxi:promote:${body.version}` })
+        return { ok: true, model: result.model, raw: result.raw }
+      } catch (error) {
+        logEvent({ kind: 'yuanxi', action: 'promote', status: 'error', note: String(error?.message ?? error).slice(0, 160) })
+        return yuanxiError(error)
+      }
+    }, 'POST')
+
+    endpoint('yuanxi/reject', async (_url, req) => {
+      const body = await readJson(req).catch(() => ({}))
+      if (!body?.version) return { ok: false, error: '缺少要拒绝的模型版本 version' }
+      try {
+        const result = await rejectYuanxiVersion({ config: loadConfig(), version: String(body.version), reason: body.reason })
+        logEvent({ kind: 'yuanxi', action: 'reject', status: 'ok', note: `version=${body.version}` })
+        return { ok: true, model: result.model, raw: result.raw }
+      } catch (error) {
+        logEvent({ kind: 'yuanxi', action: 'reject', status: 'error', note: String(error?.message ?? error).slice(0, 160) })
+        return yuanxiError(error)
+      }
+    }, 'POST')
+
+    endpoint('yuanxi/settle', async () => {
+      try {
+        const result = await performYuanxiMaintenance({ config: loadConfig(), now: Date.now(), force: true })
+        logEvent({ kind: 'yuanxi', action: 'settle', status: result.failed ? 'warn' : 'ok', note: `due=${result.due} settled=${result.settled} failed=${result.failed}` })
+        return { ok: true, ...result }
+      } catch (error) {
+        return yuanxiError(error)
+      }
+    }, 'POST')
+
+    // YUANSHI macro training room (元始宏观训练室). Reads the Python trainer's
+    // state files under <stateRoot>/state/yuanxi/macro/ and starts/stops
+    // Project-YUANSHI/tools/yuanshi_macro/train.py through the Node control
+    // script (argv arrays only, no shell strings; state root is D-01's own).
+    endpoint('yuanxi/macro/status', async url => {
+      const rawLog = Number(url.searchParams.get('log'))
+      const log = Number.isFinite(rawLog) ? Math.max(1, Math.min(2000, Math.round(rawLog))) : 120
+      try {
+        return readMacroStatus(stateRoot(), { log })
+      } catch (error) {
+        return { ok: false, code: 'macro_status_failed', error: String(error?.message ?? error) }
+      }
+    })
+
+    endpoint('yuanxi/macro/start', async (_url, req) => {
+      const body = await readJson(req).catch(() => ({}))
+      const payload = body && typeof body === 'object' && !Array.isArray(body) ? body : {}
+      const maxHours = Number(payload.maxHours ?? 4)
+      if (!Number.isFinite(maxHours) || maxHours < 1 || maxHours > 24) {
+        return { ok: false, code: 'bad_max_hours', error: 'maxHours 必须在 1..24 之间' }
+      }
+      let epochs = null
+      if (payload.epochs !== undefined && payload.epochs !== null && payload.epochs !== '') {
+        const n = Number(payload.epochs)
+        if (!Number.isInteger(n) || n < 1 || n > 10000) {
+          return { ok: false, code: 'bad_epochs', error: 'epochs 必须是 1..10000 的整数' }
+        }
+        epochs = n
+      }
+      const quick = payload.quick === true
+      const online = payload.online === true
+      try {
+        const result = await startMacroTraining({ stateRoot: stateRoot(), maxHours, quick, online, epochs })
+        logEvent({
+          kind: 'yuanxi', action: 'macro-start', status: result.ok ? 'ok' : 'warn',
+          note: result.ok
+            ? `pid=${result.pid} maxHours=${maxHours}${quick ? ' quick' : ''}${online ? ' online' : ''}${epochs ? ` epochs=${epochs}` : ''}`
+            : `${result.code ?? 'error'}${result.pid ? ` pid=${result.pid}` : ''} ${String(result.error ?? '').slice(0, 100)}`,
+        })
+        return result
+      } catch (error) {
+        logEvent({ kind: 'yuanxi', action: 'macro-start', status: 'error', note: String(error?.message ?? error).slice(0, 160) })
+        return { ok: false, code: 'macro_start_failed', error: String(error?.message ?? error) }
+      }
+    }, 'POST')
+
+    endpoint('yuanxi/macro/stop', async () => {
+      try {
+        const result = await stopMacroTraining({ stateRoot: stateRoot() })
+        logEvent({
+          kind: 'yuanxi', action: 'macro-stop',
+          status: result.stopped || result.already_stopped ? 'ok' : 'warn',
+          note: `pid=${result.pid ?? '—'} stopped=${Boolean(result.stopped)} already=${Boolean(result.already_stopped)}${result.forced ? ' forced' : ''}`,
+        })
+        return result
+      } catch (error) {
+        logEvent({ kind: 'yuanxi', action: 'macro-stop', status: 'error', note: String(error?.message ?? error).slice(0, 160) })
+        return { ok: false, code: 'macro_stop_failed', error: String(error?.message ?? error) }
+      }
+    }, 'POST')
+
+    // Macro model go-live / take-offline, the 7-day paper-trading loop and the
+    // manual gated fine-tune. deploy.json / live/* / evolution.json are owned
+    // by the trainer's live.py; the Node control plane starts/stops it.
+    endpoint('yuanxi/macro/deploy', async (_url, req) => {
+      const body = await readJson(req).catch(() => ({}))
+      const payload = body && typeof body === 'object' && !Array.isArray(body) ? body : {}
+      const active = payload.active !== false
+      // days is optional: omitted => keep the existing deploy's days (or 7 for a fresh deploy).
+      let days
+      if (payload.days !== undefined && payload.days !== null && payload.days !== '') {
+        const rawDays = Number(payload.days)
+        if (!Number.isFinite(rawDays) || rawDays < 1 || rawDays > 30) {
+          return { ok: false, code: 'bad_days', error: 'days 必须在 1..30 之间' }
+        }
+        days = Math.round(rawDays)
+      }
+      // version selects the checkpoint to deploy (manual deploy / rollback):
+      // ys-macro-*.pt named full checkpoint, ys-macro-ft-* (ft-*.pt) or baseline
+      // report.version (model.pt). Omitted => keep current deploy.version.
+      const version = payload.version !== undefined && payload.version !== null && String(payload.version).trim()
+        ? String(payload.version).trim() : null
+      let threshold
+      if (payload.threshold !== undefined && payload.threshold !== null && payload.threshold !== '') {
+        threshold = Number(payload.threshold)
+        if (!Number.isFinite(threshold) || threshold < 0 || threshold > 0.5) {
+          return { ok: false, code: 'bad_threshold', error: 'threshold 必须在 0..0.5 之间' }
+        }
+      }
+      const startLive = payload.startLive !== false
+      try {
+        const result = active
+          ? await deployMacro({ stateRoot: stateRoot(), env: process.env, days, threshold, startLive, version })
+          : await undeployMacro({ stateRoot: stateRoot(), env: process.env })
+        logEvent({
+          kind: 'yuanxi', action: 'macro-deploy',
+          status: result.ok === false ? 'warn' : 'ok',
+          note: active
+            ? (result.ok === false
+              ? `deploy failed: ${result.code ?? 'error'} ${String(result.error ?? '').slice(0, 100)}`
+              : `version=${result.deploy?.version ?? '—'} previous=${result.previousVersion ?? '—'} changed=${Boolean(result.changed)} threshold=${result.deploy?.threshold ?? '—'} profiles=${(result.deploy?.profiles ?? []).join(',')} days=${result.deploy?.days ?? days ?? '—'}${result.already_running ? ` live already pid=${result.pid}` : (result.live?.pid ? ` live pid=${result.live.pid}` : ' live=not_started')}`)
+            : `undeploy active=false stopped=${Boolean(result.stopped)}${result.pid ? ` pid=${result.pid}` : ''}${result.forced ? ' forced' : ''}`,
+        })
+        return result
+      } catch (error) {
+        logEvent({ kind: 'yuanxi', action: 'macro-deploy', status: 'error', note: String(error?.message ?? error).slice(0, 160) })
+        return { ok: false, code: 'macro_deploy_failed', error: String(error?.message ?? error) }
+      }
+    }, 'POST')
+
+    endpoint('yuanxi/macro/live/start', async (_url, req) => {
+      const body = await readJson(req).catch(() => ({}))
+      const payload = body && typeof body === 'object' && !Array.isArray(body) ? body : {}
+      let days = 7
+      if (payload.days !== undefined && payload.days !== null && payload.days !== '') {
+        const n = Number(payload.days)
+        if (!Number.isFinite(n) || n < 1 || n > 30) return { ok: false, code: 'bad_days', error: 'days 必须在 1..30 之间' }
+        days = Math.round(n)
+      }
+      try {
+        const result = await startLiveMacro({ stateRoot: stateRoot(), env: process.env, days })
+        logEvent({
+          kind: 'yuanxi', action: 'macro-live-start',
+          status: result.ok === false ? 'warn' : 'ok',
+          note: result.ok
+            ? (result.already_running ? `already_running pid=${result.pid}` : `pid=${result.pid} days=${result.days} endsAt=${result.endsAt ?? '—'}`)
+            : `${result.code ?? 'error'} ${String(result.error ?? '').slice(0, 100)}`,
+        })
+        return result
+      } catch (error) {
+        logEvent({ kind: 'yuanxi', action: 'macro-live-start', status: 'error', note: String(error?.message ?? error).slice(0, 160) })
+        return { ok: false, code: 'macro_live_start_failed', error: String(error?.message ?? error) }
+      }
+    }, 'POST')
+
+    endpoint('yuanxi/macro/live/stop', async () => {
+      try {
+        const result = await stopLiveMacro({ stateRoot: stateRoot(), env: process.env })
+        logEvent({
+          kind: 'yuanxi', action: 'macro-live-stop',
+          status: result.stopped || result.already_stopped ? 'ok' : 'warn',
+          note: `pid=${result.pid ?? '—'} stopped=${Boolean(result.stopped)} already=${Boolean(result.already_stopped)}${result.forced ? ' forced' : ''}`,
+        })
+        return result
+      } catch (error) {
+        logEvent({ kind: 'yuanxi', action: 'macro-live-stop', status: 'error', note: String(error?.message ?? error).slice(0, 160) })
+        return { ok: false, code: 'macro_live_stop_failed', error: String(error?.message ?? error) }
+      }
+    }, 'POST')
+
+    endpoint('yuanxi/macro/finetune', async () => {
+      try {
+        const result = await finetuneMacro({ stateRoot: stateRoot(), env: process.env })
+        logEvent({
+          kind: 'yuanxi', action: 'macro-finetune',
+          status: result.ok === false ? 'warn' : (result.accepted ? 'ok' : 'warn'),
+          note: result.ok === false
+            ? `${result.code ?? 'error'} ${String(result.error ?? '').slice(0, 100)}`
+            : `accepted=${result.accepted} round=${result.round?.versionAfter ?? '—'} exit=${result.exitCode} elapsed=${result.elapsedMs ?? '—'}ms`,
+        })
+        return result
+      } catch (error) {
+        logEvent({ kind: 'yuanxi', action: 'macro-finetune', status: 'error', note: String(error?.message ?? error).slice(0, 160) })
+        return { ok: false, code: 'macro_finetune_failed', error: String(error?.message ?? error) }
+      }
+    }, 'POST')
+
+    // YUANSHI-ONE: single model (v3 ALL 434) + continuous observation/evolution.
+    // Default-on worker; status auto-starts it when enabled; training candidates
+    // live in one/candidates and only gated candidates auto-land (one/active).
+    endpoint('yuanxi/one/status', async () => {
+      try { return { ...getOneStatus({ stateRoot: stateRoot() }) } } catch (error) { return { ok: false, error: String(error?.message ?? error) } }
+    })
+    endpoint('yuanxi/one/start', async (_url, req) => {
+      const body = await readJson(req).catch(() => ({}))
+      try { return { ...(await startOneEvolve({ stateRoot: stateRoot(), enabled: body?.enabled !== false })) } } catch (error) { return { ok: false, error: String(error?.message ?? error) } }
+    }, 'POST')
+    endpoint('yuanxi/one/stop', async () => {
+      try { return { ...(await stopOneEvolve({ stateRoot: stateRoot() })) } } catch (error) { return { ok: false, error: String(error?.message ?? error) } }
+    }, 'POST')
+    endpoint('yuanxi/one/train-now', async () => {
+      try { return { ...(await requestOneTrain({ stateRoot: stateRoot() })) } } catch (error) { return { ok: false, error: String(error?.message ?? error) } }
+    }, 'POST')
+    endpoint('yuanxi/one/config', async (_url, req) => {
+      const body = await readJson(req).catch(() => ({}))
+      try { return { ...(await configureOne({ stateRoot: stateRoot(), patch: body && typeof body === 'object' ? body : {} })) } } catch (error) { return { ok: false, error: String(error?.message ?? error) } }
+    }, 'POST')
+    endpoint('yuanxi/one/rollback', async () => {
+      try { return { ...(await rollbackOneActive({ stateRoot: stateRoot() })) } } catch (error) { return { ok: false, error: String(error?.message ?? error) } }
+    }, 'POST')
+
+    // ── 模型与接入 (task-47): 注册表 / 导入 / 登记 / 一键用于实盘·模拟盘 / 回滚 ──
+    // GET yuanxi/models is read-only (catalog + training + active + reasons).
+    // POST activate/rollback are the ONLY paths that switch deploy / loop /
+    // session / trading.mode; they require confirm:true, write audit + execution
+    // events, and roll back previous state on failure. Nothing here runs at
+    // plugin load; the live default state is only touched if the operator
+    // explicitly calls activate (we never do that in development/tests).
+    const modelCatalogNow = (opts = {}) => buildModelCatalog({
+      stateRoot: stateRoot(),
+      env: process.env,
+      config: loadConfig(),
+      deploy: readDeployRaw(stateRoot()),
+      session: getSession(),
+      loop: readLoopState(stateRoot()),
+      includeHidden: opts.includeHidden === true || opts.includeHidden === '1' || opts.includeHidden === 'true',
+      q: opts.q ?? '',
+      family: opts.family ?? null,
+      sourceClass: opts.sourceClass ?? null,
+      hiddenOnly: opts.hiddenOnly === true || opts.hiddenOnly === '1' || opts.hiddenOnly === 'true',
+    })
+
+    // Real dependencies for the activation orchestrator (all closures over the
+    // same D-01 primitives the Start/Stop/Close routes already use). Tests drive
+    // activateModel() directly with mocks, never through this closure.
+    const modelActivationDeps = () => ({
+      getConfig: () => loadConfig(),
+      saveConfig: patch => saveConfig(patch),
+      getSession: () => getSession(),
+      getPositions: () => {
+        const st = loadState()
+        return Object.entries(st?.positions ?? {}).map(([key, p]) => ({ key, side: p?.side ?? null, qty: Number(p?.qty ?? 0), label: p?.label ?? key }))
+      },
+      // Stop the current run WITHOUT closing positions; flatten is a separate,
+      // explicitly confirmed step below so a failed stop can never close by accident.
+      stopSession: async ({ reason } = {}) => {
+        const { equity } = equityNow()
+        const result = stopSession(reason ?? 'model-activation', equity)
+        if (result?.stopped) {
+          try { captureSession('stop', result.session, { reason: reason ?? 'model-activation', equity }) } catch { /* never block */ }
+        }
+        return result
+      },
+      // Mirrors POST /start (capital plan, paper-book resize, session start,
+      // live leverage apply, memory capture, execution event) so the activated
+      // model really runs under the same session machinery.
+      startSession: async ({ goals, target } = {}) => {
+        resetReconcile()
+        const plan = await capitalPlan({ force: false })
+        const paper = loadState()
+        if (getSession().status !== 'running' && canInitializeCapital(paper, plan) && !pendingOrders().length) {
+          resetPaperState(plan.equity)
+        }
+        const { equity } = equityNow()
+        const result = startSession({
+          profitPct: goals?.profitPct,
+          lossPct: goals?.lossPct,
+          hours: goals?.hours,
+          maxTrades: goals?.maxTrades,
+          equity,
+          extreme: false,
+        })
+        if (result?.ok) {
+          const config = loadConfig()
+          if (config.margin && venueInfo().live) {
+            const symbols = universeOf(config).filter(key => {
+              const def = defOf(key)
+              return Boolean(def && def.kind !== 'index' && def.market !== 'cn')
+            })
+            const apply = venueInfo().venue === 'okx' ? okxApplySettings : applySettings
+            apply(symbols, config).catch(() => null)
+          }
+          try {
+            captureSession('start', result.session, {
+              configHash: configFingerprint(config),
+              transform: config.strategy_runtime?.transform_mode ?? 'normal',
+              live: venueInfo().live === true,
+              activation: true,
+            })
+          } catch { /* memory capture must not block an activation */ }
+          logEvent({
+            kind: 'session', action: 'start', status: 'running',
+            note: `模型接入（${target === 'live' ? '实盘' : '模拟盘'}）· 止盈 ${result.session?.goals?.profitPct ?? '—'}% · 止损 ${result.session?.goals?.lossPct ?? '—'}% · 周期 ${result.session?.goals?.hours ?? '—'}h · 最多 ${result.session?.goals?.maxTrades ?? '—'} 笔`,
+          })
+        }
+        return result
+      },
+      // Flatten tracked positions using the existing close path: paper positions
+      // close in the paper book; when the venue is armed live, closePaper submits
+      // reduceOnly market orders through the normal order-settlement pipeline.
+      // Live fills can settle asynchronously: replay pending orders for a bounded
+      // window and report whatever is still open (activation then refuses/rolls back).
+      flattenPositions: async ({ reason } = {}) => {
+        const st = loadState()
+        if (!Object.keys(st?.positions ?? {}).length) return { ok: true, closed: [] }
+        try {
+          const closed = await closePaper(['all'], reason ?? 'model-activation')
+          const waitMs = Math.max(0, Math.min(60000, Number(process.env.D01_MODEL_ACTIVATION_FLATTEN_WAIT_MS ?? 10000) || 0))
+          const deadline = Date.now() + waitMs
+          while (Date.now() < deadline && Object.keys(loadState()?.positions ?? {}).length) {
+            await new Promise(resolve => setTimeout(resolve, 350))
+            try { await recoverExecution() } catch { /* pending close may still settle next poll */ }
+          }
+          const remaining = Object.keys(loadState()?.positions ?? {})
+          return {
+            ok: remaining.length === 0,
+            closed: (closed ?? []).map(t => ({ key: t?.key ?? null, qty: t?.qty ?? null, price: t?.exit ?? null, pnl: t?.pnl ?? null, venue: t?.venue ?? null })),
+            remaining,
+            error: remaining.length ? `平仓后仍有 ${remaining.length} 个持仓未确认平掉（${remaining.slice(0, 6).join(', ')}）；请检查交易所订单` : undefined,
+          }
+        } catch (error) {
+          return { ok: false, error: String(error?.message ?? error), closed: [] }
+        }
+      },
+      readLoop: () => readLoopState(stateRoot()),
+      stopLoop: () => stopModelLoop({ stateRoot: stateRoot(), env: process.env }),
+      startLoop: (entry, opts) => startModelLoop(entry, { stateRoot: stateRoot(), env: process.env, ...opts }),
+      deployMacro: opts => deployMacro({ stateRoot: stateRoot(), env: process.env, ...opts }),
+      // BUGFIX (1.0.65): the activation orchestrator calls deps.deployFullmarket(entry, opts);
+      // the wrapper previously dropped `entry`, so deployFullmarketModel received entry=undefined
+      // and threw "Cannot read properties of undefined (reading 'version')" at buildFullmarketDeploy.
+      // The old loop had already been stopped and positions flattened before this step, so the
+      // first real "用于模拟盘" click (fullmarket v2) failed after closing AMZN. Keep entry explicit.
+      deployFullmarket: (entry, opts) => deployFullmarketModel({ stateRoot: stateRoot(), env: process.env, entry, ...opts }),
+      readDeploy: () => readDeployRaw(stateRoot()),
+      // Used to strip stale fullmarket fields (symbols/modelFamily/liveLoop/...)
+      // after deployMacro preserves unknown keys of a previous fullmarket deploy.
+      writeDeploy: deploy => writeDeployRaw(stateRoot(), deploy),
+      restoreDeploy: previous => restoreDeployRaw(stateRoot(), previous),
+      appendAudit: record => appendModelAudit(stateRoot(), record),
+      saveLastActivation: value => saveLastActivation(stateRoot(), value),
+      readRegistry: () => readRegistry(stateRoot()),
+      logEvent: event => logEvent(event),
+      now: () => Date.now(),
+      waitFor: (predicate, opts) => waitModelLoop(predicate, opts),
+      verifyTimeoutMs: 8000,
+      verifyIntervalMs: 150,
+    })
+
+    // task-53: training-room deps = activation deps + the activation function
+    // itself (used only for gate-passed paper auto-promotion; never live).
+    const modelTrainingDeps = () => ({
+      ...modelActivationDeps(),
+      activateModel: args => activateModel(args),
+    })
+
+    endpoint('yuanxi/models', async url => {
+      try {
+        const p = url?.searchParams
+        return {
+          ok: true,
+          ...modelCatalogNow({
+            includeHidden: p?.get('includeHidden') === '1' || p?.get('includeHidden') === 'true',
+            q: p?.get('q') ?? '',
+            family: p?.get('family') ?? null,
+            sourceClass: p?.get('sourceClass') ?? null,
+            hiddenOnly: p?.get('hiddenOnly') === '1',
+          }),
+        }
+      } catch (error) {
+        return { ok: false, code: 'models_failed', error: String(error?.message ?? error) }
+      }
+    })
+
+    endpoint('yuanxi/models/detail', async url => {
+      try {
+        const version = url?.searchParams?.get('version') ?? ''
+        return getModelDetail({
+          stateRoot: stateRoot(), env: process.env, version,
+          includeHidden: url?.searchParams?.get('includeHidden') !== '0',
+          config: loadConfig(),
+        })
+      } catch (error) {
+        return { ok: false, code: 'model_detail_failed', error: String(error?.message ?? error) }
+      }
+    })
+
+    endpoint('yuanxi/models/import', async (_url, req) => {
+      const body = await readJson(req).catch(() => ({}))
+      const payload = body && typeof body === 'object' && !Array.isArray(body) ? body : {}
+      try {
+        const result = importModel({ stateRoot: stateRoot(), env: process.env, body: payload })
+        logEvent({
+          kind: 'yuanxi', action: 'model-import',
+          status: result.ok ? 'ok' : 'warn',
+          note: result.ok
+            ? `${result.version} ${result.already_registered ? 'already-registered' : 'imported'} (${result.origin ?? 'copy'}) sha=${String(result.sha256 ?? '').slice(0, 12)}…${result.copied ? ' copied' : ' reference'}`
+            : `${result.code ?? 'error'} ${String(result.error ?? '').slice(0, 110)}`,
+        })
+        return result
+      } catch (error) {
+        logEvent({ kind: 'yuanxi', action: 'model-import', status: 'error', note: String(error?.message ?? error).slice(0, 160) })
+        return { ok: false, code: 'model_import_failed', error: String(error?.message ?? error) }
+      }
+    }, 'POST')
+
+    endpoint('yuanxi/models/register', async (_url, req) => {
+      const body = await readJson(req).catch(() => ({}))
+      const payload = body && typeof body === 'object' && !Array.isArray(body) ? body : {}
+      try {
+        const result = registerArtifact({ stateRoot: stateRoot(), env: process.env, body: payload })
+        logEvent({
+          kind: 'yuanxi', action: 'model-register',
+          status: result.ok ? 'ok' : 'warn',
+          note: result.ok
+            ? `${result.registered ?? 'artifact'} ${result.id ?? ''} ${result.version ?? ''}${result.sha256 ? ` sha=${String(result.sha256).slice(0, 12)}…` : ''}`.trim()
+            : `${result.code ?? 'error'} ${String(result.error ?? '').slice(0, 110)}`,
+        })
+        return result
+      } catch (error) {
+        logEvent({ kind: 'yuanxi', action: 'model-register', status: 'error', note: String(error?.message ?? error).slice(0, 160) })
+        return { ok: false, code: 'model_register_failed', error: String(error?.message ?? error) }
+      }
+    }, 'POST')
+
+    endpoint('yuanxi/models/activate', async (_url, req) => {
+      const body = await readJson(req).catch(() => ({}))
+      const payload = body && typeof body === 'object' && !Array.isArray(body) ? body : {}
+      try {
+        return await activateModel({
+          stateRoot: stateRoot(), env: process.env, deps: modelActivationDeps(),
+          version: payload.version, target: payload.target, confirm: payload.confirm === true,
+          flatten: payload.flatten === true, controlMode: payload.controlMode,
+          goals: payload.goals, days: payload.days,
+        })
+      } catch (error) {
+        logEvent({ kind: 'yuanxi', action: 'model-activate', status: 'error', note: String(error?.message ?? error).slice(0, 160) })
+        return { ok: false, code: 'model_activate_failed', error: String(error?.message ?? error) }
+      }
+    }, 'POST')
+
+    endpoint('yuanxi/models/rollback', async (_url, req) => {
+      const body = await readJson(req).catch(() => ({}))
+      const payload = body && typeof body === 'object' && !Array.isArray(body) ? body : {}
+      try {
+        return await rollbackModel({
+          stateRoot: stateRoot(), env: process.env, deps: modelActivationDeps(),
+          confirm: payload.confirm === true, flatten: payload.flatten === true,
+          controlMode: payload.controlMode, goals: payload.goals, days: payload.days,
+          target: payload.target, version: payload.version,
+        })
+      } catch (error) {
+        logEvent({ kind: 'yuanxi', action: 'model-rollback', status: 'error', note: String(error?.message ?? error).slice(0, 160) })
+        return { ok: false, code: 'model_rollback_failed', error: String(error?.message ?? error) }
+      }
+    }, 'POST')
+
+    // ── 模型生命周期 + 训练室继续训练 + 自动再训练/门控（task-53）──────────────
+    // hide/remove: soft-hide only (hidden.json; no file deletion, no loop/session
+    // stop; active model + retrain base are refused). load/restore: un-hide or
+    // validated external import. detail: description + lineage/children/jobs.
+    const modelHideHandler = async (_url, req) => {
+      const body = await readJson(req).catch(() => ({}))
+      const payload = body && typeof body === 'object' && !Array.isArray(body) ? body : {}
+      try {
+        return hideModel({ stateRoot: stateRoot(), env: process.env, body: payload, deps: { logEvent, getConfig: loadConfig } })
+      } catch (error) {
+        logEvent({ kind: 'yuanxi', action: 'model-hide', status: 'error', note: String(error?.message ?? error).slice(0, 160) })
+        return { ok: false, code: 'model_hide_failed', error: String(error?.message ?? error) }
+      }
+    }
+    endpoint('yuanxi/models/hide', modelHideHandler, 'POST')
+    endpoint('yuanxi/models/remove', modelHideHandler, 'POST')
+
+    const modelLoadHandler = async (_url, req) => {
+      const body = await readJson(req).catch(() => ({}))
+      const payload = body && typeof body === 'object' && !Array.isArray(body) ? body : {}
+      try {
+        return loadModel({ stateRoot: stateRoot(), env: process.env, body: payload, deps: { logEvent, getConfig: loadConfig } })
+      } catch (error) {
+        logEvent({ kind: 'yuanxi', action: 'model-load', status: 'error', note: String(error?.message ?? error).slice(0, 160) })
+        return { ok: false, code: 'model_load_failed', error: String(error?.message ?? error) }
+      }
+    }
+    endpoint('yuanxi/models/load', modelLoadHandler, 'POST')
+    endpoint('yuanxi/models/restore', modelLoadHandler, 'POST')
+
+    endpoint('yuanxi/models/retrain', async (_url, req) => {
+      const body = await readJson(req).catch(() => ({}))
+      const payload = body && typeof body === 'object' && !Array.isArray(body) ? body : {}
+      try {
+        return startRetrain({ stateRoot: stateRoot(), env: process.env, body: payload, deps: modelTrainingDeps(), trigger: 'manual' })
+      } catch (error) {
+        logEvent({ kind: 'yuanxi', action: 'model-retrain', status: 'error', note: String(error?.message ?? error).slice(0, 160) })
+        return { ok: false, code: 'model_retrain_failed', error: String(error?.message ?? error) }
+      }
+    }, 'POST')
+
+    endpoint('yuanxi/models/retrain/status', async url => {
+      try {
+        return getRetrainStatus({
+          stateRoot: stateRoot(), env: process.env,
+          jobId: url?.searchParams?.get('jobId') ?? null,
+          deps: modelTrainingDeps(),
+        })
+      } catch (error) {
+        return { ok: false, code: 'retrain_status_failed', error: String(error?.message ?? error) }
+      }
+    })
+
+    endpoint('yuanxi/models/retrain/cancel', async (_url, req) => {
+      const body = await readJson(req).catch(() => ({}))
+      const payload = body && typeof body === 'object' && !Array.isArray(body) ? body : {}
+      try {
+        return await cancelRetrain({ stateRoot: stateRoot(), env: process.env, body: payload, deps: modelTrainingDeps() })
+      } catch (error) {
+        logEvent({ kind: 'yuanxi', action: 'model-retrain-cancel', status: 'error', note: String(error?.message ?? error).slice(0, 160) })
+        return { ok: false, code: 'model_retrain_cancel_failed', error: String(error?.message ?? error) }
+      }
+    }, 'POST')
+
+    endpoint('yuanxi/models/auto/tick', async (_url, req) => {
+      const body = await readJson(req).catch(() => ({}))
+      const payload = body && typeof body === 'object' && !Array.isArray(body) ? body : {}
+      try {
+        return await runAutoTick({
+          stateRoot: stateRoot(), env: process.env, body: payload, deps: modelTrainingDeps(),
+          trigger: payload.force === true ? 'manual' : 'auto',
+        })
+      } catch (error) {
+        logEvent({ kind: 'yuanxi', action: 'auto-train-tick', status: 'error', note: String(error?.message ?? error).slice(0, 160) })
+        return { ok: false, code: 'auto_train_tick_failed', error: String(error?.message ?? error) }
+      }
+    }, 'POST')
+
+    // GET + POST share /yuanxi/models/auto (endpoint() is single-method), so this
+    // one route is registered directly with the same origin/method/lock checks.
+    disposers.push(ctx.webServer.register({
+      kind: 'exact',
+      path: `${BASE}/yuanxi/models/auto`,
+      handler: async (req, res) => {
+        try {
+          const method = String(req.method ?? 'GET').toUpperCase()
+          if (method === 'OPTIONS') { res.statusCode = 204; res.end(); return }
+          const headers = req.headers ?? {}
+          if (['cross-site', 'same-site'].includes(headers['sec-fetch-site']) || (headers.origin && headers.origin !== 'http://' + headers.host && headers.origin !== 'https://' + headers.host)) {
+            res.writeHead(403).end()
+            return
+          }
+          if (!['GET', 'POST'].includes(method)) {
+            res.statusCode = 405
+            res.end(JSON.stringify({ ok: false, error: 'method not allowed' }))
+            return
+          }
+          if (method === 'POST' && !isLockHeld()) {
+            res.statusCode = 423
+            res.setHeader('content-type', 'application/json; charset=utf-8')
+            res.end(JSON.stringify({ ok: false, error: '另一实例持有写入锁' }))
+            return
+          }
+          let payload
+          if (method === 'GET') {
+            payload = { ok: true, ...getAutoSettings({ stateRoot: stateRoot(), deps: modelTrainingDeps() }) }
+          } else {
+            const body = await readJson(req).catch(() => ({}))
+            payload = setAutoSettings({ stateRoot: stateRoot(), env: process.env, body: body && typeof body === 'object' && !Array.isArray(body) ? body : {}, deps: modelTrainingDeps() })
+          }
+          res.statusCode = 200
+          res.setHeader('content-type', 'application/json; charset=utf-8')
+          res.setHeader('cache-control', 'no-store')
+          res.end(JSON.stringify(payload))
+        } catch (error) {
+          res.statusCode = 500
+          res.setHeader('content-type', 'application/json; charset=utf-8')
+          res.end(JSON.stringify({ ok: false, code: 'auto_train_failed', error: String(error?.message ?? error) }))
+        }
+      },
+    }))
+
+    // Background auto-retrain tick: every 5min (D01_AUTO_TRAIN_TICK_MS override),
+    // only while holding the write lock AND yuanxi.autoTrain.enabled===true
+    // (default disabled -> zero side effects). Never promotes live.
+    const autoTickMs = Math.max(60000, Number(process.env.D01_AUTO_TRAIN_TICK_MS || 300000) || 300000)
+    let autoTickRunning = false
+    const autoTickTimer = setInterval(() => {
+      try {
+        if (!isLockHeld() || autoTickRunning) return
+        const autoCfg = loadConfig()?.yuanxi?.autoTrain
+        if (!autoCfg || autoCfg.enabled !== true) return
+        autoTickRunning = true
+        void runAutoTick({ stateRoot: stateRoot(), env: process.env, body: {}, deps: modelTrainingDeps(), trigger: 'auto' })
+          .catch(() => null)
+          .finally(() => { autoTickRunning = false })
+      } catch { /* never break the plugin */ }
+    }, autoTickMs)
+    autoTickTimer.unref?.()
+    disposers.push(() => clearInterval(autoTickTimer))
 
     return () => { for (const dispose of disposers) dispose() }
   }, 'd01-quant: routes')
@@ -2055,4 +3669,24 @@ export function apply(ctx) {
     loop.checkpoint.unref?.()
     return () => { if (loop.timer) clearInterval(loop.timer); if (loop.checkpoint) clearInterval(loop.checkpoint) }
   }, 'd01-quant: session loop')
+  // Classic-strategy automatic evolution: autotrain.recordAutotrain creates a
+  // candidate after closed trades; this scheduler independently verifies it once
+  // the walk-forward window ends and auto-promotes if passed (weights/tuning),
+  // so classic strategies keep improving with trade accumulation — fully auto.
+  ctx.effect(() => {
+    if (!isLockHeld()) return undefined
+    let busy = false
+    const run = async () => {
+      if (busy || !isLockHeld()) return
+      busy = true
+      try { await autoEvolveClassic() } catch (error) { ctx.logger?.warn?.(`[d01-quant] classic auto-evolve failed: ${error?.message ?? error}`) }
+      try { runSelfEvolution({ stateRoot: stateRoot(), now: Date.now() }) } catch (error) { ctx.logger?.warn?.(`[d01-quant] self-evolve meta failed: ${error?.message ?? error}`) }
+      try { await runRollbackMonitor({ stateRoot: stateRoot(), now: Date.now() }) } catch (error) { ctx.logger?.warn?.(`[d01-quant] rollback monitor failed: ${error?.message ?? error}`) }
+      try { runConsistencyCheck({ stateRoot: stateRoot(), runtimeRoot: join(import.meta.dirname, '..', '..') }) } catch (error) { ctx.logger?.warn?.(`[d01-quant] consistency check failed: ${error?.message ?? error}`) }
+      busy = false
+    }
+    const first = setTimeout(() => { void run() }, 15000); first.unref?.()
+    const timer = setInterval(() => { void run() }, 5 * 60 * 1000); timer.unref?.()
+    return () => { clearTimeout(first); clearInterval(timer) }
+  }, 'd01-quant: classic auto-evolve')
 }
