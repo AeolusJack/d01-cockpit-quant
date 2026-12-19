@@ -1,6 +1,6 @@
 # D-01 Cockpit
 
-> System paper (v1.0.92, Chinese): [D-01 Cockpit Quantitative Trading System and YUANSHI-ONE Financial Trading Model](docs/YUANSHI-ONE-系统论文.md) — design principles, architecture, measured evidence, failures and limitations.
+> System paper (v1.0.92, Chinese): [D-01 Cockpit Quantitative Trading System and YUANSHI-ONE Financial Trading Model](docs/YUANSHI-ONE-PAPER.md) — design principles, architecture, measured evidence, failures and limitations.
 
 # D-01 · Market & Quant Cockpit
 

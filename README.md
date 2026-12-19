@@ -1,6 +1,6 @@
 # D-01 · 行情与量化驾驶舱
 
-> 系统论文（1.0.92）：[D-01 Cockpit 量化交易系统与 YUANSHI-ONE 金融交易模型](docs/YUANSHI-ONE-系统论文.md) —— 设计原则、架构、实测证据、失败与局限的完整记录。
+> 系统论文（1.0.92）：[D-01 Cockpit 量化交易系统与 YUANSHI-ONE 金融交易模型](docs/YUANSHI-ONE-PAPER.md) —— 设计原则、架构、实测证据、失败与局限的完整记录。
 
 开发分支的纸面验收、兼容性与已知限制见[本机验收报告](docs/acceptance/2026-12-09.md)。
 
