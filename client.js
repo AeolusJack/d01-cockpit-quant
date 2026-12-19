@@ -8118,7 +8118,7 @@ function TacticalPanel({ state, t, compact = false }) {
       const classicCard = h('div', { 'data-selfevo-classic': 'true', style: { padding: '9px 11px', borderRadius: 9, border: `1px solid ${LINE}`, display: 'flex', flexDirection: 'column', gap: 6 } },
         h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
           h('span', { style: { fontSize: 12, fontWeight: 700, color: INK } }, '经典策略自进化'),
-          h('span', { style: { fontSize: 9.5, color: MUTED } }, `候选 ${cls.counts?.total ?? 0} · 等待${cls.windowHours ?? 4}h ${cls.counts?.waiting ?? 0} · 已晋级 ${cls.counts?.promoted ?? 0} · 拒绝 ${cls.counts?.rejected ?? 0}`)),
+          h('span', { style: { fontSize: 9.5, color: MUTED } }, `候选 ${cls.counts?.total ?? 0} · 等待${cls.windowHours ?? 4}h ${cls.counts?.waiting ?? 0} · 已晋级 ${cls.counts?.promoted ?? 0} · 拒绝 ${cls.counts?.rejected ?? 0} · 基线过期归并 ${cls.counts?.superseded ?? 0}`)),
         h('div', { style: { fontSize: 9.8, color: MUTED, lineHeight: 1.65 } }, `机制：每≥5笔平仓归因→小步候选（单策略权重每次≤±8%、范围0.65–1.58；stop/target 小幅）；4h独立前瞻+压力/回撤门控；过门自动晋级并留 trace，旧权重可回滚。${cls.metaStepScale != null ? ` 当前学习步幅 ${cls.metaStepScale}（样本少/近拒绝多自动缩小）。` : ''}`),
         ...classicRows,
         cls.note ? h('div', { style: { fontSize: 9.5, color: MUTED } }, `最近检查：${cls.note}（${fmtAt(cls.at)}）`) : null)

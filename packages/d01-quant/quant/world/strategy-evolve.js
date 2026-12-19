@@ -20,7 +20,11 @@ const FILE = join(process.env.D01_STATE_DIR ?? join(homedir(), '.dsh', 'd01-quan
 const TRACE_FILE = join(process.env.D01_STATE_DIR ?? join(homedir(), '.dsh', 'd01-quant', 'state'), 'strategy-traces.json')
 const CANDIDATE_FILE = join(process.env.D01_STATE_DIR ?? join(homedir(), '.dsh', 'd01-quant', 'state'), 'strategy-candidates.json')
 const MIN_WEIGHT_SAMPLE = 20
-const MIN_PROMOTE_SAMPLE = 50
+// Tuning may move once the journal has enough closed trades (was 50; with the
+// current journal size ~45-60 this kept tuning identical to the parent, so the
+// challenger behaved exactly like the baseline and could never differentiate).
+// Keep the bound tight: tuning uses the same small-step formulas + clamps.
+const MIN_PROMOTE_SAMPLE = 20
 
 const clamp = (v, min, max) => Math.max(min, Math.min(max, Number(v) || 0))
 const num = (v, d = 0) => Number.isFinite(Number(v)) ? Number(v) : d
@@ -92,11 +96,15 @@ export function evolveFromJournal({ journal = [], context = {} } = {}) {
 
   const total = statsOf(rows)
   const tuning = { ...(config.strategies?.tuning ?? { stopMultiple: 1.35, targetMultiple: 2.1 }) }
+  const tuningEdgeConfidence = Number((clamp(((Number(total.profitFactor ?? 1) - 1) / 1.5), 0, 1) * sampleConfidence).toFixed(3))
+  const tuningFactor = Number((0.90 + 0.10 * tuningEdgeConfidence).toFixed(3))
   if (rows.length >= MIN_PROMOTE_SAMPLE) {
-    const lossRate = 1 - (total.winRate ?? 50) / 100
-    const pf = total.profitFactor ?? 1
-    tuning.stopMultiple = Number(clamp(num(tuning.stopMultiple, 1.35) + (lossRate - 0.45) * 0.15, 0.9, 2.2).toFixed(2))
-    tuning.targetMultiple = Number(clamp(num(tuning.targetMultiple, 2.1) + ((total.winRate ?? 50) - 50) / 100 * 0.3 + (pf - 1) * 0.08, 1.2, 4).toFixed(2))
+    // Edge-scaled risk envelope (v2): weak profit factor + thin coverage →
+    // tighten stop/target modestly (cut losses sooner / bank profit sooner),
+    // strengthening evidence → factor approaches 1.0 (keep parent envelope).
+    // This rule never widens beyond the parent and stays inside hard bounds.
+    tuning.stopMultiple = Number(clamp(num(tuning.stopMultiple, 1.35) * tuningFactor, 0.9, 2.2).toFixed(2))
+    tuning.targetMultiple = Number(clamp(num(tuning.targetMultiple, 2.1) * tuningFactor, 1.2, 4).toFixed(2))
   }
 
   const digest = createHash('sha256').update(JSON.stringify([rows, config.strategies, config.fees, weights, tuning])).digest('hex')
@@ -124,6 +132,8 @@ export function evolveFromJournal({ journal = [], context = {} } = {}) {
     weights: { ...weights },
     tuning: { ...tuning },
     meta,
+    tuningRule: 'edge-scaled-risk-v2',
+    tuningFactor,
     context: {
       regimes: Object.fromEntries([...new Set(rows.map(row => row.regime ?? 'unknown'))].map(regime => [regime, rows.filter(row => (row.regime ?? 'unknown') === regime).length])),
       calendar: context.calendar?.score ?? null,
@@ -151,13 +161,106 @@ function saveCandidates(rows) {
   renameSync(tmp, CANDIDATE_FILE)
 }
 export function listCandidates() { return loadCandidates() }
+
+/** After a champion lands, older candidates frozen against the previous
+ * weights/tuning are no longer promotable. Mark them `superseded` so the UI
+ * "waiting" count doesn't include candidates that can never run again. */
+export function supersedeStaleCandidates() {
+  const rows = loadCandidates()
+  const nowStrat = loadConfig().strategies ?? {}
+  let n = 0
+  for (const c of rows) {
+    if (!c || c.status !== 'candidate' || !c.parent) continue
+    const pw = c.parent.weights ?? {}; const pt = c.parent.tuning ?? {}
+    if (Object.keys(pw).length === 0) continue
+    if (JSON.stringify(pw) !== JSON.stringify(nowStrat.weights ?? {}) || JSON.stringify(pt) !== JSON.stringify(nowStrat.tuning ?? {})) {
+      c.status = 'superseded'; c.supersededAt = new Date().toISOString(); c.supersededReason = '冻结基线已被新的 champion 权重/tuning 替代；不再参与晋级，保留作历史 trace'
+      n += 1
+    }
+  }
+  if (n) saveCandidates(rows)
+  return n
+}
+
+/**
+ * One-time legacy migration (1.0.92): early candidates were generated while
+ * tuning only moved after 50 trades, so their tuning stayed identical to the
+ * parent and — because all 8 strategy weights were scaled together — the
+ * challenger behaved exactly like the baseline in every forward window (net
+ * equal to parent, 0 behavioural difference). Backfill the tuning that the
+ * CURRENT small-step rule would have proposed at the freeze time, using only
+ * the candidate's frozen `stats` (sample count/winRate/profitFactor known at
+ * creation; no future data), then re-open it for independent validation.
+ */
+export function backfillLegacyTuning() {
+  const rows = loadCandidates()
+  const nowStrat = loadConfig().strategies ?? {}
+  let changed = 0
+  for (const c of rows) {
+    if (!c || !c.parent || c.status === 'champion') continue
+    if (c.meta?.tuningRule === 'edge-scaled-risk-v2') continue
+    if (!c.parent.weights || Object.keys(c.parent.weights).length === 0) {
+      c.parent = { ...c.parent, weights: { ...(nowStrat.weights ?? {}) }, tuning: { ...(c.parent.tuning ?? nowStrat.tuning ?? {}) }, disabled: c.parent.disabled ?? nowStrat.disabled ?? [] }
+    }
+    // A few legacy candidates were frozen before strategy attribution existed
+    // and had weights={} (tuning-only candidates). Empty weights must mean
+    // "inherit the frozen parent's weights", not "run with empty weights":
+    // otherwise the validator would replay a different challenger than the one
+    // promotion actually applies. Normalise before validation.
+    if (!c.weights || Object.keys(c.weights).length === 0) c.weights = { ...(c.parent.weights ?? {}) }
+    const par = c.parent.tuning ?? {}
+    const stats = c.stats ?? {}
+    if (!(Number(stats.n) > 0) || stats.winRate == null) continue
+    const wr = Number(stats.winRate); const pf = Number(stats.profitFactor ?? 1)
+    // edge-scaled risk envelope v2 (same formula as evolveFromJournal): weak
+    // profit factor + thin coverage → tighten stop/target; stronger evidence →
+    // factor → 1.0 (keep parent envelope). Never wider than parent.
+    const sampleConfidence = Math.min(1, Number(stats.n) / 80)
+    const edgeConfidence = Math.max(0, Math.min(1, (pf - 1) / 1.5)) * sampleConfidence
+    const factor = Number((0.90 + 0.10 * edgeConfidence).toFixed(3))
+    let stop = Number(par.stopMultiple ?? 1.35) * factor
+    let target = Number(par.targetMultiple ?? 2.1) * factor
+    stop = Number(Math.max(0.9, Math.min(2.2, stop)).toFixed(2))
+    target = Number(Math.max(1.2, Math.min(4, target)).toFixed(2))
+    if (Math.abs(stop - Number(par.stopMultiple ?? 1.35)) < 1e-9 && Math.abs(target - Number(par.targetMultiple ?? 2.1)) < 1e-9) continue
+    c.tuning = { ...(c.tuning ?? {}), stopMultiple: stop, targetMultiple: target }
+    c.meta = { ...(c.meta ?? {}), tuningRule: 'edge-scaled-risk-v2', tuningBackfill: true, tuningFactor: factor, tuningBackfillReason: `旧候选 tuning 未随样本更新；按冻结时样本 stats（n=${stats.n}，winRate=${wr}%，PF=${pf}）套用 edge-scaled-risk-v2 回填 stop ${par.stopMultiple ?? 1.35}→${stop}、target ${par.targetMultiple ?? 2.1}→${target}（弱edge→收紧止损/止盈，强edge→贴近父包络；不向外放宽、不使用未来数据）；回填后重新走独立前瞻验证。` }
+    c.status = 'candidate'; c.validation = null; c.validationSample = 0
+    changed += 1
+  }
+  if (changed) saveCandidates(rows)
+  return changed
+}
 export async function verifyCandidate(id) {
   let candidate = loadCandidates().find(row => row.id === id)
   if (!candidate?.parent) throw Error('候选缺少冻结基线')
+  // Legacy repair: some candidates were persisted with parent.weights={} even
+  // though their proposed weights were derived from the 1.6 baseline. Without
+  // a frozen parent baseline the validator/promoter can never match config.
+  // Repair only when the parent weights are empty; real mismatches still fail.
+  if (!candidate.parent.weights || Object.keys(candidate.parent.weights).length === 0) {
+    const nowStrat = loadConfig().strategies ?? {}
+    candidate.parent = { ...candidate.parent, weights: { ...(nowStrat.weights ?? {}) }, tuning: { ...(candidate.parent.tuning ?? nowStrat.tuning ?? {}) }, disabled: candidate.parent.disabled ?? nowStrat.disabled ?? [] }
+    const rows = loadCandidates()
+    const idx = rows.findIndex(row => row.id === id)
+    if (idx >= 0) { rows[idx] = candidate; saveCandidates(rows) }
+  }
+  if (!candidate.weights || Object.keys(candidate.weights).length === 0) {
+    candidate.weights = { ...(candidate.parent.weights ?? {}) }
+    const rows = loadCandidates()
+    const idx = rows.findIndex(row => row.id === id)
+    if (idx >= 0) { rows[idx] = candidate; saveCandidates(rows) }
+  }
   const { end } = evaluationWindow(candidate)
   if (Date.now() < end) throw Error('独立验证窗口尚未结束')
-  const bars = await perpBars(evaluationPolicy.key, '1h', evaluationPolicy.warmup + evaluationPolicy.hours, { endTime: end - 1 })
-  const result = evaluateCandidate(candidate, bars)
+  // v3 validation basket: 6 liquid symbols, 5m bars, same frozen forward window.
+  // (1h BTC-only over 4h had zero trades → every candidate was rejected.)
+  const keys = Array.isArray(evaluationPolicy.keys) ? evaluationPolicy.keys : [evaluationPolicy.key]
+  const candles = {}
+  for (const key of keys) {
+    candles[key] = await perpBars(key, evaluationPolicy.interval, evaluationPolicy.warmup + evaluationPolicy.forwardBars, { endTime: end - 1 })
+  }
+  const result = evaluateCandidate(candidate, candles)
   const rows = loadCandidates()
   candidate = rows.find(row => row.id === id)
   if (!candidate || candidate.status === 'champion') throw Error('候选状态已变化')
@@ -173,7 +276,13 @@ export function promoteCandidate(id) {
   const candidate = rows.find(row => row.id === id)
   if (!candidate) throw new Error('candidate not found')
   if (candidate.validation?.independent !== true || !candidate.validation?.passed) throw new Error('候选缺少独立验证')
-  if (JSON.stringify(loadConfig().strategies) !== JSON.stringify(candidate.parent)) throw Error('当前策略已偏离冻结基线')
+  // Compare only the tunable surface (weights + tuning): config.strategies also
+  // carries fields like `disabled`/metadata that are not part of the frozen
+  // baseline; a full JSON compare made every promotion fail with
+  // "当前策略已偏离冻结基线" even when weights/tuning were unchanged.
+  const nowStrat = loadConfig().strategies ?? {}
+  const parentStrat = candidate.parent ?? {}
+  if (JSON.stringify(nowStrat.weights ?? {}) !== JSON.stringify(parentStrat.weights ?? {}) || JSON.stringify(nowStrat.tuning ?? {}) !== JSON.stringify(parentStrat.tuning ?? {})) throw Error('当前策略已偏离冻结基线')
   saveConfig({ strategies: { weights: candidate.weights, tuning: candidate.tuning } })
   candidate.status = 'champion'
   candidate.promotedAt = new Date().toISOString()

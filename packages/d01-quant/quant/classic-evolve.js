@@ -17,7 +17,8 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { dirname, join } from 'node:path'
 import { homedir } from 'node:os'
-import { listCandidates, verifyCandidate, promoteCandidate } from './world/strategy-evolve.js'
+import { listCandidates, verifyCandidate, promoteCandidate, backfillLegacyTuning, supersedeStaleCandidates } from './world/strategy-evolve.js'
+import { evaluationPolicy, evaluationWindow } from './world/candidate-evaluation.js'
 import { loadConfig } from './config.js'
 
 const FILE = join(process.env.D01_STATE_DIR ?? join(homedir(), '.dsh', 'd01-quant', 'state'), 'classic-evolve.json')
@@ -39,6 +40,8 @@ export async function autoEvolveClassic({ now = Date.now(), verify = verifyCandi
   if (!on) { out.note = '经典策略自动进化已关闭（training.autoEvolve=false）'; return finish({ ...out, ...load(), at: out.at, note: out.note }) }
   let rows = []
   try { rows = list() } catch (e) { out.errors.push(`list: ${String(e?.message ?? e).slice(0, 120)}`); finish(out); return out }
+  try { out.repaired = backfillLegacyTuning() } catch (e) { out.errors.push(`backfill: ${String(e?.message ?? e).slice(0, 100)}`) }
+  try { rows = list() } catch { /* keep previous rows */ }
   out.candidates = rows.length
   // Oldest waiting candidates first (so the 4h window actually gets checked),
   // but cap network-backed verifications per pass (scheduler every 5min).
@@ -57,7 +60,20 @@ export async function autoEvolveClassic({ now = Date.now(), verify = verifyCandi
         out.promoted += 1
         continue
       }
-      if (c.status !== 'candidate') continue
+      // Re-verify candidates whose old validation came from a previous policy
+      // (e.g. the 4h BTC-only / 1h window that produced zero trades). They are
+      // not champions and their frozen parent is still current; a changed
+      // validation protocol is a legitimate reason to re-run the independent
+      // forward window. Candidates from an outdated parent are left alone.
+      const oldPolicy = c.status === 'insufficient' && c.validation && c.validation.policy !== evaluationPolicy.version
+      if (c.status !== 'candidate' && !oldPolicy) continue
+      const cfgNow = loadConfig()
+      const nowStrat = cfgNow.strategies ?? {}
+      const parentStrat = c.parent ?? {}
+      const parentEmpty = !parentStrat.weights || Object.keys(parentStrat.weights).length === 0
+      if (c.parent && !parentEmpty && (JSON.stringify(nowStrat.weights ?? {}) !== JSON.stringify(parentStrat.weights ?? {}) || JSON.stringify(nowStrat.tuning ?? {}) !== JSON.stringify(parentStrat.tuning ?? {}))) { out.stale = (out.stale ?? 0) + 1; continue }
+      // Not due yet: don't consume one of the limited verification attempts.
+      try { if (evaluationWindow(c).end > Date.now()) continue } catch { /* verify will report */ }
       if (attempts >= 6) continue
       attempts += 1
       const result = await verify(c.id)
@@ -73,9 +89,12 @@ export async function autoEvolveClassic({ now = Date.now(), verify = verifyCandi
     }
   }
   out.errors = out.errors.slice(-6)
+  try { out.superseded = supersedeStaleCandidates() } catch { /* best effort */ }
+  try { rows = list() } catch { /* keep previous */ }
   const waiting = rows.filter(c => c.status === 'candidate').length
   out.waiting = waiting
-  out.note = out.promoted ? `已自动晋级 ${out.promoted} 个经典策略候选（4h 独立前瞻验证通过；小步调整+压力/回撤门控）` : (out.errors.length ? `有 ${out.errors.length} 个验证错误，稍后重试` : (rows.length ? `${waiting} 个经典策略候选等待 4h 独立前瞻窗口/样本（自动验证，无需人工批准）` : '暂无经典策略候选（需 ≥5 笔已平仓交易才开始进化）'))
+  out.note = out.promoted ? `已自动晋级 ${out.promoted} 个经典策略候选（5m多标的篮子4h独立前瞻验证通过；小幅权重/tuning + 相对基线/压力/回撤门控）` : (out.errors.length ? `有 ${out.errors.length} 个验证错误，稍后重试` : (rows.length ? `${waiting} 个经典策略候选等待 5m多标的篮子4h独立前瞻窗口/样本（自动验证，无需人工批准）` : '暂无经典策略候选（需 ≥5 笔已平仓交易才开始进化）'))
+  if (out.stale) out.note = `${out.note}；另有 ${out.stale} 个候选的冻结基线已被新权重替代（不再参与晋级）`
   const prev = load()
   return finish({ ...prev, ...out, history: [...(prev.history ?? []), { at: out.at, verified: out.verified, promoted: out.promoted, errors: out.errors.length }].slice(-40) })
 }

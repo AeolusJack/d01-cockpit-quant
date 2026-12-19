@@ -40,7 +40,7 @@ test('classic auto-evolution: verifies due candidates and promotes only when val
     promote: id => { calls.promote.push(id); return { id } },
   })
   assert.deepEqual(calls.verify, ['cand-a', 'cand-b', 'cand-c', 'failed-e'])
-  assert.deepEqual(calls.promote, ['cand-a', 'eligible-d'])
+  assert.deepEqual(calls.promote, ['eligible-d', 'cand-a'])
   assert.equal(out.verified, 2) // a + b returned a verification result; c (window) / e (error) count as errors/retry
   assert.equal(out.promoted, 2)
   assert.equal(out.errors.length, 1, 'only real failure recorded; window-not-ended is normal')

@@ -96,12 +96,16 @@ function candidateText(c, now) {
   const remainH = win && Number.isFinite(win.end) ? Math.max(0, (win.end - now) / 3600000) : null
   const chText = (c.changes || []).slice(0, 3).map(x => `${x.id} ${Number(x.before).toFixed(2)}→${Number(x.after).toFixed(2)}`).join('、')
   const more = (c.changes || []).length > 3 ? ` 等 ${c.changes.length} 项` : ''
-  const base = `样本 ${c.sample ?? c.trainSample ?? '—'} 笔；拟调整：${chText || '仅微调 stop/target 包络'}${more}`
+  const pt = c.parent?.tuning; const ct = c.tuning
+  const tuneText = pt && ct && (Number(pt.stopMultiple) !== Number(ct.stopMultiple) || Number(pt.targetMultiple) !== Number(ct.targetMultiple))
+    ? `；tuning stop ${Number(pt.stopMultiple).toFixed(2)}→${Number(ct.stopMultiple).toFixed(2)}、target ${Number(pt.targetMultiple).toFixed(2)}→${Number(ct.targetMultiple).toFixed(2)}${c.meta?.tuningFactor ? `（edge-scaled-risk-v2 ×${c.meta.tuningFactor}，弱edge收紧、不向外放宽）` : ''}` : ''
+  const base = `样本 ${c.sample ?? c.trainSample ?? '—'} 笔；拟调整：${chText || '仅微调 stop/target 包络'}${more}${tuneText}`
   const v = c.validation || null
   if (st === 'candidate') return { tone: 'wait', title: `经典候选 ${shortId(c.id)} · 观察中`, text: `${base}；冻结于 ${fmtTime(c.createdAt)}，正在走 ${evaluationPolicy.hours}h 独立前瞻窗口${remainH != null ? `（还剩约 ${remainH < 1 ? Math.max(1, Math.round(remainH * 60)) + ' 分钟' : remainH.toFixed(1) + ' 小时'}）` : ''}；${c.meta?.reason ? '学习步幅 ' + c.meta.stepScale + '（小样本/失败多时自动缩小）' : '小步调整'}；过门才自动晋级，失败保留旧权重。` }
-  if (st === 'eligible') return { tone: 'good', title: `经典候选 ${shortId(c.id)} · 验证通过待晋级`, text: `${base}；4h 独立验证通过（交易 ${v?.sample ?? '—'} 笔，净 ${Number(v?.net ?? 0).toFixed(2)} vs 基线 ${Number(v?.parentNet ?? 0).toFixed(2)}，压力净 ${Number(v?.stressedNet ?? 0).toFixed(2)}，回撤 ${Number(v?.drawdownPct ?? 0).toFixed(2)}%）→ 下一轮自动晋级。` }
-  if (st === 'champion') return { tone: 'good', title: `经典候选 ${shortId(c.id)} · 已自动晋级`, text: `${base}；晋级于 ${fmtTime(c.promotedAt)}：${v?.passed ? `4h验证净 ${Number(v.net ?? 0).toFixed(2)} > 基线 ${Number(v.parentNet ?? 0).toFixed(2)}，压力净正，回撤不高于基线` : '验证通过'}；权重/tuning 已写入并留 trace。` }
-  if (st === 'insufficient') return { tone: 'bad', title: `经典候选 ${shortId(c.id)} · 验证未通过`, text: `${base}；4h独立验证未过：交易 ${v?.sample ?? '—'} 笔，净 ${Number(v?.net ?? 0).toFixed(2)} vs 基线 ${Number(v?.parentNet ?? 0).toFixed(2)}，压力净 ${Number(v?.stressedNet ?? 0).toFixed(2)}，回撤 ${Number(v?.drawdownPct ?? 0).toFixed(2)}%（需交易≥${evaluationPolicy.minTrades}、净超基线且为正、压力净>0、回撤≤基线）→ 保留旧权重，候选归档。` }
+  if (st === 'eligible') return { tone: 'good', title: `经典候选 ${shortId(c.id)} · 验证通过待晋级`, text: `${base}；4h 独立验证通过（交易 ${v?.sample ?? '—'} 笔，净 ${Number(v?.net ?? 0).toFixed(2)} vs 基线 ${Number(v?.parentNet ?? 0).toFixed(2)}；压力净 ${Number(v?.stressedNet ?? 0).toFixed(2)} vs 基线压力 ${Number(v?.baselineStressedNet ?? 0).toFixed(2)}；回撤 ${Number(v?.drawdownPct ?? 0).toFixed(2)}% ≤ 基线 ${Number(v?.baselineDrawdownPct ?? 0).toFixed(2)}%）→ 下一轮自动晋级。` }
+  if (st === 'champion') return { tone: 'good', title: `经典候选 ${shortId(c.id)} · 已自动晋级`, text: `${base}；晋级于 ${fmtTime(c.promotedAt)}：${v?.passed ? `5m多标的篮子4h独立验证：交易 ${v.sample ?? '—'} 笔（基线 ${v.baselineTrades ?? '—'}）；净 ${Number(v.net ?? 0).toFixed(2)} vs 基线 ${Number(v.parentNet ?? 0).toFixed(2)}（改善 +${Number((Number(v.net ?? 0) - Number(v.parentNet ?? 0))).toFixed(2)}，两者均可能为负）；压力净 ${Number(v.stressedNet ?? 0).toFixed(2)} vs 基线压力 ${Number(v.baselineStressedNet ?? 0).toFixed(2)}；回撤 ${Number(v.drawdownPct ?? 0).toFixed(2)}% ≤ 基线 ${Number(v.baselineDrawdownPct ?? 0).toFixed(2)}%` : '验证通过'}；tuning 已写入 config 并留 trace（旧权重/tuning 可回滚）。` }
+  if (st === 'insufficient') return { tone: 'bad', title: `经典候选 ${shortId(c.id)} · 验证未通过`, text: `${base}；4h独立验证未过：交易 ${v?.sample ?? '—'} 笔，净 ${Number(v?.net ?? 0).toFixed(2)} vs 基线 ${Number(v?.parentNet ?? 0).toFixed(2)}，压力净 ${Number(v?.stressedNet ?? 0).toFixed(2)} vs 基线压力 ${Number(v?.baselineStressedNet ?? 0).toFixed(2)}，回撤 ${Number(v?.drawdownPct ?? 0).toFixed(2)}%（需交易≥${evaluationPolicy.minTrades}、净超基线、压力净超基线压力、回撤≤基线）→ 保留旧权重/tuning，候选归档。` }
+  if (st === 'superseded') return { tone: 'info', title: `经典候选 ${shortId(c.id)} · 基线过期归并`, text: `${base}；候选冻结后已有新 champion 权重/tuning 落地，旧基线不再参与晋级；保留为历史 trace，不重复验证。` }
   return { tone: 'wait', title: `经典候选 ${shortId(c.id)} · ${st || '存档'}`, text: base }
 }
 
@@ -119,9 +123,10 @@ export function selfEvolutionView({ stateRoot, now = Date.now() } = {}) {
   let rounds = []
   try { rounds = readFileSync(p.oneEvolution, 'utf8').trim().split('\n').filter(Boolean).map(l => { try { return JSON.parse(l) } catch { return null } }).filter(Boolean) } catch { /* no rounds yet */ }
   const weights = self.weights || { classicWeight: 0.60, modelWeight: 0.40 }
-  const classicRecent = cands.slice(0, 8).map(c => ({ id: c.id, at: c.createdAt, status: c.status, ...candidateText(c, now) }))
-  const clsCounts = { total: cands.length, waiting: 0, eligible: 0, promoted: 0, rejected: 0, other: 0 }
-  for (const c of cands) { if (c.status === 'candidate') clsCounts.waiting += 1; else if (c.status === 'eligible') clsCounts.eligible += 1; else if (c.status === 'champion') clsCounts.promoted += 1; else if (c.status === 'insufficient') clsCounts.rejected += 1; else clsCounts.other += 1 }
+  const candsOrdered = [...cands].sort((a, b) => { if ((a.status === 'champion') !== (b.status === 'champion')) return a.status === 'champion' ? -1 : 1; return String(b.createdAt ?? '').localeCompare(String(a.createdAt ?? '')) })
+  const classicRecent = candsOrdered.slice(0, 8).map(c => ({ id: c.id, at: c.promotedAt ?? c.createdAt, status: c.status, ...candidateText(c, now) }))
+  const clsCounts = { total: cands.length, waiting: 0, eligible: 0, promoted: 0, rejected: 0, superseded: 0, other: 0 }
+  for (const c of cands) { if (c.status === 'candidate') clsCounts.waiting += 1; else if (c.status === 'eligible') clsCounts.eligible += 1; else if (c.status === 'champion') clsCounts.promoted += 1; else if (c.status === 'insufficient') clsCounts.rejected += 1; else if (c.status === 'superseded') clsCounts.superseded += 1; else clsCounts.other += 1 }
   const modelRecent = rounds.slice(-8).reverse().map(r => {
     const m = r.metrics || {}
     const gate = r.gate || {}
@@ -139,14 +144,14 @@ export function selfEvolutionView({ stateRoot, now = Date.now() } = {}) {
   const wHistory = (Array.isArray(self.history) ? self.history : []).slice(-8).reverse().map(h => ({ at: h.at, classicWeight: h.weights?.classicWeight, modelWeight: h.weights?.modelWeight, reason: h.meta?.reason ?? '', mode: h.meta?.mode ?? null }))
   // Unified recent timeline: classic candidates (recent 4) + model rounds (recent 4) + weight changes (recent 3), newest first; older aggregated.
   const events = []
-  for (const c of cands.slice(0, 4)) { const t = candidateText(c, now); events.push({ at: c.createdAt, kind: 'classic', title: t.title, text: t.text, tone: t.tone }) }
+  for (const c of candsOrdered.slice(0, 4)) { const t = candidateText(c, now); events.push({ at: c.promotedAt ?? c.createdAt, kind: 'classic', title: t.title, text: t.text, tone: t.tone }) }
   for (const r of rounds.slice(-4)) { const t = modelRecent.find(x => x.round === r.round); if (t) events.push({ at: r.at, kind: 'model', title: t.title, text: t.text, tone: t.tone }) }
   for (const h of wHistory.slice(0, 3)) events.push({ at: h.at, kind: 'weights', title: '协调权重自学习', text: h.reason, tone: 'info' })
   events.sort((a, b) => String(b.at ?? '').localeCompare(String(a.at ?? '')))
   const recent = events.slice(0, 12)
   const olderCount = Math.max(0, (cands.length + rounds.length + (Array.isArray(self.history) ? self.history.length : 0)) - recent.length)
   const meta = self.meta || {}
-  const summary = `截至 ${fmtTime(new Date(now).toISOString())}：经典策略候选累计 ${clsCounts.total} 个（等待 4h 独立窗口 ${clsCounts.waiting} · 已验证 ${clsCounts.eligible + clsCounts.promoted + clsCounts.rejected} · 已自动晋级 ${clsCounts.promoted} · 拒绝 ${clsCounts.rejected}）；ONE 自动进化 ${modelCounts.total} 轮（通过并落地 ${modelCounts.accepted} · 拒绝 ${modelCounts.rejected}），当前 active ${oneActive?.version ?? '—'}，${oneStatus?.nextTrainAt ? '下轮训练 ' + fmtTime(oneStatus.nextTrainAt) : '等待训练调度'}；协调权重 classic ${Number(weights.classicWeight).toFixed(2)} / model ${Number(weights.modelWeight).toFixed(2)}（0.35–0.65 边界，${meta.mode === 'balanced' ? '双方优势接近→保持均衡' : (meta.mode === 'tilt-classic' ? '略偏经典' : (meta.mode === 'tilt-model' ? '略偏模型' : '预热/样本少→保守'))}）。以下只展示最近 ${recent.length} 条明细，更早的约 ${olderCount} 条已归并。`
+  const summary = `截至 ${fmtTime(new Date(now).toISOString())}：经典策略候选累计 ${clsCounts.total} 个（等待 4h 独立窗口 ${clsCounts.waiting} · 已验证 ${clsCounts.eligible + clsCounts.promoted + clsCounts.rejected} · 已自动晋级 ${clsCounts.promoted} · 拒绝 ${clsCounts.rejected} · 基线过期归并 ${clsCounts.superseded}）；ONE 自动进化 ${modelCounts.total} 轮（通过并落地 ${modelCounts.accepted} · 拒绝 ${modelCounts.rejected}），当前 active ${oneActive?.version ?? '—'}，${oneStatus?.nextTrainAt ? '下轮训练 ' + fmtTime(oneStatus.nextTrainAt) : '等待训练调度'}；协调权重 classic ${Number(weights.classicWeight).toFixed(2)} / model ${Number(weights.modelWeight).toFixed(2)}（0.35–0.65 边界，${meta.mode === 'balanced' ? '双方优势接近→保持均衡' : (meta.mode === 'tilt-classic' ? '略偏经典' : (meta.mode === 'tilt-model' ? '略偏模型' : '预热/样本少→保守'))}）。以下只展示最近 ${recent.length} 条明细，更早的约 ${olderCount} 条已归并。`
   return {
     ok: true, at: new Date(now).toISOString(), summary, weights, weightsHistory: wHistory, meta,
     coordination: {

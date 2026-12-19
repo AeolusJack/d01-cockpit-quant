@@ -149,13 +149,20 @@ test('60 and 270 day calls mature independently without overwriting the initial 
 })
 
 test('frozen challenger requires complete unseen venue tape; identical strategies cannot outperform', async () => {
-  const { evaluateCandidate, evaluationWindow } = await import('../packages/d01-quant/quant/world/candidate-evaluation.js')
+  const { evaluateCandidate, evaluationWindow, evaluationPolicy } = await import('../packages/d01-quant/quant/world/candidate-evaluation.js')
   const candidate = { createdAt: new Date(1700000000000).toISOString(), parent: {}, weights: {}, fees: { takerBps: 4, slippageBps: 2 } }
   const { from, end } = evaluationWindow(candidate)
-  const fixture = Array.from({ length: 318 }, (_,i) => [from+i*3600000,100,102,98,100,10,{source:'binance-perp'}])
+  const n = evaluationPolicy.warmup + evaluationPolicy.forwardBars
+  const fixture = {}
+  for (const key of evaluationPolicy.keys) {
+    fixture[key] = Array.from({ length: n }, (_,i) => [from+i*evaluationPolicy.barMs,100,102,98,100,10,{source:'binance-perp'}])
+  }
   assert.throws(() => evaluateCandidate(candidate, fixture, end-1))
-  assert.throws(() => evaluateCandidate(candidate, fixture.slice(1), end))
+  const incomplete = { ...fixture, BTCUSDT: fixture.BTCUSDT.slice(1) }
+  assert.throws(() => evaluateCandidate(candidate, incomplete, end))
   const result = evaluateCandidate(candidate, fixture,end)
   assert.equal(result.net,result.parentNet)
   assert.equal(result.passed,false)
+  assert.equal(result.keys.length, evaluationPolicy.keys.length)
+  assert.equal(result.sample >= 5, false)
 })
