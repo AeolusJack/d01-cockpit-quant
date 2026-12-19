@@ -33,6 +33,10 @@ await copyFile(join(repo, 'client.js'), join(root, 'runtime', 'client.js'))
 try {
   await mkdir(join(root, 'runtime', 'scripts'), { recursive: true })
   await copyFile(join(repo, 'scripts', 'yuanshi-macro-train.mjs'), join(root, 'runtime', 'scripts', 'yuanshi-macro-train.mjs'))
+  // YUANSHI-ONE single-model continuous evolution: worker + control library + core.
+  for (const name of ['one-core.mjs', 'one-evolve.mjs', 'yuanshi-one.mjs']) {
+    await copyFile(join(repo, 'scripts', name), join(root, 'runtime', 'scripts', name))
+  }
 } catch (error) {
   console.warn(`macro control script not copied: ${error?.message ?? error}`)
 }

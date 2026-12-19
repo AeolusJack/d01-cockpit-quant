@@ -789,18 +789,25 @@ export function resolveLiveScript({ env = process.env, repo = REPO_ROOT } = {}) 
   // generic tools/yuanshi_macro/live.py is the legacy macro CNN CLI with
   // `{run,status,smoke}` subcommands and rejects --loop/--ckpt/--data-dir.
   if (trainer) {
+    // ONE model (FullMarketNetV3 ALL 434) → v3 live loop first; v2 live.py only
+    // as a fallback for an explicitly selected legacy v2 checkpoint.
+    candidates.push(join(dirname(trainer), 'fullmarket', 'live_v3.py'))
     candidates.push(join(dirname(trainer), 'fullmarket', 'live.py'))
     candidates.push(join(dirname(trainer), 'live.py'))
   }
   if (env?.YUANSHI_REPO) {
+    candidates.push(join(env.YUANSHI_REPO, 'tools', 'yuanshi_macro', 'fullmarket', 'live_v3.py'))
     candidates.push(join(env.YUANSHI_REPO, 'tools', 'yuanshi_macro', 'fullmarket', 'live.py'))
     candidates.push(join(env.YUANSHI_REPO, 'tools', 'yuanshi_macro', 'live.py'))
   }
   candidates.push(
+    join(repo, 'tools', 'yuanshi_macro', 'fullmarket', 'live_v3.py'),
     join(repo, 'tools', 'yuanshi_macro', 'fullmarket', 'live.py'),
     join(repo, 'tools', 'yuanshi_macro', 'live.py'),
+    join(repo, '..', 'Project-YUANSHI', 'tools', 'yuanshi_macro', 'fullmarket', 'live_v3.py'),
     join(repo, '..', 'Project-YUANSHI', 'tools', 'yuanshi_macro', 'fullmarket', 'live.py'),
     join(repo, '..', 'Project-YUANSHI', 'tools', 'yuanshi_macro', 'live.py'),
+    join(repo, '..', '..', 'Project-YUANSHI', 'tools', 'yuanshi_macro', 'fullmarket', 'live_v3.py'),
     join(repo, '..', '..', 'Project-YUANSHI', 'tools', 'yuanshi_macro', 'fullmarket', 'live.py'),
     join(repo, '..', '..', 'Project-YUANSHI', 'tools', 'yuanshi_macro', 'live.py'),
   )
@@ -1192,6 +1199,10 @@ export async function startLiveMacro(options = {}) {
     : ''
   const refreshCmd = String(options.refreshCmd ?? deploy.refreshCmd ?? '').trim() || autoRefreshCmd
   const args = liveRunArgs(stateRoot, { days, device, ckpt, dataDir, refreshCmd, threshold, grace })
+  if (basename(liveScript).startsWith('live_v3')) {
+    const macroStateDir = options.macroStateDir ?? env?.D01_FULLMARKET_DIR ?? join('C:\\deepseek-harness', 'fullmarket-state')
+    args.push('--macro-state-dir', String(macroStateDir), '--evidence-state-dir', join(stateRoot, 'state'))
+  }
   try { mkdirSync(paths.liveDir, { recursive: true }) } catch { /* ignore */ }
   try { if (existsSync(paths.liveStopFlag)) unlinkSync(paths.liveStopFlag) } catch { /* ignore */ }
   const proxyAvailable = await localProxyAvailable()

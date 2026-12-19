@@ -112,6 +112,7 @@ import {
   stopLiveMacro,
   finetuneMacro,
 } from '../../scripts/yuanshi-macro-train.mjs'
+import { getOneStatus, startOneEvolve, stopOneEvolve, requestOneTrain, configureOne, rollbackOneActive } from '../../scripts/yuanshi-one.mjs'
 // Model registry + one-click "用于实盘 / 用于模拟盘" activation (task-47).
 // All paths are stateRoot-scoped; importing/activating never happens at module
 // load, only on an explicit POST from the operator's confirm dialog.
@@ -3140,6 +3141,30 @@ export function apply(ctx) {
         logEvent({ kind: 'yuanxi', action: 'macro-finetune', status: 'error', note: String(error?.message ?? error).slice(0, 160) })
         return { ok: false, code: 'macro_finetune_failed', error: String(error?.message ?? error) }
       }
+    }, 'POST')
+
+    // YUANSHI-ONE: single model (v3 ALL 434) + continuous observation/evolution.
+    // Default-on worker; status auto-starts it when enabled; training candidates
+    // live in one/candidates and only gated candidates auto-land (one/active).
+    endpoint('yuanxi/one/status', async () => {
+      try { return { ...getOneStatus({ stateRoot: stateRoot() }) } } catch (error) { return { ok: false, error: String(error?.message ?? error) } }
+    })
+    endpoint('yuanxi/one/start', async (_url, req) => {
+      const body = await readJson(req).catch(() => ({}))
+      try { return { ...(await startOneEvolve({ stateRoot: stateRoot(), enabled: body?.enabled !== false })) } } catch (error) { return { ok: false, error: String(error?.message ?? error) } }
+    }, 'POST')
+    endpoint('yuanxi/one/stop', async () => {
+      try { return { ...(await stopOneEvolve({ stateRoot: stateRoot() })) } } catch (error) { return { ok: false, error: String(error?.message ?? error) } }
+    }, 'POST')
+    endpoint('yuanxi/one/train-now', async () => {
+      try { return { ...(await requestOneTrain({ stateRoot: stateRoot() })) } } catch (error) { return { ok: false, error: String(error?.message ?? error) } }
+    }, 'POST')
+    endpoint('yuanxi/one/config', async (_url, req) => {
+      const body = await readJson(req).catch(() => ({}))
+      try { return { ...(await configureOne({ stateRoot: stateRoot(), patch: body && typeof body === 'object' ? body : {} })) } } catch (error) { return { ok: false, error: String(error?.message ?? error) } }
+    }, 'POST')
+    endpoint('yuanxi/one/rollback', async () => {
+      try { return { ...(await rollbackOneActive({ stateRoot: stateRoot() })) } } catch (error) { return { ok: false, error: String(error?.message ?? error) } }
     }, 'POST')
 
     // ── 模型与接入 (task-47): 注册表 / 导入 / 登记 / 一键用于实盘·模拟盘 / 回滚 ──

@@ -13442,8 +13442,29 @@ function Panel({ t, locale }) {
       // 上线 / 7 天模拟盘 / 手动微调（三个独立 busy，单一 ref 防并发）。
       const [macroDeployBusy, setMacroDeployBusy] = useState(false)
       const [macroLiveBusy, setMacroLiveBusy] = useState(false)
-      const [macroFtBusy, setMacroFtBusy] = useState(false)
-      const [macroFtResult, setMacroFtResult] = useState(null)
+        const [macroFtBusy, setMacroFtBusy] = useState(false)
+        const [macroFtResult, setMacroFtResult] = useState(null)
+        // YUANSHI-ONE: single model + continuous observation/evolution.
+        const [one, setOne] = useState(null)
+        const [oneBusy, setOneBusy] = useState(null)
+        const [oneMsg, setOneMsg] = useState(null)
+        const loadOne = () => readJson(`${QUANT_API}/yuanxi/one/status`).then(next => setOne(next)).catch(() => {})
+        useEffect(() => {
+          if (view !== 'yuanxi') return undefined
+          let stop = false
+          const tick = () => { if (!stop) void loadOne() }
+          tick()
+          const timer = setInterval(tick, 5000)
+          return () => { stop = true; clearInterval(timer) }
+        }, [view])
+        const oneAct = async (action, body = {}) => {
+          setOneBusy(action); setOneMsg(null)
+          try {
+            const r = await postJson(`${QUANT_API}/yuanxi/one/${action}`, body)
+            setOneMsg(r?.ok === false ? `失败：${r?.error ?? r?.note ?? 'unknown'}` : (r?.note ?? (action === 'train-now' ? '已提交训练请求（GPU 候选；过门才落地）' : action === 'rollback' ? '回滚完成' : '已更新')))
+            await loadOne()
+          } catch (e) { setOneMsg(`失败：${String(e?.message ?? e)}`) } finally { setOneBusy(null) }
+        }
       // 全市场 macro forecasts (~172 rows): client-side pagination + collapse.
       // ≤25 rows (legacy 4-coin) renders exactly as before (no pager, no toggle).
       const [macroForecastPage, setMacroForecastPage] = useState(0)
@@ -16945,8 +16966,59 @@ function Panel({ t, locale }) {
             ? h('div', { style: { fontSize: 9.5, color: MUTED, lineHeight: 1.55, wordBreak: 'break-word' } }, `${trEn ? 'source notes' : '数据源提示'}: ${trRaw.errors.slice(0, 3).map((x) => yxText(x, '')).filter(Boolean).join(' · ')}`)
             : null)
 
+        // ---- YUANSHI-ONE single-model dashboard --------------------------------
+        // Only ONE model is presented; the legacy multi-model cards (unified /
+        // macro training room / model version lists / manual access rollback) are
+        // no longer rendered on the 元始 page. Their underlying data/apis stay for
+        // compatibility/audit, but the operator only sees ONE.
+        const oneOn = !one || one.enabled !== false
+        const oneMetrics = one?.active?.metrics || {}
+        const oneGate = one?.training?.lastGate || null
+        const oneRounds = Array.isArray(one?.evolution) ? one.evolution.slice(-6).reverse() : []
+        const oneCfg = one?.config || {}
+        const oneBtn = (label, action, body, primary = false) => h('button', { type: 'button', 'data-one-action': action, disabled: Boolean(oneBusy), onClick: () => { void oneAct(action, body) }, style: { cursor: 'pointer', fontSize: 10, fontWeight: 650, padding: '4px 11px', borderRadius: 6, color: primary ? '#fff' : INK, background: primary ? BRAND : 'transparent', border: `1px solid ${BRAND}`, opacity: oneBusy ? 0.55 : 1 } }, oneBusy === action ? '处理中…' : label)
+        const onePct = v => (Number.isFinite(Number(v)) && v != null ? `${(Number(v) * 100).toFixed(2)}%` : '—')
+        const oneNum = (v, d = 2) => (Number.isFinite(Number(v)) && v != null ? Number(v).toFixed(d) : '—')
+        const oneCard = h('div', { 'data-yuanxi-one-card': 'true', style: { ...cardStyle, border: `1px solid ${BRAND}`, gap: 9 } },
+          h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+            h('span', { style: { fontSize: 14, fontWeight: 750, color: INK } }, '◆ YUANSHI-ONE · 单一全市场持续进化模型'),
+            chip('唯一模型', BRAND, true), chip('434 维 ALL', BRAND, true), chip('GPU 持续训练', WARN, true),
+            chip(one?.running ? '持续进化运行中' : (one?.state === 'disabled' ? '已暂停' : '未启动'), one?.running ? DOWN : WARN, true),
+            one?.pid ? h('span', { style: { fontSize: 9.5, color: MUTED } }, `pid ${one.pid}`) : null,
+            h('div', { style: { marginLeft: 'auto', display: 'flex', gap: 6, flexWrap: 'wrap' } },
+              oneOn ? oneBtn(one?.running ? '暂停持续进化' : '启动持续进化', one?.running ? 'stop' : 'start', {}, !one?.running) : oneBtn('启动持续进化', 'start', {}),
+              oneBtn('立即训练一轮（GPU）', 'train-now', {}),
+              oneBtn('回滚上一版', 'rollback', {}))),
+          h('div', { 'data-one-explain': 'true', style: { fontSize: 11, color: INK, lineHeight: 1.75, wordBreak: 'break-word', padding: '7px 9px', borderRadius: 8, background: 'rgba(127,127,127,0.06)' } },
+            h('b', null, '用普通人话讲：'), ' 一个“会持续学习的全市场学生”。它同时看：价量盘口、资金流、全球市场（美元/美债/油/金/股指/商品）、事件、情绪、对手盘与真实成交反馈，共 434 个输入；每 30–60 秒把看到的东西结构化成观察记录，等持有期走完才把结果当答案（不偷看未来）；每隔一段时间在 GPU 上小步再训练，用最新“模拟考”（留出窗口）评估，考得好才自动升级，考不好保留旧模型、随时可回滚。越运行数据越多；是否真的变强以滚动评估为准，不保证盈利。'),
+          h('div', { style: { fontSize: 10, color: MUTED, lineHeight: 1.6, wordBreak: 'break-word' } }, one?.note ?? '单一模型：FullMarketNetV3 ALL（434 = 全市场 v2 361 + 证据 73，含 attention / 中国术数 / 全球宏观 / 事件 / 经验 / 成交反馈）；核心设计（证据先行、风险闸门、单写者/tick、纸面优先、人工最终否决、经典策略层）保留。'),
+          oneMsg ? h('div', { role: 'status', style: { fontSize: 10.5, color: oneMsg.startsWith('失败') ? UP : DOWN } }, oneMsg) : null,
+          h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(128px, 1fr))', gap: 6 } },
+            [['当前模型版本', one?.modelVersion ?? '—'], ['输入维度', `${one?.modelInputDim ?? 434}（${one?.factorGroups?.length ?? 15} 组 / ${one?.factorCategories?.length ?? 10} 大类）`], ['当前 active 准确率', onePct(oneMetrics.overallAcc)], ['高置信准确率', onePct(oneMetrics.highConfAcc)], ['净收益均值', oneMetrics.netMean != null ? `${(Number(oneMetrics.netMean) * 100).toFixed(3)}%` : '—'], ['阈值', one?.active?.threshold ?? one?.threshold ?? '—'], ['观察样本', mInt ? mInt(one?.collector?.observations ?? 0) : String(one?.collector?.observations ?? 0)], ['最后采集', yxTime(one?.collector?.lastCollectAt)], ['采集因子', one?.collector?.factorCount ?? '—'], ['训练状态', one?.training?.state ?? '—'], ['最近训练', yxTime(one?.training?.lastTrainAt)], ['下次训练', yxTime(one?.training?.nextTrainAt)]].map(([k, v]) => h('div', { key: k, style: { border: `1px solid ${LINE}`, borderRadius: 7, padding: '5px 7px', display: 'flex', flexDirection: 'column', gap: 1, minWidth: 0 } },
+              h('span', { style: { fontSize: 8.5, color: MUTED } }, k), h('span', { title: String(v), style: { fontSize: 10.5, fontWeight: 650, color: INK, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } }, v)))),
+          h('div', { 'data-one-factors': 'true', style: { display: 'flex', gap: 4, flexWrap: 'wrap', alignItems: 'center' } },
+            h('span', { style: { fontSize: 9.5, color: MUTED } }, `模型输入 ${one?.modelInputDim ?? 434} 维：`),
+            (one?.factorGroups ?? []).map(g => h('span', { key: g.id, title: g.label, style: { fontSize: 9, padding: '1px 6px', borderRadius: 999, border: `1px solid ${LINE}`, color: MUTED } }, `${g.id} ${g.dims}`))),
+          h('div', { style: { fontSize: 9.5, color: MUTED, lineHeight: 1.6 } }, `算子/搜索空间：${one?.operatorSpace?.note ?? ''} ${one?.operatorSpace?.searchSpace ?? ''}`),
+          h('div', { 'data-one-sources': 'true', style: { display: 'flex', gap: 4, flexWrap: 'wrap', alignItems: 'center' } },
+            h('span', { style: { fontSize: 9.5, color: MUTED } }, '数据源（主/备/补，不重复拉全量）：'),
+            (one?.dataSources ?? []).map(s => h('span', { key: s.id, title: s.note, style: { fontSize: 9, padding: '1px 6px', borderRadius: 999, border: `1px solid ${s.role === 'primary' ? BRAND : LINE}`, color: s.role === 'primary' ? BRAND : MUTED } }, `${s.id}·${s.role === 'primary' ? '主' : s.role === 'backup' ? '备' : s.role === 'supplement' ? '补' : '本地'}`))),
+          h('div', { 'data-one-live': 'true', style: { fontSize: 9.5, color: MUTED, lineHeight: 1.6 } }, `7 天 live loop：${one?.liveLoop ? `${one.liveLoop.running ? '运行中' : '未运行'} · 模型 ${one.liveLoop.modelVersion ?? '—'} · lastTick ${yxTime(one.liveLoop.lastTickAt)}${one.liveLoop.lastError ? ' · 错误 ' + one.liveLoop.lastError : ''}` : '—'} · 采集源状态：${(one?.collector?.sources || []).map(s => `${s.id}:${s.ok ? 'ok' : 'fail'}${s.stale ? '(stale)' : ''}`).join(' · ') || '仅本地快照/宏观缓存'}`),
+          h('div', { 'data-one-actions': 'true', style: { fontSize: 9.5, color: MUTED, lineHeight: 1.6 } }, `自动评估/落地：默认开启（autoPromote=${oneCfg.autoPromote !== false ? 'on' : 'off'}，autoDeploy=${oneCfg.autoDeploy !== false ? 'on' : 'off'}）· 每 ${oneCfg.trainEveryMin ?? 30} 分钟训练 · 每 ${Math.round((oneCfg.collectMs ?? 30000) / 1000)} 秒采集；候选只在隔离目录训练，过门（准确率/高置信/净收益/基线差距）才自动落地并保留回滚。`),
+          one?.training?.lastError ? h('div', { style: { fontSize: 10, color: UP } }, `最近错误：${one.training.lastError}`) : null,
+          oneGate ? h('div', { 'data-one-gate': oneGate.passed ? 'passed' : 'rejected', style: { fontSize: 10, color: oneGate.passed ? DOWN : WARN, lineHeight: 1.6 } }, `最近门控：${oneGate.passed ? '通过' : '未通过'}${oneGate.reasons?.length ? ' · ' + oneGate.reasons.join('；') : ''}`) : null,
+          oneRounds.length ? h('div', { 'data-one-evolution': 'true', style: { borderTop: `1px dashed ${LINE}`, paddingTop: 7, display: 'flex', flexDirection: 'column', gap: 4 } },
+            h('span', { style: { fontSize: 10.5, fontWeight: 650, color: INK } }, '自动进化记录（最近）'),
+            oneRounds.map((r, i) => h('div', { key: `one-round-${i}`, style: { fontSize: 9.5, color: MUTED, lineHeight: 1.55, display: 'flex', gap: 6, flexWrap: 'wrap' } },
+              h('span', { style: { color: r.accepted ? DOWN : WARN, fontWeight: 650 } }, `${r.accepted ? '已落地' : '已拒绝'}`),
+              h('span', null, `R${r.round} ${r.versionBefore ?? '—'} → ${r.versionAfter ?? '—'}`),
+              h('span', null, `acc ${onePct(r.metrics?.overallAcc)} · hc ${onePct(r.metrics?.highConfAcc)} · net ${r.metrics?.netMean != null ? (Number(r.metrics.netMean) * 100).toFixed(3) + '%' : '—'}`),
+              h('span', null, yxTime(r.at)),
+              r.accepted && r.deploy ? h('span', { style: { color: r.deploy.deployed ? DOWN : WARN } }, r.deploy.deployed ? `自动落地${r.deploy.pid ? ' pid ' + r.deploy.pid : ''}` : `落地失败，已回滚 ${r.deploy.rolledBackTo ?? ''}`) : null,
+              !r.accepted && r.gate?.reasons?.length ? h('span', { title: r.gate.reasons.join('；') }, `· ${r.gate.reasons[0]}`) : null))) : h('div', { style: { fontSize: 9.5, color: MUTED } }, '尚无自动进化记录；首次采集/训练后这里会出现每轮结果（过门才落地）。'))
+
         body = h('div', { style: { flex: 1, minHeight: 0, overflow: 'auto', padding: 16, display: 'flex', flexDirection: 'column', gap: 14 } },
-        statusCard, runBanner, decisionTraceCard, unifiedCard, macroCard, runCard, configCard, forecastCard, modelCard, modelAccessCard, modelLifecycleCard, accessConfirm)
+        oneCard, statusCard, runBanner, decisionTraceCard, runCard, configCard, forecastCard, accessConfirm)
       } else if (view === 'market') {
         body = h('div', { style: { flex: 1, minHeight: 0, height: '100%', overflow: 'hidden' } },
           h(marketPanel, { t: marketT, locale }))
