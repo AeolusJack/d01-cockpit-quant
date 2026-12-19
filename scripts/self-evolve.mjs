@@ -162,6 +162,16 @@ export function selfEvolutionView({ stateRoot, now = Date.now() } = {}) {
   const rbClassicText = rollback?.classic?.status ?? '未启动'
   const rbOneText = rollback?.one?.status ?? '未启动'
   const consText = consistency ? (consistency.ok ? '通过' : `异常 ${(consistency.issues || []).filter(x => x.severity !== 'warn').length} 项`) : '未运行'
+  // 1.0.100: expose the latest ONE gate's bias/calibration/fold/regime checks so
+  // the self-evolution page can show why the model did/didn't change.
+  const oneLg = oneStatus.lastGate || null
+  const oneBias = oneLg ? {
+    passed: Boolean(oneLg.passed), reasons: (oneLg.reasons || []).slice(0, 4),
+    bias: oneLg.biasChecks || null, calibration: oneLg.calibration || null,
+    folds: oneLg.foldChecks || [], regimes: oneLg.regimeChecks || [], active: oneLg.activeChecks || null,
+    consecutiveRejects: oneStatus.consecutiveRejects ?? null,
+    exploration: oneStatus.lastExploration ? { cycle: oneStatus.lastExploration.cycle ?? null, initFrom: oneStatus.lastExploration.initFrom ?? null, epochs: oneStatus.lastExploration.epochs ?? null, blocks: oneStatus.lastExploration.maxTrainBlocks ?? null, lr: oneStatus.lastExploration.lr ?? null, reason: oneStatus.lastExploration.reason ?? '' } : null,
+  } : null
   const summary = `截至 ${fmtTime(new Date(now).toISOString())}：经典策略候选累计 ${clsCounts.total} 个（等待 4h 独立窗口 ${clsCounts.waiting} · 已验证 ${clsCounts.eligible + clsCounts.promoted + clsCounts.rejected} · 已自动晋级 ${clsCounts.promoted} · 拒绝 ${clsCounts.rejected} · 基线过期归并 ${clsCounts.superseded}）；ONE 自动进化 ${modelCounts.total} 轮（通过并落地 ${modelCounts.accepted} · 拒绝 ${modelCounts.rejected}），当前 active ${oneActive?.version ?? '—'}，${oneStatus?.nextTrainAt ? '下轮训练 ' + fmtTime(oneStatus.nextTrainAt) : '等待训练调度'}；协调权重 classic ${Number(weights.classicWeight).toFixed(2)} / model ${Number(weights.modelWeight).toFixed(2)}（0.35–0.65 边界，${meta.mode === 'balanced' ? '双方优势接近→保持均衡' : (meta.mode === 'tilt-classic' ? '略偏经典' : (meta.mode === 'tilt-model' ? '略偏模型' : '预热/样本少→保守'))}）；回滚监控：经典 ${rbClassicText} / ONE ${rbOneText}；一致性检查：${consText}。以下只展示最近 ${recent.length} 条明细，更早的约 ${olderCount} 条已归并。`
   return {
     ok: true, at: new Date(now).toISOString(), summary, weights, weightsHistory: wHistory, meta,
@@ -178,6 +188,7 @@ export function selfEvolutionView({ stateRoot, now = Date.now() } = {}) {
     recent, olderCount, timelineCount: cands.length + rounds.length + (Array.isArray(self.history) ? self.history.length : 0),
     rollback: rollback ? { at: rollback.at ?? null, classic: rollback.classic ?? null, one: rollback.one ?? null, history: rbHistory } : null,
     consistency: consistency ? { ok: consistency.ok, at: consistency.at ?? null, issues: (consistency.issues ?? []).slice(0, 6), checksCount: (consistency.checks ?? []).length, backfilled: consistency.backfilled ?? [], runtime: consistency.runtime ?? null } : null,
+    oneBias,
     note: '所有解释由数字自动生成；仅展示最近明细，早期大量条目归并入汇总；不保证盈利。经典旧权重与 ONE previousActive 均保留回滚。',
   }
 }

@@ -8196,6 +8196,20 @@ function TacticalPanel({ state, t, compact = false }) {
         h('div', { 'data-consistency': 'true', style: { fontSize: 9.8, color: INK, lineHeight: 1.65, borderTop: `1px dashed ${LINE}`, paddingTop: 4 } },
           h('b', null, '一致性检查 '), h('span', { style: { color: evo.consistency && evo.consistency.ok === false ? UP : MUTED, fontWeight: 650 } }, evo.consistency ? (evo.consistency.ok ? `通过（${evo.consistency.checksCount ?? 0} 项检查${evo.consistency.runtime?.skipped ? '；运行时清单未包含' : '；含运行时清单 sha256'}）` : `异常 ${(evo.consistency.issues || []).filter(x => x.severity !== 'warn').length} 项`) : '未运行'), ' ', evo.consistency?.ok === false ? (evo.consistency.issues || []).filter(x => x.severity !== 'warn').map(x => x.message).slice(0, 3).join('；') : '校验：验证对象/落地对象 artifactHash、config 权重与 tuning、ONE active/deploy/evolution 一致、协调权重边界、运行时脚本 sha256。'),
         h('div', { style: { fontSize: 8.8, color: MUTED, lineHeight: 1.55 } }, `触发条件（默认）：经典上线后 ≥6 笔或 ≥2h 且胜率/笔均显著差于上线前，或训练账本已实现回撤 ≥6%；ONE 到期 outcomes ≥30 条或 ≥4h 且 ≥10 条，overall/高置信/扣费净收益显著差于 previousActive，或触发硬阈值。回滚会恢复父代权重/tuning 或 previousActive，并写入 trace/历史；未达门槛只观察、不动作。`))
+      const ob = evo.oneBias || null
+      const pct1 = v => v == null || !Number.isFinite(Number(v)) ? '—' : `${(Number(v) * 100).toFixed(1)}%`
+      const pp = v => v == null || !Number.isFinite(Number(v)) ? '—' : `${v >= 0 ? '+' : ''}${(Number(v) * 100).toFixed(1)}pp`
+      const biasCard = ob ? h('div', { 'data-bias-monitor': 'true', style: { padding: '9px 11px', borderRadius: 9, border: `1px solid ${LINE}`, display: 'flex', flexDirection: 'column', gap: 5 } },
+        h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+          h('span', { style: { fontSize: 12, fontWeight: 700, color: INK } }, '多空偏置与概率校准'),
+          h('span', { style: { fontSize: 9.5, color: ob.passed ? DOWN : WARN, fontWeight: 650 } }, ob.passed ? '最近 gate 通过' : '最近 gate 拒绝（未上线）'),
+          h('span', { style: { fontSize: 9.5, color: MUTED } }, `连续被拒 ${ob.consecutiveRejects ?? '—'} 轮`)),
+        h('div', { style: { fontSize: 9.8, color: INK, lineHeight: 1.65 } }, `高置信：多 ${pct1(ob.bias?.highConfLongShare)}（${ob.bias?.highConfLongCount ?? '—'}）/ 空 ${pct1(ob.bias?.highConfShortShare)}（${ob.bias?.highConfShortCount ?? '—'}）· 整体预测做多 ${pct1(ob.bias?.predLongShare)} · 防单边门槛：多/空各≥15%`),
+        h('div', { style: { fontSize: 9.5, color: MUTED, lineHeight: 1.65 } }, `Platt 校准：${ob.calibration?.method ?? 'none'}${ob.calibration?.method === 'platt_logit_binary' ? ` · a=${ob.calibration.a} · b=${ob.calibration.b}（验证集拟合，test 不参与）` : ''}`),
+        h('div', { style: { fontSize: 9.5, color: MUTED, lineHeight: 1.65 } }, `时间折 hc 增量：${ob.folds.length ? ob.folds.map(f => `${f.fold} ${pp(f.hcDeltaAcc)}`).join(' / ') : '—'}；regime：${ob.regimes.length ? ob.regimes.map(r => `${r.family}/${r.regime} ${pp(r.hcDeltaAcc)}`).join(' / ') : '—'}`),
+        h('div', { style: { fontSize: 9.5, color: MUTED, lineHeight: 1.65 } }, `active 对比：${ob.active?.basis === 'same_test_window' ? '同一 test 窗口重评 active' : ob.active?.basis ?? '—'}${ob.active ? ` · overall ${pp(ob.active.overallDrop == null ? null : -ob.active.overallDrop)} / hc ${pp(ob.active.highConfDrop == null ? null : -ob.active.highConfDrop)} / net ${pp(ob.active.netDrop == null ? null : -ob.active.netDrop)}` : ''}`),
+        ob.exploration ? h('div', { style: { fontSize: 9.5, color: MUTED, lineHeight: 1.65 } }, `最近探索：cycle ${ob.exploration.cycle ?? '—'} · ${ob.exploration.epochs ?? '—'} ep / ${ob.exploration.blocks ?? '—'} blocks / lr ${ob.exploration.lr ?? '—'}${ob.exploration.reason ? ' · ' + String(ob.exploration.reason).slice(0, 120) : ''}`) : null,
+        !ob.passed && ob.reasons?.length ? h('div', { style: { fontSize: 9.5, color: WARN, lineHeight: 1.65 } }, `本次拒绝原因：${ob.reasons.join('；')}`) : null) : null
       const cls = evo.classic || {}
       const classicRows = (cls.recent || []).slice(0, 5).map(c => h('div', { key: c.id, 'data-selfevo-classic-candidate': c.id, style: { fontSize: 9.8, color: INK, lineHeight: 1.65, borderTop: `1px dashed ${LINE}`, paddingTop: 4 } },
         h('span', { style: { color: tone(c), fontWeight: 650 } }, `${c.title} `), c.text))
@@ -8217,13 +8231,14 @@ function TacticalPanel({ state, t, compact = false }) {
           h('span', { style: { fontSize: 12, fontWeight: 700, color: INK } }, 'YUANSHI-ONE 模型自进化'),
           h('span', { style: { fontSize: 9.5, color: MUTED } }, `自动训练 ${md.counts?.total ?? 0} 轮 · 通过落地 ${md.counts?.accepted ?? 0} · 拒绝 ${md.counts?.rejected ?? 0}`)),
         h('div', { style: { fontSize: 9.8, color: MUTED, lineHeight: 1.65 } }, `当前 active ${mActive?.version ?? '—'}${mActive?.parent ? `（parent ${mActive.parent}）` : ''}；准确率 ${mActive?.metrics?.overallAcc != null ? (Number(mActive.metrics.overallAcc) * 100).toFixed(2) + '%' : '—'} / 高置信 ${mActive?.metrics?.highConfAcc != null ? (Number(mActive.metrics.highConfAcc) * 100).toFixed(2) + '%' : '—'} / 净收益均值 ${mActive?.metrics?.netMean != null ? (Number(mActive.metrics.netMean) * 100).toFixed(3) + '%' : '—'}；观察 ${md.observations ?? 0} 次 / ${md.factorCount ?? '—'} 因子；${md.status?.nextTrainAt ? '下轮训练 ' + fmtAt(md.status.nextTrainAt) : ''}。`),
-        h('div', { style: { fontSize: 9.8, color: MUTED, lineHeight: 1.65 } }, '机制：30–60s 观察结构化→每约30分钟滚动留出（train≤前天/val=昨天/test=今天）warm-start GPU 小步训练→门控（准确率/高置信/净收益/基线差距）→过门自动落地并重启 v3 loop；失败不落地，旧 deploy 自动回滚；previousActive 可回滚。'),
+        h('div', { style: { fontSize: 9.8, color: MUTED, lineHeight: 1.65 } }, '机制：30–60s 观察结构化→每约30分钟滚动留出（7天滚动：train≤d-14/val d-13..d-7/test最近6天）warm-start GPU 小步训练→验证集 Platt 校准→门控（同窗 active 对比/alwaysDown 同批 edge/反单边/时间折/regime/扣费）→过门自动落地并重启 v3 loop；失败不落地，旧 deploy 自动回滚；previousActive 可回滚。'),
         ...modelRows)
       return h('div', { 'data-selfevo-page': 'true', style: { display: 'flex', flexDirection: 'column', gap: 10 } },
         summaryCard,
         coordinationCard,
         recentCard,
         rollbackCard,
+        biasCard,
         h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: 10, alignItems: 'start' } }, classicCard, modelCard),
         h('div', { style: { fontSize: 9.5, color: MUTED, lineHeight: 1.6, borderTop: `1px dashed ${LINE}`, paddingTop: 6 } }, '说明：这里的“自进化”= 经典策略权重/tuning 的候选→4h验证→自动晋级 + ONE 模型的持续训练→门控→自动落地 + 两者协调权重的元学习；不会修改风险上限/止损硬闸门/实盘资金，也不保证盈利；旧权重/旧 active 可回滚。'))
     }

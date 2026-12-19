@@ -219,7 +219,7 @@ export function evolveFromJournal({ journal = [], context = {} } = {}) {
     tuningChanges,
     reason: `候选由最近 ${rows.length} 笔已平仓交易归因生成；${meta.reason} 拟对 ${changes.length} 个策略权重、${tuningChanges.length} 个 tuning 参数做小幅调整（权重单次≤±8%、范围0.65–1.8；tuning≤±10%、硬界）；进入 5m六标的篮子4h独立前瞻窗口，过门自动晋级，失败保留旧权重。`,
   }
-  saveCandidates([candidate, ...loadCandidates()].slice(0, 60))
+  saveCandidates([candidate, ...loadCandidates()])
 
   const state = load()
   state.stats = total
@@ -234,7 +234,18 @@ function loadCandidates() {
 function saveCandidates(rows) {
   mkdirSync(dirname(CANDIDATE_FILE), { recursive: true })
   const tmp = `${CANDIDATE_FILE}.tmp`
-  writeFileSync(tmp, JSON.stringify(rows.slice(0, 60), null, 2))
+  // 1.0.100: never evict champion/eligible rows when the candidate history grows
+  // past the cap. Before this fix a burst of contribution candidates (24 in ~1h,
+  // min sample lowered to 2) pushed the champion past index 60; it vanished
+  // from strategy-candidates.json → consistency "no_champion" and the UI lost
+  // the champion record even though config still had its tuning. Always pin
+  // champion + eligible rows, then keep the newest candidates up to 60 (or
+  // at least all pinned rows).
+  const list = Array.isArray(rows) ? rows.filter(Boolean) : []
+  const pinned = list.filter(row => row.status === 'champion' || row.status === 'eligible')
+  const rest = list.filter(row => !pinned.includes(row))
+  const merged = [...pinned, ...rest].slice(0, Math.max(60, pinned.length))
+  writeFileSync(tmp, JSON.stringify(merged, null, 2))
   renameSync(tmp, CANDIDATE_FILE)
 }
 export function listCandidates() { return loadCandidates() }

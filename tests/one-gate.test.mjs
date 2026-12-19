@@ -14,6 +14,14 @@ function res(over = {}) {
     overallEdgeVsAlwaysDown: { delta: { acc: 0.003012, netMean: -0.00008303 }, ci95: { acc: [0.000019, 0.005824], netMean: [-0.00017733, 0.00000647] } },
     highConfEdgeVsAlwaysDown: { delta: { acc: 0, netMean: 0 }, ci95: { acc: [0, 0], netMean: [0, 0] } },
     bias: { predLongShare: 0.48, highConf: { longCount: 14000, shortCount: 14000, longShare: 0.5, shortShare: 0.5 } },
+    testFolds: [
+      { fold: 'F1', highConfSamples: 1200, highConfDeltaAcc: 0.02 },
+      { fold: 'F2', highConfSamples: 1100, highConfDeltaAcc: 0.015 },
+    ],
+    regimeBias: [
+      { family: 'trend4h', regime: 'trendUp', highConfSamples: 1300, highConfDeltaAcc: 0.02 },
+      { family: 'trend4h', regime: 'trendDown', highConfSamples: 1250, highConfDeltaAcc: 0.01 },
+    ],
     ...over,
   }
 }
@@ -70,6 +78,30 @@ test('anti-bias gate: a highConf set that is 100% short (or 100% long) is reject
   assert.equal(missing.passed, false); assert.ok(missing.reasons.some(x => /缺少方向偏置指标/.test(x)))
 })
 
+test('multi-window / regime stability: one negative half-week or one negative regime bucket rejects; missing folds/regimes rejected', () => {
+  const good = res({ overallAcc: 0.535, netMean: -0.00075, highConfAcc: 0.552, highConfSamples: 28000, baselines: { alwaysDown: { acc: 0.522679, netMean: -0.00084529 } }, overallEdgeVsAlwaysDown: goodOverall, highConfEdgeVsAlwaysDown: goodHc })
+  assert.equal(gateCandidate(good, cfg, active).passed, true)
+  const badFold = { ...good, testFolds: [{ fold: 'F1', highConfSamples: 1200, highConfDeltaAcc: 0.03 }, { fold: 'F2', highConfSamples: 1100, highConfDeltaAcc: -0.002 }] }
+  const r = gateCandidate(badFold, cfg, active); assert.equal(r.passed, false); assert.ok(r.reasons.some(x => /时间折 F2/.test(x)))
+  const badRegime = { ...good, regimeBias: [{ family: 'trend4h', regime: 'trendUp', highConfSamples: 1300, highConfDeltaAcc: 0.03 }, { family: 'trend4h', regime: 'trendDown', highConfSamples: 1250, highConfDeltaAcc: -0.001 }] }
+  const rr = gateCandidate(badRegime, cfg, active); assert.equal(rr.passed, false); assert.ok(rr.reasons.some(x => /regime trend4h\/trendDown/.test(x)))
+  const missing = { ...good, testFolds: null, regimeBias: [] }
+  const rm = gateCandidate(missing, cfg, active); assert.equal(rm.passed, false); assert.ok(rm.reasons.some(x => /缺少测试期时间折/.test(x)) && rm.reasons.some(x => /缺少 regime/.test(x)))
+})
+
+test('same-window active baseline is preferred over cross-window active.metrics; unavailable same-window does not silently fall back to old window', () => {
+  const good = res({ overallAcc: 0.535, netMean: -0.00075, highConfAcc: 0.552, highConfSamples: 28000, baselines: { alwaysDown: { acc: 0.522679, netMean: -0.00084529 } }, overallEdgeVsAlwaysDown: goodOverall, highConfEdgeVsAlwaysDown: goodHc })
+  // same-window active is weaker than candidate → passes active checks even though old fixed-window metrics look stronger
+  const same = gateCandidate({ ...good, activeBaseline: { overallAcc: 0.50, highConfAcc: 0.51, netMean: -0.0012 } }, cfg, { metrics: { overallAcc: 0.60, highConfAcc: 0.63, netMean: 0.001 } })
+  assert.equal(same.passed, true, same.reasons.join('; ')); assert.equal(same.activeChecks.basis, 'same_test_window')
+  // same-window active is stronger than candidate → reject
+  const worse = gateCandidate({ ...good, activeBaseline: { overallAcc: 0.56, highConfAcc: 0.57, netMean: -0.0007 } }, cfg, active)
+  assert.equal(worse.passed, false); assert.ok(worse.reasons.some(x => /比当前 active/.test(x))); assert.equal(worse.activeChecks.basis, 'same_test_window')
+  // compare error → must not fall back to prior window; active checks skipped
+  const err = gateCandidate({ ...good, activeBaseline: { error: 'boom' } }, cfg, { metrics: { overallAcc: 0.60, highConfAcc: 0.63, netMean: 0.001 } })
+  assert.equal(err.activeChecks.basis, 'same_window_unavailable'); assert.equal(err.passed, true)
+})
+
 test('explorationPlan: two consecutive rejects restart from previousActive with larger epochs/blocks/lr; otherwise warm-start stays', () => {
   const active = { version: 'one-r5', checkpoint: 'r5.pt', previousActive: { version: 'one-r4', checkpoint: 'r4.pt' } }
   const cfg = { epochs: 1, maxTrainBlocks: 80, lr: 0.0002 }
@@ -85,6 +117,8 @@ test('explorationPlan: two consecutive rejects restart from previousActive with 
   const varied = explorationPlan({ consecutiveRejects: 6, config: cfg, active })
   assert.equal(varied.initFrom, 'r5.pt', 'reject 6 cycles restart from active (different from reject 5 previousActive)')
   assert.notEqual(varied.epochs, ex.epochs)
+  const replay = explorationPlan({ consecutiveRejects: 8, config: cfg, active })
+  assert.equal(replay.initFrom, 'r5.pt'); assert.equal(replay.maxTrainBlocks, 360); assert.equal(replay.lr, 0.0008); assert.equal(replay.epochs, 4)
 })
 
 test('gate wiring: pure module imported by one-evolve/core, active is passed, summary carries overall + highConf edge and split; runtime manifest includes one-gate', () => {
@@ -96,4 +130,7 @@ test('gate wiring: pure module imported by one-evolve/core, active is passed, su
   assert.match(worker, /explorationPlan\(/); assert.match(worker, /consecutiveRejects/)
   assert.match(worker, /bias: res\.bias \|\| null, calibration: res\.calibration/)
   assert.match(py, /"bias": r\.get\("directionBias"\)/); assert.match(py, /"calibration": r\.get\("calibration"\)/)
+  assert.match(worker, /--compare-from', active\.checkpoint/); assert.match(py, /--compare-from/); assert.match(py, /activeBaseline/)
+  assert.match(py, /testFolds/); assert.match(py, /regimeBias/)
+  assert.match(read('../scripts/self-evolve.mjs'), /oneBias/); assert.match(read('../packages/d01-quant/client.js'), /'data-bias-monitor': 'true'/); assert.match(read('../packages/d01-quant/client.js'), /多空偏置与概率校准/)
 })

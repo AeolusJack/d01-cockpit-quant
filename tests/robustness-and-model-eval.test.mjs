@@ -80,6 +80,12 @@ test('future classic promotion is hard-gated on robustness: promoteCandidate ref
   assert.match(se, /候选缺少多窗口稳健性审计通过标记/)
   assert.match(se, /稳健性审计对象与落地对象不一致/)
   assert.match(se, /export function setCandidateRobustness/)
+  // 1.0.100: candidate history cap must pin champion/eligible, otherwise a
+  // burst of contribution candidates evicts the classic champion record.
+  assert.match(se, /const pinned = list\.filter\(row => row\.status === 'champion' \|\| row\.status === 'eligible'\)/)
+  assert.match(se, /const merged = \[\.\.\.pinned, \.\.\.rest\]\.slice\(0, Math\.max\(60, pinned\.length\)\)/)
+  assert.match(se, /saveCandidates\(\[candidate, \.\.\.loadCandidates\(\)\]\)/)
+  assert.doesNotMatch(se, /saveCandidates\(\[candidate, \.\.\.loadCandidates\(\)\]\.slice/)
   assert.match(ce, /auditCandidateRobustness/)
   assert.match(ce, /auditThenPromote/)
   assert.match(ce, /if \(c\.status === 'eligible' && c\.validation\?\.passed === true\) \{\s*\n\s*\/\/ 1\.0\.97:[\s\S]{0,160}await auditThenPromote\(c\)/)

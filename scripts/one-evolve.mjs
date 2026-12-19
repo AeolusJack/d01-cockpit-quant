@@ -47,7 +47,7 @@ async function runTrainer({ round, active, config, plan = null }) {
   mkdirSync(outDir, { recursive: true })
   const script = join(fullmarketDir, 'one_train.py')
   if (!existsSync(script)) throw new Error(`one_train.py not found: ${script}`)
-  const args = [script, '--out-dir', outDir, '--tag', tag, '--init-from', plan?.initFrom || active.checkpoint, '--data-dir', liveDataDir, '--state-dir', macroStateDir, '--evidence-state-dir', evidenceStateDir, '--epochs', String(plan?.epochs ?? config.epochs ?? 1), '--max-train-blocks', String(plan?.maxTrainBlocks ?? config.maxTrainBlocks ?? 100), '--val-groups', String(config.valGroups ?? 24), '--max-hours', String(config.maxHours ?? 0.05), '--lr', String(plan?.lr ?? 0.0002), '--device', 'cuda']
+  const args = [script, '--out-dir', outDir, '--tag', tag, '--init-from', plan?.initFrom || active.checkpoint, '--compare-from', active.checkpoint, '--data-dir', liveDataDir, '--state-dir', macroStateDir, '--evidence-state-dir', evidenceStateDir, '--epochs', String(plan?.epochs ?? config.epochs ?? 1), '--max-train-blocks', String(plan?.maxTrainBlocks ?? config.maxTrainBlocks ?? 100), '--val-groups', String(config.valGroups ?? 24), '--max-hours', String(config.maxHours ?? 0.05), '--lr', String(plan?.lr ?? 0.0002), '--device', 'cuda']
   const logs = { stdout: join(outDir, 'train.stdout.log'), stderr: join(outDir, 'train.stderr.log') }
   const outFd = []; let stdout = ''; let stderr = ''
   const timeoutMs = Math.max(240_000, Math.round((Number(config.maxHours) || 0.05) * 3600_000) + 300_000)
@@ -113,7 +113,7 @@ async function trainCycle({ config }) {
   updateStatus({ training: 'training', lastError: null, trainingStartedAt: startedAt, lastRound: round, lastExploration: plan })
   log(`train round ${round} start (init=${plan.explore ? (plan.initFrom || active.checkpoint) : active.version}, blocks=${plan.maxTrainBlocks}, epochs=${plan.epochs}, lr=${plan.lr}, hours=${config.maxHours}, consecutiveRejects=${rejects})`)
   const res = await runTrainer({ round, active, config, plan })
-  const gate = gateCandidate(res, config, active)
+  const gate = { ...gateCandidate(res, config, active), bias: res.bias || null, calibration: res.calibration || null, activeBaseline: res.activeBaseline || null }
   const candidateVersion = res.version || `one-r${round}`
   const roundRecord = { round, at: new Date().toISOString(), accepted: false, candidateVersion, versionBefore: active.version, versionAfter: active.version, activeVersion: active.version, parentVersion: active.version, metrics: { overallAcc: res.overallAcc, highConfAcc: res.highConfAcc, highConfSamples: res.highConfSamples, netMean: res.netMean, samples: res.testSamples }, baselines: res.baselines || {}, gate, elapsedSec: res.elapsedSec, split: res.split || null, exploration: plan, bias: res.bias || null, calibration: res.calibration || null, reportPath: res.reportPath || null, checkpointPath: res.checkpointPath || null, logs: res.logs || null, error: res.error || null }
   let promoted = false; let deployResult = null
@@ -122,7 +122,14 @@ async function trainCycle({ config }) {
     copyFileSync(res.checkpointPath, dest)
     const candidate = { ...active, version: candidateVersion, checkpoint: dest, parent: active.version, parentCheckpoint: active.checkpoint, initial: false, activatedAt: new Date().toISOString(), metrics: { overallAcc: res.overallAcc, netMean: res.netMean, highConfAcc: res.highConfAcc, highConfCoverage: res.highConfCoverage, highConfSamples: res.highConfSamples, samples: res.testSamples }, threshold: res.threshold ?? active.threshold, architecture: 'FullMarketNetV3 ALL (434=361+73) + cross-asset attention', profiles: ['4h', '8h', '12h', '24h'], round, gate }
     writeJsonAtomic(paths.active, candidate)
-    candidate.previousActive = { version: active.version, checkpoint: active.checkpoint, metrics: active.metrics || null, threshold: active.threshold ?? null, architecture: active.architecture ?? null, profiles: active.profiles ?? null }
+    // Store previous active's SAME-WINDOW metrics when available (from
+    // --compare-from); rollback monitor compares against these, not against the
+    // old fixed/previous holdout window. Existing r5→r4 previousActive keeps
+    // its old metrics (no same-window baseline was recorded for r4 then).
+    const prevMetrics = res.activeBaseline && !res.activeBaseline.error
+      ? { overallAcc: res.activeBaseline.overallAcc, highConfAcc: res.activeBaseline.highConfAcc, highConfSamples: res.activeBaseline.highConfSamples, netMean: res.activeBaseline.netMean, samples: res.activeBaseline.samples, basis: 'same_test_window' }
+      : (active.metrics || null)
+    candidate.previousActive = { version: active.version, checkpoint: active.checkpoint, metrics: prevMetrics, threshold: active.threshold ?? null, architecture: active.architecture ?? null, profiles: active.profiles ?? null }
     writeJsonAtomic(paths.active, candidate)
     deployResult = await deployOneCandidate({ candidate, res, config })
     promoted = true

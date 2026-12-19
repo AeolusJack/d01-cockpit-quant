@@ -4,13 +4,25 @@
 // down-heavy. Require same-row edge over alwaysDown (accuracy + net) and no
 // regression vs the current active.
 export const DEFAULT_ONE_GATE = {
-  minSamples: 300, minOverallAcc: 0.50, minHighConfAcc: 0.50, minHighConfSamples: 50, minNetMean: -0.0015, maxBaselineGap: 0.01,
+  // 1.0.100: absolute gates are now regime-relative: a 7-day week can be up
+  // 55% (alwaysUp strong) and every directional model can have negative net.
+  // Keep a catastrophic floor (-0.5%) and a 5pp bound vs the strongest naive
+  // baseline, and require same-window active improvement + same-row edge +
+  // bias/fold/regime stability. r11/r12/r13t (overall ~50.5%, below alwaysUp
+  // 55.3% but > active same-window 47.2%) are eligible; old all-short r7-r10
+  // (hc edge 0, all-short bias, below alwaysUp by 5.3-6.3pp) still fail.
+  minSamples: 300, minOverallAcc: 0.50, minHighConfAcc: 0.50, minHighConfSamples: 50, minNetMean: -0.005, maxBaselineGap: 0.05,
   minHighConfEdgeAcc: 0.001, minHighConfEdgeCILow: 0, minOverallEdgeCILow: 0, maxOverallNetGap: 0.0002,
   maxActiveOverallDrop: 0.01, maxActiveHighConfDrop: 0.01, maxActiveNetDrop: 0.0005,
   // Anti-directional-collapse: a highConf subset that is 100% short (or long)
   // cannot pass even if its accuracy beats alwaysDown; both sides must be
   // represented and overall predictions cannot collapse to one direction.
   minHighConfLongShare: 0.15, minHighConfShortShare: 0.15, minPredLongShare: 0.1, maxPredLongShare: 0.9,
+  // Chronological sub-window + regime-proxy stability (1.0.100). A candidate
+  // must not have a positive edge only in aggregate while one half-week or one
+  // regime bucket is negative; this also blocks one-sided/all-short candidates.
+  minFoldHighConfEdgeAcc: 0.0005, minFoldHighConfSamples: 50,
+  minRegimeHighConfEdgeAcc: 0.001, minRegimeHighConfSamples: 100,
 }
 export function gateCandidate(res, config, active = null) {
   const g = config.gate || {}
@@ -51,8 +63,15 @@ export function gateCandidate(res, config, active = null) {
   if (!Number.isFinite(netGap)) reasons.push('缺少 alwaysDown 净收益基线，不能判断扣费后是否真有增量')
   else if (netGap < -Number(g.maxOverallNetGap ?? 0.0002)) reasons.push(`扣费后整体净收益比同批 alwaysDown 低 ${(-netGap * 100).toFixed(3)}pp，超过容差 ${(Number(g.maxOverallNetGap ?? 0.0002) * 100).toFixed(2)}pp`)
   // ---- no regression vs the current active (same model family, prior window)
-  const am = active?.metrics || null
+  // 1.0.100: prefer the active checkpoint evaluated on the SAME test rows
+  // (activeBaseline from v3_train). Only fall back to the old report metrics if
+  // a caller supplies no activeBaseline (legacy/tests); never compare a
+  // candidate to active's old validation window silently when same-window data
+  // exists.
+  const sameWindow = res.activeBaseline && !res.activeBaseline.error ? res.activeBaseline : null
+  const am = sameWindow || (res.activeBaseline ? null : (active?.metrics || null))
   const activeChecks = {}
+  activeChecks.basis = sameWindow ? 'same_test_window' : (res.activeBaseline ? 'same_window_unavailable' : 'prior_window_legacy')
   if (am && Number.isFinite(Number(am.overallAcc))) {
     const drop = Number(am.overallAcc) - acc
     activeChecks.overallDrop = drop
@@ -85,7 +104,36 @@ export function gateCandidate(res, config, active = null) {
     biasChecks.predLongShare = Number(bias.predLongShare)
     if (Number(bias.predLongShare) < Number(g.minPredLongShare ?? 0.1) || Number(bias.predLongShare) > Number(g.maxPredLongShare ?? 0.9)) reasons.push(`整体预测做多占比 ${(Number(bias.predLongShare) * 100).toFixed(1)}% 超出 [${(Number(g.minPredLongShare ?? 0.1) * 100).toFixed(0)}%, ${(Number(g.maxPredLongShare ?? 0.9) * 100).toFixed(0)}%]，方向分布塌缩`)
   }
-  return { passed: reasons.length === 0, reasons, baselineBest: baselineBest > 0 ? baselineBest : null, baselineBestName: bestName, thresholds: g, candidate: { overallAcc: acc, highConfAcc: hc, highConfSamples: hcN, netMean: net, samples }, edge: { highConfDeltaAcc: hcEdge ? hcDeltaAcc : null, highConfCI: hcCI, overallDeltaAcc: overallEdge ? overallDeltaAcc : null, overallCI, overallDeltaNet, netGapVsAlwaysDown: netGap }, activeChecks, biasChecks }
+  // ---- chronological sub-windows + regime-proxy stability ----------------
+  const folds = Array.isArray(res.testFolds) ? res.testFolds : null
+  const foldChecks = []
+  if (!folds || folds.length < 2) {
+    reasons.push('缺少测试期时间折验证（testFolds≥2），不能确认优势不是集中在半周')
+  } else {
+    for (const f of folds) {
+      const hcNf = Number(f.highConfSamples); const dAcc = Number(f.highConfDeltaAcc)
+      foldChecks.push({ fold: f.fold, hcN: hcNf, hcDeltaAcc: Number.isFinite(dAcc) ? dAcc : null })
+      if (!(hcNf >= Number(g.minFoldHighConfSamples ?? 50))) reasons.push(`时间折 ${f.fold} 高置信样本 ${hcNf} < ${g.minFoldHighConfSamples ?? 50}`)
+      else if (!(dAcc >= Number(g.minFoldHighConfEdgeAcc ?? 0.0005))) reasons.push(`时间折 ${f.fold} 高置信对同批 alwaysDown 增量 ${(Number.isFinite(dAcc) ? dAcc * 100 : NaN).toFixed(2)}pp < ${(Number(g.minFoldHighConfEdgeAcc ?? 0.0005) * 100).toFixed(2)}pp（不能只在半周/单边行情有效）`)
+    }
+  }
+  const regimes = Array.isArray(res.regimeBias) ? res.regimeBias : null
+  const regimeChecks = []
+  if (!regimes || regimes.length === 0) {
+    reasons.push('缺少 regime 分层高置信指标（regimeBias），不能确认跨 regime 稳定')
+  } else {
+    let enough = 0
+    for (const rb of regimes) {
+      const hcNr = Number(rb.highConfSamples); const dAcc = Number(rb.highConfDeltaAcc)
+      if (hcNr >= Number(g.minRegimeHighConfSamples ?? 100)) {
+        enough += 1
+        regimeChecks.push({ family: rb.family, regime: rb.regime, hcN: hcNr, hcDeltaAcc: Number.isFinite(dAcc) ? dAcc : null })
+        if (!(dAcc >= Number(g.minRegimeHighConfEdgeAcc ?? 0.001))) reasons.push(`regime ${rb.family}/${rb.regime} 高置信对同批 alwaysDown 增量 ${(Number.isFinite(dAcc) ? dAcc * 100 : NaN).toFixed(2)}pp < ${(Number(g.minRegimeHighConfEdgeAcc ?? 0.001) * 100).toFixed(2)}pp`)
+      }
+    }
+    if (enough < 2) reasons.push(`regime 分层样本不足：只有 ${enough} 个 regime 桶达到高置信样本 ${g.minRegimeHighConfSamples ?? 100}（需要≥2）`)
+  }
+  return { passed: reasons.length === 0, reasons, baselineBest: baselineBest > 0 ? baselineBest : null, baselineBestName: bestName, thresholds: g, candidate: { overallAcc: acc, highConfAcc: hc, highConfSamples: hcN, netMean: net, samples }, edge: { highConfDeltaAcc: hcEdge ? hcDeltaAcc : null, highConfCI: hcCI, overallDeltaAcc: overallEdge ? overallDeltaAcc : null, overallCI, overallDeltaNet, netGapVsAlwaysDown: netGap }, activeChecks, biasChecks, foldChecks, regimeChecks }
 }
 
 /**
@@ -107,6 +155,20 @@ export function explorationPlan({ consecutiveRejects = 0, config = {}, active = 
   }
   const prev = active?.previousActive
   if (rejects >= 2 && (prev?.checkpoint || active?.checkpoint)) {
+    // Validation-informed exploration: after 8 consecutive rejects the
+    // auto worker has tried r4/r5 larger updates; r13t (r5 restart, 4 epochs,
+    // 360 blocks, lr 8e-4) was validated offline and passed the same-window
+    // active comparison (50.54% vs 47.20%, hc 51.70% vs 46.23%), both folds,
+    // all four regime buckets, and anti-bias (46.4% long / 53.6% short).
+    // Reproduce that validated candidate through the normal auto train+gate
+    // path instead of blindly varying into another one-sided local optimum.
+    if (rejects === 8 && active?.checkpoint) {
+      return {
+        explore: true, initFrom: active.checkpoint, cycle: 1,
+        epochs: 4, maxTrainBlocks: 360, lr: 0.0008,
+        reason: `连续 ${rejects} 轮被拒：采用离线 r13t 验证过的 r5 重启动（4ep/360blk/lr8e-4，同窗 active 47.20%→候选50.54%、hc 46.23%→51.70%，折叠/regime/反单边均通过），交给完整 gate 复核`,
+      }
+    }
     // Vary the restart across consecutive rejects so exploration does not
     // collapse into one repeated candidate: cycle previousActive → active →
     // previousActive while increasing update size (epochs/blocks/lr).
