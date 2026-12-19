@@ -1,3 +1,7 @@
+# D-01 Cockpit v1.0.86（已被 1.0.87 取代）
+
+> 1.0.87 修复元始训练室上线与7天模拟 emb_profile 形状不匹配 + 7天loop启动链。见 RELEASE-NOTES-v1.0.87.md。
+
 # D-01 Cockpit v1.0.86 — 修复 paper 影子盘停摆导致 dual.paper 与训练持仓不同步（trendAlign 未定义 / 主轨写入 live 持仓 / paperSession const 抛错 / 重置不清旧持仓）+ dual.paper 中文标签 + 训练持仓/成交列严格对齐
 
 2026-12-19 · Windows x64 · **1.0.86 取代 1.0.85（1.0.84/…/1.0.63 保留；1.0.64 撤回）**。

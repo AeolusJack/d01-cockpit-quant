@@ -105,6 +105,12 @@ export function pythonCandidates(env = process.env) {
     join(HARNESS_ROOT, '.venv', 'bin', 'python'),
     join(homedir(), 'deepseek-harness', '.venv', 'Scripts', 'python.exe'),
     join(homedir(), 'deepseek-harness', '.venv', 'bin', 'python'),
+    // Installed desktop app: HARNESS_ROOT is the app runtime, so add the
+    // harness venv (torch) and DSH runtime python explicitly; otherwise
+    // findPython falls back to bare 'python' (not on PATH) and live.py dies
+    // silently when started from the 元始训练室 button.
+    join('C:\\deepseek-harness', '.venv', 'Scripts', 'python.exe'),
+    join(homedir(), '.dsh', 'dsh-runtimes', 'dsh-primary-runtime', 'dependencies', 'python', 'python.exe'),
   ].map(value => String(value ?? '').trim()).filter(Boolean)
   return [...new Set(list)]
 }
@@ -779,11 +785,23 @@ export function resolveLiveScript({ env = process.env, repo = REPO_ROOT } = {}) 
   if (override) return resolve(override)
   const trainer = resolveTrainer({ env, repo })
   const candidates = []
-  if (trainer) candidates.push(join(dirname(trainer), 'live.py'))
-  if (env?.YUANSHI_REPO) candidates.push(join(env.YUANSHI_REPO, 'tools', 'yuanshi_macro', 'live.py'))
+  // Prefer the fullmarket live loop (FullMarketNet/FullMarketNetV3). The
+  // generic tools/yuanshi_macro/live.py is the legacy macro CNN CLI with
+  // `{run,status,smoke}` subcommands and rejects --loop/--ckpt/--data-dir.
+  if (trainer) {
+    candidates.push(join(dirname(trainer), 'fullmarket', 'live.py'))
+    candidates.push(join(dirname(trainer), 'live.py'))
+  }
+  if (env?.YUANSHI_REPO) {
+    candidates.push(join(env.YUANSHI_REPO, 'tools', 'yuanshi_macro', 'fullmarket', 'live.py'))
+    candidates.push(join(env.YUANSHI_REPO, 'tools', 'yuanshi_macro', 'live.py'))
+  }
   candidates.push(
+    join(repo, 'tools', 'yuanshi_macro', 'fullmarket', 'live.py'),
     join(repo, 'tools', 'yuanshi_macro', 'live.py'),
+    join(repo, '..', 'Project-YUANSHI', 'tools', 'yuanshi_macro', 'fullmarket', 'live.py'),
     join(repo, '..', 'Project-YUANSHI', 'tools', 'yuanshi_macro', 'live.py'),
+    join(repo, '..', '..', 'Project-YUANSHI', 'tools', 'yuanshi_macro', 'fullmarket', 'live.py'),
     join(repo, '..', '..', 'Project-YUANSHI', 'tools', 'yuanshi_macro', 'live.py'),
   )
   for (const candidate of candidates) {
@@ -792,17 +810,16 @@ export function resolveLiveScript({ env = process.env, repo = REPO_ROOT } = {}) 
   return null
 }
 
-/** live.py `run` argv (only documented flags). */
-export function liveRunArgs(stateRoot, { days = 7, interval = 30, warmupDays = 14, evolveEvery = 24, minExperience = 24, device = 'cuda' } = {}) {
-  return [
-    '--state-dir', stateRoot,
-    '--days', String(clampDays(days)),
-    '--interval', String(interval),
-    '--warmup-days', String(warmupDays),
-    '--evolve-every', String(evolveEvery),
-    '--min-experience', String(minExperience),
-    '--device', String(device || 'cuda'),
-  ]
+/** live.py `run` argv (only documented flags of fullmarket/live.py). */
+export function liveRunArgs(stateRoot, { days = 7, interval = 30, device = 'auto', ckpt = null, dataDir = null, refreshCmd = '', threshold = null, profiles = null, grace = 180 } = {}) {
+  const out = ['--loop', '--state-dir', stateRoot]
+  if (ckpt) out.push('--ckpt', String(ckpt))
+  if (dataDir) out.push('--data-dir', String(dataDir))
+  if (refreshCmd) out.push('--refresh-cmd', String(refreshCmd))
+  if (threshold !== null && threshold !== undefined && Number.isFinite(Number(threshold))) out.push('--threshold', String(threshold))
+  if (profiles) out.push('--profiles', String(profiles))
+  out.push('--days', String(clampDays(days)), '--interval', String(interval), '--grace', String(grace), '--device', String(device || 'auto'))
+  return out
 }
 
 function liveRuntime(paths) {
@@ -810,6 +827,16 @@ function liveRuntime(paths) {
   const status = readJsonTolerant(paths.liveStatus, 0).value
   const pid = parsePid(run?.pid) ?? parsePid(status?.pid) ?? null
   return { run: run && typeof run === 'object' ? run : null, status: status && typeof status === 'object' ? status : null, pid, alive: pid !== null && isPidAlive(pid) }
+}
+
+// A live.py process can stay alive while its status.json is in error state
+// (e.g. a checkpoint/model-profile mismatch on a due-profile subset). Treat
+// that as stale for deploy/start: stop it and respawn, otherwise pressing
+// “上线 / 启动 7 天模拟盘” would keep returning already_running with the old error.
+function liveErrored(rt) {
+  const st = rt?.status
+  if (!st || typeof st !== 'object') return false
+  return st.state === 'error' || st.ok === false || st.running === false
 }
 
 function liveSnapshot(paths, rt) {
@@ -1061,9 +1088,13 @@ export async function deployMacro(options = {}) {
   writeJsonAtomic(paths.deploy, deploy)
   const liveScript = resolveLiveScript({ env })
   const rt = liveRuntime(paths)
-  if (rt.alive) {
+  if (rt.alive && !liveErrored(rt)) {
     // Manual deploy/rollback never restarts a running loop: same pid, same args.
     return { ok: true, ...base, already_running: true, pid: rt.pid, live: liveSnapshot(paths, rt), liveScript: liveScript ?? null }
+  }
+  if (rt.alive && liveErrored(rt)) {
+    // stale error loop: stop and respawn with the deployed checkpoint
+    try { await stopLiveMacro({ stateRoot, env, waitMs: 1500 }) } catch { /* best effort */ }
   }
   if (options.startLive === false) {
     return { ok: true, ...base, already_running: false, pid: null, live: null, liveScript: liveScript ?? null }
@@ -1131,7 +1162,11 @@ export async function startLiveMacro(options = {}) {
   const days = clampDays(options.days ?? deploy.days ?? 7)
   const rt = liveRuntime(paths)
   if (rt.alive) {
-    return { ok: true, already_running: true, pid: rt.pid, live: liveSnapshot(paths, rt), liveScript: resolveLiveScript({ env }) ?? null, stateRoot, macroDir: paths.macroDir }
+    if (!liveErrored(rt)) {
+      return { ok: true, already_running: true, pid: rt.pid, live: liveSnapshot(paths, rt), liveScript: resolveLiveScript({ env }) ?? null, stateRoot, macroDir: paths.macroDir }
+    }
+    // alive but in error state: stop stale loop, then respawn below
+    try { await stopLiveMacro({ stateRoot, env, waitMs: 1500 }) } catch { /* best effort */ }
   }
   const liveScript = options.liveScript ? resolve(String(options.liveScript)) : resolveLiveScript({ env })
   if (!liveScript || !existsSync(liveScript)) {
@@ -1141,8 +1176,22 @@ export async function startLiveMacro(options = {}) {
     }
   }
   const python = options.python ? String(options.python) : findPython(env)
-  const device = options.device ? String(options.device) : 'cuda'
-  const args = liveRunArgs(stateRoot, { days, device })
+  const device = options.device ? String(options.device) : String(deploy.device || 'auto')
+  // Build the REAL live.py argv from deploy.json. Previously only generic
+  // --days/--interval/--warmup-days flags were passed (no --loop/--ckpt/
+  // --data-dir/--refresh-cmd, and flags live.py does not even accept), so
+  // starting from 元始训练室 spawned a no-op/error loop with bare `python`.
+  const ckpt = options.ckpt ?? deploy.ckptPath ?? deploy.modelPath ?? null
+  const dataDir = options.dataDir ?? deploy.dataDir ?? env?.D01_FULLMARKET_LIVE_DIR ?? join('C:\\deepseek-harness', 'fullmarket-live-data')
+  const threshold = options.threshold ?? deploy.threshold ?? null
+  const grace = Number(options.grace ?? deploy.graceSec ?? 180) || 180
+  const refreshScript = join(dirname(liveScript), 'refresh.py')
+  const seedDir = join(dirname(String(dataDir)), 'fullmarket-data')
+  const autoRefreshCmd = (existsSync(refreshScript) && existsSync(seedDir))
+    ? `"${python}" "${refreshScript}" --once --out-dir "${dataDir}" --seed-dir "${seedDir}" --json`
+    : ''
+  const refreshCmd = String(options.refreshCmd ?? deploy.refreshCmd ?? '').trim() || autoRefreshCmd
+  const args = liveRunArgs(stateRoot, { days, device, ckpt, dataDir, refreshCmd, threshold, grace })
   try { mkdirSync(paths.liveDir, { recursive: true }) } catch { /* ignore */ }
   try { if (existsSync(paths.liveStopFlag)) unlinkSync(paths.liveStopFlag) } catch { /* ignore */ }
   const proxyAvailable = await localProxyAvailable()
