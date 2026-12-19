@@ -568,3 +568,11 @@ YUANSHI 的早期核心设计强调：先建立可验证的证据链，再谈预
 4. 仓库代码与状态：`packages/d01-quant/quant/{engine,ensemble,trend-align,classic-evolve}.js`、`packages/d01-quant/quant/world/{strategy-evolve,candidate-evaluation}.js`、`scripts/{self-evolve,one-core,one-evolve,yuanshi-one}.mjs`、`packages/d01-quant/index.js`、`packages/d01-quant/client.js`、`packages/cockpit/client.js`。
 5. 运行状态：`C:\Users\peng\.dsh\d01-quant\state\` 下 `config.json`、`self-evolve.json`、`classic-evolve.json`、`strategy-candidates.json`、`strategy-traces.json`、`yuanxi/one/*`、`last-snapshot.json`（2026-12-19 20:20 本地快照）。
 6. 截图：`docs/demo/61-macro-direction-calibrated.png`、`62-self-evolution-trace.png`、`63-self-evolution-classic-verified.png`、`64-self-evolution-classic-champion.png`。
+
+## 8. 后续（自动）：r15 再次通过全部门控并上线
+
+r14 上线后 worker 正常继续训练：**r15 `ys-macro-one-r15-20261219-143158` 再次通过同一套门控**（active=r15，parent=r14；previousActive r14 同窗指标 50.54%/51.70%/−0.4132%）。
+
+- r15：overall **50.66%**、hc **51.32%@2,611**、net −0.4136%；同窗 active r14：overall −0.13pp（候选差 0.13pp）、hc +0.38pp、net +0.0004pp（均在容差内，gate 通过）；highConf vs alwaysDown Δacc **+7.62pp** CI[+5.32,+10.15]、Δnet +0.109pp；高置信 **多 38.6%（1,009）/ 空 61.4%（1,602）**；predLong 43.6%；多 acc 59.86%、空 acc 45.94%；Platt a=.7,b=.05；Brier .25274→.25013、ECE .07506→.05597；F1 +3.13pp / F2 +11.74pp；trendUp +8.19/trendDown +5.02/volHigh +5.10/volLow +8.22pp。
+- 当前 active/deploy = **r15**；live forecasts 全为 r15，valid 70=35 多+35 空；previousActive=r14 同窗；rollback monitor collecting（r15 outcomes 未到）；worker 继续按 30 分钟/触发训练，连续被拒=0，后续若通过仍会继续晋级并保留 previousActive 回滚。
+- r14 仍是 r15 的 parent（回滚目标），r14 的 r13t 重启动/同窗对比/时间折/regime/校准结论全部保留；本版最终交付以 r15 为 active。

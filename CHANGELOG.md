@@ -5,6 +5,7 @@
 - **r13 被拒**：r4 探索 4ep/400blk/lr9e-4，overall 52.53/hc 56.59 更高，但高置信多 92.9%/空 7.1%、F1 −2.63pp → 反单边+时间折拦下；说明不是为 accuracy 放水。
 - **修复 champion 被挤出**：贡献候选爆发使 60 行上限挤掉 classic champion → consistency/rollback no_champion；saveCandidates 永久 pin champion/eligible；从 robustness snapshot 重建 cand_b382…（artifactHash 0aa28e76…），一致性恢复 ok；classic holding/weak-evidence。
 - 选择：Platt 校准（validation-only）先验修正；r5 验证过的重启动替代不可信的 scratch retrain；高置信双侧≥15% 表示配额替代改 top20 定义；full scratch retrain/class-prior loss/长 regime 仍待。
+- **后续 r15 再次通过并上线**：active=r15 ys-macro-one-r15-20261219-143158（parent r14）；overall 50.66%、hc 51.32%@2611、net −0.4136%；高置信多 38.6%/空 61.4%；Platt a=.7,b=.05；F1+3.13/F2+11.74pp；regime +5.02~+8.22pp；previousActive=r14 同窗可回滚。
 - 测试 JS 754/753/1(Windows symlink skip)/0、Python 9；资产 exe 116,284,793 / 96A0EB70…1C3F；blockmap 122,039；桌面/下载 1.0.100；完整见 docs/RELEASE-NOTES-v1.0.100.md。
 
 # 1.0.99

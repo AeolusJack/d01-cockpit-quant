@@ -60,3 +60,11 @@
 - 当前：app PID 42388 / CDP 9376；ONE worker PID 13864（已安装 runtime）；active/deploy `ys-macro-one-r14-20261219-142328`；live forecasts r14，valid 70=35/35；consistency ok/issues 0（classic champion 恢复、ONE active=deploy=r14、runtime 9 脚本）；classic holding/weak evidence、ONE collecting（r14 outcomes 未到）；health ok、tickError null。
 - 未被本版"解决"、只能等数据/后续成本评估的：r14 上线后的 4h/8h/12h/24h 到期 outcomes（rollback monitor 会跟踪）；full scratch retrain 的成本/收益；class-prior loss 训练目标（本轮选择 Platt 校准）；更长 regime 样本。
 - 纠正上一版说明：r11 与 alwaysUp 差 **5.15pp**、r12 差 **4.75pp**（不是 3.15/2.59）；1.0.99 记录已修正。
+
+## 8. 后续（自动）：r15 再次通过全部门控并上线
+
+r14 上线后 worker 正常继续训练：**r15 `ys-macro-one-r15-20261219-143158` 再次通过同一套门控**（active=r15，parent=r14；previousActive r14 同窗指标 50.54%/51.70%/−0.4132%）。
+
+- r15：overall **50.66%**、hc **51.32%@2,611**、net −0.4136%；同窗 active r14：overall −0.13pp（候选差 0.13pp）、hc +0.38pp、net +0.0004pp（均在容差内，gate 通过）；highConf vs alwaysDown Δacc **+7.62pp** CI[+5.32,+10.15]、Δnet +0.109pp；高置信 **多 38.6%（1,009）/ 空 61.4%（1,602）**；predLong 43.6%；多 acc 59.86%、空 acc 45.94%；Platt a=.7,b=.05；Brier .25274→.25013、ECE .07506→.05597；F1 +3.13pp / F2 +11.74pp；trendUp +8.19/trendDown +5.02/volHigh +5.10/volLow +8.22pp。
+- 当前 active/deploy = **r15**；live forecasts 全为 r15，valid 70=35 多+35 空；previousActive=r14 同窗；rollback monitor collecting（r15 outcomes 未到）；worker 继续按 30 分钟/触发训练，连续被拒=0，后续若通过仍会继续晋级并保留 previousActive 回滚。
+- r14 仍是 r15 的 parent（回滚目标），r14 的 r13t 重启动/同窗对比/时间折/regime/校准结论全部保留；本版最终交付以 r15 为 active。
