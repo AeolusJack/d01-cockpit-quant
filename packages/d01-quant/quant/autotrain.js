@@ -161,16 +161,19 @@ export function recordAutotrain({ equity, closed = [], trades = [], openPosition
     label: position.label ?? null,
     side: position.side ?? null,
     entry: num(position.entry),
-    price: num(position.price),
+    price: num(position.price ?? position.lastPrice ?? position.entry),
     qty: num(position.qty),
     notional: num(position.notional),
-    unrealised: num(position.unrealised),
-    unrealisedPct: num(position.unrealisedPct),
+    // paper ledger's position.unrealised is often a stale 0 between marks;
+    // compute from lastPrice so 训练持仓 shows real floating PnL, not +0.00.
+    unrealised: num((num(position.lastPrice ?? position.price, num(position.entry)) - num(position.entry)) * num(position.qty) * (position.side === 'short' ? -1 : 1)),
+    unrealisedPct: num(position.entry > 0 ? (((num(position.lastPrice ?? position.price, num(position.entry)) - num(position.entry)) / num(position.entry)) * (position.side === 'short' ? -100 : 100)) : 0),
     stop: num(position.stop),
-    takeProfit: num(position.takeProfit),
+    takeProfit: num(position.takeProfit ?? position.target1 ?? position.targets?.[0]),
     liquidation: num(position.liquidation),
     leverage: num(position.leverage),
     openedAt: position.openedAt ?? null,
+    source: position.source ?? 'paper',
   }))
   for (const trade of (Array.isArray(closed) ? closed : [])) {
     state.journal = [...(state.journal ?? []), {

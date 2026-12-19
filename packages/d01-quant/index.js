@@ -1007,7 +1007,16 @@ export function apply(ctx) {
       return { sectors }
     })
     endpoint('world/override', async () => loadWorldOverride())
-    endpoint('autotrain/status', async () => { const state = autotrainStatus(); return { ...state, progress: progressOf(state, loadState().equity), evolution: classicEvolutionStatus() } })
+    endpoint('autotrain/status', async () => {
+      const state = autotrainStatus()
+      const cfg = loadConfig()
+      const dual = dualEnabled(cfg)
+      // Auto-train is the paper training track: in dual mode its equity/positions
+      // are the paper shadow ledger (paper-parallel.json), not the live primary.
+      const trainingEquity = dual ? Number(loadState('paper').equity ?? 0) : Number(loadState().equity ?? 0)
+      const trainingSource = dual ? 'paper-shadow' : (cfg.trading?.mode === 'paper' ? 'paper' : 'live')
+      return { ...state, trainingSource, trainingEquity, progress: progressOf(state, trainingEquity), evolution: classicEvolutionStatus() }
+    })
     endpoint('evolution/classic', async () => classicEvolutionStatus())
     endpoint('autotrain/start', async (url, req) => {
       const body = await readJson(req)

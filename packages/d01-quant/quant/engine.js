@@ -899,7 +899,7 @@ export async function runPaperShadowTick({ instruments = [], config = loadConfig
       saveReview(review, 'paper')
     } catch { /* best effort */ }
   }
-  return { ran: true, key: 'paper', opened, closed: events.length, events, positionCount: Object.keys(current.positions ?? {}).length, equity: summary.equity, stopped, blockAll, entryThreshold }
+  return { ran: true, key: 'paper', opened, closed: events.length, events, positions: Object.values(current.positions ?? {}), positionCount: Object.keys(current.positions ?? {}).length, equity: summary.equity, stopped, blockAll, entryThreshold }
 }
 
 /**
@@ -1600,13 +1600,15 @@ async function buildSnapshot({ tick = false } = {}) {
       })
       if (shadow?.ran) {
         lastPaperShadowAt = Date.now()
-        // Classic-strategy learning accumulates from BOTH tracks: journal the
-        // paper shadow's closed trades too (source 'paper'), without touching
-        // the primary openPositions/equity snapshot.
+        // Auto-train's "训练持仓" IS the paper shadow: update it on EVERY shadow
+        // tick (even without closes), with shadow equity/positions. Journal
+        // shadow closes as source 'paper' so classic evolution learns from both
+        // tracks; the primary live call earlier only records live closes.
         try {
-          if (Array.isArray(shadow.events) && shadow.events.length) {
-            recordAutotrain({ equity: current.equity, closed: shadow.events, trades: current.trades ?? [], openPositions: Object.values(current.positions ?? {}), source: 'paper' })
-          }
+          recordAutotrain({
+            equity: shadow.equity, closed: shadow.events ?? [], trades: current.trades ?? [],
+            openPositions: shadow.positions ?? Object.values(current.positions ?? {}), source: 'paper',
+          })
         } catch { /* best effort */ }
       }
     } catch (error) {

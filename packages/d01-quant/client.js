@@ -6230,6 +6230,7 @@ function TacticalPanel({ state, t, compact = false }) {
         return () => { stop = true; clearInterval(timer) }
       }, [])
       const livePositions = state?.snapshot?.stats?.book?.positions ?? state?.snapshot?.openPositions ?? []
+      const shadowTraining = train?.trainingSource === 'paper-shadow'
       const positions = sessionRunning ? (train?.openPositions ?? []) : livePositions
       const liveFor = position => livePositions.find(item => item.key === position.key)
         ?? livePositions.find(item => String(item.key).replace(/USDT$/, '') === String(position.key).replace(/USDT$/, ''))
@@ -6245,12 +6246,14 @@ function TacticalPanel({ state, t, compact = false }) {
         h(AccountCard, { state, t }),
         h(Section, { title: '训练盘面', hint: '与运行台共用同一份快照：判定“做多/做空”才会开仓，“临近”表示在等趋势' },
           h(TacticalPanel, { state, t, compact: true })),
-        h(Section, { title: '训练持仓', hint: `当前 ${positions.length} 笔；现价、止损、止盈、浮动盈亏实时刷新` },
+        h(Section, { title: '训练持仓', hint: `当前 ${positions.length} 笔；${shadowTraining ? '影子/模拟训练持仓 = 运行台双轨里的 paper shadow 同一批仓（paper-parallel 账本），不是 live 主轨仓位' : '训练模拟盘持仓'}；现价、止损、止盈、浮动盈亏实时刷新` },
           positions.length ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 3, fontSize: 9 } },
             h('div', { style: { display: 'grid', gridTemplateColumns: '1.1fr 34px 78px 66px 80px 80px 78px 92px 1.2fr', gap: 6, color: MUTED, fontSize: 8, padding: '0 4px' } },
               ['标的', '方向', '开仓价', '数量', '止损', '止盈', '现价', '浮动盈亏', '开仓时间'].map(label => h('span', { key: label }, label))),
             positions.map(position => {
-              const live = liveFor(position)
+              // In dual mode these ARE the paper-shadow positions; do NOT overlay
+              // live primary marks/PnL on them (both tracks are independent).
+              const live = shadowTraining ? {} : liveFor(position)
               const pnl = live.unrealised ?? position.unrealised
               const pnlPct = live.unrealisedPct ?? position.unrealisedPct
               return h('div', { key: `${position.key}-${position.openedAt}`, style: { display: 'grid', gridTemplateColumns: '1.1fr 34px 78px 66px 80px 80px 78px 92px 1.2fr', gap: 6, padding: '4px 4px', borderTop: `1px solid ${LINE}`, alignItems: 'center' } },
