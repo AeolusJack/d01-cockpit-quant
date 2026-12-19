@@ -83,13 +83,13 @@ test('calendar surfaces the Two Sessions within 60 days', () => {
   assert.ok(events.some(event => event.name === '中国两会'))
 })
 
-test('small samples create a candidate without touching live weights', () => {
+test('small samples with no weight/tuning change do not create a no-op candidate (1.0.97)', () => {
   const journal = Array.from({ length: 6 }, (_, index) => ({ pnl: 20, strategyIds: ['trend'], regime: 'trendUp', at: `2026-11-3${index}` }))
   const before = strategyProfile().weights.trend
   const result = evolveFromJournal({ journal })
-  assert.equal(result.weights.trend, undefined)
-  assert.equal(result.candidate.status, 'candidate')
-  assert.equal(result.candidate.sample, 6)
+  assert.equal(result.weights?.trend, undefined)
+  assert.equal(result.candidate, undefined, 'no weight and no tuning delta → no candidate')
+  assert.match(String(result.skipped ?? ''), /no-op/)
   assert.equal(strategyProfile().weights.trend, before)
 })
 
