@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
-import { gateCandidate, DEFAULT_ONE_GATE } from '../scripts/one-gate.mjs'
+import { gateCandidate, explorationPlan, DEFAULT_ONE_GATE } from '../scripts/one-gate.mjs'
 
 const read = rel => readFileSync(new URL(rel, import.meta.url), 'utf8')
 const active = { metrics: { overallAcc: 0.526971, netMean: -0.00088502, highConfAcc: 0.532124 } }
@@ -13,6 +13,7 @@ function res(over = {}) {
     baselines: { alwaysDown: { acc: 0.522679, netMean: -0.00084529 } },
     overallEdgeVsAlwaysDown: { delta: { acc: 0.003012, netMean: -0.00008303 }, ci95: { acc: [0.000019, 0.005824], netMean: [-0.00017733, 0.00000647] } },
     highConfEdgeVsAlwaysDown: { delta: { acc: 0, netMean: 0 }, ci95: { acc: [0, 0], netMean: [0, 0] } },
+    bias: { predLongShare: 0.48, highConf: { longCount: 14000, shortCount: 14000, longShare: 0.5, shortShare: 0.5 } },
     ...over,
   }
 }
@@ -53,10 +54,46 @@ test('gate: a candidate with real same-row highConf edge, positive overall edge,
   const regHc = gateCandidate({ ...good, highConfAcc: 0.52 }, cfg, active); assert.equal(regHc.passed, false); assert.ok(regHc.reasons.some(x => /高置信准确率比当前 active/.test(x)))
 })
 
+test('anti-bias gate: a highConf set that is 100% short (or 100% long) is rejected even with good absolute metrics/edges; missing directionBias is rejected', () => {
+  const allShort = res({
+    overallAcc: 0.535, netMean: -0.00075, highConfAcc: 0.552, highConfSamples: 28000,
+    baselines: { alwaysDown: { acc: 0.522679, netMean: -0.00084529 } }, overallEdgeVsAlwaysDown: goodOverall, highConfEdgeVsAlwaysDown: goodHc,
+    bias: { predLongShare: 0.05, highConf: { longCount: 0, shortCount: 28000, longShare: 0, shortShare: 1 } },
+  })
+  const r = gateCandidate(allShort, cfg, active)
+  assert.equal(r.passed, false, 'all-short highConf must never pass')
+  assert.ok(r.reasons.some(x => /高置信做多占比/.test(x)), r.reasons.join('; '))
+  assert.ok(r.reasons.some(x => /整体预测做多占比/.test(x)))
+  const allLong = res({ overallAcc: 0.535, netMean: -0.00075, highConfAcc: 0.552, highConfSamples: 28000, baselines: { alwaysDown: { acc: 0.522679, netMean: -0.00084529 } }, overallEdgeVsAlwaysDown: goodOverall, highConfEdgeVsAlwaysDown: goodHc, bias: { predLongShare: 0.95, highConf: { longCount: 28000, shortCount: 0, longShare: 1, shortShare: 0 } } })
+  assert.equal(gateCandidate(allLong, cfg, active).passed, false)
+  const missing = gateCandidate(res({ bias: null }), cfg, active)
+  assert.equal(missing.passed, false); assert.ok(missing.reasons.some(x => /缺少方向偏置指标/.test(x)))
+})
+
+test('explorationPlan: two consecutive rejects restart from previousActive with larger epochs/blocks/lr; otherwise warm-start stays', () => {
+  const active = { version: 'one-r5', checkpoint: 'r5.pt', previousActive: { version: 'one-r4', checkpoint: 'r4.pt' } }
+  const cfg = { epochs: 1, maxTrainBlocks: 80, lr: 0.0002 }
+  const base = explorationPlan({ consecutiveRejects: 1, config: cfg, active })
+  assert.equal(base.explore, false); assert.equal(base.initFrom, null); assert.equal(base.epochs, 1)
+  const ex = explorationPlan({ consecutiveRejects: 2, config: cfg, active })
+  assert.equal(ex.explore, true); assert.equal(ex.initFrom, 'r4.pt'); assert.equal(ex.epochs, 2); assert.equal(ex.maxTrainBlocks, 160); assert.equal(ex.lr, 0.0004)
+  const capped = explorationPlan({ consecutiveRejects: 9, config: { epochs: 3, maxTrainBlocks: 300, lr: 0.0002 }, active })
+  assert.equal(capped.maxTrainBlocks, 400); assert.equal(capped.epochs, 4)
+  const noPrev = explorationPlan({ consecutiveRejects: 3, config: cfg, active: { version: 'one-r5', checkpoint: 'r5.pt' } })
+  assert.equal(noPrev.explore, true, 'no previous checkpoint → still explore from active with larger update')
+  assert.equal(noPrev.initFrom, 'r5.pt')
+  const varied = explorationPlan({ consecutiveRejects: 6, config: cfg, active })
+  assert.equal(varied.initFrom, 'r5.pt', 'reject 6 cycles restart from active (different from reject 5 previousActive)')
+  assert.notEqual(varied.epochs, ex.epochs)
+})
+
 test('gate wiring: pure module imported by one-evolve/core, active is passed, summary carries overall + highConf edge and split; runtime manifest includes one-gate', () => {
   const worker = read('../scripts/one-evolve.mjs'); const core = read('../scripts/one-core.mjs'); const py = readFileSync('C:/deepseek-harness/repos/Project-YUANSHI/tools/yuanshi_macro/fullmarket/one_train.py', 'utf8')
-  assert.match(worker, /import \{ gateCandidate \} from '\.\/one-gate\.mjs'/); assert.match(worker, /gateCandidate\(res, config, active\)/)
+  assert.match(worker, /import \{ gateCandidate, explorationPlan \} from '\.\/one-gate\.mjs'/); assert.match(worker, /gateCandidate\(res, config, active\)/)
   assert.match(core, /DEFAULT_ONE_GATE/); assert.match(core, /gate: \{ \.\.\.DEFAULT_ONE_GATE \}/)
   assert.match(py, /overallEdgeVsAlwaysDown/); assert.match(py, /highConfEdgeVsAlwaysDown/)
   const build = read('../apps/desktop/build.mjs'); assert.match(build, /one-gate\.mjs/)
+  assert.match(worker, /explorationPlan\(/); assert.match(worker, /consecutiveRejects/)
+  assert.match(worker, /bias: res\.bias \|\| null, calibration: res\.calibration/)
+  assert.match(py, /"bias": r\.get\("directionBias"\)/); assert.match(py, /"calibration": r\.get\("calibration"\)/)
 })

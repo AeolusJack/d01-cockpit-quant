@@ -1,3 +1,10 @@
+# 1.0.99
+
+- **多空偏置主动改善（候选层）**：① validation-only Platt 校准（sigmoid(a*logit(pup)+b)，a=.8/.7,b=.1；report+checkpoint+live_v3 同一校准；raw values 保留）；② 连续≥2轮被拒后探索重启（循环起点 previousActive→active，epochs 2→4、blocks 160→…→400、lr 2×）；③ 反单边门控（高置信多/空各≥15%、predLong 10–90%、缺 bias 拒绝）；④ directionBias 监控（多空份额/各自 acc、Brier/ECE/meanProb）。
+- 自动 r11（探索 r4，2ep/200blk，Platt a=.8,b=.1）：overall 50.14%、hc 53.52%@2,739、net −0.426%；高置信多 71.9%/空28.1%（多acc 57.51/空43.30）；Brier .2544→.2500、ECE .0845→.0532。r12（探索 r5，4ep/360blk，a=.7,b=.1）：overall 50.54%、hc 51.70%@2,555、net −0.413%；多46.4%/空53.6%；Brier .2554→.2500、ECE .0912→.0548。**均被 gate 拒绝**（net<−0.15%、未近 alwaysUp 55.29%、active 跨窗口对比）；**active 仍 r5**，执行腿仍 raw；偏置从"全空"变"双侧"，但收益/基线仍不过关，不强行上线。
+- 测试：one-gate 6（反单边/探索/接线）、Python calibration 3 + split 3 + balance 3、JS 全量 752 tests/751 pass/1 skip/0 fail。runtime 9 脚本；截图 68 仍适用；资产 exe 116,279,768 / EBC11042…E657；blockmap 122,036；桌面/下载 1.0.99；完整见 docs/RELEASE-NOTES-v1.0.99.md。
+- 未完成：同窗口 active 重评（当前跨窗口对比有理论缺陷，但本次拒绝还有 net/alwaysUp 绝对理由）；regime 分层/多窗口；full retrain/class-prior loss/two-sided highConf 配额；偏置 UI 小卡；到期 outcomes。
+
 # 1.0.98
 
 - **修复「有效预测全是做空、做多失效/低置信」**：根因是 1.0.97 把校准视图的 `valid` 保留为 raw valid（raw highConf 全空），而 highConf/方向已被横截面校准覆盖：35 条高置信做多来自 raw 低置信行 → valid:false → 失效/低置信；valid:true 61 条全空。1.0.98 校准视图改回 `valid = cal.high`，新增 `covered`（172 行有原始预测）独立表达覆盖；`macro.validSignals` 改为视图有效数 70；raw* 与 `prep.signals` 执行腿不变。

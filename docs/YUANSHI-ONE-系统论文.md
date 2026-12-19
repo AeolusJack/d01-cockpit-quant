@@ -470,6 +470,23 @@ w_m'        = 1 − w_c'
 
 修复（1.0.98，只改展示/状态语义）：校准视图下 `valid = cal.high`，新增 `covered` 独立表达“有原始预测”（172 全 true）；`macro.validSignals` 从 raw 61 改为视图有效 70；raw* 字段与 `prep.signals` 原样保留。实测 live：valid 70 = 35 多 + 35 空；highConf 70；covered 172；UI 摘要“有效 70 / 共 172”，NVDA 等做多行显示有效，BTC/ETH 等中间做多仍如实“低置信 · 不交易”。执行不变：engine 仍消费 raw highConf（当前全空）；表里 35 条“有效做多”是相对校准的展示/状态口径，不是 raw 多头信号，也不自动进实盘。执行/展示要不要统一，仍等 r4/r5 到期 outcomes 按预注册条件再判——展示 bug 修好了不等于可以顺手把执行切成相对多头。全量 750 tests / 749 pass / 1 skipped / 0 fail。
 
+## 补记（1.0.99）：不等时间自愈，主动校准/重启/反单边
+
+r7–r10 的 7 天滚动窗口逐位相同（overall 49.00%、hc 45.09%、高置信 2,180 全部空、对 alwaysDown 增量 0；alwaysUp 55.29%）——数据变多没有自动消除短偏置：active r5 被拒不变、每轮又从 r5 小步 warm-start、同窗口同数据，复现同一局部最优。1.0.99 按"最优理论"直接动训练/校准/门控：
+
+1. **验证集 Platt 校准**：`p_cal=sigmoid(a·logit(raw_prob_up)+b)` 只在 validation 拟合（a∈[0.45,1.8], b∈[-1.2,1.2], 轻 L2；a=1,b=0 为 identity）；test 不参与拟合。方向/confidence/highConf/同批 edge 用校准后 prob_up，3 类仍 raw；参数写进 report 与 checkpoint，`live_v3` 读同一 a/b 校准，evaluate 与线上推理一致。report 给 raw/calibrated Brier/ECE/meanProb。
+2. **探索重启**：连续 ≥2 轮被拒后不再原地微调——循环起点 previousActive→active→previousActive，逐轮加大 epochs（2→4）、blocks（160→…→400）、lr（2×→…）；仍走全部验证+gate。r11（r4 起、2ep/200blk/lr4e-4）与 r12（r5 起、4ep/360blk/lr8e-4）指标不同，r8–r10 的逐位重复结束。
+3. **反单边门控**：高置信多/空各 ≥15%（全空/全多直接拒，哪怕 accuracy/edge 好看）；整体 predLong∈[10%,90%]；缺失 directionBias 拒绝。保留 alwaysDown 同批 edge、active、minNet、baseline 等全部门槛。
+4. **偏置监控**：directionBias 报告 highConf 多空数量/份额/各自 acc、predLongShare、val/test 实际 up 基准率、Brier/ECE。`one-gate` 6 项测试、Python calibration 3 项 + ONE 6 项通过；JS 全量 752/751/1(Windows symlink skip)/0。
+
+**真实候选（自动 r11/r12，均被 gate 拒绝，active 仍 r5）**：
+- r11：overall 50.14%、hc **53.52%@2,739**、net −0.426%；高置信 **多 71.9% / 空 28.1%**（多 acc 57.51%、空 43.30%）；predLong 41.3% vs test up 55.3%；Platt a=.8,b=.1，Brier .2544→.2500、ECE .0845→.0532。拒于：net<−0.15%、未近 alwaysUp 55.29%（差 3.15pp）、跨窗口 active 对比。
+- r12：overall 50.54%、hc **51.70%@2,555**、net −0.413%；高置信 **多 46.4% / 空 53.6%**（多 acc 58.77%、空 45.58%）；predLong 43.8%；Platt a=.7,b=.1，Brier .2554→.2500、ECE .0912→.0548。拒于：net<−0.15%、未近 alwaysUp（差 2.59pp）、active 跨窗口对比。
+- 结论：**偏置确实改善**（全空→r11 多71.9/空28.1、r12 多46.4/空53.6；Brier/ECE 改善），但候选 overall/hc 仍低于 alwaysUp、扣费 net 仍负，**gate 拒绝正确**；不能为了"偏置好看"上线一个上涨周跑输 alwaysUp、净收益更差的模型。active 仍 r5；执行腿仍 raw（全空）；展示层 1.0.98 的 35 多/35 空校准保持。
+- 下一版待办（已在发布说明列明）：同测试窗口重评 active checkpoint 修正跨窗口对比；regime 分层/多窗口；full retrain/class-prior loss/two-sided highConf 配额；把偏置/校准做成 UI 小卡；等 r5/r11/r12 到期 outcomes。
+
+**不掩盖**：r11/r12 的 ECE/Brier 改善不等于跨 regime 稳定；7 天窗口仍是上涨周；active 可能长期保持 r5（安全行为）；探索只是换起点/步幅，不保证晋级。**改善不是"把门打开"，而是让偏置可见、可校准、可探索、可拒绝；这次候选变好了，但还不够好，所以不让它上线。**
+
 ## 附录 A：术语
 
 - **ONE / YUANSHI-ONE**：当前唯一活跃的元始模型（FullMarketNetV3 ALL），输出方向概率与净收益期望。

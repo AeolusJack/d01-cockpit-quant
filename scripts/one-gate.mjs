@@ -7,6 +7,10 @@ export const DEFAULT_ONE_GATE = {
   minSamples: 300, minOverallAcc: 0.50, minHighConfAcc: 0.50, minHighConfSamples: 50, minNetMean: -0.0015, maxBaselineGap: 0.01,
   minHighConfEdgeAcc: 0.001, minHighConfEdgeCILow: 0, minOverallEdgeCILow: 0, maxOverallNetGap: 0.0002,
   maxActiveOverallDrop: 0.01, maxActiveHighConfDrop: 0.01, maxActiveNetDrop: 0.0005,
+  // Anti-directional-collapse: a highConf subset that is 100% short (or long)
+  // cannot pass even if its accuracy beats alwaysDown; both sides must be
+  // represented and overall predictions cannot collapse to one direction.
+  minHighConfLongShare: 0.15, minHighConfShortShare: 0.15, minPredLongShare: 0.1, maxPredLongShare: 0.9,
 }
 export function gateCandidate(res, config, active = null) {
   const g = config.gate || {}
@@ -64,5 +68,61 @@ export function gateCandidate(res, config, active = null) {
     activeChecks.netDrop = drop
     if (drop > Number(g.maxActiveNetDrop ?? 0.0005)) reasons.push(`扣费净收益比当前 active ${((Number(am.netMean) * 100).toFixed(3))}% 低 ${(drop * 100).toFixed(3)}pp，超过 ${(Number(g.maxActiveNetDrop ?? 0.0005) * 100).toFixed(2)}pp`)
   }
-  return { passed: reasons.length === 0, reasons, baselineBest: baselineBest > 0 ? baselineBest : null, baselineBestName: bestName, thresholds: g, candidate: { overallAcc: acc, highConfAcc: hc, highConfSamples: hcN, netMean: net, samples }, edge: { highConfDeltaAcc: hcEdge ? hcDeltaAcc : null, highConfCI: hcCI, overallDeltaAcc: overallEdge ? overallDeltaAcc : null, overallCI, overallDeltaNet, netGapVsAlwaysDown: netGap }, activeChecks }
+  // ---- direction bias: highConf must contain BOTH long & short ----------------
+  const bias = res.bias ?? null
+  const bh = bias?.highConf ?? null
+  const biasChecks = {}
+  if (!bh || !Number.isFinite(Number(bh.longShare)) || !Number.isFinite(Number(bh.shortShare))) {
+    reasons.push('缺少方向偏置指标（directionBias.highConf），不能确认高置信子集不是单边押注')
+  } else {
+    const minLong = Number(g.minHighConfLongShare ?? 0.15), minShort = Number(g.minHighConfShortShare ?? 0.15)
+    biasChecks.highConfLongShare = Number(bh.longShare); biasChecks.highConfShortShare = Number(bh.shortShare)
+    biasChecks.highConfLongCount = Number(bh.longCount); biasChecks.highConfShortCount = Number(bh.shortCount)
+    if (!(Number(bh.longShare) >= minLong)) reasons.push(`高置信做多占比 ${(Number(bh.longShare) * 100).toFixed(1)}% < ${(minLong * 100).toFixed(0)}%（多 ${bh.longCount} / 空 ${bh.shortCount}）：高置信子集方向单一，不能把全空的选择效应当 edge`)
+    if (!(Number(bh.shortShare) >= minShort)) reasons.push(`高置信做空占比 ${(Number(bh.shortShare) * 100).toFixed(1)}% < ${(minShort * 100).toFixed(0)}%（多 ${bh.longCount} / 空 ${bh.shortCount}）：高置信子集方向单一`)
+  }
+  if (bias && Number.isFinite(Number(bias.predLongShare))) {
+    biasChecks.predLongShare = Number(bias.predLongShare)
+    if (Number(bias.predLongShare) < Number(g.minPredLongShare ?? 0.1) || Number(bias.predLongShare) > Number(g.maxPredLongShare ?? 0.9)) reasons.push(`整体预测做多占比 ${(Number(bias.predLongShare) * 100).toFixed(1)}% 超出 [${(Number(g.minPredLongShare ?? 0.1) * 100).toFixed(0)}%, ${(Number(g.maxPredLongShare ?? 0.9) * 100).toFixed(0)}%]，方向分布塌缩`)
+  }
+  return { passed: reasons.length === 0, reasons, baselineBest: baselineBest > 0 ? baselineBest : null, baselineBestName: bestName, thresholds: g, candidate: { overallAcc: acc, highConfAcc: hc, highConfSamples: hcN, netMean: net, samples }, edge: { highConfDeltaAcc: hcEdge ? hcDeltaAcc : null, highConfCI: hcCI, overallDeltaAcc: overallEdge ? overallDeltaAcc : null, overallCI, overallDeltaNet, netGapVsAlwaysDown: netGap }, activeChecks, biasChecks }
+}
+
+/**
+ * Break the warm-start lock after repeated rejections.
+ *
+ * r8/r9/r10 were byte-for-byte the same metrics: active stayed r5, every round
+ * warm-started from r5 on the same window with 1 epoch/80 blocks, so the same
+ * short-biased local optimum was reproduced forever. After >=2 consecutive
+ * rejected rounds: restart from previousActive (r4) instead of the stuck active,
+ * double epochs/blocks (capped) and double lr for exploration. A candidate still
+ * must pass the full validation + gate; this only changes WHICH candidate we try.
+ */
+export function explorationPlan({ consecutiveRejects = 0, config = {}, active = null } = {}) {
+  const rejects = Number(consecutiveRejects) || 0
+  const base = {
+    explore: false, initFrom: null,
+    epochs: Number(config.epochs ?? 1), maxTrainBlocks: Number(config.maxTrainBlocks ?? 80), lr: Number(config.lr ?? 0.0002),
+    reason: '常规 warm-start 当前 active',
+  }
+  const prev = active?.previousActive
+  if (rejects >= 2 && (prev?.checkpoint || active?.checkpoint)) {
+    // Vary the restart across consecutive rejects so exploration does not
+    // collapse into one repeated candidate: cycle previousActive → active →
+    // previousActive while increasing update size (epochs/blocks/lr).
+    const stage = Math.max(0, rejects - 2)
+    const cycle = stage % 3
+    const usePrev = cycle !== 1 && prev?.checkpoint
+    const initFrom = usePrev ? prev.checkpoint : active.checkpoint
+    const baseBlocks = Number(config.maxTrainBlocks ?? 80)
+    const baseLr = Number(config.lr ?? 0.0002)
+    return {
+      explore: true, initFrom, cycle,
+      epochs: Math.min(4, 2 + Math.floor(stage / 2)),
+      maxTrainBlocks: Math.min(400, Math.max(120, baseBlocks * 2 + stage * 40)),
+      lr: Number(Math.min(0.0015, baseLr * (2 + 0.5 * stage)).toFixed(6)),
+      reason: `连续 ${rejects} 轮被拒（探索变体 ${cycle}）：从 ${usePrev ? `previousActive ${prev?.version ?? 'prev'}` : `active ${active?.version ?? 'active'}`} 重启动，epochs/blocks/lr 逐轮加大并循环起点，打破 warm-start 锁定与重复候选`,
+    }
+  }
+  return base
 }

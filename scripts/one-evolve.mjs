@@ -18,7 +18,7 @@ import { existsSync, readFileSync, writeFileSync, appendFileSync, copyFileSync, 
 import { join } from 'node:path'
 import { onePaths, ensureOneInit, loadOneConfig, readJsonSafe, writeJsonAtomic, collectAndStore, pidAlive, readEvolution, ONE_VERSION } from './one-core.mjs'
 import { startLiveMacro, stopLiveMacro } from './yuanshi-macro-train.mjs'
-import { gateCandidate } from './one-gate.mjs'
+import { gateCandidate, explorationPlan } from './one-gate.mjs'
 
 const argv = process.argv.slice(2)
 const arg = (name, fallback = null) => { const i = argv.indexOf(`--${name}`); return i >= 0 && i + 1 < argv.length ? argv[i + 1] : fallback }
@@ -41,13 +41,13 @@ function appendEvolution(round) { try { ensureOneInit(paths); appendFileSync(pat
 function updateStatus(patch) { const cur = readJsonSafe(paths.status, {}) || {}; const next = { ...cur, ...patch, updatedAt: new Date().toISOString() }; writeJsonAtomic(paths.status, next); return next }
 function aliveElsewhere() { const st = readJsonSafe(paths.status, null); return st && Number(st.pid) !== process.pid && pidAlive(st.pid) }
 
-async function runTrainer({ round, active, config }) {
+async function runTrainer({ round, active, config, plan = null }) {
   const tag = `one-r${round}`
   const outDir = join(paths.candidatesDir, `round-${String(round).padStart(3, '0')}`)
   mkdirSync(outDir, { recursive: true })
   const script = join(fullmarketDir, 'one_train.py')
   if (!existsSync(script)) throw new Error(`one_train.py not found: ${script}`)
-  const args = [script, '--out-dir', outDir, '--tag', tag, '--init-from', active.checkpoint, '--data-dir', liveDataDir, '--state-dir', macroStateDir, '--evidence-state-dir', evidenceStateDir, '--epochs', String(config.epochs ?? 1), '--max-train-blocks', String(config.maxTrainBlocks ?? 100), '--val-groups', String(config.valGroups ?? 24), '--max-hours', String(config.maxHours ?? 0.05), '--lr', '2e-4', '--device', 'cuda']
+  const args = [script, '--out-dir', outDir, '--tag', tag, '--init-from', plan?.initFrom || active.checkpoint, '--data-dir', liveDataDir, '--state-dir', macroStateDir, '--evidence-state-dir', evidenceStateDir, '--epochs', String(plan?.epochs ?? config.epochs ?? 1), '--max-train-blocks', String(plan?.maxTrainBlocks ?? config.maxTrainBlocks ?? 100), '--val-groups', String(config.valGroups ?? 24), '--max-hours', String(config.maxHours ?? 0.05), '--lr', String(plan?.lr ?? 0.0002), '--device', 'cuda']
   const logs = { stdout: join(outDir, 'train.stdout.log'), stderr: join(outDir, 'train.stderr.log') }
   const outFd = []; let stdout = ''; let stderr = ''
   const timeoutMs = Math.max(240_000, Math.round((Number(config.maxHours) || 0.05) * 3600_000) + 300_000)
@@ -101,12 +101,21 @@ async function trainCycle({ config }) {
   if (!active) throw new Error('no active ONE model')
   const round = Number(st.rounds || 0) + 1
   const startedAt = new Date().toISOString()
-  updateStatus({ training: 'training', lastError: null, trainingStartedAt: startedAt, lastRound: round })
-  log(`train round ${round} start (init=${active.version}, blocks=${config.maxTrainBlocks}, hours=${config.maxHours})`)
-  const res = await runTrainer({ round, active, config })
+  let rejects = Number(st.consecutiveRejects ?? NaN)
+  if (!Number.isFinite(rejects)) {
+    // First run after upgrading from a status.json that predates the exploration
+    // counter: count trailing rejected rounds from evolution.jsonl (r6-r10 = 5).
+    const hist = readEvolution(paths, 12)
+    rejects = 0
+    for (let i = hist.length - 1; i >= 0 && hist[i] && hist[i].accepted !== true; i--) rejects += 1
+  }
+  const plan = explorationPlan({ consecutiveRejects: rejects, config, active })
+  updateStatus({ training: 'training', lastError: null, trainingStartedAt: startedAt, lastRound: round, lastExploration: plan })
+  log(`train round ${round} start (init=${plan.explore ? (plan.initFrom || active.checkpoint) : active.version}, blocks=${plan.maxTrainBlocks}, epochs=${plan.epochs}, lr=${plan.lr}, hours=${config.maxHours}, consecutiveRejects=${rejects})`)
+  const res = await runTrainer({ round, active, config, plan })
   const gate = gateCandidate(res, config, active)
   const candidateVersion = res.version || `one-r${round}`
-  const roundRecord = { round, at: new Date().toISOString(), accepted: false, candidateVersion, versionBefore: active.version, versionAfter: active.version, activeVersion: active.version, parentVersion: active.version, metrics: { overallAcc: res.overallAcc, highConfAcc: res.highConfAcc, highConfSamples: res.highConfSamples, netMean: res.netMean, samples: res.testSamples }, baselines: res.baselines || {}, gate, elapsedSec: res.elapsedSec, split: res.split || null, reportPath: res.reportPath || null, checkpointPath: res.checkpointPath || null, logs: res.logs || null, error: res.error || null }
+  const roundRecord = { round, at: new Date().toISOString(), accepted: false, candidateVersion, versionBefore: active.version, versionAfter: active.version, activeVersion: active.version, parentVersion: active.version, metrics: { overallAcc: res.overallAcc, highConfAcc: res.highConfAcc, highConfSamples: res.highConfSamples, netMean: res.netMean, samples: res.testSamples }, baselines: res.baselines || {}, gate, elapsedSec: res.elapsedSec, split: res.split || null, exploration: plan, bias: res.bias || null, calibration: res.calibration || null, reportPath: res.reportPath || null, checkpointPath: res.checkpointPath || null, logs: res.logs || null, error: res.error || null }
   let promoted = false; let deployResult = null
   if (gate.passed && res.ok && existsSync(res.checkpointPath)) {
     const dest = join(paths.modelsDir, `${candidateVersion}.pt`)
@@ -125,7 +134,7 @@ async function trainCycle({ config }) {
   }
   appendEvolution(roundRecord)
   const now = Date.now()
-  const statusPatch = { training: 'idle', lastTrainAt: new Date().toISOString(), nextTrainAt: new Date(now + Math.max(1, Number(config.trainEveryMin || 30)) * 60_000).toISOString(), lastRound: round, rounds: round, lastGate: gate, lastResult: { version: candidateVersion, metrics: roundRecord.metrics, accepted: roundRecord.accepted, reportPath: res.reportPath || null, checkpointPath: res.checkpointPath || null, deploy: deployResult, error: res.error || null }, lastError: res.ok ? null : (res.error || 'train failed') }
+  const statusPatch = { training: 'idle', lastTrainAt: new Date().toISOString(), nextTrainAt: new Date(now + Math.max(1, Number(config.trainEveryMin || 30)) * 60_000).toISOString(), lastRound: round, rounds: round, lastGate: gate, consecutiveRejects: gate.passed && res.ok ? 0 : rejects + 1, lastExploration: plan, lastResult: { version: candidateVersion, metrics: roundRecord.metrics, accepted: roundRecord.accepted, reportPath: res.reportPath || null, checkpointPath: res.checkpointPath || null, deploy: deployResult, error: res.error || null }, lastError: res.ok ? null : (res.error || 'train failed') }
   updateStatus(statusPatch)
   return { round, candidateVersion, accepted: roundRecord.accepted, gate, deploy: deployResult, metrics: roundRecord.metrics }
 }
