@@ -59,9 +59,9 @@
 
 ## 7. 资产 / 状态
 
-- exe **116,274,811** / SHA-256 `3A3F10902ECAE43951B88D329266246C9F263D9E22807EF815ADD05A7E0FC5E4`
-- blockmap 121,973 / `70BCC55D4919069AC871C080EF66D70FE3E0898BF31A12E01F99F3523753640D`
-- latest.yml `D86F6FAA8084E46949B4389CC4A3A496335A7B382ABD46F3F49D5C04856C163D`；sha512 `WlUACIyl+1L4KNtBEEH+C7sk3uYfHV4x3HiKf4FSFUvBYIJjVm8fhuACwSwtGq0g2cJZzI4B0VVMpO9exlth4w==`；releaseDate `2026-12-19T13:35:21.762Z`；桌面/下载 1.0.97；1.0.96/1.0.95 保留。
+- exe **116,275,408** / SHA-256 `B0F2CD03E469B6DBEEAE1765AE4DB16D250B124FFAE40A0F2C6F4FE9B60B0C61`
+- blockmap 121,972 / `1A6BF13F876CF78DF4986EF60817C0014B5B1D07355ADDE5A428521AF51B2B29`
+- latest.yml `FD1886FCEDDC010AD5DC0FB3D9CA85B35930F60E71F53CD8E7C808D62884F4AF`；sha512 `Rmrt4xFvk3LM0k/uqCLj5OFuALSR8ajKerqwUmefQKq194n+TIV3JcrJg3K5ZpOlNMVxeHeX9gHF94FuXsxQ8w==`；releaseDate `2026-12-19T13:40:43.581Z`；桌面/下载 1.0.97；1.0.96/1.0.95 保留。
 - 测试：750 tests / 749 pass / 1 skipped（Windows symlink 权限）/ 0 fail；Python ONE 6 项通过；全量日志在 `C:\deepseek-harness\demo\full-tests4.out.txt`。
 - 报告：`docs/reports/one-class-balance-2026-12-19.md`、`docs/reports/classic-robustness-2026-12-19.md`（1.0.97 补记）；发布说明本文件；论文 `docs/YUANSHI-ONE-PAPER.md` 补记 1.0.97。
 
@@ -71,3 +71,11 @@
 - 经典硬门控尚无"通过审计并晋级"的新候选可实测（需要 ≥5 笔新平仓→新候选→4h 窗口→审计）；它已用「首次 champion 审计结果 → passed:false」和注入/流程单测验证；运行时审计脚本已在已安装 runtime 真实跑通。
 - 类别平衡未上线（无 same-row 增量）；r5 active；自动训练默认 none。
 - 1 天/7 天 rolling 的 r6/r7 均被拒是**预期安全结果**，不是失败；r8（14:01Z）继续按 7 天滚动 + 新门控训练。7 天滚动是否长期能产生可晋级模型需更多轮；当前 r5 是 1.0.96 之前固定窗口训练的 active，仍保留 previousActive r4 可回滚。
+
+## 9. 最后补记：真实贡献候选已生成 + 两个权重边界 bug
+
+- **真实贡献候选 `cand_c86818721a4e03c1c4e38ff4`**（13:40:05Z，由真实 journal 的 4 笔贡献/12 条策略贡献经 `evolveFromJournal` 生成）：parent 1.6 / tuning 1.23,1.91；**trend 1.6→1.618、capital 1.6→1.618、shock 1.6→1.586**（按相对对齐收益正/负区分），tuning 1.23/1.91→1.15/1.79；`changes` 3 项 + `tuningChanges` 2 项；状态 candidate，等待 4h 验证 + 12 窗口稳健性审计，**不直接晋级**。
+- **修复权重上限冲突**：旧上限 1.58 低于当前 champion 权重 1.6，导致所有“上调”被夹回 1.58（赢家反而降权，上调/下调结果相同）；上限改 **1.8**，保留 ±8% 单步与 0.65 下限。
+- **补记 tuning 变化**：`changes` 只记策略权重，tuning 变化 1.23→1.15 被漏成 `changes=[]`；新增 `tuningChanges` 并在 reason 中分别计数；无权重也无 tuning 变化时不再创建候选。
+- 贡献最低样本从 5 降为 **2**（用 confidence=n/20 缩小步幅；仅影响候选生成，不关晋级门）；此前 3 笔贡献候选（`cand_89c07cfb9ba…`，changes=[]，仅 tuning）已标 superseded。4/4 contribution 测试通过（含 bounds/tuningChanges）。
+- 最终资产：exe 116,275,408 / B0F2CD03…0C61；blockmap 121,972；releaseDate 13:40:43Z。

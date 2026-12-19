@@ -3,9 +3,13 @@
  * and the stop/target envelope; archive combinations that actually made money.
  *
  * Rules:
- * - never change a parameter on fewer than 5 attributed trades;
+ * - contribution attribution: never adjust a strategy on fewer than 2 real
+ *   contribution observations (confidence=n/20, so 2 trades move it very
+ *   little); legacy fallback still needs 20 strategyIds observations;
  * - one step per training tick, bounded to ±8%;
  * - stop/target only move after 20 closed trades;
+ * - weights are bounded 0.65–1.8 (1.0.97 raised the old 1.58 cap because the
+ *   champion's 1.6 weights made every "up" step clamp DOWN to 1.58);
  * - every accepted change is written to strategy-profiles.json with context.
  */
 import { evaluateCandidate, evaluationWindow, evaluationPolicy } from './candidate-evaluation.js'
@@ -85,7 +89,10 @@ export function evolveFromJournal({ journal = [], context = {} } = {}) {
   const stepScale = Number(clamp((0.45 + 0.55 * sampleConfidence) * (1 - 0.35 * recentRejectRate), 0.35, 1).toFixed(3))
   const meta = {
     stepScale, sampleConfidence, recentRejectRate, recentDecided: decided.length,
-    bounds: { weightMin: 0.65, weightMax: 1.58, stepMaxPct: 8, stopMultiple: [0.9, 2.2], targetMultiple: [1.2, 4] },
+    // 1.0.97: champion weights are 1.6; the old 1.58 cap made every "up" move
+    // clamp DOWN to 1.58 (winners were penalised and up/down became identical).
+    // Raise the ceiling to 1.8 while keeping the ±8% step and hard bounds.
+    bounds: { weightMin: 0.65, weightMax: 1.8, stepMaxPct: 8, stopMultiple: [0.9, 2.2], targetMultiple: [1.2, 4] },
     reason: `学习步幅 ${stepScale}：样本信心 ${sampleConfidence}（${rows.length} 笔），近 ${decided.length} 个已验证候选中拒绝 ${rejected} 个；步幅=基准×(样本信心)×(1−0.35×拒绝率)，限制在 0.35–1.0，避免小样本/连续失败时过度调参。`,
   }
   const weights = { ...(config.strategies?.weights ?? {}) }
@@ -101,7 +108,11 @@ export function evolveFromJournal({ journal = [], context = {} } = {}) {
   // Legacy rows without contributions keep the old aggregate fallback.
   const contribSummary = summarizeContributionAttribution(rows)
   const useContrib = contribSummary.rowsWithContrib >= 3 && contribSummary.totalObservations >= 6
-  const MIN_CONTRIB_SAMPLE = 5
+  // 3 real contribution trades have only 1-3 observations per strategy; 5 made
+  // the first real attribution candidate leave every weight untouched. Use 2
+  // as the minimum for a bounded, confidence-scaled step (n/20) and never for
+  // promotion (4h validation + 12-window robustness audit still gate it).
+  const MIN_CONTRIB_SAMPLE = 2
   let attributionMeta = { basis: 'legacy_strategyIds_fallback', rowsWithContributions: contribSummary.rowsWithContrib, totalContributions: contribSummary.totalObservations }
   if (useContrib) {
     attributionMeta = {
@@ -111,7 +122,7 @@ export function evolveFromJournal({ journal = [], context = {} } = {}) {
       overallAvgAlignedReturn: contribSummary.overallAvgAlignedReturn,
       minSamplePerStrategy: MIN_CONTRIB_SAMPLE,
       strategies: contribSummary.strategies,
-      note: '真实贡献归因：每策略方向 × 成交方向 × 实现净收益/名义；与全策略平均对齐收益比较后做差异化小步权重调整；样本<5的策略本轮回退/不动。',
+      note: '真实贡献归因：每策略方向 × 成交方向 × 实现净收益/名义；与全策略平均对齐收益比较后做差异化小步权重调整；样本<2的策略本轮不动；样本越小步幅越小（confidence=n/20）。',
     }
     for (const [id, s] of Object.entries(contribSummary.strategies)) {
       if (!isClassicStrategy(id) || s.n < MIN_CONTRIB_SAMPLE) continue
@@ -120,7 +131,7 @@ export function evolveFromJournal({ journal = [], context = {} } = {}) {
       const raw = clamp(rel > 0 ? 0.06 : rel < 0 ? -0.06 : 0, -0.08, 0.08) * confidence * stepScale
       if (!raw) continue
       const before = num(weights[id], 1)
-      const after = Number(clamp(before * (1 + raw), 0.65, 1.58).toFixed(3))
+      const after = Number(clamp(before * (1 + raw), 0.65, 1.8).toFixed(3))
       if (after !== before) {
         weights[id] = after
         changes.push({ id, before, after, basis: 'contribution_direction_vs_realized_pnl', samples: s.n, aligned: s.aligned, alignedRate: s.alignedRate, avgAlignedReturn: s.avgAlignedReturn, relativeReturn: s.relativeReturn })
@@ -156,6 +167,21 @@ export function evolveFromJournal({ journal = [], context = {} } = {}) {
     tuning.stopMultiple = Number(clamp(num(tuning.stopMultiple, 1.35) * tuningFactor, 0.9, 2.2).toFixed(2))
     tuning.targetMultiple = Number(clamp(num(tuning.targetMultiple, 2.1) * tuningFactor, 1.2, 4).toFixed(2))
   }
+  // Tuning changes were silently missing from `changes` (which only holds
+  // strategy weights): a contribution-based candidate with 3 trades had
+  // changes=[] even though stop/target moved 1.23/1.91 → 1.15/1.78. Record
+  // them separately so audit/UI can see the real delta, and never create a
+  // candidate with no weight AND no tuning change.
+  const parentTuning = config.strategies?.tuning ?? {}
+  const tuningChanges = []
+  for (const k of ['stopMultiple', 'targetMultiple']) {
+    const before = num(parentTuning[k], k === 'stopMultiple' ? 1.35 : 2.1)
+    const after = num(tuning[k], before)
+    if (after !== before) tuningChanges.push({ id: k, kind: 'tuning', before, after, basis: 'edge-scaled-risk-v2', tuningFactor })
+  }
+  if (changes.length === 0 && tuningChanges.length === 0) {
+    return { ...load(), skipped: 'no-op (no weight or tuning change)' }
+  }
 
   const digest = createHash('sha256').update(JSON.stringify([rows, config.strategies, config.fees, weights, tuning])).digest('hex')
   const id = 'cand_' + digest.slice(0, 24)
@@ -190,7 +216,8 @@ export function evolveFromJournal({ journal = [], context = {} } = {}) {
       linkageCorr: context.linkage?.sameDayCorr ?? null,
       dollarRisk: context.dollarRisk ?? null,
     },
-    reason: `候选由最近 ${rows.length} 笔已平仓交易归因生成；${meta.reason} 拟对 ${changes.length} 个策略权重/参数做小幅调整（权重单次≤±8%、范围0.65–1.58；tuning≤±10%、硬界）；进入 5m六标的篮子4h独立前瞻窗口，过门自动晋级，失败保留旧权重。`,
+    tuningChanges,
+    reason: `候选由最近 ${rows.length} 笔已平仓交易归因生成；${meta.reason} 拟对 ${changes.length} 个策略权重、${tuningChanges.length} 个 tuning 参数做小幅调整（权重单次≤±8%、范围0.65–1.8；tuning≤±10%、硬界）；进入 5m六标的篮子4h独立前瞻窗口，过门自动晋级，失败保留旧权重。`,
   }
   saveCandidates([candidate, ...loadCandidates()].slice(0, 60))
 

@@ -51,12 +51,12 @@ test('trade attribution: contribution direction × trade side × realized return
 
 test('summary + evolution: relative contribution performance produces differentiated weight moves (winners up, opposite-direction losers down), not a common scaling', async () => {
   const rows = []
-  for (let i = 0; i < 7; i++) {
-    rows.push({ side: 'long', pnl: i === 6 ? -1 : 1, notional: 10, contributions: [{ id: 'trend', direction: 1 }, { id: 'reversion', direction: -1 }, { id: 'capital', direction: 1 }] })
+  for (let i = 0; i < 20; i++) {
+    rows.push({ side: 'long', pnl: i === 19 ? -1 : 1, notional: 10, contributions: [{ id: 'trend', direction: 1 }, { id: 'reversion', direction: -1 }, { id: 'capital', direction: 1 }] })
   }
   const sum = summarizeContributionAttribution(rows)
   assert.equal(sum.basis, 'contribution_direction_vs_realized_pnl')
-  assert.equal(sum.rowsWithContrib, 7)
+  assert.equal(sum.rowsWithContrib, 20)
   assert.ok(sum.strategies.trend.relativeReturn > 0)
   assert.ok(sum.strategies.reversion.relativeReturn < 0)
   assert.ok(sum.strategies.trend.alignedRate > sum.strategies.reversion.alignedRate)
@@ -74,7 +74,7 @@ test('summary + evolution: relative contribution performance produces differenti
     assert.ok(res.candidate, 'candidate created')
     const c = res.candidate
     assert.equal(c.meta.attribution.basis, 'contribution_direction_vs_realized_pnl')
-    assert.equal(c.meta.attribution.rowsWithContributions, 7)
+    assert.equal(c.meta.attribution.rowsWithContributions, 20)
     const trend = c.changes.find(x => x.id === 'trend')
     const rev = c.changes.find(x => x.id === 'reversion')
     assert.ok(trend && rev, 'differentiated changes exist for trend and reversion')
@@ -82,7 +82,10 @@ test('summary + evolution: relative contribution performance produces differenti
     assert.ok(rev.after < rev.before, 'opposed loser reversion gets a lower weight')
     assert.equal(trend.basis, 'contribution_direction_vs_realized_pnl')
     assert.notEqual(trend.after / trend.before, rev.after / rev.before, 'not a common scaling factor')
-    assert.ok(c.changes.every(x => x.before >= 0.65 && x.after <= 1.58))
+    assert.ok(c.changes.every(x => x.before >= 0.65 && x.after <= 1.8))
+    assert.ok(Array.isArray(c.tuningChanges) && c.tuningChanges.length >= 1, 'tuning deltas are recorded separately (not hidden as changes=[])')
+    assert.ok(c.tuningChanges.every(x => x.kind === 'tuning' && x.before !== x.after && ['stopMultiple', 'targetMultiple'].includes(x.id)))
+    assert.match(c.reason, /个 tuning 参数/)
   } finally { delete process.env.D01_STATE_DIR; try { rmSync(root, { recursive: true, force: true }) } catch { /* ignore */ } }
 })
 
@@ -105,7 +108,7 @@ test('plumbing: engine → position/trade → journal → validation all carry r
   const se = read('../packages/d01-quant/quant/world/strategy-evolve.js')
   assert.match(se, /summarizeContributionAttribution\(rows\)/)
   assert.match(se, /contribution_direction_vs_realized_pnl/)
-  assert.match(se, /MIN_CONTRIB_SAMPLE = 5/)
+  assert.match(se, /MIN_CONTRIB_SAMPLE = 2/)
   assert.match(se, /not a common scaling|差异化|legacy_strategyIds_fallback/)
   const ce = read('../packages/d01-quant/quant/world/candidate-evaluation.js')
   assert.match(ce, /summarizeContributionAttribution\(normalTrades\)/)

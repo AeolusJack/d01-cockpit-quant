@@ -4,9 +4,9 @@
 - **ONE 训练 split 修复**：v3_data 显式传 FMD.TRAIN_END/VAL_START/VAL_END/TEST_START 给 build_dataset（之前默认参数定义时绑定，--train-end/--val-start 覆盖无效），test_one_split.py 3 项；默认改 7 天滚动 holdout（r6 1天 860行/60hc 被拒；r7 7天 13,244行/2,180hc，still rejected），r5 保持 active，next 14:01Z。
 - **ONE 门控加固**：scripts/one-gate.mjs 纯模块；旧门控会放行 9/10 类平衡候选；新增 highConf 同批 alwaysDown Δacc≥0.1pp 且 95%CI 下界>0、overall Δacc CI 下界>0、扣费 net 相对 alwaysDown 容差 0.02pp、相对 active 不退化（overall/hc ≤1pp、net ≤0.05pp）；one_train ONE_RESULT 透出 overallEdge/highConfEdge/split；r6/r7 被拒；one-gate 4 项 + recovery 2 项。
 - **经典硬门控**：validation-robustness.robustnessGate（≥8窗/均值>0/门控通过率≥50%/p<.05/BH≥1）+ promoteCandidate 强制 robustness.passed & artifactHash；autoEvolveClassic 单窗口通过后跑 12 窗口审计（子进程/state/robustness/<id>.json），失败 rejected、网络错误不晋级；runtime 9 脚本含 audit-classic-robustness；已安装 runtime 实跑审计 exit0，对首 champion 返回 passed:false（-211.44U/窗、4/12、p=.968、BH=0）；首 champion 继续 probation，不追认 edge。
-- **真实贡献**：13:09 ARX 新平仓 contributions 8/attribution 4 项/contributors trend,capital,breakout,yuanshi；ALLO 新仓 8 贡献；截至 13:32 journal 67 仅1笔贡献平仓，未达 ≥3笔/单策略≥5 调权门槛，暂无真实贡献候选（不冒充）。
+- **真实贡献 + 边界修复**：13:40 真实贡献候选 cand_c86818721a4e03c1c4e38ff4（4笔贡献/12条；trend/capital 1.6→1.618、shock 1.6→1.586；tuning 1.23/1.91→1.15/1.79；changes 3 + tuningChanges 2；candidate 等 4h 验证+12窗审计）；修权重上限 1.58<1.6 导致赢家反被夹回 1.58（上限改1.8）；tuning变化漏记→tuningChanges；贡献最低样本 2（confidence=n/20）；旧无权重候选 superseded。
 - 工程：runtime-manifest 9 项；已安装 worker 从 runtime 启动（PID 46392）；一致性 ok；回滚 classic holding+weak evidence、ONE collecting；实盘 tickError null、10 仓。
-- 资产 exe 116,274,811 / 3A3F1090…C5E4；blockmap 121,973 / 70BCC55D…640D；桌面/下载 1.0.97；论文补记 1.0.97；完整见 docs/RELEASE-NOTES-v1.0.97.md。
+- 资产 exe 116,275,408 / B0F2CD03…0C61；blockmap 121,972 / 1A6BF13F…2B29；桌面/下载 1.0.97；论文补记 1.0.97；完整见 docs/RELEASE-NOTES-v1.0.97.md。
 
 # 1.0.96
 
