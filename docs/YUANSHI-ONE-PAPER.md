@@ -590,3 +590,5 @@ r14 上线后 worker 正常继续训练：**r15 `ys-macro-one-r15-20261219-14315
 - r15：overall **50.66%**、hc **51.32%@2,611**、net −0.4136%；同窗 active r14：overall −0.13pp（候选差 0.13pp）、hc +0.38pp、net +0.0004pp（均在容差内，gate 通过）；highConf vs alwaysDown Δacc **+7.62pp** CI[+5.32,+10.15]、Δnet +0.109pp；高置信 **多 38.6%（1,009）/ 空 61.4%（1,602）**；predLong 43.6%；多 acc 59.86%、空 acc 45.94%；Platt a=.7,b=.05；Brier .25274→.25013、ECE .07506→.05597；F1 +3.13pp / F2 +11.74pp；trendUp +8.19/trendDown +5.02/volHigh +5.10/volLow +8.22pp。
 - 当前 active/deploy = **r15**；live forecasts 全为 r15，valid 70=35 多+35 空；previousActive=r14 同窗；rollback monitor collecting（r15 outcomes 未到）；worker 继续按 30 分钟/触发训练，连续被拒=0，后续若通过仍会继续晋级并保留 previousActive 回滚。
 - r14 仍是 r15 的 parent（回滚目标），r14 的 r13t 重启动/同窗对比/时间折/regime/校准结论全部保留；本版最终交付以 r15 为 active。
+
+**后续状态（18:12Z 核对）：** classic champion 已于 16:34:49Z 被自动回滚（训练账本回撤 7.24% ≥ 6%，82 笔/4.3h；`cand_b382…` 保留为 `rolled_back`，不是再次被挤出；pin 生效），当前 `no_champion`，config 回到父代 tuning 1.35/2.1；consistency `ok:true`（classic ok/no champion）。ONE 自动训练持续推进到 **r21 `ys-macro-one-r21-20261219-173400`**（17:34Z，与本次执行修复解耦），active=deploy=r21，live forecasts 70=35多+35空；health ok / tickError null；worker 已安装 runtime。

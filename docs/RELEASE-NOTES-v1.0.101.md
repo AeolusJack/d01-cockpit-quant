@@ -61,5 +61,7 @@
 
 - 全量 JS：**756 tests / 755 pass / 1 skipped（Windows 无 symlink 权限）/ 0 fail**（`C:\deepseek-harness\demo\full-tests12.out.txt`）；新增 1.0.101 回归用例；Python 未改。
 - 资产：exe **116,285,678** / SHA-256 `3C6C10CD66DC2E964CA2F3D3CC4D91697813B6B0D0FA9D4E896F08FC376F8F5C`；blockmap 122,070 / `F65534AF2F7320262C3D8AAF855AC460DA7EB0077C44F72BDA7019BA8DE40095`；latest `EFF561020DAAC3E675160E165CF63355955F44A68BA5EFFB79F3DC5950C6BEC3`；sha512 `9/V4SQ7aCmIBiBk9RxFjHLpNrNN/BkkH88SNu7eaCDeA41TAXju/jDIRK1QyL7PlWkCit+yjvuOsUdK5ABDPWg==`；releaseDate `2026-12-19T18:07:03.997Z`；桌面/下载 1.0.101。
-- 当前：app PID 48244 / CDP 9376；active ONE 仍是 r15（未受本次执行修复影响）；live 持仓 6（NVDL/MSTU 已止损平仓；BTW 减仓后重新开仓；INIT 新开）；classic champion 已恢复；consistency / health 待最终核验。
+- 当前：app PID 48244 / CDP 9376；ONE active 已推进到 r21（17:34Z，未受本次执行修复影响）；live 持仓 6（NVDL/MSTU 已止损平仓；BTW 减仓后重新开仓；INIT 新开）；classic champion 已于 16:34Z 自动回滚（训练账本回撤 7.24% ≥ 6%，rolled_back 记录保留，pin 生效），当前 no champion，config 回父代 1.35/2.1；ONE active 已由自动训练推进到 r21（17:34Z）；consistency ok / health ok。
 - 未做/风险：交易所原生条件单/服务端止损（本地引擎挂掉时不会保护）；影子盘模拟 OKX 最小手数/拒单/对账；训练只用 live-feasible 影子成交。以上明确不冒充完成。
+
+**后续状态（18:12Z 核对）：** classic champion 已于 16:34:49Z 被自动回滚（训练账本回撤 7.24% ≥ 6%，82 笔/4.3h；`cand_b382…` 保留为 `rolled_back`，不是再次被挤出；pin 生效），当前 `no_champion`，config 回到父代 tuning 1.35/2.1；consistency `ok:true`（classic ok/no champion）。ONE 自动训练持续推进到 **r21 `ys-macro-one-r21-20261219-173400`**（17:34Z，与本次执行修复解耦），active=deploy=r21，live forecasts 70=35多+35空；health ok / tickError null；worker 已安装 runtime。
