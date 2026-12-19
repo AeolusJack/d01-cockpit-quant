@@ -24,6 +24,11 @@ export function applyTrendAlign({ instruments = [], now = Date.now(), config = {
   const stopAtrMult = clamp(num(cfg.stopAtrMult, 1.2), 0.5, 3)
   const target1R = clamp(num(cfg.target1R, 1.5), 0.8, 4)
   const target2R = clamp(num(cfg.target2R, 2.2), target1R, 6)
+  const hedgeEnabled = cfg.hedgeEnabled !== false
+  const hedgeMax = clamp(num(cfg.hedgeMax, 3), 1, 10)
+  const hedgeRsiHigh = clamp(num(cfg.hedgeRsiHigh, 68), 50, 95)
+  const hedgeRsiLow = clamp(num(cfg.hedgeRsiLow, 32), 5, 50)
+  const hedgeConviction = clamp(num(cfg.hedgeConviction, 0.42), 0.24, 0.75)
   const byKey = {}
   let longCount = 0, shortCount = 0, flatCount = 0, overrides = 0, rawModelLong = 0, rawModelShort = 0
   for (const item of Array.isArray(instruments) ? instruments : []) {
@@ -80,8 +85,64 @@ export function applyTrendAlign({ instruments = [], now = Date.now(), config = {
     }
     item.trendAlign = byKey[item.key]
   }
+  // 方向均衡/对冲腿：避免“要么全多、要么全空”。若趋势对齐后只有一边，取少数
+  // 对手盘作为有上限的 hedge（不是趋势主仓）：多头一边倒 → 取原模型为空的
+  // 超买/高 RSI 标的做空对冲；空头一边倒 → 取超卖/低 RSI 标的做多对冲。
+  // 对冲腿用 hedgeConviction（仅趋势强度，不是模型概率）与较小仓位（balance
+  // hedgeSizeMult / 引擎 hedge 乘数），并带 ATR 止损/R 目标。
+  const makeHedgePlan = (item, direction) => {
+    const price = Number(item.price)
+    const atr = Number(item?.features?.atr) || 0
+    if (!(price > 0) || !(atr > 0)) return null
+    const sign = direction === 'long' ? 1 : -1
+    const stopDistance = atr * stopAtrMult
+    const stop = price - sign * stopDistance
+    const target1 = price + sign * stopDistance * target1R
+    const target2 = price + sign * stopDistance * target2R
+    return { stop, target1, target2, stopDistance, stopDistancePct: Number((stopDistance / price * 100).toFixed(2)) }
+  }
+  if (enabled && hedgeEnabled) {
+    const aligned = instruments.filter(i => i.trendAlign?.action === 'align' && !i.trendAlign?.hedge)
+    const longs = aligned.filter(i => i.trendAlign.direction === 'long').sort((a, b) => (Number(b.features?.rsi) || 0) - (Number(a.features?.rsi) || 0))
+    const shorts = aligned.filter(i => i.trendAlign.direction === 'short').sort((a, b) => (Number(a.features?.rsi) || 0) - (Number(b.features?.rsi) || 0))
+    let pick = []
+    let hedgeDir = null
+    if (shorts.length === 0 && longs.length >= 2) {
+      hedgeDir = 'short'
+      // 优先原模型也是空（真正的多空对冲），其次 RSI 最高（超买）
+      pick = [...longs.filter(i => i.trendAlign.rawDirection === 'short'), ...longs.filter(i => i.trendAlign.rawDirection !== 'short')].slice(0, Math.min(hedgeMax, Math.max(1, Math.ceil(longs.length / 4))))
+    } else if (longs.length === 0 && shorts.length >= 2) {
+      hedgeDir = 'long'
+      pick = [...shorts.filter(i => (Number(i.features?.rsi) || 99) <= hedgeRsiLow), ...shorts].slice(0, Math.min(hedgeMax, Math.max(1, Math.ceil(shorts.length / 4))))
+    }
+    for (const item of pick) {
+      const plan = makeHedgePlan(item, hedgeDir)
+      if (!plan) continue
+      const sign = hedgeDir === 'long' ? 1 : -1
+      item.signal = {
+        ...(item.signal ?? {}), direction: hedgeDir, conviction: hedgeConviction, net: sign * hedgeConviction,
+        engine: 'trend-hedge', originalDirection: item.trendAlign.rawDirection ?? item.signal?.originalDirection ?? hedgeDir,
+        modelNet: null, modelVersion: 'trend-hedge', vetoed: false,
+      }
+      item.plan = { entry: Number(item.price), ...plan, riskReward: target1R }
+      item.tradePlan = {
+        ...(item.tradePlan ?? {}), planId: `hedge-${hedgeDir}-${item.key}-${now}`, decisionId: `hedge-${hedgeDir}-${item.key}-${now}`,
+        direction: hedgeDir, entry: Number(item.price), ...plan, riskReward: target1R, purpose: 'trend-hedge',
+      }
+      const reason = hedgeDir === 'short'
+        ? `对冲腿：多头一边倒（${longs.length} 多 / 0 空）→ ${item.trendAlign.rawDirection === 'short' ? '模型空 + ' : ''}RSI ${Number(item.features?.rsi ?? 0).toFixed(1)} 超买 → 小仓对冲做空`
+        : `对冲腿：空头一边倒（0 多 / ${shorts.length} 空）→ RSI ${Number(item.features?.rsi ?? 0).toFixed(1)} 超卖 → 小仓对冲做多`
+      item.trendAlign = {
+        ...item.trendAlign, action: 'align', direction: hedgeDir, hedge: true, conviction: hedgeConviction,
+        overrodeModel: (item.trendAlign.rawDirection ?? 'flat') !== hedgeDir, reason, ...plan,
+      }
+      byKey[item.key] = item.trendAlign
+      if (hedgeDir === 'long') { longCount += 1; shortCount -= 1 } else { shortCount += 1; longCount -= 1 }
+      overrides += 1
+    }
+  }
   return {
-    enabled, minClassic, flatNonTrend, stopAtrMult, target1R, target2R,
+    enabled, minClassic, flatNonTrend, stopAtrMult, target1R, target2R, hedgeEnabled, hedgeMax, hedgeRsiHigh, hedgeRsiLow, hedgeConviction,
     longCount, shortCount, flatCount, overrides, rawModelLong, rawModelShort,
     note: enabled
       ? `阶段趋势对齐：trendUp→做多（需经典净分同向且≥${minClassic}）/ trendDown→做空（≤−${minClassic}）；趋势但经典未确认→观望；非趋势→${flatNonTrend ? '观望' : '保留模型'}。新开按趋势方向，旧仓不自动反手；止损 ${stopAtrMult}×ATR，目标 ${target1R}R / ${target2R}R；conviction 是趋势强度，不是模型概率。`

@@ -22,6 +22,7 @@ import { applySizingPolicy } from './sizing-policy.js'
 import { evaluatePlaybook } from './playbook.js'
 import { evaluateBalance } from './balance.js'
 import { applyTrendAlign } from './trend-align.js'
+import { forceEntryPick } from './force-entry.js'
 import { logDecision, logEvent, recentEvents, venueInfo, pendingOrders, resolveStaleOrders } from './execution.js'
 import { userStrategies } from './user.js'
 import { buildReview, getSession, markEquity, noteOpen, noteOpens, notePartial, noteTrade, noteTrades, progressOf, resume as resumeSession, saveReview, sessionView, setPartial, setTrades, stop as stopSession, syncOpens, syncTrades } from './session.js'
@@ -808,6 +809,32 @@ export async function runPaperShadowTick({ instruments = [], config = loadConfig
       }
     })
   const coreGate = gateFor(instruments, { config })
+  // Shadow must use the same trend/hedge directions as the primary: override
+  // modelUpdatePolicy's direction for stage-aligned (and hedge) rows; otherwise
+  // the shadow could stay all-long when the primary has hedge shorts.
+  for (const update of updates) {
+    const t = trendAlign?.byKey?.[update.key]
+    if (!t) continue
+    if (t.action === 'align') {
+      update.direction = t.direction
+      update.signalDirection = t.direction
+      update.conviction = t.conviction
+      update.closeOnly = false
+      update.closeReason = null
+      update.stop = t.stop
+      update.stopDistance = t.stopDistance
+      update.target1 = t.target1
+      update.target2 = t.target2
+      update.modelVersion = t.hedge ? 'trend-hedge' : 'trend-align'
+      update.planId = `${t.hedge ? 'hedge' : 'trend-align'}-${update.key}`
+      update.decisionId = update.planId
+    } else {
+      update.direction = null
+      update.signalDirection = null
+      update.conviction = 0
+      update.closeOnly = false
+    }
+  }
   const sizing = {
     limits: config.risk ?? {}, correlations: correlations(instruments),
     perp: { ...PERP_DEFAULTS, ...(config.sizing ?? {}), leverage: Number(config.margin?.leverage ?? 1) },
@@ -816,6 +843,31 @@ export async function runPaperShadowTick({ instruments = [], config = loadConfig
     bias: { ...(config.sizing?.bias ?? {}), ...coreGate.bias },
   }
   applySizingPolicy(sizing, { config, trades: state.trades ?? [] })
+  // Same long/short balance & hedge multipliers as the primary (previous shadow
+  // path had no balance layer → it opened 7 same-side longs unchecked).
+  sizing.balance = { ...(config.balance ?? {}) }
+  sizing.exposureMultByKey = {}
+  const shadowBlocks = new Set()
+  const shadowBalance = evaluateBalance({
+    updates, openPositions: Object.values(state.positions ?? {}),
+    prices: Object.fromEntries(updates.map(u => [u.key, u.price])), equity: Number(state.equity) || 0, config,
+  })
+  for (const update of updates) {
+    const row = shadowBalance.perSymbol?.[update.key]
+    if (!row) continue
+    if (row.convictionDelta) update.conviction = Math.max(0, Math.min(1, Number(update.conviction) + row.convictionDelta))
+    if (row.sizeMult && row.sizeMult !== 1) sizing.exposureMultByKey[update.key] = Number(Math.max(0.1, Math.min(1.5, row.sizeMult)).toFixed(3))
+    if (row.block) shadowBlocks.add(update.key)
+  }
+  for (const update of updates) {
+    const t = trendAlign?.byKey?.[update.key]
+    if (!t?.hedge) continue
+    // hedge leg smaller unless balance already applied a hedge size multiplier
+    if (sizing.exposureMultByKey[update.key] == null) {
+      const hm = Math.max(0.1, Math.min(1.5, Number(config.balance?.hedgeSizeMultPct ?? 100) / 100))
+      if (hm !== 1) sizing.exposureMultByKey[update.key] = Number(hm.toFixed(3))
+    }
+  }
   const worldScore = currentWorldScore()
   const profile = currentWorldProfile() ?? strategyProfileFromState()
   const worldScale = profile?.riskScale ?? strategicScale(worldScore).scale
@@ -850,7 +902,7 @@ export async function runPaperShadowTick({ instruments = [], config = loadConfig
   const result = paper.step(state, updates, {
     threshold: entryThreshold, fees: config.fees,
     trail: scaleTrail(config.exitPolicy?.trail ?? null, overlay?.trailBias),
-    sizing, blockOpen: coreGate.blockOpen, blockAll, proposals: null,
+    sizing, blockOpen: coreGate.blockOpen === true ? true : new Set([...(coreGate.blockOpen ?? []), ...shadowBlocks]), blockAll, proposals: null,
   })
   const current = result.state
   paper.saveState(current, 'paper')
@@ -1360,7 +1412,12 @@ async function buildSnapshot({ tick = false } = {}) {
             extra: (next.extra ?? []).map(row => `${row.key}:${row.side}:${row.qty}`).sort(),
             flipped: (next.flipped ?? []).map(row => `${row.key}:${row.side}`).sort(),
           })
-          const canAutoRepair = armed && (reconcileState.autoRepairSig !== sig || Date.now() - (reconcileState.autoRepairAt ?? 0) > 300000)
+          // NEVER auto-close "extra" remote positions while an order is still
+          // unconfirmed/pending: that remote position may be the fill of the
+          // order we're still settling. Earlier the reconcile loop closed the
+          // DOT position at 09:45:42 (before settlement), so the live book kept
+          // getting flattened and "live never opened". Wait for replay/ack.
+          const canAutoRepair = armed && pendingOrders().length === 0 && (reconcileState.autoRepairSig !== sig || Date.now() - (reconcileState.autoRepairAt ?? 0) > 300000)
           if (canAutoRepair) {
             const acted = await closeRemotePositions(next)
             const ts = Date.now()
@@ -1389,7 +1446,52 @@ async function buildSnapshot({ tick = false } = {}) {
     const proposals = armed ? [] : null
     const blockAll = !validRun() || worldBlock || portfolio.block || recovery.blocked || (armed && reconcileState.ok !== true)
     const blockOpenForStep = coreGate.blockOpen === true ? true : new Set([...(coreGate.blockOpen ?? []), ...playbookBlocks, ...balanceBlocks])
-    const result = paper.step(state, updates, { threshold: entryThreshold, fees: config.fees, trail: scaleTrail(config.exitPolicy?.trail ?? null, overlay?.trailBias), sizing, blockOpen: blockOpenForStep, blockAll, proposals })
+    // Forced-entry valve (timeout → force one; one-sided → small hedge leg).
+    // Enrich updates with raw/model/classic metadata the valve uses to pick an
+    // opposite hedge; note this runs only when blockAll is false (hard gates stay).
+    let forceBlock = blockOpenForStep
+    if (!blockAll) {
+      const meta = new Map(instruments.map(item => [item.key, {
+        rawSignalDirection: item.signal?.originalDirection ?? item.control?.originalModelDirection ?? item.control?.modelDirection ?? 'flat',
+        modelDirection: item.control?.originalModelDirection ?? item.control?.modelDirection ?? 'flat',
+        classicNet: Number(item.control?.classicNet) || 0,
+        signalConviction: Number(item.signal?.conviction) || 0,
+      }]))
+      for (const u of updates) Object.assign(u, meta.get(u.key) ?? {})
+      try {
+        const forced = forceEntryPick({
+          updates, positions: Object.values(state.positions ?? {}), now: Date.now(),
+          sessionStartedAt: Number(getSession().startedAt) || 0, entryThreshold, config,
+        })
+        if (forced) {
+          const u = updates.find(item => item.key === forced.key)
+          if (u) {
+            u.direction = forced.direction
+            u.signalDirection = forced.direction
+            u.conviction = forced.conviction
+            u.closeOnly = false
+            u.closeReason = null
+            u.stop = forced.stop
+            u.stopDistance = forced.stopDistance
+            if (forced.target1) u.target1 = forced.target1
+            if (forced.target2) u.target2 = forced.target2
+            u.modelVersion = 'force-entry'
+            u.planId = `force-${forced.kind}-${u.key}`
+            u.decisionId = u.planId
+            u.forced = forced.kind
+            if (forced.hedge) {
+              const hm = Math.max(0.1, Math.min(1.5, Number(config.forcedEntry?.hedgeSizePct ?? 30) / 100))
+              const prev = Number(sizing.exposureMultByKey?.[u.key] ?? 1)
+              sizing.exposureMultByKey = sizing.exposureMultByKey ?? {}
+              sizing.exposureMultByKey[u.key] = Number(Math.min(prev, hm).toFixed(3))
+            }
+            if (forceBlock !== true) forceBlock.delete(u.key)
+            logEvent({ kind: 'decision', action: 'force-entry', status: 'forced', key: u.key, label: u.label, side: u.direction, conviction: u.conviction, reason: forced.reason, note: `force=${forced.kind}${forced.hedge ? ' · hedge-size ' + Number(config.forcedEntry?.hedgeSizePct ?? 30) + '%' : ''} · 仍受硬闸门/交易所手数/保证金约束` })
+          }
+        }
+      } catch { /* forced valve never blocks the tick */ }
+    }
+    const result = paper.step(state, updates, { threshold: entryThreshold, fees: config.fees, trail: scaleTrail(config.exitPolicy?.trail ?? null, overlay?.trailBias), sizing, blockOpen: forceBlock, blockAll, proposals })
     for (const gate of coreGate.gates) {
       const stamp = `${gate.key}:${gate.action}`
       if (Date.now() - (coreLogged.get(stamp) ?? 0) < 10 * 60 * 1000) continue

@@ -6220,8 +6220,22 @@ function TacticalPanel({ state, t, compact = false }) {
       const [train, setTrain] = useState(null)
       const [shown, setShown] = useState(20)
       const [sessionBusy, setSessionBusy] = useState(false)
+      const [capitalMode, setCapitalMode] = useState('live')
+      const [capitalUsd, setCapitalUsd] = useState('')
+      const [capitalBusy, setCapitalBusy] = useState(false)
+      const [capitalMsg, setCapitalMsg] = useState('')
       const sessionRunning = state?.session?.status === 'running'
+      const liveEquity = Number(state?.snapshot?.reconcile?.equity ?? state?.snapshot?.stats?.equity ?? 0)
       const startSession = async () => { setSessionBusy(true); try { await postJson('autotrain/session/start', {}); setTrain(await readJson(`${API}/autotrain/status`)) } finally { setSessionBusy(false) } }
+      const applyTrainingCapital = async () => {
+        setCapitalBusy(true); setCapitalMsg('')
+        try {
+          const r = await postJson('autotrain/session/start', { capitalMode, capitalUsd: Number(capitalUsd), restart: true })
+          if (!r?.ok) throw new Error(r?.error ?? '重设失败')
+          setCapitalMsg(r.message ?? `已按 ${r.capitalUsd ?? capitalUsd}U 重启训练盘`)
+          setTrain(await readJson(`${API}/autotrain/status`))
+        } catch (e) { setCapitalMsg(`失败：${String(e?.message ?? e)}`) } finally { setCapitalBusy(false) }
+      }
       useEffect(() => {
         let stop = false
         const load = async () => { try { const next = await readJson(`${API}/autotrain/status`); if (!stop) setTrain(next) } catch { /* ignore */ } }
@@ -6239,6 +6253,14 @@ function TacticalPanel({ state, t, compact = false }) {
       const side = value => value === 'long' ? '多' : value === 'short' ? '空' : '—'
       return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
         h(AutotrainCard, { t, sessionRunning }),
+        h('div', { 'data-training-capital': 'true', style: { display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', fontSize: 9, padding: '5px 7px', border: `1px solid ${LINE}`, borderRadius: 8 } },
+          h('span', { style: { color: INK, fontWeight: 650 } }, '训练资金（每次启动训练前可设）：'),
+          h('select', { value: capitalMode, onChange: e => setCapitalMode(e.target.value), style: { fontSize: 9, padding: '2px 4px', border: `1px solid ${LINE}`, borderRadius: 5 } },
+            h('option', { value: 'live' }, `实盘资金 ${fmtMoney(liveEquity)}U`),
+            h('option', { value: 'custom' }, '自定义 U')),
+          capitalMode === 'custom' ? h('input', { type: 'number', min: 1, step: 10, value: capitalUsd, placeholder: '例如 100', onChange: e => setCapitalUsd(e.target.value), style: { width: 82, fontSize: 9, padding: '2px 4px', border: `1px solid ${LINE}`, borderRadius: 5 } }) : null,
+          h('button', { type: 'button', 'data-training-capital-apply': 'true', disabled: capitalBusy || (capitalMode === 'custom' && !(Number(capitalUsd) > 0)), onClick: () => { void applyTrainingCapital() }, style: { fontSize: 9.5, fontWeight: 650, padding: '3px 10px', borderRadius: 6, border: `1px solid ${BRAND}`, background: 'transparent', color: BRAND, cursor: 'pointer' } }, capitalBusy ? '重启中…' : '以该资金重启训练盘'),
+          h('span', { style: { color: MUTED } }, capitalMsg || `当前训练资金 ${fmtMoney(train?.trainingEquity ?? 0)}U（${train?.trainingSource === 'paper-shadow' ? 'paper shadow 影子盘' : (train?.trainingSource === 'paper' ? '纸面训练盘' : '—')}）；重启只重置训练盘，live 主轨不变。`)),
         h('div', { style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', fontSize: 9, padding: '2px 2px' } },
           h('span', { style: { color: sessionRunning ? DOWN : WARN, fontWeight: 700 } }, sessionRunning ? '● 训练模拟盘运行中' : '● 训练模拟盘未运行'),
           !sessionRunning && train?.enabled ? h(Chip, { onClick: startSession, disabled: sessionBusy }, sessionBusy ? '启动中…' : '启动训练盘') : null,
@@ -6373,6 +6395,7 @@ function TacticalPanel({ state, t, compact = false }) {
       { id: 'playbook', title: '时段与形态辅助（美股盘前/开盘、周末区间、1h 放量回踩）' },
       { id: 'allocation', title: '多空均衡 / 对冲 & 市场权重（加密 vs 美股）& 固定名义' },
       { id: 'trend', title: '阶段趋势对齐（上升趋势→多 / 下降趋势→空，经典净分确认）' },
+      { id: 'force', title: '强制开仓阀门 / 多空对冲腿（不再无限等待；一边倒时小仓对冲）' },
     ]
     const RISK_DIAL_ROWS = [
       { id: 'maxPositions', group: 'portfolio', path: ['risk', 'maxPositions'], label: '最大同时持仓数', unit: '个', min: 1, max: 20, step: 1, scale: 1, rec: 6,
@@ -6523,6 +6546,20 @@ function TacticalPanel({ state, t, compact = false }) {
         hint: '目标1 = 入场 ± 止损距离 × 此 R；目标2 另设。', example: '1.5R：止损 1.2×ATR → 目标1 1.8×ATR；推荐 1.5。' },
       { id: 'trendTarget2R', group: 'trend', path: ['trendAlign', 'target2R'], label: '趋势对齐 · 目标2（R 倍数）', unit: 'R', min: 0.8, max: 6, step: 0.1, rec: 2.2,
         hint: '目标2 = 入场 ± 止损距离 × 此 R；应 ≥ 目标1。', example: '2.2R：目标2 2.64×ATR；推荐 2.2。' },
+      { id: 'forcedEntryEnabled', group: 'force', path: ['forcedEntry', 'enabled'], label: '强制开仓阀门（不再无限等待）', kind: 'select', bool: true, options: ['on', 'off'], rec: 'on',
+        hint: '开启：会话运行且连续 afterMinutes 分钟未达 minPositions 仓 → 强制开 1 笔（选可负担的最佳候选，提升 conviction 到门槛之上，移除该标的的信号/均衡软拦截；硬闸门 maxPositions/热度/冻结/对账/recovery 仍生效）。不会伪造成交，仍受交易所手数/保证金/最小名义限制。', example: '权益 5.85U、空仓 15 分钟 → 强开 1 笔（约 20% 权益/1.17U 最小）；若一手就超 1.75× 目标会跳过该标的、换可负担的候选（如低价币）。推荐开启。' },
+      { id: 'forceAfterMinutes', group: 'force', path: ['forcedEntry', 'afterMinutes'], label: '强制开仓 · 等待分钟', unit: '分钟', min: 1, max: 240, step: 1, rec: 15,
+        hint: '连续无开仓（从本轮开始或最后一笔开仓算）超过此分钟且持仓 < forceMinPositions → 触发强制开仓。', example: '15：空仓 15 分钟就强开；调到 5 更快；调到 60 更耐心。推荐 15。' },
+      { id: 'forceMinPositions', group: 'force', path: ['forcedEntry', 'minPositions'], label: '强制开仓 · 最少持仓数', unit: '个', min: 1, max: 10, step: 1, rec: 2,
+        hint: '持仓少于这个数且超时 → 强制开 1 笔；达到后不再按超时强开。', example: '2：至少推到 2 仓（多空各 1 见下项）；推荐 2。' },
+      { id: 'forceBothSides', group: 'force', path: ['forcedEntry', 'bothSides'], label: '多空都要有 · 一边倒时小仓对冲', kind: 'select', bool: true, options: ['on', 'off'], rec: 'on',
+        hint: '开启：持仓 ≥ forceSideMinPositions 且全多/全空 → 强制加一笔反向“对冲腿”（优先原模型反向/超买超卖；小仓 hedgeSizePct，非趋势主仓）。另 trendAlign 也会生成最多 hedgeMax 个对冲腿。', example: '7 多 0 空 → 加 1 笔小仓空对冲（约 30% 目标、min 比例地板）；空一边倒 → 加小仓多对冲。推荐开启。' },
+      { id: 'forceSideMinPositions', group: 'force', path: ['forcedEntry', 'sideMinPositions'], label: '对冲触发 · 最少同侧持仓', unit: '个', min: 1, max: 10, step: 1, rec: 1,
+        hint: '持仓数达到此值且某方向为 0 → 触发反向对冲腿。', example: '1：只要有 1 个多仓且 0 空 → 立即强制加小仓空对冲（多空都有）；推荐 1。' },
+      { id: 'forceHedgeSizePct', group: 'force', path: ['forcedEntry', 'hedgeSizePct'], label: '对冲腿仓位（相对目标）', unit: '%', min: 10, max: 100, step: 5, rec: 30,
+        hint: '强制对冲腿的仓位乘数（再受单标的最小比例地板约束）；不是趋势主仓，建议小仓。', example: '30%：目标 30%×30%=9% → 小资金 20% 地板抬到 20% 权益；推荐 30%。' },
+      { id: 'forceMaxPriceUsd', group: 'force', path: ['forcedEntry', 'maxPriceUsd'], label: '强制开仓 · 可负担价格上限', unit: 'U', min: 0.01, max: 1000, step: 1, rec: 50,
+        hint: '强制开仓/对冲优先选 价格 ≤ 此值的标的，避免小资金被 BTC/高价股的一手最小合约（一手 > 目标 1.75×）卡住；不改变正常候选的价格限制。', example: '50：优先低价币/ETF；BTC(47k)/AVGO(390)/META(715) 不用于强开；FARTCOIN(0.07)/PUMP(0.0026)/LDO(0.21) 可。推荐 50。' },
     ]
     const riskDialRead = (obj, path) => path.reduce((o, k) => (o == null ? undefined : o[k]), obj)
     const riskDialWrite = (obj, path, value) => {

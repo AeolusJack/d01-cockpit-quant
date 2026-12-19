@@ -1042,23 +1042,45 @@ export function apply(ctx) {
       }
       return { ...state, progress: progressOf(state, loadState().equity), session: getSession() }
     }, 'POST')
-    endpoint('autotrain/session/start', async () => {
+    // 启动/重设自动训练资金：可在每次启动训练前选「实盘资金」或自定义 U。
+    // 双轨时只重置 paper shadow（训练盘），live 主轨完全不动；纸面单轨时重置
+    // paper 主账本；live-only（无 paper shadow）不允许用训练资金改真实账户。
+    endpoint('autotrain/session/start', async (_url, req) => {
+      const body = await readJson(req).catch(() => ({}))
       const train = autotrainStatus()
       if (!train.enabled) return { ok: false, error: '训练未开启' }
-      if (getSession().status === 'running') return { ok: true, session: getSession() }
-      const equity = loadState().equity
-      const result = startSession({
-        profitPct: train.targetProfitPct,
-        lossPct: train.maxDrawdownPct,
-        hours: Math.max(1, Math.round(train.targetDays * 24)),
-        maxTrades: 100000,
-        equity,
-      })
-      if (result.ok) {
+      const cfg = loadConfig()
+      const dual = dualEnabled(cfg)
+      const liveEquity = Number(loadState().equity ?? 0)
+      const mode = body?.capitalMode === 'custom' ? 'custom' : 'live'
+      let capital = mode === 'custom' ? Number(body?.capitalUsd) : liveEquity
+      if (!Number.isFinite(capital) || capital <= 0) return { ok: false, error: '训练资金无效：请填 >0 的 U 数', capitalSource: mode }
+      capital = Number(Math.min(1e7, Math.max(1, capital)).toFixed(4))
+      const trainGoals = { profitPct: train.targetProfitPct, lossPct: train.maxDrawdownPct, hours: Math.max(1, Math.round(train.targetDays * 24)), maxTrades: 100000, equity: capital }
+      if (dual) {
+        // Restart ONLY the paper shadow training ledger/session at chosen capital.
+        try {
+          if (getSession('paper').status === 'running') stopSession('autotrain-restart', Number(loadState('paper').equity ?? capital), 'paper')
+        } catch { /* best effort */ }
+        resetPaperState(capital, 'paper')
+        const result = startSession(trainGoals, 'paper')
+        if (!result?.ok) return { ok: false, error: `训练盘启动失败：${result?.error ?? 'unknown'}`, capitalSource: mode, capitalUsd: capital }
         setAutoSession(true)
-        logEvent({ kind: 'session', action: 'start', status: 'running', note: '自动训练 · 恢复训练模拟盘' })
+        const note = `自动训练资金重设：${capital}U（${mode === 'custom' ? '自定义' : '实盘资金 ' + liveEquity.toFixed(2) + 'U'}）；只重置 paper shadow 训练盘，live 主轨不变`
+        logEvent({ kind: 'session', action: 'autotrain-capital', status: 'ok', note })
+        try { pushMessage({ category: 'system', title: '训练盘资金已重设', body: `${note}；下一 tick 起训练持仓/权益按新资金计算。`, dedupeKey: `autotrain:capital:${Date.now()}` }) } catch { /* best effort */ }
+        return { ok: true, restarted: true, capitalSource: mode, capitalUsd: capital, trainingSource: 'paper-shadow', trainingEquity: capital, session: getSession('paper'), message: note }
       }
-      return { ...result, session: getSession() }
+      if (cfg.trading?.mode === 'live') return { ok: false, error: '当前是仅实盘（parallelPaper=false）；训练资金只能用于 paper shadow/模拟盘。请先开启双轨或补回 paper shadow。', capitalSource: mode }
+      // paper-only primary track — may restart the paper training run at chosen capital.
+      try { if (getSession().status === 'running') stopSession('autotrain-restart', Number(loadState().equity ?? capital)) } catch { /* best effort */ }
+      resetPaperState(capital)
+      const result = startSession(trainGoals)
+      if (!result?.ok) return { ok: false, error: `训练盘启动失败：${result?.error ?? 'unknown'}`, capitalSource: mode, capitalUsd: capital }
+      setAutoSession(true)
+      const note = `自动训练资金重设：${capital}U（${mode === 'custom' ? '自定义' : '实盘资金/纸面权益 ' + liveEquity.toFixed(2) + 'U'}）；纸面训练盘已按新资金重启`
+      logEvent({ kind: 'session', action: 'autotrain-capital', status: 'ok', note })
+      return { ok: true, restarted: true, capitalSource: mode, capitalUsd: capital, trainingSource: 'paper', trainingEquity: capital, session: getSession(), message: note }
     }, 'POST')
     endpoint('autotrain/stop', async () => {
       const before = autotrainStatus()
@@ -1831,7 +1853,7 @@ export function apply(ctx) {
     }
     endpoint('controls', async () => {
       const c = loadConfig()
-      return { ok: true, risk: c.risk ?? {}, sizing: c.sizing ?? {}, playbook: c.playbook ?? {}, balance: c.balance ?? {}, trendAlign: c.trendAlign ?? {}, leverage: Number(c.margin?.leverage ?? 1),
+      return { ok: true, risk: c.risk ?? {}, sizing: c.sizing ?? {}, playbook: c.playbook ?? {}, balance: c.balance ?? {}, trendAlign: c.trendAlign ?? {}, forcedEntry: c.forcedEntry ?? {}, leverage: Number(c.margin?.leverage ?? 1),
         entryThreshold: Number(c.yuanxi?.control?.entryThreshold ?? 0.24), recommended: CONTROLS_RECOMMENDED,
         effective: 'next_tick', tickMs: 60000 }
     })
@@ -1996,10 +2018,26 @@ export function apply(ctx) {
         trendPatch = { trendAlign: t }
       }
       if (Object.keys(trendPatch).length) saveConfig(trendPatch)
+      // 强制开仓阀门 / 多空对冲腿。
+      let forcePatch = {}
+      if (body?.forcedEntry && typeof body.forcedEntry === 'object') {
+        const f = { ...(current.forcedEntry ?? {}) }
+        const bf = body.forcedEntry
+        if (bf.enabled !== undefined) f.enabled = bf.enabled === true || bf.enabled === 'on' || bf.enabled === 'true'
+        if (num(bf.afterMinutes) !== undefined) f.afterMinutes = Math.round(clamp(bf.afterMinutes, 1, 240, 15))
+        if (num(bf.minPositions) !== undefined) f.minPositions = Math.round(clamp(bf.minPositions, 1, 10, 2))
+        if (bf.bothSides !== undefined) f.bothSides = bf.bothSides === true || bf.bothSides === 'on' || bf.bothSides === 'true'
+        if (num(bf.sideMinPositions) !== undefined) f.sideMinPositions = Math.round(clamp(bf.sideMinPositions, 1, 10, 2))
+        if (num(bf.hedgeSizePct) !== undefined) f.hedgeSizePct = clamp(bf.hedgeSizePct, 10, 100, 30)
+        if (num(bf.maxPriceUsd) !== undefined) f.maxPriceUsd = clamp(bf.maxPriceUsd, 0.000001, 100000, 50)
+        if (num(bf.convictionBonus) !== undefined) f.convictionBonus = clamp(bf.convictionBonus, 0, 0.2, 0.02)
+        forcePatch = { forcedEntry: f }
+      }
+      if (Object.keys(forcePatch).length) saveConfig(forcePatch)
       saveSizing(sizing)
       const fresh = loadConfig()
       logEvent({ kind: 'controls', action: 'apply', status: 'ok', note: `风控拨盘更新：maxPositions=${fresh.risk?.maxPositions} maxHeatPct=${fresh.risk?.maxHeatPct}% maxPortfolioNotionalPct=${fresh.risk?.maxPortfolioNotionalPct}% minPositionPct=${Number((fresh.sizing?.minPositionPct ?? 0.05) * 100).toFixed(1)}% leverage=${fresh.margin?.leverage} entryThreshold=${fresh.yuanxi?.control?.entryThreshold ?? 0.24}` })
-      return { ok: true, risk: fresh.risk, sizing: fresh.sizing, playbook: fresh.playbook, balance: fresh.balance, trendAlign: fresh.trendAlign, leverage: fresh.margin?.leverage ?? 1,
+      return { ok: true, risk: fresh.risk, sizing: fresh.sizing, playbook: fresh.playbook, balance: fresh.balance, trendAlign: fresh.trendAlign, forcedEntry: fresh.forcedEntry, leverage: fresh.margin?.leverage ?? 1,
         entryThreshold: Number(fresh.yuanxi?.control?.entryThreshold ?? 0.24), appliedAt: Date.now(), effective: 'next_tick', tickMs: 60000 }
     }, 'POST')
 

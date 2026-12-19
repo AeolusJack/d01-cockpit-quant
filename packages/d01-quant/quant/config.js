@@ -65,7 +65,9 @@ export const CONFIG_DEFAULTS = {
     cryptoMaxSharePct: 70, usMaxSharePct: 70, otherMaxSharePct: 40,
   },
   // Stage/trend direction alignment (trendUp→long, trendDown→short; classicNet confirmation).
-  trendAlign: { enabled: true, minClassic: 0.08, flatNonTrend: true, stopAtrMult: 1.2, target1R: 1.5, target2R: 2.2 },
+  trendAlign: { enabled: true, minClassic: 0.08, flatNonTrend: true, stopAtrMult: 1.2, target1R: 1.5, target2R: 2.2, hedgeEnabled: true, hedgeMax: 3, hedgeRsiHigh: 68, hedgeRsiLow: 32, hedgeConviction: 0.42 },
+  // Forced-entry valve: don't wait forever; and one-sided book → small hedge leg.
+  forcedEntry: { enabled: true, afterMinutes: 15, minPositions: 2, bothSides: true, sideMinPositions: 1, hedgeSizePct: 30, maxPriceUsd: 50, convictionBonus: 0.02 },
   // Rule library tuning: which built-in rules are off, and per-rule weight nudges.
   strategies: {
     disabled: [],

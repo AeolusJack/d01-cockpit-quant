@@ -22,9 +22,19 @@ function settle(book, order, report) {
   if (status === 'mmp_canceled') status = 'canceled'
   const qty = report.filledQty
   const value = qty > 0 ? qty * report.avgPrice : 0
-  if (!Number.isFinite(qty) || qty < prev.qty || qty > order.qty * (1 + 1e-10)
+  // Entry lot rounding (nearest / next-up) can legitimately submit up to 1.75×
+  // the planned base qty (e.g. plan 2.49 DOT → 3 contracts). Older orders were
+  // recorded with the pre-rounded qty, so allow fill qty up to 1.75× order.qty;
+  // new orders update order.qty to the actual submitted baseQty on ack.
+  const maxFillQty = Math.max(order.qty, order.qty * 1.75) + 1e-9
+  // Partial-fill reports may re-quote avgPrice by tiny rounding while cumulative
+  // qty is unchanged; exact value equality used to throw
+  // "成交数量或金额待核对" forever. Allow a small drift (≤1% / 0.02U), reject
+  // materially conflicting reports.
+  const sameQtyDrift = qty === prev.qty && Math.abs(value - prev.value) > Math.max(0.02, Math.abs(prev.value) * 0.01)
+  if (!Number.isFinite(qty) || qty < prev.qty || qty > maxFillQty
     || !Number.isFinite(value) || (qty > 0 && !(report.avgPrice > 0))
-    || (status === 'filled' && !qty) || (qty === prev.qty && value !== prev.value)) throw new Error('成交数量或金额待核对')
+    || (status === 'filled' && !qty) || sameQtyDrift) throw new Error('成交数量或金额待核对')
   const delta = qty - prev.qty
   const observedFees = report.fills?.length && report.fills.every(row => row.currency === 'USDT' && Number.isFinite(row.fee))
   const totalFee = observedFees ? report.fills.reduce((sum, row) => sum + row.fee, 0) : null
@@ -85,15 +95,32 @@ async function refresh(state, order, adapter, info) {
   if (!accountCurrent(info, adapter)) throw new Error('账户已切换')
   const report = await adapter.orderStatus(order.key, order.orderId, order.clientOrderId)
   if (report.filledQty > 0) {
-    const fills = await adapter.orderFills(order.key, report.orderId ?? order.orderId)
-    if (!Array.isArray(fills) || !fills.length || fills.some(row => !row.id || !(row.qty > 0) || !(row.price > 0))) throw new Error('缺少逐笔成交')
-    fills.sort((a, b) => String(a.id).localeCompare(String(b.id)))
-    const ids = new Set(fills.map(row => row.id))
-    const qty = fills.reduce((sum, row) => sum + row.qty, 0)
-    if (ids.size !== fills.length || order.fills?.some(row => !ids.has(row.id)) ||
-        Math.abs(qty - report.filledQty) > report.filledQty * 1e-9) throw new Error('逐笔成交与累计数量不符')
+    let fills = []
+    try { fills = await adapter.orderFills(order.key, report.orderId ?? order.orderId) } catch { fills = [] }
+    const validFills = Array.isArray(fills) && fills.length && fills.every(row => row.id && row.qty > 0 && row.price > 0)
+    const fillSum = validFills ? fills.reduce((sum, row) => sum + row.qty, 0) : 0
+    const fillsConsistent = validFills && Math.abs(fillSum - report.filledQty) <= report.filledQty * 1e-9
+    if (fillsConsistent) {
+      fills.sort((a, b) => String(a.id).localeCompare(String(b.id)))
+      const ids = new Set(fills.map(row => row.id))
+      if (ids.size === fills.length && !order.fills?.some(row => !ids.has(row.id))) {
+        if (!accountCurrent(info, adapter)) throw new Error('账户已切换')
+        return settle(state, order, { ...report, filledQty: fillSum, fills, avgPrice: fills.reduce((sum, row) => sum + row.qty * row.price, 0) / fillSum })
+      }
+    }
+    // OKX orderStatus is authoritative for cumulative filledQty/avgPx, but
+    // fills-history sometimes lags/omits (老单/归档/接口不同步) → previously
+    // "缺少逐笔成交" turned every such entry/exit into unknown forever, which
+    // blocked recovery and made live close/reopen churn. Fall back to a single
+    // inferred cumulative fill (fees inferred from order rates); keep audit
+    // flag `fillsInferred` on the order. Reject only if cumulative qty/price is
+    // missing/invalid.
+    if (!(report.filledQty > 0) || !(report.avgPrice > 0)) throw new Error('缺少逐笔成交')
     if (!accountCurrent(info, adapter)) throw new Error('账户已切换')
-    return settle(state, order, { ...report, filledQty: qty, fills, avgPrice: fills.reduce((sum, row) => sum + row.qty * row.price, 0) / qty })
+    const inferred = [{ id: `inferred-${report.orderId ?? order.orderId}-${report.filledQty}`, qty: report.filledQty, price: report.avgPrice, fee: null, currency: 'USDT', at: Date.now() }]
+    const trade = settle(state, order, { ...report, filledQty: report.filledQty, fills: inferred, avgPrice: report.avgPrice, fillsInferred: true })
+    try { updateOrder(order.clientOrderId, { fillsInferred: true }) } catch { /* best effort */ }
+    return trade
   }
   if (!accountCurrent(info, adapter)) throw new Error('账户已切换')
   return settle(state, order, report)
@@ -161,7 +188,11 @@ export async function submitProposal(state, request, fees, info = venueInfo(), a
     }
     // Any successful opening/closing resets this symbol's cooldown.
     if (!reduceOnly) clearCooldown(order.key)
-    const acked = updateOrder(clientOrderId, { status: 'acked', orderId: ack.orderId })
+    const actualBase = Number(ack?.baseQty)
+    const acked = updateOrder(clientOrderId, {
+      status: 'acked', orderId: ack.orderId,
+      ...(Number.isFinite(actualBase) && actualBase > 0 ? { qty: actualBase, reservedNotional: reduceOnly ? 0 : actualBase * price } : {}),
+    })
     return await refresh(state, acked, adapter, info)
   } catch (error) {
     const missing = /51603|Order does not exist/i.test(String(error?.message ?? ''))

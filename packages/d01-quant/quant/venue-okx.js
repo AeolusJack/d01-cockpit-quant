@@ -278,7 +278,12 @@ export async function marketOrder({ key, side, qty, reduceOnly = false, clientOr
   const { rows } = await signedCall('POST', '/api/v5/trade/order', payload, undefined, canSend)
   const row = rows[0] ?? {}
   if (row.sCode && row.sCode !== '0') return { ok: false, error: `okx ${row.sCode}: ${row.sMsg}` }
-  return { ok: true, orderId: row.ordId, sz, instId: payload.instId }
+  // Return the actually submitted BASE quantity (sz is contracts; ctVal converts
+  // to coin/base units). The order ledger must record this, not the pre-rounded
+  // target qty — otherwise a nearest/next-up lot (e.g. plan 2.49 DOT → sent 3)
+  // looks like an overfill in settlement ("成交数量或金额待核对") and blocks live
+  // forever.
+  return { ok: true, orderId: row.ordId, sz, baseQty: Number((Number(sz) * Number(spec.ctVal)).toFixed(8)), instId: payload.instId }
 }
 
 function walletOf(row) {

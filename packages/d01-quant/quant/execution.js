@@ -170,7 +170,10 @@ export function staleOrderIds(orders = [], { now = Date.now(), olderThanMs = 10 
   const cutoff = now - Math.max(0, Number(olderThanMs) || 0)
   return (Array.isArray(orders) ? orders : []).filter(order => {
     if (!order || finalStates.has(order.status)) return false
-    const ageRef = Number(order.updatedAt ?? order.createdAt ?? 0)
+    // Use the original createdAt for the TTL: replayOrders refreshes updatedAt
+    // every tick for unknown orders, so updatedAt never ages out (FARTCOIN
+    // d015... was stuck 3h+ with "成交数量或金额待核对" and blocked live forever).
+    const ageRef = Number(order.createdAt ?? order.recoveredAt ?? order.updatedAt ?? 0)
     if (!(ageRef > 0) || ageRef > cutoff) return false
     if (remoteKeys && remoteKeys.has(order.key)) return false
     return true
