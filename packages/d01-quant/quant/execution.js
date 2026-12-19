@@ -111,7 +111,7 @@ export function logDecision(event) {
 const ORDER_FILE = join(STATE_DIR, 'orders.json')
 const ORDER_LIMIT = 500
 
-const finalStates = new Set(['filled', 'rejected', 'expired', 'canceled'])
+const finalStates = new Set(['filled', 'rejected', 'expired', 'canceled', 'orphan'])
 function readOrders() {
   if (!existsSync(ORDER_FILE)) return []
   const rows = JSON.parse(readFileSync(ORDER_FILE, 'utf8')).orders
@@ -163,6 +163,47 @@ export function recoverStaleOrders({ olderThanMs = 10 * 60_000 } = {}) {
   }
   return stale
 }
+
+/** Pure helper: which non-final orders are old enough to archive as orphans?
+ * Never archive an order whose symbol still has an open exchange position. */
+export function staleOrderIds(orders = [], { now = Date.now(), olderThanMs = 10 * 60_000, remoteKeys = null } = {}) {
+  const cutoff = now - Math.max(0, Number(olderThanMs) || 0)
+  return (Array.isArray(orders) ? orders : []).filter(order => {
+    if (!order || finalStates.has(order.status)) return false
+    const ageRef = Number(order.updatedAt ?? order.createdAt ?? 0)
+    if (!(ageRef > 0) || ageRef > cutoff) return false
+    if (remoteKeys && remoteKeys.has(order.key)) return false
+    return true
+  }).map(order => order.clientOrderId).filter(Boolean)
+}
+
+/**
+ * Archive unconfirmed historical orders after a grace period when the exchange
+ * account is confirmed flat for that symbol. They are kept for audit (status
+ * 'orphan', error note), reserved notional is released, and they no longer
+ * block new entries. This is what prevents "1 笔未确认历史订单" from freezing
+ * the system forever (e.g. an old live order whose fills-history is gone).
+ * Caller must only invoke with reconcile.ok === true. Never archives if the
+ * symbol still has an exchange position (remoteKeys contains it).
+ */
+export function resolveStaleOrders({ olderThanMs = 10 * 60_000, remoteKeys = null, now = Date.now() } = {}) {
+  const rows = readOrders()
+  const ids = staleOrderIds(rows, { now, olderThanMs, remoteKeys })
+  const resolved = []
+  for (const id of ids) {
+    const order = rows.find(row => row.clientOrderId === id)
+    updateOrder(id, {
+      status: 'orphan',
+      error: `历史未确认订单：超过 ${Math.max(1, Math.round(olderThanMs / 60000))} 分钟且交易所无对应持仓；已自动归档解除阻断（保留审计，不纳入盈亏）`,
+      resolvedAt: now,
+      reservedNotional: 0,
+    })
+    resolved.push(id)
+  }
+  return resolved
+}
+
+export { finalStates }
 
 export function recordOrder(order) {
   const rows = readOrders()

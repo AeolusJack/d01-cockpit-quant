@@ -22,7 +22,7 @@ import { applySizingPolicy } from './sizing-policy.js'
 import { evaluatePlaybook } from './playbook.js'
 import { evaluateBalance } from './balance.js'
 import { applyTrendAlign } from './trend-align.js'
-import { logDecision, logEvent, recentEvents, venueInfo, pendingOrders } from './execution.js'
+import { logDecision, logEvent, recentEvents, venueInfo, pendingOrders, resolveStaleOrders } from './execution.js'
 import { userStrategies } from './user.js'
 import { buildReview, getSession, markEquity, noteOpen, noteOpens, notePartial, noteTrade, noteTrades, progressOf, resume as resumeSession, saveReview, sessionView, setPartial, setTrades, stop as stopSession, syncOpens, syncTrades } from './session.js'
 import { listSizingPlans, recordEquity as archiveEquity, recordSizingPlan, recordSession } from './archive.js'
@@ -57,8 +57,40 @@ import { recordDecisionTraces } from './yuanxi/trace.js'
 import { buildDualView, dualEnabled } from './dual.js'
 
 export function recoveryStatus() {
-  const pending = pendingOrders()
-  return { checkedAt: Date.now(), stale: pending.length, blocked: pending.length > 0, orders: pending.slice(0, 5).map(order => order.clientOrderId) }
+  const info = venueInfo()
+  const all = pendingOrders()
+  let archived = []
+  // Auto-archive historical unconfirmed orders only when the exchange account
+  // has been reconciled OK and has no position in that symbol. This stops a
+  // stale order (fills-history missing) from blocking new entries forever.
+  if (info.live && reconcileState?.ok === true) {
+    try {
+      archived = resolveStaleOrders({
+        olderThanMs: 10 * 60_000,
+        remoteKeys: new Set((reconcileState.remotePositions ?? []).map(p => p.key)),
+      })
+    } catch { /* best effort */ }
+  }
+  const pending = archived.length ? pendingOrders() : all
+  // Paper-only runs must never be blocked by historical LIVE orders; only
+  // orders belonging to the current live venue/account can block live entries.
+  const relevant = info.live
+    ? pending.filter(order => order.venue === info.venue && order.simulated === info.simulated && (!info.accountFingerprint || order.accountFingerprint === info.accountFingerprint))
+    : []
+  if (archived.length) {
+    try {
+      logEvent({ kind: 'risk', action: 'recovery', status: 'orphan-archived', venue: info.venue, note: `历史未确认订单 ${archived.length} 笔已自动归档并解除阻断（交易所无对应持仓；保留审计，不纳入盈亏）`, orders: archived })
+      pushMessage({ category: 'risk', title: '历史未确认订单已自动归档', body: `已归档 ${archived.length} 笔超时未确认订单并解除新开仓阻断；未发现对应交易所持仓。原订单仍保留在订单账本中供审计。`, meta: { archived } })
+    } catch { /* best effort */ }
+  }
+  return {
+    checkedAt: Date.now(), stale: relevant.length, blocked: relevant.length > 0,
+    orders: relevant.slice(0, 5).map(order => order.clientOrderId),
+    archived,
+    // In paper-only mode surface how many historical live orders remain for
+    // audit but are NOT blocking the paper track.
+    historyOnly: info.live ? 0 : pending.length,
+  }
 }
 
 /** Instruments the engine can trade or report on. */
@@ -867,7 +899,7 @@ export async function runPaperShadowTick({ instruments = [], config = loadConfig
       saveReview(review, 'paper')
     } catch { /* best effort */ }
   }
-  return { ran: true, key: 'paper', opened, closed: events.length, positionCount: Object.keys(current.positions ?? {}).length, equity: summary.equity, stopped, blockAll, entryThreshold }
+  return { ran: true, key: 'paper', opened, closed: events.length, events, positionCount: Object.keys(current.positions ?? {}).length, equity: summary.equity, stopped, blockAll, entryThreshold }
 }
 
 /**
@@ -1393,7 +1425,7 @@ async function buildSnapshot({ tick = false } = {}) {
     events = result.events
     current = result.state
     paper.saveState(current)
-    try { recordAutotrain({ equity: current.equity, closed: result.events ?? [], trades: current.trades ?? [], openPositions: Object.values(current.positions ?? {}), source: venueInfo().simulated ? 'paper' : 'live' }) } catch { /* 训练状态写入失败不影响交易 */ }
+    try { recordAutotrain({ equity: current.equity, closed: result.events ?? [], trades: current.trades ?? [], openPositions: Object.values(current.positions ?? {}), source: venueInfo().live ? 'live' : 'paper' }) } catch { /* 训练状态写入失败不影响交易 */ }
     for (const trail of result.trails ?? []) {
       const trailAction = trail.mode === 'profit-lock' ? 'profit-lock' : trail.mode === 'breakeven' ? 'breakeven' : 'trail'
       const trailNote = trail.mode === 'profit-lock'
@@ -1566,7 +1598,17 @@ async function buildSnapshot({ tick = false } = {}) {
         instruments, config, marks, now: Date.now(), yuanxi, overlay,
         paperRunId: paperRunIdAtStart,
       })
-      if (shadow?.ran) lastPaperShadowAt = Date.now()
+      if (shadow?.ran) {
+        lastPaperShadowAt = Date.now()
+        // Classic-strategy learning accumulates from BOTH tracks: journal the
+        // paper shadow's closed trades too (source 'paper'), without touching
+        // the primary openPositions/equity snapshot.
+        try {
+          if (Array.isArray(shadow.events) && shadow.events.length) {
+            recordAutotrain({ equity: current.equity, closed: shadow.events, trades: current.trades ?? [], openPositions: Object.values(current.positions ?? {}), source: 'paper' })
+          }
+        } catch { /* best effort */ }
+      }
     } catch (error) {
       try { paperLogEvent({ kind: 'session', action: 'paper-shadow-error', status: 'error', note: String(error?.message ?? error).slice(0, 180) }) } catch { /* best effort */ }
     }

@@ -21,7 +21,7 @@ import { ashareBars, cryptoBars, flowWindows, perpBars } from './quant/bars.js'
 import { PAPER_DEFAULTS, canInitializeCapital, loadState, resetState as resetPaperState, summarise } from './quant/paper.js'
 import { capitalPlan, venueCapital } from './quant/capital.js'
 import { historyDefaults } from './quant/defaults.js'
-import { logEvent, recentEvents, orderView, venueInfo, pendingOrders } from './quant/execution.js'
+import { logEvent, recentEvents, orderView, venueInfo, pendingOrders, resolveStaleOrders } from './quant/execution.js'
 import { getSession, start as startSession, stop as stopSession } from './quant/session.js'
 import { traceView } from './quant/yuanxi/trace.js'
 import { explainView } from './quant/yuanxi/explain.js'
@@ -70,6 +70,7 @@ import { loadJin10News } from './quant/world/news.js'
 import { loadBlockBeats } from './quant/world/blockbeats.js'
 import { loadWorldOverride, saveWorldOverride } from './quant/world/profile.js'
 import { autotrainStatus, checkpointAutotrain, progressOf, setAutoSession, startAutotrain, stopAutotrain } from './quant/autotrain.js'
+import { autoEvolveClassic, classicEvolutionStatus } from './quant/classic-evolve.js'
 import { listInbox, inboxSummary, scanQuoteGaps, resolveInboxTask } from './quant/world/inbox.js'
 import { listMessages, messagesSummary, markAllRead, markRead, pushMessage } from './quant/messages.js'
 import { knowledgeSnapshot } from './quant/memory/knowledge-snapshot.js'
@@ -301,6 +302,10 @@ async function startBothTrack(url) {
         positions: livePositions.positions,
       }
     }
+    // A historical unconfirmed order (>10min, no exchange position in that
+    // symbol) must not block enabling dual-track forever: archive it as orphan
+    // (audit kept) before the pending check. Only when the real account is flat.
+    try { resolveStaleOrders({ olderThanMs: 10 * 60_000, remoteKeys: new Set(livePositions.positions) }) } catch { /* best effort */ }
     if (pendingOrders().length) {
       return { ok: false, code: 'live_pending_orders', error: `仍有 ${pendingOrders().length} 笔待成交/待回放订单；先等结算或处理后再开启双轨。` }
     }
@@ -1002,7 +1007,8 @@ export function apply(ctx) {
       return { sectors }
     })
     endpoint('world/override', async () => loadWorldOverride())
-    endpoint('autotrain/status', async () => { const state = autotrainStatus(); return { ...state, progress: progressOf(state, loadState().equity) } })
+    endpoint('autotrain/status', async () => { const state = autotrainStatus(); return { ...state, progress: progressOf(state, loadState().equity), evolution: classicEvolutionStatus() } })
+    endpoint('evolution/classic', async () => classicEvolutionStatus())
     endpoint('autotrain/start', async (url, req) => {
       const body = await readJson(req)
       if ('fast' in body) saveConfig({ training: { ...loadConfig().training, fast: Boolean(body.fast) } })
@@ -3531,4 +3537,20 @@ export function apply(ctx) {
     loop.checkpoint.unref?.()
     return () => { if (loop.timer) clearInterval(loop.timer); if (loop.checkpoint) clearInterval(loop.checkpoint) }
   }, 'd01-quant: session loop')
+  // Classic-strategy automatic evolution: autotrain.recordAutotrain creates a
+  // candidate after closed trades; this scheduler independently verifies it once
+  // the walk-forward window ends and auto-promotes if passed (weights/tuning),
+  // so classic strategies keep improving with trade accumulation — fully auto.
+  ctx.effect(() => {
+    if (!isLockHeld()) return undefined
+    let busy = false
+    const run = async () => {
+      if (busy || !isLockHeld()) return
+      busy = true
+      try { await autoEvolveClassic() } catch (error) { ctx.logger?.warn?.(`[d01-quant] classic auto-evolve failed: ${error?.message ?? error}`) } finally { busy = false }
+    }
+    const first = setTimeout(() => { void run() }, 15000); first.unref?.()
+    const timer = setInterval(() => { void run() }, 5 * 60 * 1000); timer.unref?.()
+    return () => { clearTimeout(first); clearInterval(timer) }
+  }, 'd01-quant: classic auto-evolve')
 }
