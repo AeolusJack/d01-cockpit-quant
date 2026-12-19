@@ -72,6 +72,26 @@ test('sizing minimums wired: config defaults, paper passes, API clamps, UI dials
   assert.match(client, /单标的仓位最小比例（固定死）/)
   assert.match(client, /新开仓按合约步长就近取整|按合约步长取整|step.*round/i)
   assert.match(venue, /export function roundContractLots/)
-  assert.match(venue, /reduceOnly \? \{ round: 'floor' \} : \{ round: 'nearest'/)
+  assert.match(venue, /reduceOnly \? \{ round: 'floor', minLotClose: true \} : \{ round: 'nearest'/)
   assert.match(venue, /minFillRatio: 0\.9, maxOvershoot: 1\.75/)
+})
+
+test('1.0.101: float-dust full close and below-lot reduce-only orders are executable; entry min-lot guard still rejects oversized lots', () => {
+  const nvdl = { ctVal: 1, lotSz: 0.1, minSz: 0.1 }
+  const mstr = { ctVal: 1, lotSz: 0.01, minSz: 0.01 }
+  const btw = { ctVal: 1, lotSz: 1, minSz: 1 }
+  // The live ledger stored 0.1 as 0.09999999999999998 / 0.01 as 0.009999999999999997.
+  // Stop/target full closes must floor to the intended whole lot, not 0.
+  assert.equal(roundContractLots(0.09999999999999998, nvdl, { round: 'floor', minLotClose: true }), 0.1)
+  assert.equal(roundContractLots(0.009999999999999997, mstr, { round: 'floor', minLotClose: true }), 0.01)
+  assert.equal(roundContractLots(0.09999999999999996, nvdl, { round: 'floor' }), 0.1)
+  // A 50% risk cut of a 1-lot BTW (0.5) cannot be floored; close-mode rounds up
+  // to the smallest executable lot (1) so de-risk works instead of 166 rejects.
+  assert.equal(roundContractLots(0.5, btw, { round: 'floor', minLotClose: true }), 1)
+  assert.equal(roundContractLots(0.5, btw, { round: 'floor' }), null)
+  // Entry path unchanged: 1.75U SPY target at 729 with 0.01 lot (7.29U) is
+  // still rejected as oversized (>1.75x target); no silent oversized entry.
+  assert.equal(roundContractLots(1.75 / 729, { ctVal: 1, lotSz: 0.01, minSz: 0.01 }, { round: 'nearest', minFillRatio: 0.9, maxOvershoot: 1.75 }), null)
+  const venue = readFileSync(new URL('../packages/d01-quant/quant/venue-okx.js', import.meta.url), 'utf8')
+  assert.match(venue, /Math\.floor\(value \/ step \+ 1e-9\) \* step/)
 })

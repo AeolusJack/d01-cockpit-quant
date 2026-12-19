@@ -186,13 +186,20 @@ export async function contractOf(key) {
 
 function floorTo(value, step) {
   if (!(step > 0)) return value
-  return Math.floor(value / step) * step
+  // Prices/quantities arrive as binary floats: a full 0.1 NVDL / 0.01 MSTR
+  // position is often stored as 0.09999999999999998 / 0.009999999999999997.
+  // Without an epsilon the floor below turned it into 0 lots, so every stop /
+  // target / de-risk close was rejected as "最小 0.1 张，当前分配不足".
+  // The epsilon is far below one lot (1e-9) and only absorbs float dust.
+  return Math.floor(value / step + 1e-9) * step
 }
 
 /** Base units → whole contracts, respecting lotSz and minSz. */
-export function roundContractLots(baseQty, spec, { round = 'floor', minFillRatio = 0.9, maxOvershoot = 1.75 } = {}) {
+export function roundContractLots(baseQty, spec, { round = 'floor', minFillRatio = 0.9, maxOvershoot = 1.75, minLotClose = false } = {}) {
   if (!(spec?.ctVal > 0) || !(spec?.lotSz > 0) || !(Number(baseQty) > 0)) return null
-  const raw = Number(baseQty) / spec.ctVal
+  // Snap base qty to 8 decimals first: positions live in floating point, and
+  // 0.1*(1-2e-16) must be treated as the intended 0.1 lot, not as dust.
+  const raw = Number(Number(baseQty).toFixed(8)) / spec.ctVal
   if (round === 'nearest') {
     // Entries: nearest lot; if that underfills >10% of target, take the next lot
     // up; never take a lot that overshoots the target by >maxOvershoot (e.g. a
@@ -206,7 +213,19 @@ export function roundContractLots(baseQty, spec, { round = 'floor', minFillRatio
     return Number(lots.toFixed(8))
   }
   const lots = floorTo(raw, spec.lotSz)
-  if (!(lots >= spec.minSz)) return null
+  if (!(lots >= spec.minSz)) {
+    // Reducing an existing position must not fail just because a partial cut
+    // (or a float-dust full close) is below OKX's minimum order size:
+    // - 0.09999999999999998 NVDL → floor already gives 0.1 via the epsilon;
+    // - a 0.5 BTW half-cut of a 1-lot position → round UP to the smallest
+    //   executable lot (1), which de-risks the whole tiny position instead of
+    //   retrying a rejected 0.5 order forever (166 rejected risk-derisks).
+    // Entries keep the strict minimum / maxOvershoot rule below.
+    if (!minLotClose) return null
+    const up = Math.ceil(raw / spec.lotSz - 1e-9) * spec.lotSz
+    if (!(up > 0)) return null
+    return Number(Math.max(up, spec.minSz).toFixed(8))
+  }
   return Number(lots.toFixed(8))
 }
 
@@ -239,7 +258,7 @@ export async function marketOrder({ key, side, qty, reduceOnly = false, clientOr
   // Closing must floor to whole lots (never exceed the position); opening uses
   // nearest/next-up lot so a manual 30% target isn't silently cut to a 0.09U
   // margin dust fill by lot-step flooring (COIN .01898→.01, SOL .026→.02).
-  const sz = await contractsFor(key, qty, reduceOnly ? { round: 'floor' } : { round: 'nearest', minFillRatio: 0.9, maxOvershoot: 1.75 })
+  const sz = await contractsFor(key, qty, reduceOnly ? { round: 'floor', minLotClose: true } : { round: 'nearest', minFillRatio: 0.9, maxOvershoot: 1.75 })
   if (!sz) return { ok: false, error: `OKX 最小 ${spec.minSz} 张（约 ${(spec.minSz * spec.ctVal).toFixed(4)} ${spec.ccy}），当前分配不足` }
   const config = loadConfig()
   const mgnMode = config.margin?.mode === 'cross' ? 'cross' : 'isolated'

@@ -1,3 +1,11 @@
+# 1.0.101
+
+- **紧急实盘修复：止损/止盈/减仓平仓被最小手数拒单**。根因：实盘仓位 qty 浮点 0.09999999999999998 / 0.009999999999999997，`venue-okx floorTo` 向下取整成 0 张 → 「OKX 最小 0.1 张，当前分配不足」。修复前 rejected：stop NVDL 119 / MSTU 51 / MSTR 29；risk-derisk BTW 166 / INIT 8；entry SPY 6 / QQQ 3 / META 2 / O 1。止盈同走 reduceOnly→floor 路径，同样会受影响。
+- **修复**：floorTo +1e-9 epsilon；roundContractLots 归一化 + reduce-only minLotClose（浮点全仓按预期整手；0.5 张部分减仓向上取最小手数 1 张；entry 仍拒绝 minLot>1.75×target 过大首单）；paper.js 止损/止盈在 barStart<openedAt 时不用整根 1h bar 高低点（只用 mark），避免开仓前价格误触发。
+- **上线验证**：18:09:15Z NVDL stop filled 0.1 @11.54（−0.01U）；18:09:17Z MSTU stop filled 0.1 @4.984（−0.01U）；18:09:19Z BTW risk-derisk filled 1 @3.4142（+0.03U，0.5→1 生效）；18:10Z 持仓 6、equity 5.179、trades 87；不再有 0.0999999 拒单。
+- **模拟盘 vs 实盘核对**：同 snapshot/信号/ensemble/paper.step 退出公式；但不同账本（影子 500U→538.53 +7.7%，142 笔 86 胜，realized +63.63；实盘 5.85→5.15 −12.0%/5.179；84–86 笔，48 笔 pnl=0，非零 3 胜 33 负，realized −0.47），影子不模拟 OKX 最小手数/拒单/对账/真实成交且没有 live playbook 保护；影子已实现前六全是加密 alt（AAVE+48.95/APT+16.90/ALLO+15.58/INIT+13.78/O+7.27/ALGO+4.96），高价美股 AMD/AMZN/AVGO/AAPL 是未实现小额的持仓。资金量→最小手数确实让高价标的首单在 5.85U 被跳过（SPY/QQQ/META 拒单；AMD/AAPL 未尝试），但没有 confidence 优先级队列；live 没做 AAVE/APT/ALLO/ALGO 主因是 500% 名义上限+对账/路径，不是最小手数。详见 RELEASE-NOTES 第 4 节。
+- 全量 JS 756/755/1(Windows symlink skip)/0；资产 exe 116,285,678 / 3C6C10CD…8F5C；blockmap 122,070；桌面/下载 1.0.101；未做：交易所原生条件单/服务端止损、训练影子模拟 OKX 约束。
+
 # 1.0.100
 
 - **剩余问题清零 + 真实上线**：同窗 active 基准（v3_train --compare-from；r5 同窗 47.21%/46.23%/−0.582% vs 旧窗口 52.70%/53.21%）、时间折 F1/F2 + trend4h/vol4h regime 高置信 edge 门槛、反单边（高置信多/空各≥15%、predLong 10–90%）、regime 相对门槛（minNetMean −0.5%、maxBaselineGap 5pp + 同窗 active + same-row edge + 折/regime）、自进化页「多空偏置与概率校准」卡（截图 69）。

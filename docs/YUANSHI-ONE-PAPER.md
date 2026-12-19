@@ -507,6 +507,20 @@ r7–r10 的 7 天滚动窗口逐位相同（overall 49.00%、hc 45.09%、高置
 
 **不是"为了让偏置好看而放水"**：r13（accuracy 更高但 92.9% 多头+半周为负）被拒；r14 之所以上线，是它同窗比 active 好、same-row edge 正、两个时间折和四个 regime 桶都正、两侧都有、校准 Brier/ECE 改善，且绝对净收益在合理底线内。**改善要同时过"偏置+校准+同窗对比+跨折/regime+收益底线"，缺一不可。**
 
+## 补记（1.0.101）：止损/止盈/减仓被最小手数拒单的根因修复；模拟盘与实盘差异核对
+
+**一、实盘故障根因：不是止损没触发，而是平仓单被本地最小手数校验拒了。** 实盘 NVDL 多单 qty=0.09999999999999998、MSTU qty=0.09999999999999996；止损已到，引擎每轮都发 reduce-only stop，但 venue-okx 的 floorTo 把 0.09999999999999998/0.1 算成 0 张 → 报「OKX 最小 0.1 张（约 0.1000 NVDL），当前分配不足」。修复前累计 rejected：stop NVDL 119 / MSTU 51 / MSTR 29；risk-derisk BTW 166 / INIT 8；entry SPY 6 / QQQ 3 / META 2 / O 1。止盈走同一条 reduceOnly→floor 路径，对 0.1/0.01 张最小手数仓位同样会被拒（当时 NVDL/MSTU/MSTR 的止盈价尚未触及，所以未表现为止盈拒单）。BTW 的 50% 减仓是 0.5 张 <1 张，floor 成 0，166 次减仓全失败。
+
+**二、修复。** floorTo 加 +1e-9 epsilon 吸收浮点尘埃；roundContractLots 先 toFixed(8) 归一，reduce-only 新增 minLotClose：浮点全仓按预期整手 floor（NVDL .1 / MSTR .01），低于最小手数的部分减仓向上取最小可执行手数（BTW .5→1 张，把 1 张的极小仓位整体减掉），entry 仍严格拒绝 minLot>1.75×target 的过大首单。paper.js 止损/止盈在 barStart<openedAt 时不再用整根 1h bar 高低点（只用当前 mark），避免开仓前价格误触发；engine 两处 updates 补 open/barStart。回归测试 2 个新增文件用例（position-minimum 浮点 .1/.01、.5→1、entry 仍拒绝；paper 开仓前 bar 不触发/开仓后 bar 触发/mark 穿止损仍触发），全量 JS 756/755/1(Windows symlink skip)/0。
+
+**三、上线验证。** 18:09:15Z NVDL stop filled 0.1 @11.54（−0.01U）；18:09:17Z MSTU stop filled 0.1 @4.984（−0.01U）；18:09:19Z BTW risk-derisk filled 1 @3.4142（+0.03U，0.5→1 生效）；STRN 于 18:04 reconcile −0.03U。18:09:40/42 INIT 新开 10、BTW 新开 1。18:10Z：持仓 6（MSTR/PLTR/COIN/SPY/INIT/BTW），equity 5.179，trades 87；最新 orders 为 filled，不再有 0.0999999 拒单。
+
+**四、为什么模拟盘赚很多、实盘亏？实测（18:08–18:10Z）。** 影子盘 paper-parallel：500→538.53 U（+7.7%，峰值 551.02），142 笔 86 胜，realized +63.63U；11 笔持仓、名义 2670.8U=495.9% 权益。实盘：5.85→5.15 U（−12.0%，18:09Z）/ 5.179U（18:10Z）；84–86 笔，48 笔 pnl=0，非零 3 胜 33 负，realized −0.47U；名义 ~26U ≈500% 权益。影子已实现前六全是加密 alt：AAVE +48.95、APT +16.90、ALLO +15.58、INIT +13.78、O +7.27、ALGO +4.96；高价美股 AMD/AMZN/AVGO/AAPL 是 10:36/14:24 开的持仓（150–368U 名义），当前未实现仅 −0.11/−0.04/−0.05/−0.77U，并不是已实现利润。
+
+**机制：** ① 数据/信号同源：同一 last-snapshot 行情、同一 ONE/ensemble 方向、同一 paper.step 止损/止盈/移动止损/锁盈/费用公式、同一 config。② 不同账本：paper-parallel 是 500U 独立训练影子账本（10:35Z 创建），实盘 paper.json 是 5.85U 会话账本；按各自 equity/positions 算 sizing/risk/gross cap，成交/持仓完全不同。③ 实盘多 OKX 最小手数/可用保证金/拒单/对账闸门；影子盘在 mark 上任意数量成交，不模拟最小手数、拒单、部分成交、真实滑点，也不等 live reconcile（18:00:02 live 决策 blocked 对账待确认；18:01:20 live 开 COIN+SPY 后 27U/5.2U=518% → portfolio.block=true；18:01:30 影子仍能开 AAVE/ALGO）；影子也没有 live 的 playbook/时段追高保护，规则并不完全相同。④ 资金量效应确实存在但不是「高置信优先队列」：影子 500U 单标的名义 68–898U（13%–167% 权益），实盘同比例仅 1–10U；OKX 最小手数 AMD 0.01 张=5.12U、AMZN 2.67U、AVGO 3.90U、AAPL 3.41U、SPY 7.29U，minLot>1.75×目标的高价标的首单被拒（SPY 6/QQQ 3/META 2 次），AMD/AAPL 连尝试都没有；影子 500U 时这些最小手数占比极小所以能开 AMD/AMZN/AVGO/AAPL。**但影子利润前六是加密 alt，不是高价美股**；live 对 AAVE/APT/ALLO/ALGO 的订单数是 0（不是最小手数拒单，而是 500% 名义上限/reconcile/既有仓位卡住，或未轮到）；O 最小 1 张=10U 被拒；INIT 实盘 16 成交+8 拒。代码没有按 confidence 排序的优先级队列，按 updates 顺序 + 各自账本空位/名义/保证金约束开仓；从 10:35 起因资金→最小手数→首单不同→占用上限不同→后续标的完全不同，路径依赖越走越远。⑤ 本次 bug 叠加：live 的 NVDL/MSTU/MSTR 止损被拒、BTW 减仓被拒，亏损没有被封住；影子盘没有 OKX 拒单，回撤/止损统计更理想。
+
+**结论：** 数据/信号互通=是；但 paper-parallel 不是实盘账本的复制。把影子 500U 的收益额当 5U 实盘预期是错的（绝对额差约 85×，且影子不模拟 OKX 约束/对账/真实成交）；「实盘开不了的都是高优先级高确认盈利标的」只部分成立：高价美股确实受最小手数影响，但影子主要利润来自加密 alt，且 live 没开它们主要是名义上限+对账/路径差异。后续应让训练影子模拟 OKX 最小手数/500% 名义上限/拒单/对账，并只用 live-feasible 成交训练；当前未做，不冒充完成。另：止损/止盈仍是本地引擎检查后发 reduce-only 单，不是交易所原生条件单；app 挂掉/断网时没有服务端保护，这是尚未解决的架构风险。
+
 ## 附录 A：术语
 
 - **ONE / YUANSHI-ONE**：当前唯一活跃的元始模型（FullMarketNetV3 ALL），输出方向概率与净收益期望。

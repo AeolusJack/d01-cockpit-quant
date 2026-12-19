@@ -367,11 +367,21 @@ export function step(state, updates, { threshold = PAPER_DEFAULTS.threshold, ts 
       }
       let exit = null
       let reason = null
-      if (sign > 0 ? update.low <= position.stop : update.high >= position.stop) {
-        const open = Number.isFinite(update.open) && update.open > 0 ? update.open : position.stop
+      // Only trust bar high/low if the bar started at/after the position was
+      // opened (or if this is a backtest update without barStart). Otherwise a
+      // 1h bar that began before entry could stop/target us on a price that
+      // happened before we owned the position; use only the current mark in
+      // that case (a move through stop/target at the mark still triggers).
+      const barStart = Number(update.barStart)
+      const openedAt = Number(position.openedAt)
+      const barBeforeEntry = barStart > 0 && openedAt > 0 && barStart < openedAt
+      const exitLow = barBeforeEntry ? Math.min(update.price, position.entry ?? update.price) : update.low
+      const exitHigh = barBeforeEntry ? Math.max(update.price, position.entry ?? update.price) : update.high
+      if (sign > 0 ? exitLow <= position.stop : exitHigh >= position.stop) {
+        const open = barBeforeEntry ? position.stop : (Number.isFinite(update.open) && update.open > 0 ? update.open : position.stop)
         exit = sign > 0 ? Math.min(open, position.stop) : Math.max(open, position.stop)
         reason = position.trail ? `stop-${position.trail}` : 'stop'
-      } else if (sign > 0 ? update.high >= position.target1 : update.low <= position.target1) {
+      } else if (sign > 0 ? exitHigh >= position.target1 : exitLow <= position.target1) {
         exit = position.target1
         reason = 'target'
       } else if (update.closeOnly) {

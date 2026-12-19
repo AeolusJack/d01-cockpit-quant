@@ -798,6 +798,7 @@ export async function runPaperShadowTick({ instruments = [], config = loadConfig
       return {
         key: item.key, label: item.label, market: item.market, price: item.price,
         high: item.lastBar?.high ?? item.price, low: item.lastBar?.low ?? item.price,
+        open: item.lastBar?.open ?? item.price, barStart: item.lastBar?.ts ?? null,
         atr: item.features.atr, regime: item.regime.id, conviction: item.signal.conviction,
         strategyIds: item.signal.engine === 'yuanxi' ? ['yuanshi'] : (item.signal.contributions ?? []).map(row => row.id).filter(Boolean),
         planId: item.tradePlan.planId, decisionId: item.tradePlan.decisionId,
@@ -1252,6 +1253,12 @@ async function buildSnapshot({ tick = false } = {}) {
           price: item.price,
           high: item.lastBar?.high ?? item.price,
           low: item.lastBar?.low ?? item.price,
+          // The current 1h bar can start BEFORE the position was opened. Its
+          // high/low then contain pre-entry prices; using them for stop/target
+          // can close at a level touched before we even held the position.
+          // paper.step guards with barStart < openedAt (canonical price only).
+          open: item.lastBar?.open ?? item.price,
+          barStart: item.lastBar?.ts ?? null,
           atr: item.features.atr,
           regime: item.regime.id,
           conviction: item.signal.conviction,
