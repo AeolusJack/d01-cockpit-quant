@@ -449,9 +449,16 @@ test('172-symbol full-market pool (collector universe.json shape): all covered, 
   assert.equal(view.forecasts.length, 172)
   assert.equal(view.coverage.keys.length, 172)
   assert.equal(view.coverage.covered.length, 172)
-  assert.equal(view.macro.validSignals, 172)
+  // Calibrated view: effective = top20 long + bottom20 short (70), not all 172
+  // raw-valid rows. Raw coverage is tracked separately by `covered`.
+  assert.equal(view.macro.validSignals, 70)
   assert.equal(view.lastError, null)
-  assert.equal(view.forecasts.every(row => row.valid === true && row.predictionId), true)
+  assert.equal(view.forecasts.every(row => row.covered === true && row.predictionId), true, 'all 172 raw forecasts are covered')
+  const effective = view.forecasts.filter(row => row.valid === true)
+  assert.equal(effective.length, 70, 'effective/calibrated rows = highConf top+bottom')
+  assert.equal(effective.filter(row => row.direction === 'long').length, 35, 'calibrated longs are valid too')
+  assert.equal(effective.filter(row => row.direction === 'short').length, 35, 'calibrated shorts are valid')
+  assert.equal(view.forecasts.filter(row => row.highConf === true).length, 70)
   // Provider-level only (no bars/network/classic evaluate): 344 reads of 172 rows
   // must stay well inside the 20s tick budget; generous bound to avoid flakes.
   assert.ok(elapsedMs < 2000, `172-target prepare+status took ${elapsedMs.toFixed(1)}ms (expected < 2000ms)`)

@@ -851,6 +851,7 @@ export function macroStatusView({ cfg = {}, defs = [], now = Date.now(), snapsho
         highConf: true,
         threshold,
         valid: true,
+        covered: true,
         upcoming: false,
         reason: null,
         source: 'macro_live',
@@ -896,6 +897,7 @@ export function macroStatusView({ cfg = {}, defs = [], now = Date.now(), snapsho
       highConf: false,
       threshold,
       valid: false,
+      covered: Boolean(low),
       upcoming: false,
       // New non-signal reasons (UI maps to grey states): no_forecast /
       // low_confidence / awaiting_live / version_mismatch / expired /
@@ -926,11 +928,16 @@ export function macroStatusView({ cfg = {}, defs = [], now = Date.now(), snapsho
       row.down = 1 - cal.pct
       row.confidence = cal.conf
       row.highConf = cal.high
-      // `valid` keeps its original meaning: "this row has a raw model forecast
-      // / is covered". Calibration changes the RELATIVE direction/tradability;
-      // it must not turn a covered forecast into an invalid row (that broke
-      // coverage consumers, e.g. full-market 172-symbol pool assertions and
-      // UI counts). Tradable high-confidence is `highConf` + `lowConfidence`.
+      // `valid` is the tradable/effective flag for the CALIBRATED view (same
+      // meaning as `highConf`), not raw coverage. 1.0.97 temporarily kept the
+      // raw valid flag here; because raw highConf was 100% short, the top-20%
+      // calibrated LONGS (sourced from raw low-confidence rows) stayed
+      // valid:false while calibrated SHORTS stayed valid:true — the UI then
+      // showed "valid" only shorts and long rows as expired/low. Raw coverage
+      // is `covered` (true for all 172 rows with a raw forecast); raw validity
+      // is still auditable via raw* and prep.signals (execution unchanged).
+      row.valid = cal.high
+      row.covered = true
       row.reason = cal.high ? null : 'low_confidence'
       row.lowConfidence = !cal.high
       row.lowConfDirection = cal.high ? null : cal.dir
@@ -955,7 +962,10 @@ export function macroStatusView({ cfg = {}, defs = [], now = Date.now(), snapsho
     const conf = Number.isFinite(Number(row.confidence)) ? Number(row.confidence) : 0
     row.heat = Number(((row.highConf === true ? 1 : 0) + conf).toFixed(6))
   })
-  const validCount = signals.size
+  // Count effective/tradable rows in the calibrated VIEW (35 long + 35 short
+  // in a full 172 cross-section), not raw signals.size (61, all short). The
+  // engine still executes raw prep.signals; this count drives display/fallback.
+  const validCount = forecasts.filter(f => f.valid === true).length
   const autoFallback = cfg.autoFallback !== false
   const fallbackEngine = cfg.fallbackEngine === 'flat' ? 'flat' : 'rules'
   let fallback

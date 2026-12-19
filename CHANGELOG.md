@@ -1,3 +1,11 @@
+# 1.0.98
+
+- **修复「有效预测全是做空、做多失效/低置信」**：根因是 1.0.97 把校准视图的 `valid` 保留为 raw valid（raw highConf 全空），而 highConf/方向已被横截面校准覆盖：35 条高置信做多来自 raw 低置信行 → valid:false → 失效/低置信；valid:true 61 条全空。1.0.98 校准视图改回 `valid = cal.high`，新增 `covered`（172 行有原始预测）独立表达覆盖；`macro.validSignals` 改为视图有效数 70；raw* 与 `prep.signals` 执行腿不变。
+- 实测 live r5：valid 70 = 35 多 + 35 空；highConf 70；covered 172；lowConfidence 102；UI「有效 70 / 共 172」，NVDA/XAU 等高置信做多显示有效，BTC/ETH 等中间做多仍「低置信 · 不交易」；截图 68。
+- 边界：raw 模型短偏置仍在（raw highConf 61 全空），表里 35 条“有效做多”是相对校准展示/状态口径，不自动等于实盘多头；执行仍 raw（1.0.96 预注册决定），执行/展示统一仍待 r4/r5 到期 outcomes 证据。
+- 测试：yuanxi-macro-fullmarket 改为校准语义（covered 172、valid/highConf 70=35 多+35 空、validSignals 70）；macro 相关 19 项通过；全量 750/749/1(Windows symlink skip)/0。
+- 资产 exe 116,275,608 / 5C1E09CB…9E28；blockmap 121,999 / 411DC9B1…144；latest 81DFC48B…41AD；桌面/下载 1.0.98；论文补记 1.0.98；完整见 docs/RELEASE-NOTES-v1.0.98.md。
+
 # 1.0.97
 
 - **全量回归清零**：1.0.96 的 38 项失败→ **750 tests / 749 pass / 1 skipped / 0 fail**。删 31 项 1.0.89 起已删除旧 UI 布局测试，新增 ONE-only 契约测试；修 7 项：宏模型校准不再覆写 row.valid（172 覆盖语义）、fullmarket-paper-data 快照改墙钟（不再跨 2h 变 stale）、macro-platform 按当前 --loop live argv/live_v3、order-settlement 按累计成交 fillsInferred fallback、import-export 无 symlink 权限仅 skip。
