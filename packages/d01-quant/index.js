@@ -71,6 +71,7 @@ import { loadBlockBeats } from './quant/world/blockbeats.js'
 import { loadWorldOverride, saveWorldOverride } from './quant/world/profile.js'
 import { autotrainStatus, checkpointAutotrain, progressOf, resetAutotrainCapital, setAutoSession, startAutotrain, stopAutotrain } from './quant/autotrain.js'
 import { autoEvolveClassic, classicEvolutionStatus } from './quant/classic-evolve.js'
+import { solveGoalPreset } from './quant/goal-preset.js'
 import { listInbox, inboxSummary, scanQuoteGaps, resolveInboxTask } from './quant/world/inbox.js'
 import { listMessages, messagesSummary, markAllRead, markRead, pushMessage } from './quant/messages.js'
 import { knowledgeSnapshot } from './quant/memory/knowledge-snapshot.js'
@@ -1852,6 +1853,38 @@ export function apply(ctx) {
         note: `规划参数更新：风险 ${((sizing.riskPerTrade ?? 0.01) * 100).toFixed(2)}% · 单标的 ${((sizing.maxSymbolPct ?? 0.2) * 100).toFixed(0)}% · 总敞口 ${((sizing.maxGrossPct ?? 1.5) * 100).toFixed(0)}%`,
       })
       return { ok: true, sizing: loadConfig().sizing, leverage: loadConfig().margin?.leverage ?? 1 }
+    }, 'POST')
+
+    // ---- 资金目标模式：从“想用多少资金/单笔范围/仓位数”反解风控与仓位拨盘 ----
+    // 只调整 sizing/risk/balance 的可调拨盘；不改杠杆、止损/止盈、熔断、强制开仓与已有持仓。
+    // dryRun:true 只返回预览（不写配置），UI 在输入变化时调用；不带 dryRun 才落盘。
+    endpoint('plan/goal', async (_url, req) => {
+      const body = await readJson(req).catch(() => ({}))
+      const current = loadConfig()
+      const info = venueInfo()
+      if (!info.live) return { ok: false, error: '资金目标模式只适用于实盘账户；模拟盘可在下方手动微调单笔占权益。' }
+      let wallet = null; let rows = []
+      try {
+        if (info.venue === 'okx') [wallet, rows] = await Promise.all([okxBalance(), okxPositions()])
+        else [wallet, rows] = await Promise.all([venueBalance(), venuePositions()])
+      } catch (error) { return { ok: false, error: `读取交易所账户失败：${String(error?.message ?? error).slice(0, 140)}` } }
+      const accEquity = Number.isFinite(Number(wallet?.balance)) ? Number(wallet.balance) : Number(wallet?.available ?? 0)
+      const accAvailable = Number(wallet?.available ?? 0)
+      if (!(accEquity > 0)) return { ok: false, error: '交易所权益无效，无法计算资金目标。' }
+      const plan = solveGoalPreset({
+        equity: accEquity, leverage: Number(current.margin?.leverage ?? 10),
+        usedMargin: Math.max(0, accEquity - accAvailable), openPositions: Array.isArray(rows) ? rows.length : 0,
+        sizing: current.sizing ?? {}, risk: current.risk ?? {}, balance: current.balance ?? {},
+        goals: body?.goals && typeof body.goals === 'object' ? body.goals : {},
+      })
+      if (body?.dryRun === true) return { ok: true, dryRun: true, feasible: plan.feasible, error: plan.error ?? null, plan }
+      if (!plan.feasible) return { ok: false, feasible: false, error: plan.error ?? plan.warnings?.[0] ?? '目标不可行', plan }
+      try {
+        saveConfig({ sizing: plan.patch.sizing, risk: plan.patch.risk, balance: plan.patch.balance })
+      } catch (error) { return { ok: false, error: `保存失败：${String(error?.message ?? error).slice(0, 140)}` } }
+      logEvent({ kind: 'plan', action: 'goal', status: 'ok', note: `资金目标已应用：占用 ${plan.result.targetUtilizationPct}% · ${plan.result.positions} 笔 × 单笔保证金 ${plan.result.perPositionMarginUsd}U · 仓位上限 ${plan.result.maxPositionsSetting}` })
+      const latest = loadConfig()
+      return { ok: true, applied: true, plan, config: { sizing: latest.sizing, risk: latest.risk, balance: latest.balance } }
     }, 'POST')
 
     // ── 风控 & 仓位限制拨盘（所有限制可手动；保存后下一 tick 热生效）─────────

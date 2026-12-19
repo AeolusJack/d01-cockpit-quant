@@ -543,8 +543,8 @@ function buildModelView({ item, ctrl, forecast, ctx, inputsClassic }) {
     attention: ctx.attention,
     attribution: 'model_output_only',
     note: ctx.modelInfo.family === 'fullmarket_v3'
-      ? 'v3 全证据模型输出（含 same-entry attention，但权重未导出）；这是模型输出+输入摘要，不是 LLM 内心独白。'
-      : '模型输出+输入摘要（macro/v2 只有 up/down 二分类，无 attention 权重）；不是 LLM 内心独白，不伪造 CoT/attention。',
+      ? 'v3 全证据模型输出（含 same-entry attention，权重未导出）；本页展示模型输出与输入摘要。'
+      : '模型输出+输入摘要（macro/v2 只有 up/down 二分类，无 attention 权重）；本页不展示生成式推理或注意力权重。',
   }
 }
 
@@ -1223,7 +1223,7 @@ function attributionMeta(ctx) {
     modelOutputOnly: true,
     attentionAvailable: false,
     notes: [
-      '本面板是可核查的输入/输出/归因链，不是 LLM 内心独白或隐藏思维链；没有生成式推理文本。',
+      '本面板展示可核查的输入、输出与归因记录；不包含生成式推理文本。',
       '模型概率/置信度/threshold/highConf 来自 live forecast / signal；macro/v2 只有 up/down 二分类，probFlat=null（不造三分类）。',
       'attention 权重不可得：macro/v2 无 attention；v3 仅训练侧 same-entry attention，live forecasts/report 未导出。',
       'evidence 覆盖：D-01 只展示契约组维度/可得 report 摘要；逐样本 train/val/test 数值不在运行时暴露，不伪造。',

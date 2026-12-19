@@ -96,7 +96,7 @@ export function resolveEnsemble({ classic = null, model = null, weights = {}, co
   const loserStrength = net >= 0 ? modelStrength : classicStrength
   const legText = `经典${classicDir} ${classicStrength.toFixed(2)}×${wc}=${(wc * classicStrength).toFixed(3)} vs 模型${modelDir} ${modelStrength.toFixed(2)}×${wm}=${(wm * modelStrength).toFixed(3)}`
   if (avg >= Number(cfg.minAvgScore)) {
-    return { ...base, direction: winner, conviction: clamp(0.25 + 0.5 * avg, 0.25, 1), sizeMult: clamp(cfg.conflictSizeMult, 0.1, 1), conflict: true, agree: false, avgWeighted: avg, netWeighted: net, winner, reason: `经典与模型相反：${legText}；加权净 ${net >= 0 ? '+' : ''}${net.toFixed(3)} / 平均 ${avg.toFixed(3)} ≥ 阈值 ${cfg.minAvgScore} → 跟加权胜方 ${winner}，仓位×${Number(cfg.conflictSizeMult).toFixed(2)}（缩仓但不摆烂）` }
+    return { ...base, direction: winner, conviction: clamp(0.25 + 0.5 * avg, 0.25, 1), sizeMult: clamp(cfg.conflictSizeMult, 0.1, 1), conflict: true, agree: false, avgWeighted: avg, netWeighted: net, winner, reason: `经典与模型相反：${legText}；加权净 ${net >= 0 ? '+' : ''}${net.toFixed(3)} / 平均 ${avg.toFixed(3)} ≥ 阈值 ${cfg.minAvgScore} → 跟加权胜方 ${winner}，仓位×${Number(cfg.conflictSizeMult).toFixed(2)}（按加权胜方缩仓执行）` }
   }
   if (Math.max(classicStrength, modelStrength) >= Number(cfg.strongLegThreshold ?? 0.5)) {
     const strongDir = classicStrength >= modelStrength ? classicDir : modelDir

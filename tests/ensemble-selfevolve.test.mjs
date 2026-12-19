@@ -99,6 +99,6 @@ test('wiring: classic 4h validation accepts OKX feed, bounded verifies, meta ste
   assert.match(client, /'data-selfevo-recent': 'true'/)
   assert.match(client, /'data-selfevo-classic': 'true'/)
   assert.match(client, /'data-selfevo-model': 'true'/)
-  assert.match(client, /经典 × 模型：加权协调（不因相反直接摆烂）/)
+  assert.match(client, /经典 × 模型：加权协调/)
   assert.match(client, /setTab\('selfevo'\)/)
 })

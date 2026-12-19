@@ -656,8 +656,8 @@ window.__ModuleLoader__.load({
       'cockpit.yuanxi.macro.models.noticeThresholdSuffix': '（阈值 {value}）',
       'cockpit.yuanxi.macro.models.gate': '门控',
       'cockpit.yuanxi.trace.title': '模型决策链 · 实时思维链',
-      'cockpit.yuanxi.trace.subtitle': '可核查的输入/输出/归因链，不是 LLM 内心独白',
-      'cockpit.yuanxi.trace.noAttention': '无 attention 权重：模型只输出概率 / 方向 / 净预测等数值；本面板展示真实输入摘要 + 输出 + 仲裁 / 风控 / 执行结果，不是 LLM 内心独白，也不伪造内心独白。',
+      'cockpit.yuanxi.trace.subtitle': '可核查的输入、输出与归因记录，不包含生成式推理文本',
+      'cockpit.yuanxi.trace.noAttention': '模型只输出概率、方向与净预测等数值，没有可展示的注意力权重。本面板列出输入摘要、模型输出，以及仲裁、风控与执行结果。',
       'cockpit.yuanxi.trace.plain.techShow': '展开技术细节（五段链 / 只读 JSON）',
       'cockpit.yuanxi.trace.plain.techHide': '收起技术细节',
       'cockpit.yuanxi.trace.plain.verdict': '结论',
@@ -665,11 +665,11 @@ window.__ModuleLoader__.load({
       'cockpit.yuanxi.trace.plain.whyNot': '为什么不是别的动作',
       'cockpit.yuanxi.trace.plain.evidenceNote': '证据与归因边界',
       'cockpit.yuanxi.trace.plain.glossary': '术语（悬浮/点开看解释）',
-      'cockpit.yuanxi.trace.plain.sourceBackend': '人话解释来自后端 explain（trace-language.v1）',
-      'cockpit.yuanxi.trace.plain.sourceFallback': '后端 explain 尚未就绪：当前人话由本地 trace 字段按规则生成，可核查，不是 LLM 内心独白。',
+      'cockpit.yuanxi.trace.plain.sourceBackend': '解释内容来自后端 explain（trace-language.v1）',
+      'cockpit.yuanxi.trace.plain.sourceFallback': '后端 explain 尚未就绪：当前解释由本地 trace 字段按规则生成，可核查。',
       'cockpit.yuanxi.trace.plain.whatHappened': '现在发生了什么',
       'cockpit.yuanxi.trace.plain.steps': '一步一步看',
-      'cockpit.yuanxi.trace.plain.attentionNote': '模型只输出概率 / 方向 / 净预测，没有可展示的注意力权重；这不是 LLM 内心独白。',
+      'cockpit.yuanxi.trace.plain.attentionNote': '模型只输出概率、方向与净预测，没有可展示的注意力权重。',
       'cockpit.yuanxi.trace.plain.dataIssue': '数据问题 ≠ 模型看空',
       'cockpit.yuanxi.trace.plain.dataIssueBody': '行情数据降级时，风控暂停新开仓；这不代表模型看空。请先看数据是否恢复。',
       'cockpit.yuanxi.trace.refresh': '刷新决策链',
@@ -5631,7 +5631,7 @@ window.__ModuleLoader__.load({
             : h('div', { style: { fontSize: 11, color: MUTED, padding: '4px 0' } }, t('cockpit.yuanxi.jobs.empty')))
 
         // ── 模型决策链 · 实时思维链（task-50 decision-trace；只读、可核查的输入/输出/归因链）──────────
-        // 副标题与提示明确：不是 LLM 内心独白、无 attention 权重；只展示关键入/出与最近 ring，不铺全量向量/密钥。
+        // 副标题与提示：无 attention 权重；只展示关键入/出与最近 ring，不铺全量向量/密钥。
         const trEn = String(locale ?? '').toLowerCase().startsWith('en')
         const trRaw = traceData && typeof traceData === 'object' ? traceData : null
         const trOk = Boolean(trRaw && trRaw.ok !== false)
@@ -5972,7 +5972,7 @@ window.__ModuleLoader__.load({
             { key: 'high_conf', label: trEn ? 'high-confidence tier' : '高置信档', plain: trEn ? 'A stricter bar; not reaching it does not mean bearish.' : '更高一档的门槛；没达到不代表看空。', technical: 'highConf' },
             { key: 'evidence', label: trEn ? 'evidence' : '证据层', plain: trEn ? 'Events, notes, experience and other evidence groups; missing values are masked, not bearish.' : '事件、笔记、经验等证据组；缺失按 mask 处理，不代表看空。', technical: 'evidenceDim / mask' },
             { key: 'data_degraded', label: trEn ? 'data degraded' : '数据降级', plain: trEn ? 'Market data is incomplete or fallback; risk pauses new entries. Not a model direction call.' : '行情数据不完整或用替代数据；风控暂停新开仓，不是模型的方向判断。', technical: 'barsQuality: degraded' },
-            { key: 'attention', label: trEn ? 'attention' : 'attention 权重', plain: trEn ? 'There are no exported attention weights in live forecasts; none are fabricated.' : 'live 预测没有导出注意力权重，界面不会伪造；不是 LLM 内心独白。', technical: 'attention.available=false' },
+            { key: 'attention', label: trEn ? 'attention' : 'attention 权重', plain: trEn ? 'There are no exported attention weights in live forecasts; none are fabricated.' : '实时预测不导出注意力权重，本页只展示实际存在的数值。', technical: 'attention.available=false' },
           ]
           return { source: 'fallback', tone, headline, summary, steps, verdict: { label: trActionLabel, plain: verdictPlain, action: trActionRaw, tone }, whyNot: whyNot.filter(Boolean), warnings, evidenceNote, attributionNote: t('cockpit.yuanxi.trace.plain.attentionNote'), glossary }
         })()
@@ -6128,7 +6128,7 @@ window.__ModuleLoader__.load({
               oneBtn('立即训练一轮（GPU）', 'train-now', {}),
               oneBtn('回滚上一版', 'rollback', {}))),
           h('div', { 'data-one-explain': 'true', style: { fontSize: 11, color: INK, lineHeight: 1.75, wordBreak: 'break-word', padding: '7px 9px', borderRadius: 8, background: 'rgba(127,127,127,0.06)' } },
-            h('b', null, '用普通人话讲：'), ' 一个“会持续学习的全市场学生”。它同时看：价量盘口、资金流、全球市场（美元/美债/油/金/股指/商品）、事件、情绪、对手盘与真实成交反馈，共 434 个输入；每 30–60 秒把看到的东西结构化成观察记录，等持有期走完才把结果当答案（不偷看未来）；每隔一段时间在 GPU 上小步再训练，用最新“模拟考”（留出窗口）评估，考得好才自动升级，考不好保留旧模型、随时可回滚。越运行数据越多；是否真的变强以滚动评估为准，不保证盈利。'),
+            h('b', null, '模型说明：'), ' YUANSHI-ONE 持续学习全市场数据：价量盘口、资金流、主要市场（美元、美债、原油、黄金、股指、商品）、事件、情绪与成交反馈，共 434 个输入。系统每 30–60 秒把数据整理成观察记录，持有期结束后才把结果作为标签（按时间顺序切分，避免使用未来数据）。模型每隔一段时间在 GPU 上小步再训练，用最近留出窗口评估；评估通过才自动上线，未通过则保留旧模型，可回滚。运行时间越长数据越多；模型是否变强以滚动评估为准，不保证盈利。'),
           h('div', { style: { fontSize: 10, color: MUTED, lineHeight: 1.6, wordBreak: 'break-word' } }, one?.note ?? '单一模型：FullMarketNetV3 ALL（434 = 全市场 v2 361 + 证据 73，含 attention / 中国术数 / 全球宏观 / 事件 / 经验 / 成交反馈）；核心设计（证据先行、风险闸门、单写者/tick、纸面优先、人工最终否决、经典策略层）保留。'),
           oneMsg ? h('div', { role: 'status', style: { fontSize: 10.5, color: oneMsg.startsWith('失败') ? UP : DOWN } }, oneMsg) : null,
           h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(128px, 1fr))', gap: 6 } },

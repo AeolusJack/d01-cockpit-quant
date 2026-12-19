@@ -579,7 +579,7 @@ export function buildEvolutionView({
     updatedAt: trace.updatedAt, meta: { bytes: trace.bytes, pathHint: trace.pathHint, recentLimit: trace.recentLimit, statsLimit: trace.statsLimit },
   })
   add({
-    id: 'n:trace:explain', lane: 'decisionChain', kind: 'trace', label: '带人话解释的判定',
+    id: 'n:trace:explain', lane: 'decisionChain', kind: 'trace', label: '带解释的判定',
     count: trace.stats.withExplain, keepEmpty: true,
     desc: `${trace.stats.withExplain}/${trace.stats.sampleSize} 条含 title/reason/reasonCode`,
     hint: 'reason 来自决策当时，不是 LLM 思维链；attribution 标明 auditable_io_chain_not_llm_cot',

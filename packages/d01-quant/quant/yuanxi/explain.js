@@ -1500,7 +1500,7 @@ function buildEvidenceNote(trace, ctx) {
   const family = model.family
   const attribution = isEnL
     ? 'The model only outputs probabilities/directions; there are no visible attention weights. This is not an LLM inner monologue and there is no hidden generative reasoning text.'
-    : '模型只输出概率/方向，没有可展示的注意力权重；这不是 LLM 的内心独白，也没有隐藏的生成式推理文本。'
+    : '模型只输出概率与方向，没有可展示的注意力权重，也不包含生成式推理文本。'
   const groupPlain = (keys) => keys.map(k => {
     const g = TRANSLATION_RULES.evidenceGroups[k]
     return g ? `${tr(g.label, locale)}（${tr(g.what, locale)}）` : k
@@ -1679,7 +1679,7 @@ export function explainTrace(trace, opts = {}) {
   const evidenceNote = buildEvidenceNote(t, { locale, model, inputs, ev })
   const attributionNote = locale === 'en'
     ? 'The model only outputs probabilities/directions; there are no visible attention weights. This is not an LLM inner monologue and there is no hidden generative reasoning text.'
-    : '模型只输出概率/方向，没有可展示的注意力权重；这不是 LLM 的内心独白，也没有隐藏的生成式推理文本。'
+    : '模型只输出概率与方向，没有可展示的注意力权重，也不包含生成式推理文本。'
 
   const headline = buildHeadline(t, ctx)
   const summary = buildSummary(t, ctx)

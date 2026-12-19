@@ -3152,14 +3152,12 @@ h('div', { style: { height: '100%', width: `${(Math.max(0, Math.min(1, value)) *
     function AccountCard({ state, t }) {
       const snapshot = state.snapshot ?? {}
       const sizingCfg = snapshot.config?.sizing ?? {}
-      const [dialMode, setDialMode] = React.useState('auto')
       const [dialPct, setDialPct] = React.useState(15)
       const [dialBusy, setDialBusy] = React.useState(false)
       const [dialMsg, setDialMsg] = React.useState('')
       React.useEffect(() => {
-        setDialMode(sizingCfg.positionMode === 'manual' ? 'manual' : 'auto')
-        setDialPct(Math.max(5, Math.min(40, Math.round(Number(sizingCfg.singlePositionPct ?? 0.15) * 100))))
-      }, [sizingCfg.positionMode, sizingCfg.singlePositionPct])
+        setDialPct(Math.max(5, Math.min(50, Math.round(Number(sizingCfg.singlePositionPct ?? 0.15) * 100))))
+      }, [sizingCfg.singlePositionPct])
       const [liveData, setLiveData] = React.useState(null)
       React.useEffect(() => {
         let stop = false
@@ -3178,50 +3176,123 @@ h('div', { style: { height: '100%', width: `${(Math.max(0, Math.min(1, value)) *
       const bookByKey = new Map(bookPositions.map(p => [String(p.key ?? ''), p]))
       const equity = liveAccount ? (Number.isFinite(remoteData?.equity) ? remoteData.equity : (Number.isFinite(remoteData?.available) ? remoteData.available : (stats.equity ?? 0))) : (stats.equity ?? 0)
       const sizingDial = (() => {
-          const eqNow = Number((liveAccount ? equity : stats.equity) ?? equity) || 0
-          const levNow = Math.max(1, Number(snapshot.config?.margin?.leverage ?? 10))
-          const autoBase = eqNow > 0 && eqNow < 20 ? 15 : eqNow < 100 ? 12 : eqNow < 1000 ? 10 : eqNow < 10000 ? 8 : 6
-          const allPct = Number(sizingCfg.minPositionPct ?? 0.05) * 100
-          const bandMax = Number(sizingCfg.maxPositionPct ?? 0.30) * 100
-          const manualMax = 40
+        const eqNow = Number((liveAccount ? equity : stats.equity) ?? equity) || 0
+        const levNow = Math.max(1, Number(snapshot.config?.margin?.leverage ?? 10))
+        const capMargin = eqNow > 0 ? eqNow * 3 / levNow : 0
+        const [goalPreset, setGoalPreset] = React.useState('balanced')
+        const [goalUtil, setGoalUtil] = React.useState(50)
+        const [goalLimit, setGoalLimit] = React.useState('unlimited')
+        const [goalPerMin, setGoalPerMin] = React.useState(0.8)
+        const [goalPerMax, setGoalPerMax] = React.useState(1.2)
+        const [goalPreview, setGoalPreview] = React.useState(null)
+        const [goalLoading, setGoalLoading] = React.useState(false)
+        const [goalBusy, setGoalBusy] = React.useState(false)
+        const [goalMsg, setGoalMsg] = React.useState('')
+        React.useEffect(() => {
+          if (!liveAccount || !(capMargin > 0) || goalPreset === 'custom') return
+          setGoalUtil(goalPreset === 'steady' ? 25 : 50)
+          // 目标单笔约为权益的 14%–20%（保证金）；50% 目标通常是 3 笔 × ~0.17×权益。
+          setGoalPerMin(Number(Math.max(0.05, eqNow * (goalPreset === 'steady' ? 0.08 : 0.14)).toFixed(2)))
+          setGoalPerMax(Number(Math.max(0.06, eqNow * (goalPreset === 'steady' ? 0.18 : 0.20)).toFixed(2)))
+        }, [liveAccount, capMargin, goalPreset])
+        const goalPayload = () => ({
+          utilizationPct: Number(goalUtil),
+          positionLimit: goalLimit === 'unlimited' ? null : Number(goalLimit),
+          perPositionMin: Number(goalPerMin),
+          perPositionMax: Number(goalPerMax),
+        })
+        React.useEffect(() => {
+          if (!liveAccount || !(eqNow > 0)) return undefined
+          let stop = false
+          setGoalLoading(true)
+          const timer = setTimeout(async () => {
+            try {
+              const r = await postJson('plan/goal', { dryRun: true, goals: goalPayload() })
+              if (!stop) { setGoalPreview(r); if (!r?.ok) setGoalMsg(`无法预览：${r?.error ?? '目标不可用'}`); else if (!r?.plan?.feasible) setGoalMsg(''); }
+            } catch (error) {
+              if (!stop) { setGoalPreview(null); setGoalMsg(`预览失败：${String(error?.message ?? error)}`) }
+            } finally { if (!stop) setGoalLoading(false) }
+          }, 450)
+          return () => { stop = true; clearTimeout(timer) }
+        }, [liveAccount, eqNow, levNow, goalUtil, goalLimit, goalPerMin, goalPerMax])
+        const applyGoal = async () => {
+          setGoalBusy(true); setGoalMsg('')
+          try {
+            const r = await postJson('plan/goal', { goals: goalPayload() })
+            if (r?.ok && r?.applied && r?.plan?.result) {
+              setGoalPreview({ ok: true, feasible: true, plan: r.plan })
+              setGoalMsg(`已应用：目标占用 ${r.plan.result.targetUtilizationPct}% · 约 ${r.plan.result.positions} 笔 × 单笔保证金 ${r.plan.result.perPositionMarginUsd}U；新开仓生效，已有持仓不变。`)
+            } else {
+              setGoalPreview(r?.plan ? { ok: false, feasible: false, error: r.error, plan: r.plan } : null)
+              setGoalMsg(`未应用：${r?.error ?? '目标不可行'}`)
+            }
+          } catch (error) { setGoalMsg(`应用失败：${String(error?.message ?? error)}`) } finally { setGoalBusy(false) }
+        }
+        const manualDial = h('details', { 'data-sizing-manual': 'true', style: { marginTop: 2 } },
+          h('summary', { style: { cursor: 'pointer', fontSize: 9.5, color: MUTED } }, `手动微调单笔占权益（当前 ${dialPct}% ≈ ${fmtMoney(eqNow * dialPct / 100)}U 名义 / 保证金≈${fmtMoney(eqNow * dialPct / 100 / levNow)}U）`),
+          h('div', { style: { display: 'flex', flexDirection: 'column', gap: 6, marginTop: 6 } },
+            h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+              h('input', { type: 'range', min: 5, max: 50, step: 1, value: dialPct, 'data-sizing-dial-range': 'true', onChange: event => { setDialPct(Number(event.target.value)); setDialMsg('') }, style: { flex: 1, minWidth: 180, accentColor: BRAND } }),
+              h('b', { 'data-sizing-dial-value': 'true', style: { fontSize: 13, minWidth: 42, textAlign: 'right', fontVariantNumeric: 'tabular-nums' } }, `${dialPct}%`)),
+            h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+              h('button', { type: 'button', 'data-sizing-dial-save': 'true', disabled: dialBusy, onClick: async () => { setDialBusy(true); setDialMsg(''); try { const res = await postJson('plan/apply', { positionMode: 'manual', singlePositionPct: dialPct / 100 }); setDialMsg(res?.ok ? `已保存：手动 ${dialPct}%（下一笔新开仓生效，已有持仓不动）` : `保存失败：${res?.error ?? '未知错误'}`) } catch (error) { setDialMsg(`保存失败：${String(error?.message ?? error)}`) } finally { setDialBusy(false) } }, style: { fontSize: 10, fontWeight: 650, padding: '4px 11px', borderRadius: 7, border: `1px solid ${BRAND}`, background: dialBusy ? MUTED : BRAND, color: '#fff', cursor: dialBusy ? 'wait' : 'pointer' } }, dialBusy ? '保存中…' : '保存手动拨盘'),
+              dialMsg ? h('span', { 'data-sizing-dial-msg': 'true', style: { fontSize: 9, color: dialMsg.startsWith('已保存') ? DOWN : UP } }, dialMsg) : null,
+              h('span', { style: { fontSize: 8.8, color: MUTED } }, '手动会覆盖目标模式设定的单笔占权益；风控上限保持不变。'))))
+        if (!liveAccount) {
           return h('div', { 'data-sizing-dial': 'true', style: { border: `1px solid ${LINE}`, borderRadius: 9, padding: '8px 10px', background: 'rgba(255,255,255,0.55)', display: 'flex', flexDirection: 'column', gap: 6 } },
             h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
-              h('span', { style: { fontSize: 10.5, fontWeight: 650, color: INK } }, '仓位拨盘 · 单标的占权益'),
-              h('span', { style: { fontSize: 9, color: MUTED } }, `当前权益 ${fmtMoney(eqNow)} U · ${levNow}x · 自动范围 ${allPct.toFixed(0)}%–${bandMax.toFixed(0)}% · 手动上限 ${manualMax}%`),
-              h('span', { style: { marginLeft: 'auto', display: 'flex', gap: 4 } },
-                h(Chip, { active: dialMode === 'auto', onClick: () => { setDialMode('auto'); setDialMsg('') } }, '自动推荐'),
-                h(Chip, { active: dialMode === 'manual', onClick: () => { setDialMode('manual'); setDialMsg('') } }, '手动拨盘')),
-            ),
-            dialMode === 'auto'
-              ? h('div', { style: { fontSize: 9.5, color: MUTED, lineHeight: 1.55 } }, `自动建议：当前小资金档约 ${autoBase}% / 标的（≈ ${fmtMoney(eqNow * autoBase / 100)} U 名义，${levNow}x 占用保证金 ≈ ${fmtMoney(eqNow * autoBase / 100 / levNow)} U）；实际按资金档 × 24h 流动性档 × 近 8 笔完整交易胜率调整，并受 24h 成交额×0.05% 与 ${allPct.toFixed(0)}%–${bandMax.toFixed(0)}% 区间约束。大资金遇到低流动性标的会自动降档，低于下限则跳过，避免滑点。`)
-              : h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
-                h('span', { style: { fontSize: 9.5, color: MUTED } }, '手动'),
-                h('input', { type: 'range', min: 5, max: manualMax, step: 1, value: dialPct, 'data-sizing-dial-range': 'true', onChange: event => { setDialPct(Number(event.target.value)); setDialMsg('') }, style: { flex: 1, minWidth: 180, accentColor: BRAND } }),
-                h('b', { 'data-sizing-dial-value': 'true', style: { fontSize: 13, minWidth: 42, textAlign: 'right', fontVariantNumeric: 'tabular-nums' } }, `${dialPct}%`),
-                h('span', { style: { fontSize: 9, color: MUTED } }, `≈ ${fmtMoney(eqNow * dialPct / 100)} U 名义 · 保证金 ≈ ${fmtMoney(eqNow * dialPct / 100 / levNow)} U`)),
-            h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
-              h('button', {
-                type: 'button', 'data-sizing-dial-save': 'true', disabled: dialBusy,
-                onClick: async () => {
-                  setDialBusy(true); setDialMsg('')
-                  try {
-                    const res = await postJson('plan/apply', { positionMode: dialMode, singlePositionPct: dialPct / 100 })
-                    setDialMsg(res?.ok ? `已保存：${dialMode === 'auto' ? '自动推荐' : `手动 ${dialPct}%`}（下一笔新开仓生效，已有持仓不动）` : `保存失败：${res?.error ?? '未知错误'}`)
-                  } catch (error) { setDialMsg(`保存失败：${String(error?.message ?? error)}`) } finally { setDialBusy(false) }
-                },
-                style: { fontSize: 10, fontWeight: 650, padding: '4px 11px', borderRadius: 7, border: `1px solid ${BRAND}`, background: dialBusy ? MUTED : BRAND, color: '#fff', cursor: dialBusy ? 'wait' : 'pointer' },
-              }, dialBusy ? '保存中…' : '保存拨盘'),
-              dialMsg ? h('span', { 'data-sizing-dial-msg': 'true', style: { fontSize: 9, color: dialMsg.startsWith('已保存') ? DOWN : UP } }, dialMsg) : null,
-              h('span', { style: { fontSize: 8.8, color: MUTED } }, '推荐 10%–18%；小资金取 15% 左右，不要小到尘埃；手动可到 40%，越大止损亏损越大。作用于下一笔新开仓；已有持仓/风控减仓不重开。'),
-            ),
-          )
-        })()
+              h('span', { style: { fontSize: 10.5, fontWeight: 650, color: INK } }, '仓位拨盘 · 单笔占权益'),
+              h('span', { style: { fontSize: 9, color: MUTED } }, `当前权益 ${fmtMoney(eqNow)} U · ${levNow}x · 可手动微调 5%–50%`)),
+            manualDial,
+            h('div', { style: { fontSize: 9, color: MUTED } }, '资金目标模式（按利用率/单笔范围自动配置）只适用于实盘账户；模拟盘可用上方手动拨盘。'))
+        }
+        const plan = goalPreview?.plan
+        const res = plan?.result
+        const okPlan = Boolean(goalPreview?.ok && plan?.feasible)
+        const presets = [['steady', '稳健 25%'], ['balanced', '均衡 50%'], ['custom', '自定义']]
+        const numInput = (value, onChange, attrs = {}) => h('input', { type: 'number', value, min: 5, step: 1, ...attrs, onChange: event => { setGoalPreset('custom'); setGoalMsg(''); onChange(event.target.value) }, style: { width: '100%', boxSizing: 'border-box', fontSize: 12, padding: '5px 7px', borderRadius: 6, border: `1px solid ${LINE}`, background: 'transparent', color: INK } })
+        return h('div', { 'data-sizing-dial': 'true', 'data-goal-preset': 'true', style: { border: `1px solid ${LINE}`, borderRadius: 9, padding: '9px 11px', background: 'rgba(255,255,255,0.55)', display: 'flex', flexDirection: 'column', gap: 7 } },
+          h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+            h('span', { style: { fontSize: 11.5, fontWeight: 700, color: INK } }, '仓位与资金目标'),
+            h('span', { style: { fontSize: 9, color: MUTED } }, `权益 ${fmtMoney(eqNow)}U · 当前占用 ${(eqNow > 0 && Number.isFinite(Number(remoteData?.available)) ? ((eqNow - Number(remoteData.available)) / eqNow * 100).toFixed(1) : '—')}% · ${levNow}x`),
+            h('span', { style: { marginLeft: 'auto', display: 'flex', gap: 4 } }, presets.map(([id, label]) => h(Chip, { key: id, active: goalPreset === id, onClick: () => { setGoalPreset(id); setGoalMsg('') } }, label)))),
+          h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(3, minmax(110px, 1fr))', gap: 8, alignItems: 'end' } },
+            h('label', { style: { display: 'flex', flexDirection: 'column', gap: 3, fontSize: 9.5, color: MUTED } }, '目标资金利用率（%）', h('input', { type: 'number', min: 5, max: 100, step: 5, value: goalUtil, 'data-goal-utilization': 'true', onChange: event => { setGoalPreset('custom'); setGoalMsg(''); setGoalUtil(event.target.value) }, style: { fontSize: 13, fontWeight: 650, padding: '5px 7px', borderRadius: 6, border: `1px solid ${LINE}`, background: 'transparent', color: INK } }), h('span', { style: { fontSize: 8.5, color: MUTED } }, '已用保证金 ÷ 权益；当前不是目标值')),
+            h('label', { style: { display: 'flex', flexDirection: 'column', gap: 3, fontSize: 9.5, color: MUTED } }, '持仓数量', h('select', { value: goalLimit, 'data-goal-positions': 'true', onChange: event => { setGoalPreset('custom'); setGoalMsg(''); setGoalLimit(event.target.value) }, style: { fontSize: 12, padding: '5px 7px', borderRadius: 6, border: `1px solid ${LINE}`, background: 'transparent', color: INK } }, [['unlimited', '不限（按系统上限20笔）'], ...Array.from({ length: 20 }, (_, i) => [String(i + 1), `${i + 1} 笔`])].map(([v, l]) => h('option', { key: v, value: v }, l))), h('span', { style: { fontSize: 8.5, color: MUTED } }, '不限 = 按信号与资金自动，最多20笔')),
+            h('div', { style: { display: 'flex', flexDirection: 'column', gap: 3, fontSize: 9.5, color: MUTED } }, '单笔保证金范围（U）',
+              h('div', { style: { display: 'flex', alignItems: 'center', gap: 4 } },
+                h('input', { type: 'number', min: 0.01, step: 0.05, value: goalPerMin, 'data-goal-permin': 'true', onChange: event => { setGoalPreset('custom'); setGoalMsg(''); setGoalPerMin(event.target.value) }, style: { width: '50%', fontSize: 12, padding: '5px 6px', borderRadius: 6, border: `1px solid ${LINE}`, background: 'transparent', color: INK } }),
+                h('span', null, '–'),
+                h('input', { type: 'number', min: 0.01, step: 0.05, value: goalPerMax, 'data-goal-permax': 'true', onChange: event => { setGoalPreset('custom'); setGoalMsg(''); setGoalPerMax(event.target.value) }, style: { width: '50%', fontSize: 12, padding: '5px 6px', borderRadius: 6, border: `1px solid ${LINE}`, background: 'transparent', color: INK } })),
+              h('span', { style: { fontSize: 8.5, color: MUTED } }, `按 ${levNow}x ≈ 名义 ${fmtMoney(Number(goalPerMin || 0) * levNow)}–${fmtMoney(Number(goalPerMax || 0) * levNow)}U；单笔上限约 ${fmtMoney(capMargin)}U 保证金`))),
+          h('div', { 'data-goal-preview': 'true', style: { fontSize: 9.5, color: INK, lineHeight: 1.65, padding: '6px 8px', borderRadius: 7, background: 'rgba(127,127,127,0.06)', minHeight: 34 } },
+            goalLoading && !plan ? '正在按当前权益计算…' : null,
+            !goalLoading && !plan && goalMsg ? goalMsg : null,
+            plan ? (okPlan
+              ? h('div', null,
+                  h('div', null, `应用后：约 ${res.positions} 笔 × 单笔保证金 ${res.perPositionMarginUsd}U（名义 ${res.perPositionNotionalUsd}U，占权益 ${res.perPositionPctEquity}%）→ 目标占用 ${res.targetMarginUsd}U（${res.expectedUtilizationPct}%）；总名义约 ${res.grossNotionalUsd}U（${res.grossExposureMult}× 权益）。`),
+                  h('div', { style: { color: MUTED } }, `自动调整：单笔占权益 ${(Number(res.singlePositionPct) * 100).toFixed(1)}% · 仓位上限 ${res.maxPositionsSetting} 笔 · 总敞口上限 ${plan.patch?.sizing?.maxGrossPct}× · 组合热 ${plan.patch?.risk?.maxHeatPct}% · 组合名义 ${plan.patch?.risk?.maxPortfolioNotionalPct}% · 放宽多空/市场配额。`),
+                  (plan.warnings || []).slice(0, 2).map((w, i) => h('div', { key: `gw-${i}`, style: { color: i === 0 ? WARN : MUTED, fontSize: 9 } }, w)))
+              : h('div', { style: { color: WARN } }, `目标不可行：${plan.error ?? goalPreview?.error ?? goalMsg ?? '请调整目标或单笔范围'}`,
+                  (plan.warnings || []).slice(0, 2).map((w, i) => h('div', { key: `gwx-${i}`, style: { color: MUTED, fontSize: 9 } }, w))))
+              : null),
+          h('div', { style: { display: 'flex', alignItems: 'center', gap: 7, flexWrap: 'wrap' } },
+            h('button', { type: 'button', 'data-goal-apply': 'true', disabled: goalBusy || goalLoading || !okPlan, onClick: () => { void applyGoal() }, style: { fontSize: 10.5, fontWeight: 650, padding: '5px 14px', borderRadius: 7, border: `1px solid ${BRAND}`, background: (goalBusy || goalLoading || !okPlan) ? MUTED : BRAND, color: '#fff', cursor: (goalBusy || goalLoading || !okPlan) ? 'not-allowed' : 'pointer' } }, goalBusy ? '应用中…' : '应用目标'),
+            h('button', { type: 'button', 'data-goal-reset': 'true', onClick: () => { setGoalPreset('balanced'); setGoalUtil(50); setGoalLimit('unlimited'); setGoalMsg(''); }, style: { fontSize: 9.5, padding: '4px 9px', borderRadius: 7, border: `1px solid ${LINE}`, background: 'transparent', color: INK, cursor: 'pointer' } }, '恢复均衡'),
+            goalMsg ? h('span', { 'data-goal-msg': 'true', style: { fontSize: 9, color: goalMsg.startsWith('已应用') ? DOWN : UP } }, goalMsg) : null),
+          h('div', { style: { fontSize: 8.8, color: MUTED, lineHeight: 1.55 } }, '只调整仓位与风控限制，不改杠杆、止损止盈、熔断、强制开仓；已有持仓不重开/不加仓，新开仓生效。实际占用受可用信号、流动性与最小手数影响；占用越高回撤放大越明显。'),
+          manualDial)
+      })()
       if (liveAccount) {
         const available = Number.isFinite(remoteData?.available) ? remoteData.available : equity
+        const usedMargin = Math.max(0, equity - available)
+        const usePct = equity > 0 ? usedMargin / equity * 100 : 0
         return h(Section, { title: '实盘账户与持仓', hint: '只显示 OKX 交易所实时权益与真实持仓，不再混用纸面账本' },
           h('div', { style: { display: 'flex', alignItems: 'flex-end', gap: 14, flexWrap: 'wrap' } },
             h('div', null, h('div', { style: { fontSize: 9.5, color: MUTED } }, '交易所权益'), h('div', { style: { fontSize: 22, fontWeight: 650, fontVariantNumeric: 'tabular-nums' } }, fmtMoney(equity))),
             h('div', null, h('div', { style: { fontSize: 9.5, color: MUTED } }, '可用余额'), h('div', { style: { fontSize: 16, fontWeight: 600, fontVariantNumeric: 'tabular-nums' } }, fmtMoney(available))),
+            h('div', { 'data-live-used-margin': 'true' }, h('div', { style: { fontSize: 9.5, color: MUTED } }, '已用保证金'), h('div', { style: { fontSize: 16, fontWeight: 600, fontVariantNumeric: 'tabular-nums' } }, `${fmtMoney(usedMargin)} U`)),
+            h('div', { 'data-live-utilization': 'true' }, h('div', { style: { fontSize: 9.5, color: MUTED } }, '资金占用'), h('div', { style: { fontSize: 16, fontWeight: 600, fontVariantNumeric: 'tabular-nums', color: usePct >= 50 ? WARN : INK } }, `${usePct.toFixed(1)}%`)),
             h('div', null, h('div', { style: { fontSize: 9.5, color: MUTED } }, '持仓'), h('div', { style: { fontSize: 16, fontWeight: 600 } }, `${livePositions.length} 笔`)),
           ),
           livePositions.length
@@ -3247,7 +3318,7 @@ h('div', { style: { height: '100%', width: `${(Math.max(0, Math.min(1, value)) *
             )
             : h('div', { style: { fontSize: 10, color: MUTED, padding: '8px 0 2px' } }, '交易所当前没有合约持仓。'),
           h('div', { 'data-live-dial-note': 'true', style: { fontSize: 9.5, color: MUTED, lineHeight: 1.6 } },
-            '仓位拨盘对新的实盘开仓生效（按交易所真实权益 / 流动性 / 胜率；仍受风控、最小名义、交易所合约步长与确认约束）。已有实盘持仓不重开 / 不加仓。新开按合约步长「就近取整，少填超过 10% 则向上取一手；单笔不得低于最小比例/最小名义下限 90%」——避免目标 30% 被步长向下切成 0.09U 保证金碎仓；若一手就超过目标 1.75×，则跳过（不放大）。'),
+            '资金目标只调整仓位与风控限制，不改杠杆、止损/止盈、熔断和强制开仓；已有持仓不重开、不加仓，新开仓按新拨盘生效。实际占用受信号数量、流动性与交易所最小手数影响，不保证达到目标；占用越高，回撤放大越明显。'),
           sizingDial,
         )
       }
@@ -8088,7 +8159,7 @@ function TacticalPanel({ state, t, compact = false }) {
       const weightRows = (evo.weightsHistory || []).slice(0, 4).map((w, i) => h('span', { key: `wh-${i}`, style: { marginRight: 10 } }, `${fmtAt(w.at)} classic ${Number(w.classicWeight).toFixed(2)} / model ${Number(w.modelWeight).toFixed(2)}`))
       const coordinationCard = h('div', { 'data-selfevo-coordination': 'true', style: { padding: '9px 11px', borderRadius: 9, border: `1px solid ${LINE}`, display: 'flex', flexDirection: 'column', gap: 7 } },
         h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
-          h('span', { style: { fontSize: 12, fontWeight: 700, color: INK } }, '经典 × 模型：加权协调（不因相反直接摆烂）'),
+          h('span', { style: { fontSize: 12, fontWeight: 700, color: INK } }, '经典 × 模型：加权协调'),
           h('span', { style: { fontSize: 9.5, color: MUTED } }, `当前经典 ${wc.toFixed(2)} / 模型 ${wm.toFixed(2)} · 边界 0.35–0.65`)),
         h('div', { style: { display: 'flex', height: 8, borderRadius: 999, overflow: 'hidden', border: `1px solid ${LINE}` } },
           h('div', { title: `经典 ${wc.toFixed(2)}`, style: { width: `${Math.round(wc * 100)}%`, background: BRAND } }),
@@ -11618,8 +11689,8 @@ function Panel({ t, locale }) {
       'cockpit.yuanxi.macro.models.noticeThresholdSuffix': '（阈值 {value}）',
       'cockpit.yuanxi.macro.models.gate': '门控',
       'cockpit.yuanxi.trace.title': '模型决策链 · 实时思维链',
-      'cockpit.yuanxi.trace.subtitle': '可核查的输入/输出/归因链，不是 LLM 内心独白',
-      'cockpit.yuanxi.trace.noAttention': '无 attention 权重：模型只输出概率 / 方向 / 净预测等数值；本面板展示真实输入摘要 + 输出 + 仲裁 / 风控 / 执行结果，不是 LLM 内心独白，也不伪造内心独白。',
+      'cockpit.yuanxi.trace.subtitle': '可核查的输入、输出与归因记录，不包含生成式推理文本',
+      'cockpit.yuanxi.trace.noAttention': '模型只输出概率、方向与净预测等数值，没有可展示的注意力权重。本面板列出输入摘要、模型输出，以及仲裁、风控与执行结果。',
       'cockpit.yuanxi.trace.plain.techShow': '展开技术细节（五段链 / 只读 JSON）',
       'cockpit.yuanxi.trace.plain.techHide': '收起技术细节',
       'cockpit.yuanxi.trace.plain.verdict': '结论',
@@ -11627,11 +11698,11 @@ function Panel({ t, locale }) {
       'cockpit.yuanxi.trace.plain.whyNot': '为什么不是别的动作',
       'cockpit.yuanxi.trace.plain.evidenceNote': '证据与归因边界',
       'cockpit.yuanxi.trace.plain.glossary': '术语（悬浮/点开看解释）',
-      'cockpit.yuanxi.trace.plain.sourceBackend': '人话解释来自后端 explain（trace-language.v1）',
-      'cockpit.yuanxi.trace.plain.sourceFallback': '后端 explain 尚未就绪：当前人话由本地 trace 字段按规则生成，可核查，不是 LLM 内心独白。',
+      'cockpit.yuanxi.trace.plain.sourceBackend': '解释内容来自后端 explain（trace-language.v1）',
+      'cockpit.yuanxi.trace.plain.sourceFallback': '后端 explain 尚未就绪：当前解释由本地 trace 字段按规则生成，可核查。',
       'cockpit.yuanxi.trace.plain.whatHappened': '现在发生了什么',
       'cockpit.yuanxi.trace.plain.steps': '一步一步看',
-      'cockpit.yuanxi.trace.plain.attentionNote': '模型只输出概率 / 方向 / 净预测，没有可展示的注意力权重；这不是 LLM 内心独白。',
+      'cockpit.yuanxi.trace.plain.attentionNote': '模型只输出概率、方向与净预测，没有可展示的注意力权重。',
       'cockpit.yuanxi.trace.plain.dataIssue': '数据问题 ≠ 模型看空',
       'cockpit.yuanxi.trace.plain.dataIssueBody': '行情数据降级时，风控暂停新开仓；这不代表模型看空。请先看数据是否恢复。',
       'cockpit.yuanxi.trace.refresh': '刷新决策链',
@@ -16593,7 +16664,7 @@ function Panel({ t, locale }) {
             : h('div', { style: { fontSize: 11, color: MUTED, padding: '4px 0' } }, t('cockpit.yuanxi.jobs.empty')))
 
         // ── 模型决策链 · 实时思维链（task-50 decision-trace；只读、可核查的输入/输出/归因链）──────────
-        // 副标题与提示明确：不是 LLM 内心独白、无 attention 权重；只展示关键入/出与最近 ring，不铺全量向量/密钥。
+        // 副标题与提示：无 attention 权重；只展示关键入/出与最近 ring，不铺全量向量/密钥。
         const trEn = String(locale ?? '').toLowerCase().startsWith('en')
         const trRaw = traceData && typeof traceData === 'object' ? traceData : null
         const trOk = Boolean(trRaw && trRaw.ok !== false)
@@ -16934,7 +17005,7 @@ function Panel({ t, locale }) {
             { key: 'high_conf', label: trEn ? 'high-confidence tier' : '高置信档', plain: trEn ? 'A stricter bar; not reaching it does not mean bearish.' : '更高一档的门槛；没达到不代表看空。', technical: 'highConf' },
             { key: 'evidence', label: trEn ? 'evidence' : '证据层', plain: trEn ? 'Events, notes, experience and other evidence groups; missing values are masked, not bearish.' : '事件、笔记、经验等证据组；缺失按 mask 处理，不代表看空。', technical: 'evidenceDim / mask' },
             { key: 'data_degraded', label: trEn ? 'data degraded' : '数据降级', plain: trEn ? 'Market data is incomplete or fallback; risk pauses new entries. Not a model direction call.' : '行情数据不完整或用替代数据；风控暂停新开仓，不是模型的方向判断。', technical: 'barsQuality: degraded' },
-            { key: 'attention', label: trEn ? 'attention' : 'attention 权重', plain: trEn ? 'There are no exported attention weights in live forecasts; none are fabricated.' : 'live 预测没有导出注意力权重，界面不会伪造；不是 LLM 内心独白。', technical: 'attention.available=false' },
+            { key: 'attention', label: trEn ? 'attention' : 'attention 权重', plain: trEn ? 'There are no exported attention weights in live forecasts; none are fabricated.' : '实时预测不导出注意力权重，本页只展示实际存在的数值。', technical: 'attention.available=false' },
           ]
           return { source: 'fallback', tone, headline, summary, steps, verdict: { label: trActionLabel, plain: verdictPlain, action: trActionRaw, tone }, whyNot: whyNot.filter(Boolean), warnings, evidenceNote, attributionNote: t('cockpit.yuanxi.trace.plain.attentionNote'), glossary }
         })()
@@ -17090,7 +17161,7 @@ function Panel({ t, locale }) {
               oneBtn('立即训练一轮（GPU）', 'train-now', {}),
               oneBtn('回滚上一版', 'rollback', {}))),
           h('div', { 'data-one-explain': 'true', style: { fontSize: 11, color: INK, lineHeight: 1.75, wordBreak: 'break-word', padding: '7px 9px', borderRadius: 8, background: 'rgba(127,127,127,0.06)' } },
-            h('b', null, '用普通人话讲：'), ' 一个“会持续学习的全市场学生”。它同时看：价量盘口、资金流、全球市场（美元/美债/油/金/股指/商品）、事件、情绪、对手盘与真实成交反馈，共 434 个输入；每 30–60 秒把看到的东西结构化成观察记录，等持有期走完才把结果当答案（不偷看未来）；每隔一段时间在 GPU 上小步再训练，用最新“模拟考”（留出窗口）评估，考得好才自动升级，考不好保留旧模型、随时可回滚。越运行数据越多；是否真的变强以滚动评估为准，不保证盈利。'),
+            h('b', null, '模型说明：'), ' YUANSHI-ONE 持续学习全市场数据：价量盘口、资金流、主要市场（美元、美债、原油、黄金、股指、商品）、事件、情绪与成交反馈，共 434 个输入。系统每 30–60 秒把数据整理成观察记录，持有期结束后才把结果作为标签（按时间顺序切分，避免使用未来数据）。模型每隔一段时间在 GPU 上小步再训练，用最近留出窗口评估；评估通过才自动上线，未通过则保留旧模型，可回滚。运行时间越长数据越多；模型是否变强以滚动评估为准，不保证盈利。'),
           h('div', { style: { fontSize: 10, color: MUTED, lineHeight: 1.6, wordBreak: 'break-word' } }, one?.note ?? '单一模型：FullMarketNetV3 ALL（434 = 全市场 v2 361 + 证据 73，含 attention / 中国术数 / 全球宏观 / 事件 / 经验 / 成交反馈）；核心设计（证据先行、风险闸门、单写者/tick、纸面优先、人工最终否决、经典策略层）保留。'),
           oneMsg ? h('div', { role: 'status', style: { fontSize: 10.5, color: oneMsg.startsWith('失败') ? UP : DOWN } }, oneMsg) : null,
           h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(128px, 1fr))', gap: 6 } },

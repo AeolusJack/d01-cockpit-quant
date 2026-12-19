@@ -1,3 +1,9 @@
+# 1.0.95
+
+- **实盘「仓位与资金目标」模式**：实盘账户与持仓里重做仓位拨盘，输入 目标资金利用率 / 持仓数量（不限或1–20）/ 单笔保证金范围（U）→ 自动解出并写入 sizing/risk/balance 全部相关拨盘；实时预览、不可行时拒绝并给出可达上限；`POST /d01/api/plan/goal`（dryRun 预览）。实测权益5.77U：占用12.3%→36.2%→**48.5%**（已用保证金2.795U、10笔，目标50%），新增META约0.72U保证金/7.16U名义；tickError:null/health running/reconcile remote10。目标模式单笔名义上限300%权益（使~1U保证金单笔可过OKX 0.01张最小合约；旧手动仍50%）；总名义硬限5×权益、maxPositions20、maxHeat25%、组合名义500%、侧集中度100%、净敞口300%、市场配额100%；不改杠杆/止损止盈/熔断/强制/已有持仓。求解器 `quant/goal-preset.js`；新测试 `goal-preset` 覆盖50%/25%/~1U三笔/上限拒绝/60%拒绝/L5可行/接线。
+- **文案去AI味**：去掉「用人话/普通人话/说人话/摆烂/内心独白/全市场学生/模拟考/不偷看未来」等可见文案；元始模型说明改为产品语言；决策链解释改“可核查输入/输出/归因记录”；自进化页去掉“不因相反直接摆烂”；ensemble理由改“按加权胜方缩仓执行”。源码+built bundle已更新。
+- **测试**：goal-preset + quant-view-isolation + portfolio + paper + ensemble-selfevolve + recovery-evolve + world + macro-calibration + macro-forecast-ui-values + yuanxi-one + risk-controls = **54/54** 通过；全量未重跑。
+- 论文补记（1.0.95 资金目标模式）；截图65/66；资产 exe 116,222,279 / 11752B2E…C75E；桌面/下载1.0.95。
 # D-01 Cockpit
 
 > System paper (v1.0.92, Chinese): [D-01 Cockpit Quantitative Trading System and YUANSHI-ONE Financial Trading Model](docs/YUANSHI-ONE-PAPER.md) — design principles, architecture, measured evidence, failures and limitations.

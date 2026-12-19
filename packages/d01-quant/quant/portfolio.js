@@ -204,7 +204,12 @@ export function sizeEntry({ equity, price, stopDistance, perp = PERP_DEFAULTS, l
     let pct
     let rec = null
     if (positionMode === 'manual') {
-      pct = Math.max(0.02, Math.min(0.50, Number(singlePositionPct) || 0.15))
+      // Goal mode may request >50% equity notional per position on a small book
+      // (so a ~1U-margin position clears OKX's 0.01-contract minimum, e.g. SPY
+      // ≈7.3U notional). Hard ceiling 300% equity notional; risk caps, gross
+      // cap, min-notional and min-target rules below still apply. The ordinary
+      // manual dial route remains capped at 50%.
+      pct = Math.max(0.02, Math.min(3.0, Number(singlePositionPct) || 0.15))
     } else {
       rec = recommendedPositionPct({ equity: eq, liquidityUsd, performance, minPositionPct: minPct, maxPositionPct: maxPct })
       pct = rec.pct
