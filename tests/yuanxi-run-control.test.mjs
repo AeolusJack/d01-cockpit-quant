@@ -281,7 +281,9 @@ test('syncTrades repairs historical under-count from the book (manual close befo
   assert.match(engineSrc, /else if \(fullClosedThisRun < \(session\.trades \?\? 0\)\) session = setTrades\(fullClosedThisRun\)/)
   // sync happens before markEquity so a restored trade count can enforce maxTrades in the same tick
   const syncAt = engineSrc.indexOf('session = syncTrades(fullClosedThisRun)')
-  const markAt = engineSrc.indexOf('const outcome = markEquity(summary.equity)', syncAt)
+  // 1.0.109: live markEquity uses real exchange equity (stopEquity) instead of
+  // the paper mirror; sync still happens before marking.
+  const markAt = engineSrc.indexOf('const outcome = markEquity(stopEquity)', syncAt)
   assert.ok(syncAt > 0 && markAt > syncAt, 'syncTrades runs before markEquity')
 })
 

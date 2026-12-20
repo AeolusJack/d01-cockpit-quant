@@ -126,5 +126,5 @@ test('1.0.108 safer defaults: no default flip, fee 5bps, negative action freeze,
   assert.equal(c.fees.takerBps >= 5, true)
   assert.equal(c.exitPolicy.allowFlip, false)
   assert.equal(c.risk.negative.action, 'freeze')
-  assert.ok(Number(c.risk.minLiveEquityUsd) >= 50)
+  assert.ok(Number(c.risk.minLiveEquityUsd) >= 5)
 })

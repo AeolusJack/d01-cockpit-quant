@@ -1,7 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { readFileSync, existsSync } from 'node:fs'
-import { basename, dirname } from 'node:path'
+import { basename, dirname, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { FACTOR_GROUPS, MODEL_INPUT_DIM, DATA_SOURCES, OPERATOR_SPACE, onePaths, collectOneSnapshot, readJsonSafe } from '../scripts/one-core.mjs'
 import { resolveLiveScript } from '../scripts/yuanshi-macro-train.mjs'
@@ -84,7 +84,7 @@ test('ONE evolution wiring: rolling warm-start trainer, gate, auto-promote/auto-
   if (active) { assert.equal(active.modelInputDim ?? 434, 434); assert.ok(active.checkpoint && existsSync(active.checkpoint), 'active ONE checkpoint exists') }
   if (deploy && active) {
     assert.equal(deploy.version, active.version, 'live deploy version = ONE active version')
-    assert.equal(deploy.ckptPath ?? deploy.modelPath, active.checkpoint, 'live deploy checkpoint = ONE active checkpoint')
+    assert.equal(resolve(deploy.ckptPath ?? deploy.modelPath), resolve(active.checkpoint), 'live deploy checkpoint = ONE active checkpoint')
     assert.ok(String(deploy.featureSet || deploy.architecture || '').length > 0)
   }
 })

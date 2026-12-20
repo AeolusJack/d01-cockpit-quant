@@ -322,6 +322,12 @@ function evaluateMacro({ cfg = {}, defs = [], now = Date.now() } = {}) {
         if (!Number.isFinite(entryMs)) continue
         const tsMs = Date.parse(String(row.ts ?? ''))
         if (!Number.isFinite(tsMs)) continue
+        // 1.0.109: reject stale/late forecasts. A loop restarted mid-slot used
+        // to emit forecasts 2-8h after entry; D-01 accepted them as the current
+        // slot. On-time rows are created at boundary+grace (within seconds); we
+        // allow at most lateGraceMs (default 15 min) lateness.
+        const lateGraceMs = Number.isFinite(Number(cfg?.lateGraceMs)) ? Math.max(0, Number(cfg.lateGraceMs)) : 15 * 60000
+        if (tsMs > entryMs + lateGraceMs) { analysisFor(target.key).late = true; continue }
         if (entryMs === slot - 1) slotLiveRows += 1
         if (entryMs !== slot - 1) continue
         const info = analysisFor(target.key)

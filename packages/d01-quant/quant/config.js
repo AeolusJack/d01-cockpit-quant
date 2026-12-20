@@ -47,7 +47,7 @@ export const CONFIG_DEFAULTS = {
   fees: { takerBps: 5, slippageBps: 2, fundingAware: true },
   risk: {
     maxPositions: 6, maxHeatPct: 8, maxPortfolioNotionalPct: 150, maxPerMarket: 8, maxSameSide: 10, maxFactorHeatPct: 4,
-    cooldownMinutes: 20, freezeMinutes: 45, brainFreezeMinutes: 20, minLiveEquityUsd: 50,
+    cooldownMinutes: 20, freezeMinutes: 45, brainFreezeMinutes: 20, minLiveEquityUsd: 5,
     // 1.0.108: default negative action is freeze-new-entries, not repeated 50%
     // cuts (172 derisks drained winners). If derisk is explicitly chosen, the
     // engine gates it to one action per drawdown step / session and caps it.

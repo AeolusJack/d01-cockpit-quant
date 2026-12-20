@@ -9,7 +9,7 @@
  *
  * Routes use the host session and same-origin JSON under /d01/api.
  */
-import { snapshot as quantSnapshot, setError as setQuantError, errorOf as quantErrorOf, catalogOf, recoveryStatus, recoverExecution, closePaper, closePaperShadow, stopPaperShadow, lastGood, runControlView as engineRunControlView, resumeIfNeeded, resetReconcile, UNIVERSE, defOf, libraryDefinitions } from './quant/engine.js'
+import { snapshot as quantSnapshot, setError as setQuantError, errorOf as quantErrorOf, catalogOf, recoveryStatus, recoverExecution, closePaper, closePaperShadow, stopPaperShadow, flattenRemainingLive, lastGood, runControlView as engineRunControlView, resumeIfNeeded, resetReconcile, UNIVERSE, defOf, libraryDefinitions } from './quant/engine.js'
 import { normalizeUniverseKeys } from './quant/yuanxi/market.js'
 import { evaluatePlaybook } from './quant/playbook.js'
 import { evaluateBalance } from './quant/balance.js'
@@ -76,6 +76,7 @@ import { listInbox, inboxSummary, scanQuoteGaps, resolveInboxTask } from './quan
 import { listMessages, messagesSummary, markAllRead, markRead, pushMessage } from './quant/messages.js'
 import { knowledgeSnapshot } from './quant/memory/knowledge-snapshot.js'
 import { learnFromTrades, getFailureLessons, activeLossGuards, getLossGuards, failureLessonsPromptText } from './quant/memory/failure-lessons.js'
+import { applyAdaptiveLearning, adaptivePolicyView } from './quant/online-learner.js'
 import { knowledgeCore } from './quant/knowledge.js'
 import { actorDraftSummary, autoConfirmDrafts, confirmActorDraft, discardActorDraft, listActorDrafts, scanActorDrafts } from './quant/world/actors.js'
 import { saveManualQuotes } from './quant/world/sources.js'
@@ -233,6 +234,17 @@ function equityNow() {
   return { equity: summary.equity ?? state.equity, summary, state }
 }
 
+/** 1.0.109: real exchange wallet equity for live session baselines / stop-loss. */
+async function realLiveEquity(fallback = 0) {
+  if (!venueInfo().live) return Number(fallback) || 0
+  try {
+    const info = venueInfo()
+    const w = info.venue === 'okx' ? await okxBalance() : await venueBalance()
+    const eq = Number.isFinite(Number(w?.balance)) ? Number(w.balance) : Number(w?.available ?? 0)
+    return eq > 0 ? eq : (Number(fallback) || 0)
+  } catch { return Number(fallback) || 0 }
+}
+
 /**
  * Fresh run-control projection for /snapshot (cache path), /close and /session.
  * Re-reads the current session + paper book so an old lastGood snapshot can
@@ -354,19 +366,20 @@ async function startBothTrack(url) {
     }
     // Live primary: fresh ledger/session when coming from paper-only; when
     // already live, keep the existing live run if running, else start it.
+    const liveStartEq = await realLiveEquity(plan.equity)
     if (mode === 'paper') {
-      resetPaperState(plan.equity)
+      resetPaperState(liveStartEq)
       // The legacy session.json still holds the paper run (already copied to
       // session-paper.json above). Remove it so startSession() creates a clean
       // live primary run instead of refusing "already running"; backups restore
       // it if anything fails before the switch completes.
       try { rmSync(join(dir, 'session.json'), { force: true }) } catch { /* best effort */ }
-      const startedLive = startSession({ ...liveGoals, equity: plan.equity })
+      const startedLive = startSession({ ...liveGoals, equity: liveStartEq })
       if (!startedLive?.ok) throw new Error(`live 主轨会话启动失败：${startedLive?.error ?? 'unknown'}`)
     } else if (getSession().status !== 'running') {
       const lstate = loadState()
-      if (canInitializeCapital(lstate, plan)) resetPaperState(plan.equity)
-      const startedLive = startSession({ ...liveGoals, equity: plan.equity })
+      if (canInitializeCapital(lstate, { ...plan, equity: liveStartEq })) resetPaperState(liveStartEq)
+      const startedLive = startSession({ ...liveGoals, equity: liveStartEq })
       if (!startedLive?.ok) throw new Error(`live 主轨会话启动失败：${startedLive?.error ?? 'unknown'}`)
     }
     if (config.trading?.mode !== 'live' || config.trading?.liveEnabled !== true || config.trading?.parallelPaper !== true) {
@@ -1034,8 +1047,20 @@ export function apply(ctx) {
     })
     endpoint('evolution/classic', async () => classicEvolutionStatus())
     endpoint('evolution/self', async () => {
-      try { return selfEvolutionView({ stateRoot: stateRoot() }) } catch (error) { return { ok: false, error: String(error?.message ?? error) } }
+      try { return { ...selfEvolutionView({ stateRoot: stateRoot() }), adaptive: adaptivePolicyView() } } catch (error) { return { ok: false, error: String(error?.message ?? error) } }
     })
+
+    endpoint('learning/adaptive', async () => adaptivePolicyView())
+    endpoint('learning/adaptive/learn-now', async () => {
+      try {
+        const r = applyAdaptiveLearning({ trades: loadState('paper')?.trades ?? [], source: 'paper-shadow-500U' })
+        logEvent({ kind: 'learning', action: 'adaptive-manual', status: 'ok', note: `在线自适应（手动）处理 ${r.processed} 笔；权重 ${r.weightsChanged?.join(', ') || '—'}${r.tuning ? `；止损×${r.tuning.stopAtrMult} 目标×${r.tuning.target1R}R` : ''}` })
+        return { ok: r.ok !== false, ...r, view: adaptivePolicyView() }
+      } catch (error) { return { ok: false, error: String(error?.message ?? error).slice(0, 200) } }
+    }, 'POST')
+    endpoint('flatten-remaining', async () => {
+      try { const r = await flattenRemainingLive('manual-flatten-remaining'); return { ok: r.ok !== false, ...r } } catch (error) { return { ok: false, error: String(error?.message ?? error).slice(0, 200) } }
+    }, 'POST')
     endpoint('evolution/self/tick', async () => {
       try {
         const classic = await autoEvolveClassic()
@@ -1557,7 +1582,18 @@ export function apply(ctx) {
         resetPaperState(plan.equity)
         logEvent({ kind: 'capital', action: 'resize', status: 'ok', note: `本金 ${paperStart} → ${plan.equity} U（${plan.note}）` })
       }
-      const { equity } = equityNow()
+      let { equity } = equityNow()
+      // 1.0.109: in live mode the session baseline/loss limit must use REAL
+      // exchange equity, not the paper mirror; otherwise a real -14% loss can
+      // sit under a paper -8% reading and never trigger the configured stop.
+      if (venueInfo().live && target !== 'paper') {
+        try {
+          const info = venueInfo()
+          const w = info.venue === 'okx' ? await okxBalance() : await venueBalance()
+          const realEq = Number.isFinite(Number(w?.balance)) ? Number(w.balance) : Number(w?.available ?? 0)
+          if (realEq > 0) equity = realEq
+        } catch { /* fall back to ledger */ }
+      }
       const extreme = ['1', 'true', 'yes'].includes(String(url.searchParams.get('extreme') ?? '').toLowerCase())
       const result = startSession({
         profitPct: url.searchParams.get('profit'),
@@ -1627,9 +1663,15 @@ export function apply(ctx) {
         if (config.exitPolicy?.onStop === 'close' && Object.keys(state.positions).length) {
           closed = await closePaper(['all'], 'session-stop')
         }
-        logEvent({ kind: 'session', action: 'stop', status: reason, note: `权益 ${Math.round(equity)} U${closed.length ? ` · 平掉 ${closed.length} 个仓位` : ''}` })
+        // 1.0.109: even when the tracked ledger is now flat, close any leftover
+        // exchange position (lot residue / untracked fill / late settlement).
+        let leftover = null
+        if (config.exitPolicy?.onStop === 'close' && venueInfo().live) {
+          try { leftover = await flattenRemainingLive('session-stop:manual') } catch { /* best effort */ }
+        }
+        logEvent({ kind: 'session', action: 'stop', status: reason, note: `权益 ${Math.round(equity)} U${closed.length ? ` · 平掉 ${closed.length} 个仓位` : ''}${leftover?.acted?.length ? ` · 强平残留 ${leftover.acted.filter(a => a.action === 'close-remote').length}/${leftover.acted.length}` : ''}` })
         try { captureSession('stop', result.session, { reason, equity }) } catch { /* never block */ }
-        primaryOut = { ...result, closed: closed.length }
+        primaryOut = { ...result, closed: closed.length, leftover }
       } else {
         // Already stopped: surface the existing review without mutating anything.
         primaryOut = { ...result, closed: 0, idempotent: true }
@@ -2415,6 +2457,11 @@ export function apply(ctx) {
               logEvent({ kind: 'memory', action: 'learn-failures', status: 'ok', note: `失败记忆新增/更新 ${learned.lessonCount} 条；亏损保护：暂停标的 [${learned.guards.symbols.join(', ')}]，方向 [${learned.guards.sides.join(', ')}]` })
             }
           } catch (error) { logEvent({ kind: 'memory', action: 'learn-failures', status: 'error', note: String(error?.message ?? error).slice(0, 160) }) }
+          // 1.0.109: online adaptive learner from the 500U paper-shadow ledger only.
+          try {
+            const lr = applyAdaptiveLearning({ trades: loadState('paper')?.trades ?? [], source: 'paper-shadow-500U' })
+            if (lr.processed) logEvent({ kind: 'learning', action: 'adaptive', status: 'ok', note: `在线自适应（周期）${lr.processed} 笔 · 权重 ${lr.weightsChanged?.length ? lr.weightsChanged.join(', ') : '—'}${lr.tuning ? ` · 止损×${lr.tuning.stopAtrMult} 目标×${lr.tuning.target1R}R` : ''}` })
+          } catch (error) { logEvent({ kind: 'learning', action: 'adaptive', status: 'error', note: String(error?.message ?? error).slice(0, 160) }) }
           const result = await autoEvolveExperiences({ db, maxValidate: 4, staleHours: 24, failedKeepHours: 168 })
           if (result.changed) {
             rebuildCore()

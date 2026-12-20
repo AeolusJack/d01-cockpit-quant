@@ -1,3 +1,12 @@
+# 1.0.109
+
+- **在线自适应学习器（经典不再卡 1.6）**：新增 `quant/online-learner.js`；只用 **500U paper shadow 完整回合**学习；每笔平仓立即按归因盈亏调策略权重（赢加/亏减，1.2% 均值回归，0.65–1.80 硬边界，处理 id 持久化去重）。首轮 175 笔 shadow 试算：trend 1.6→1.07、breakout→0.78、capital→0.65、其余→~1.04–1.07；写入共享 config，未来 ~500U 实盘直接生效。
+- **反事实推理调止损/止盈**：paper 记录每仓入场后 low/high 路径；完整平仓时回放 5 止损倍数 × 5 目标 R = 25 格净盈亏；累计 ≥5 笔带路径完整回合后，若最优格均值比当前参数附近高 ≥0.02U/笔，按 25% 小步写回共享 `trendAlign.stopAtrMult/target1R/target2R`（边界 0.75–2.5 / 1.0–3.5R / ≤5R）。`/learning/adaptive` 与自进化页“在线自适应”卡展示网格、最优格、每条历史。
+- **止损百分比到点自动停盘**：live 的 markEquity/session baseline 改用真实交易所权益（reconcile equity / 真实钱包余额），loss 条件 = baseline 亏损或 peak→equity 回撤任一 ≥ lossPct；自动 stop 一律平仓并 `flattenRemainingLive()` 直接 reduceOnly 清交易所残留（手动 stop 同样清），不再“账本平了、真仓还在”。当前 MMT 残留已清。
+- **12h 预测迟到修复**：`live.py` 启动时跳过已开始的 slot（不再 18:13 生成 12:00 slot 预测）；`macro.js` 拒绝 ts>entryMs+5min 的迟到行；**PIUSDT canceled 重试** 51603 取消进入拒单冷却。
+- **5U 调试 / 500U 实盘**：`risk.minLiveEquityUsd=5`；4.38U 仍保护，5U 调试可交易，~500U 实盘直接通过；训练只学 shadow，不学 5U 调试单；共享权重/止损止盈/亏损保护/费率。
+- 全量 JS **778 / 777 pass / 1 skip / 0 fail**；新增 `adaptive-stop-109` 3 项。仍未解决：ONE outcomes 生产化（4h 超时+门控替代）、镜像对账 0.30U、paper 资金费/最小手数/真实滑点模拟；反事实调参需 ≥5 笔新路径 shadow 完整回合（旧 175 笔无路径）。
+
 # 1.0.108
 
 - **先止血（真钱 4.38U）**：新增实盘最低可执行资金保护（默认 50U，低于则只禁止实盘新开仓，已有仓位照常止损/目标退出；500U 影子继续训练）。`risk.negative.action` 默认由反复 derisk 改为 **freeze**；显式 derisk 也只允许每个回撤台阶/每会话一次（默认 5pp、最多 2 次），彻底停掉 172 次每 15 分钟砍半。`balance` 的 30%/10%/min2/5% 死锁值被钳制并迁移为 70/60/4/70（63/63 信号被拦 → 解除）。默认关闭 flip、taker 5bps、stop 1.5ATR/target 2R/3R。

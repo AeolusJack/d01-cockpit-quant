@@ -201,6 +201,12 @@ export async function submitProposal(state, request, fees, info = venueInfo(), a
       : missing
         ? { status: 'canceled', reservedNotional: 0, error: 'OKX 无此订单，已自动关闭' }
         : { status: 'unknown', error: String(error?.message ?? error) })
+    // 1.0.109: a 51603 / "Order does not exist" cancel used to retry the same
+    // signal every 30-90s for 20min (PIUSDT: 19 entries, 0 fills). Enter the
+    // normal rejection cooldown so the engine does not storm the same symbol.
+    if (missing && !reduceOnly) {
+      try { noteRejection({ key: order.key, error: 'OKX 查询无此订单（51603）已取消；进入拒单冷却', context: cooldownContext, ttlMs: rejectCooldownMs(config) }) } catch { /* best effort */ }
+    }
     return null
   }
 }

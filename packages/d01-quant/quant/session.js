@@ -129,6 +129,7 @@ export function markEquity(equity, account = '') {
   const peak = Math.max(state.peakEquity ?? equity, equity)
   const trough = Math.min(state.troughEquity ?? equity, equity)
   const changePct = base ? ((equity - base) / base) * 100 : 0
+  const drawdownPct = peak > 0 ? ((equity - peak) / peak) * 100 : 0
   const elapsedHours = (Date.now() - (state.startedAt ?? Date.now())) / 3600000
   let reason = null
   // Extreme mode is a data-collection mode: a hit target or a blown budget is
@@ -137,7 +138,11 @@ export function markEquity(equity, account = '') {
   if (elapsedHours >= state.goals.hours) reason = 'time'
   else if (state.extreme) reason = null
   else if (changePct >= state.goals.profitPct) reason = 'profit'
-  else if (changePct <= -state.goals.lossPct) reason = 'loss'
+  // 1.0.109: trigger the configured loss limit on EITHER baseline loss or
+  // peak-to-equity drawdown (real equity is passed in live mode). Previously a
+  // baseline mismatch (paper 5.10 vs real 4.37) let a -14% real loss run past a
+  // configured 12% stop without stopping the session.
+  else if (changePct <= -state.goals.lossPct || drawdownPct <= -state.goals.lossPct) reason = 'loss'
   else if (state.trades >= state.goals.maxTrades) reason = 'trades'
   const next = write({ ...state, peakEquity: peak, troughEquity: trough }, account)
   if (reason) return stop(reason, equity, account)

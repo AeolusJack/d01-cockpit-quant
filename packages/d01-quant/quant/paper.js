@@ -157,6 +157,58 @@ export function equityOf(state, marks) {
  * Costs: entry fee + slippage were charged when the position opened, the exit
  * fee + slippage are charged here, and accrued funding is settled with the trade.
  */
+/**
+ * 1.0.109 — counterfactual exit grid for one closed trade.
+ *
+ * Replays the recorded post-entry low/high path under alternative stop/target
+ * multiples (same entry/qty/costs/funding). This answers "what would different
+ * values have made at that time?" so the online learner can choose parameters
+ * from evidence instead of waiting for a slow robustness ladder. It is a
+ * single-trade path replay, not an out-of-sample guarantee; the learner uses
+ * cumulative averages and moves parameters only gradually.
+ */
+export function counterfactualGrid(position, { feeBps = 0, slipBps = 0, funding = 0, actualNet = null } = {}) {
+  const path = Array.isArray(position?.path) ? position.path : []
+  if (path.length < 2) return null
+  const entry = Number(position.entry), qty = Number(position.qty)
+  const sign = position.side === 'short' ? -1 : 1
+  let risk = Number(position.stopDistance)
+  if (!(risk > 0)) risk = Math.abs(entry - Number(position.stop || entry))
+  if (!(risk > 0) || !(entry > 0) || !(qty > 0)) return null
+  const entryFeeBps = Number(position.entryRates?.feeBps ?? feeBps) || 0
+  const entrySlipBps = Number(position.entryRates?.slippageBps ?? slipBps) || 0
+  const stopMults = [0.75, 1, 1.25, 1.5, 2]
+  const targetRs = [1, 1.5, 2, 2.5, 3]
+  const cells = []
+  for (const stopMult of stopMults) {
+    for (const targetR of targetRs) {
+      const stopPrice = entry - sign * risk * stopMult
+      const targetPrice = entry + sign * risk * targetR
+      let exit = null
+      let hit = 'time'
+      for (const bar of path) {
+        const low = Number(bar.low ?? bar.price), high = Number(bar.high ?? bar.price)
+        if (sign > 0 ? low <= stopPrice : high >= stopPrice) { exit = stopPrice; hit = 'stop'; break }
+        if (sign > 0 ? high >= targetPrice : low <= targetPrice) { exit = targetPrice; hit = 'target'; break }
+      }
+      if (exit == null) exit = Number(path[path.length - 1].price)
+      const entryCost = Math.abs(entry) * qty * (entryFeeBps + entrySlipBps) / 10000
+      const exitCost = Math.abs(exit) * qty * (feeBps + slipBps) / 10000
+      const net = (exit - entry) * qty * sign - entryCost - exitCost + funding
+      cells.push({ stopMult, targetR, net: Number(net.toFixed(4)), hit })
+    }
+  }
+  const best = cells.reduce((a, b) => (b.net > a.net ? b : a), cells[0])
+  return {
+    samples: path.length,
+    risk: Number(risk.toFixed(6)),
+    actualNet: Number.isFinite(Number(actualNet)) ? Number(Number(actualNet).toFixed(4)) : null,
+    cells,
+    best,
+    basis: 'recorded post-entry path replay; simultaneous stop/target assumes stop first',
+  }
+}
+
 export function closePosition(state, key, position, price, reason, ts, costs, portion = 1) {
   const sign = position.side === 'long' ? 1 : -1
   const ratio = Math.min(1, Math.max(0, portion))
@@ -229,6 +281,11 @@ export function closePosition(state, key, position, price, reason, ts, costs, po
     signalAt: position.signalAt ?? null,
     closedAt: ts,
     bars: position.bars ?? null,
+    stop: position.stop ?? null,
+    target1: position.target1 ?? null,
+    target2: position.target2 ?? null,
+    stopDistance: Number(position.stopDistance ?? Math.abs(Number(position.entry) - Number(position.stop || position.entry))) || null,
+    counterfactual: ratio === 1 ? counterfactualGrid(position, { feeBps, slipBps, funding, actualNet: fullNetPnl }) : null,
   }
   state.trades.push(trade)
   if (state.trades.length > 800) state.trades = state.trades.slice(-800)
@@ -310,6 +367,16 @@ export function step(state, updates, { threshold = PAPER_DEFAULTS.threshold, ts 
       }
       position.lastFundingAt = ts
       const sign = position.side === 'long' ? 1 : -1
+      // 1.0.109: record the observed post-entry path so every full close can be
+      // counterfactually replayed under alternative stop/target values. This
+      // is the evidence behind the online stop/target learner (not a guess).
+      if (!proposals) {
+        const earlyStart = Number(update.barStart)
+        const earlyBefore = earlyStart > 0 && Number(position.openedAt) > 0 && earlyStart < Number(position.openedAt)
+        const pathLow = earlyBefore ? Math.min(update.price, position.entry) : (Number.isFinite(Number(update.low)) ? Number(update.low) : update.price)
+        const pathHigh = earlyBefore ? Math.max(update.price, position.entry) : (Number.isFinite(Number(update.high)) ? Number(update.high) : update.price)
+        position.path = [...(Array.isArray(position.path) ? position.path : []).slice(-479), { t: ts, price: update.price, low: pathLow, high: pathHigh }]
+      }
       const distance = Number(position.stopDistance) > 0 ? Number(position.stopDistance) : null
       if (trailCfg && distance) {
         const gainR = ((update.price - position.entry) * sign) / distance

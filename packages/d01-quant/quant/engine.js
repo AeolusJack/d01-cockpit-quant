@@ -59,6 +59,13 @@ import { controlEntryThreshold, controlModelExecutes, controlNeedsClassic } from
 import { recordDecisionTraces } from './yuanxi/trace.js'
 import { buildDualView, dualEnabled } from './dual.js'
 import { activeLossGuards } from './memory/failure-lessons.js'
+import { applyAdaptiveLearning } from './online-learner.js'
+
+/** 1.0.109: session stop/loss limits are measured on REAL live equity when live. */
+export function stopEquityFor({ live = false, reconcileEquity = null, paperEquity = 0 } = {}) {
+  if (live && Number.isFinite(Number(reconcileEquity)) && Number(reconcileEquity) > 0) return Number(reconcileEquity)
+  return Number(paperEquity) || 0
+}
 
 // 1.0.108 risk-episode state: one partial de-risk per drawdown step / session
 // cap instead of halving all positions every 15 minutes while drawdown persists.
@@ -702,6 +709,34 @@ async function closeEverything(state, marks, config, reason, ts, keys) {
   return closed
 }
 
+/**
+ * 1.0.109: after a stop/flatten, tracked closes may leave an exchange position
+ * behind (lot rounding, an untracked fill, or an order that settled late).
+ * Query the venue and reduceOnly the leftovers so "stop" really means flat.
+ */
+export async function flattenRemainingLive(reason = 'session-stop') {
+  const info = venueInfo()
+  if (!info.live) return { ok: true, paper: true, acted: [], remaining: 0 }
+  try {
+    await new Promise(resolve => setTimeout(resolve, 1500))
+    const rows = info.venue === 'okx'
+      ? await (await import('./venue-okx.js')).positions()
+      : await (await import('./venue.js')).positions()
+    const extras = (Array.isArray(rows) ? rows : []).map(row => {
+      const side = row.side ?? (Number(row.posSide === 'short' ? -1 : Number(row.amt ?? 0)) < 0 ? 'short' : 'long')
+      return { key: row.key ?? row.symbol, side, qty: Number(row.baseQty ?? Math.abs(Number(row.amt ?? row.qty ?? 0))) }
+    }).filter(row => row.key && row.qty > 0)
+    if (!extras.length) return { ok: true, acted: [], remaining: 0 }
+    const acted = await closeRemotePositions({ extra: extras })
+    const closedOk = acted.filter(a => a.action === 'close-remote').length
+    logEvent({ kind: 'risk', action: 'flatten-remaining', status: closedOk === extras.length ? 'ok' : 'partial', reason, note: `停止后仍有 ${extras.length} 个交易所持仓，已直接 reduceOnly 平仓：${acted.map(a => `${a.key}:${a.action}`).join(' · ')}`, acted })
+    try { pushMessage({ category: 'risk', title: closedOk === extras.length ? '停止后残留持仓已强制平掉' : '停止后仍有残留持仓，部分平仓失败', body: `${extras.map(x => `${x.key} ${x.side} ${x.qty}`).join(' · ')} → ${acted.map(a => `${a.key}:${a.action}${a.error ? ' ' + a.error : ''}`).join(' · ')}`, meta: { acted } }) } catch { /* best effort */ }
+    return { ok: closedOk === extras.length, acted, remaining: extras.length - closedOk }
+  } catch (error) {
+    return { ok: false, error: String(error?.message ?? error).slice(0, 200) }
+  }
+}
+
 // ---------------------------------------------------------------------------
 // task-54 dual-track: live primary + parallel paper shadow.
 //
@@ -1017,6 +1052,16 @@ export async function runPaperShadowTick({ instruments = [], config = loadConfig
       saveReview(review, 'paper')
     } catch { /* best effort */ }
   }
+  // 1.0.109: online adaptive learning on EVERY full paper-shadow close. Weights
+  // and stop/target multiples are adjusted from realized attribution and the
+  // per-trade counterfactual path replay; shared config applies to live later.
+  try {
+    const closedFull = (events ?? []).filter(e => e && e.exit != null && !['risk-derisk', 'risk-lock'].includes(String(e.reason ?? '')))
+    if (closedFull.length) {
+      const lr = applyAdaptiveLearning({ trades: closedFull, source: 'paper-shadow-500U' })
+      if (lr?.processed) logEvent({ kind: 'learning', action: 'adaptive', status: 'ok', note: `在线自适应 ${lr.processed} 笔 · 权重 ${lr.weightsChanged?.length ? lr.weightsChanged.join(', ') : '—'}${lr.tuning ? ` · 止损×${lr.tuning.stopAtrMult} 目标×${lr.tuning.target1R}R` : ''}${lr.best ? ` · 反事实最优 止损×${lr.best.stopMult}/目标×${lr.best.targetR}R（${lr.best.n} 笔均值 ${lr.best.avgNet}U）` : ''}` })
+    }
+  } catch (error) { logEvent({ kind: 'learning', action: 'adaptive', status: 'error', note: String(error?.message ?? error).slice(0, 160) }) }
   return { ran: true, key: 'paper', opened, closed: events.length, events, positions: Object.values(current.positions ?? {}), trades: current.trades ?? [], positionCount: Object.keys(current.positions ?? {}).length, equity: summary.equity, stopped, blockAll, entryThreshold }
 }
 
@@ -2137,21 +2182,32 @@ async function buildSnapshot({ tick = false } = {}) {
     }
   } catch { /* best effort */ }
   if (live && validRun()) {
-    const outcome = markEquity(summary.equity)
+    // 1.0.109: loss/profit limits must be measured on REAL exchange equity in
+    // live mode. The old code only marked the paper mirror (4.68U), so the real
+    // wallet at 4.37U (-14% vs baseline) did NOT trigger the configured 12%
+    // stop-loss and the session kept running. `stopEquity` fixes that.
+    const stopEquity = stopEquityFor({ live, reconcileEquity: reconcileState?.equity, paperEquity: summary.equity })
+    const outcome = markEquity(stopEquity)
     session = outcome.session ?? getSession()
     if (outcome.stopped) {
-      if (config.exitPolicy?.onStop === 'close' && Object.keys(current.positions).length) {
+      // Auto-stop (loss/profit/time/trades) always flattens: a stop-loss that
+      // leaves the position open is not a stop. Manual stop honours onStop.
+      let flattened = 0
+      if (Object.keys(current.positions).length) {
         await closeEverything(current, marks, config, `session-stop:${outcome.reason}`, Date.now())
         summary = paper.summarise(current, marks)
+        flattened += 1
       }
+      const leftovers = await flattenRemainingLive(`session-stop:${outcome.reason}`)
+      if (leftovers?.acted?.length) flattened += leftovers.acted.filter(a => a.action === 'close-remote').length
       review = buildReview({ session, summary, events, instruments, trades: current.trades ?? [] })
       saveReview(review)
       session = getSession()
-      logEvent({ kind: 'session', action: 'stop', status: outcome.reason, note: `权益 ${Math.round(summary.equity)} U` })
+      logEvent({ kind: 'session', action: 'stop', status: outcome.reason, note: `权益基准 ${stopEquity.toFixed(2)}U（实盘 ${outcome.reason === 'loss' || outcome.reason === 'profit' ? '真实权益' : '盯市'}）· 纸面 ${summary.equity.toFixed(2)}U · 平仓/强平 ${flattened} 项`, stopEquity, paperEquity: summary.equity, flat: true })
       void notify({
         title: `D-01 会话结束 · ${outcome.reason}`,
         body: [
-          `本轮 ${Math.round(summary.equity ?? 0)} U`,
+          `停止基准 ${Number(stopEquity).toFixed(2)} U（纸面 ${Math.round(summary.equity ?? 0)} U）`,
           `${session.goals?.hours ?? '—'} 小时计划 · ${review?.trades ?? 0} 笔 · 胜率 ${review?.winRate ?? '—'}%`,
           review?.reasonText ?? '',
         ].join('\n'),
