@@ -151,6 +151,7 @@ export function explorationPlan({ consecutiveRejects = 0, config = {}, active = 
   const base = {
     explore: false, initFrom: null,
     epochs: Number(config.epochs ?? 1), maxTrainBlocks: Number(config.maxTrainBlocks ?? 80), lr: Number(config.lr ?? 0.0002),
+    classBalance: 'none', classWeightPower: 0.5, focalGamma: 2.0, seedBase: 41, cycle: 0,
     reason: '常规 warm-start 当前 active',
   }
   const prev = active?.previousActive
@@ -166,15 +167,22 @@ export function explorationPlan({ consecutiveRejects = 0, config = {}, active = 
       return {
         explore: true, initFrom: active.checkpoint, cycle: 1,
         epochs: 4, maxTrainBlocks: 360, lr: 0.0008,
+        classBalance: 'none', classWeightPower: 0.5, focalGamma: 2.0, seedBase: 41,
         reason: `连续 ${rejects} 轮被拒：采用离线 r13t 验证过的 r5 重启动（4ep/360blk/lr8e-4，同窗 active 47.20%→候选50.54%、hc 46.23%→51.70%，折叠/regime/反单边均通过），交给完整 gate 复核`,
       }
     }
-    // Vary the restart across consecutive rejects so exploration does not
-    // collapse into one repeated candidate: cycle previousActive → active →
-    // previousActive while increasing update size (epochs/blocks/lr).
+    // 1.0.107 exploration diversity: the old cycle only varied init/epochs/lr
+    // while one_train hardcoded seed 41 and class loss; every cycle reproduced
+    // the same all-short local optimum (r54==r57==r60, r56==r59). Now cycle
+    // class-balanced / focal losses, vary the seed base, and alternate restart
+    // checkpoints, so exploration can actually escape the direction-collapse
+    // basin. Full gate (incl. anti-collapse) still decides; nothing is promoted
+    // just because it is different.
     const stage = Math.max(0, rejects - 2)
-    const cycle = stage % 3
-    const usePrev = cycle !== 1 && prev?.checkpoint
+    const cycle = stage % 4
+    const cbModes = ['class_weight', 'focal', 'class_weight_focal', 'class_weight']
+    const classBalance = cbModes[cycle]
+    const usePrev = cycle % 2 === 0 && prev?.checkpoint
     const initFrom = usePrev ? prev.checkpoint : active.checkpoint
     const baseBlocks = Number(config.maxTrainBlocks ?? 80)
     const baseLr = Number(config.lr ?? 0.0002)
@@ -183,7 +191,9 @@ export function explorationPlan({ consecutiveRejects = 0, config = {}, active = 
       epochs: Math.min(4, 2 + Math.floor(stage / 2)),
       maxTrainBlocks: Math.min(400, Math.max(120, baseBlocks * 2 + stage * 40)),
       lr: Number(Math.min(0.0015, baseLr * (2 + 0.5 * stage)).toFixed(6)),
-      reason: `连续 ${rejects} 轮被拒（探索变体 ${cycle}）：从 ${usePrev ? `previousActive ${prev?.version ?? 'prev'}` : `active ${active?.version ?? 'active'}`} 重启动，epochs/blocks/lr 逐轮加大并循环起点，打破 warm-start 锁定与重复候选`,
+      classBalance, classWeightPower: cycle % 2 === 0 ? 0.5 : 1.0, focalGamma: 2.0,
+      seedBase: 41 + ((stage * 13 + 7) % 89),
+      reason: `连续 ${rejects} 轮被拒（探索变体 ${cycle}）：classBalance=${classBalance} seedBase=${41 + ((stage * 13 + 7) % 89)}，从 ${usePrev ? `previousActive ${prev?.version ?? 'prev'}` : `active ${active?.version ?? 'active'}`} 重启动，epochs/blocks/lr 逐轮加大并循环起点；打破全空/全多方向塌缩与重复候选`,
     }
   }
   return base

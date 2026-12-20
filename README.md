@@ -1,3 +1,9 @@
+# 1.0.107
+
+- **挑战者梯（解决“被拒即死 / 永远观察”）**：硬安全照旧；近失进池，跨窗口/跨轮累积证据，证据足够先**试验性上线**（回滚监控保护），有次数上限、到点转正或退休。新增共享 `challenger-ladder.js`。
+- **经典**：验证 6h/≥8 笔（v5）+ 冷却 3h；稳健性仍 12×4h×5滑点×分层/BH。近失（passRate≥33%且胜≥4，或胜≥6）→挑战者池，每 4h 以最新 4h 边界滚动重审、最多 4 次；任一次通过或 ≥2 次合并 mean>0、wins>losses、passRate≥50% → eligible→**trial 晋升**（probation，回滚监控）；耗尽→退休。旧 16 rejected 迁入 9 近失；已滚动重审 6 个（累计仍负，继续观察；next 15:55Z）。当前 12 等待/9 挑战者/0 eligible。修：审计 windows 被网格对象覆盖（→auditGrid+归一化）。
+- **ONE**：探索轮换 class_weight/focal/class_weight_focal + seedBase + init 交替；`one_train.py --seed-base`；r62/r63 输出已不同（46.70/46.50、46.70/46.59）仍全空被硬拦。池：非退化近失；高置信全空但 overall 有真实 edge 可 trial（软），整体全空/训练失败/overall<49% 硬失败永不 trial。近 20 轮重复近失按轮数累积（r54–61 的 52.69/49.62 重复 7 轮，r61 watched=8）；**观察≥2 轮且（连拒≥4或历史种子）**才 trial，单次绝不 trial。修：r64 单次被 trial 已回滚 r34；rejects≥6 绕过 watched 的 bug 修复；rollback 改 activatedAt 导致历史种子误过滤改为近20轮；正常晋级清旧 trial。**r61 于 r67（12:09Z）trial 上线**（overall 52.69%、hc49.62% 全空、overall edge +6.76pp；同窗 active 49.66/49.31）；prev r34；self-evolve classic .65/model .35、trialCap=true；回滚监控跟踪——不是门控通过。
+- 全量 JS 768/767/1(skip)/0；新增 evolution-accumulation-107 4 项。最终 exe 116,305,185 / SHA-256 29D2500955B9522E04E64899E8DBC2C68C2C245EA502EED668A4364BF86623DD；blockmap 121,978；桌面/下载 1.0.107；详见 RELEASE-NOTES-v1.0.107.md。
 # 1.0.106
 
 - **经典候选质量（按建议，不放宽稳健性）**：MIN_CONTRIB_SAMPLE 2→10；仅 relativeReturn>0 且 alignedRate≥50% 上调、亏损/错配下调；只取最强 1 上调+1 下调（原最多 5 项）；候选冷却 6h（原每批平仓都可新建，40/60 insufficient）。真实 journal 预演：shock 1.6→1.672（15 样本/aligned 53.3%）、capital 1.6→1.504（109 样本/aligned 25.7%）；trend/breakout 不再上调、event n=3 不调；changes 5→2；6h 内重复调用 skipped candidate-cooldown-6h。

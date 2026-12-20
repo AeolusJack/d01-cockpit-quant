@@ -88,7 +88,7 @@ test('future classic promotion is hard-gated on robustness: promoteCandidate ref
   assert.doesNotMatch(se, /saveCandidates\(\[candidate, \.\.\.loadCandidates\(\)\]\.slice/)
   assert.match(ce, /auditCandidateRobustness/)
   assert.match(ce, /auditThenPromote/)
-  assert.match(ce, /if \(c\.status === 'eligible' && c\.validation\?\.passed === true\) \{\s*\n\s*\/\/ 1\.0\.97:[\s\S]{0,160}await auditThenPromote\(c\)/)
+  assert.match(ce, /if \(c\.status === 'eligible' && c\.validation\?\.passed === true\) \{ await auditThenPromote\(c\); continue \}/)
   assert.match(ce, /setRobustness\(c\.id, verdict\)/)
   assert.match(build, /audit-classic-robustness\.mjs/)
   // 1.0.103: the robustness audit is spawned from the Electron app process;

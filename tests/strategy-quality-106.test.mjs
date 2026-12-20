@@ -17,14 +17,14 @@ writeFileSync(join(state, 'config.json'), JSON.stringify({ strategies: { weights
 writeFileSync(join(state, 'strategy-candidates.json'), JSON.stringify([{ id: 'cand_recent_other', status: 'candidate', createdAt: new Date().toISOString(), sample: 100, weights: { ...weights, trend: 0.8, reversion: 1.8 }, tuning: { stopMultiple: 1.0, targetMultiple: 3.0 }, parent: { weights, tuning: { stopMultiple: 1.35, targetMultiple: 2.1 } }, validation: null }]))
 const mod = await import('../packages/d01-quant/quant/world/strategy-evolve.js?quality106=1')
 
-test('candidate cooldown: one live candidate per 6h; a changed proposal inside the window returns the existing candidate', () => {
+test('candidate cooldown: one live candidate per 3h; a changed proposal inside the window returns the existing candidate', () => {
   const journal = Array.from({ length: 60 }, (_, i) => ({ pnl: 25, strategyIds: ['trend'], regime: 'trendUp', at: new Date(Date.UTC(2026, 0, 1 + i)).toISOString() }))
   const res = mod.evolveFromJournal({ journal })
-  assert.equal(res.skipped, 'candidate-cooldown-6h')
+  assert.equal(res.skipped, 'candidate-cooldown-3h')
   assert.equal(res.candidate.id, 'cand_recent_other')
 })
 
-test('wiring: MIN_CONTRIB_SAMPLE=10, aligned>=50% for up, at most 1 up + 1 down, 12h/12 validation, robustness grid stays 4h', () => {
+test('wiring: MIN_CONTRIB_SAMPLE=10, aligned>=50% for up, at most 1 up + 1 down, 6h/8 validation, robustness grid stays 4h', () => {
   const read = p => readFileSync(new URL(p, import.meta.url), 'utf8')
   const se = read('../packages/d01-quant/quant/world/strategy-evolve.js')
   assert.match(se, /const MIN_CONTRIB_SAMPLE = 10/)
@@ -32,12 +32,11 @@ test('wiring: MIN_CONTRIB_SAMPLE=10, aligned>=50% for up, at most 1 up + 1 down,
   assert.match(se, /rel < 0 \|\| alignedRate < 0\.45\) dir = -1/)
   assert.match(se, /filter\(a => a\.dir > 0\)\.sort\(\(a, b\) => b\.strength - a\.strength\)\.slice\(0, 1\)/)
   assert.match(se, /filter\(a => a\.dir < 0\)\.sort\(\(a, b\) => b\.strength - a\.strength\)\.slice\(0, 1\)/)
-  assert.match(se, /const CANDIDATE_MIN_GAP_MS = 6 \* 3600000/)
+  assert.match(se, /const CANDIDATE_MIN_GAP_MS = 3 \* 3600000/)
   const ce = read('../packages/d01-quant/quant/world/candidate-evaluation.js')
-  assert.match(ce, /version: 'forward-5m-basket-12h-v4'/)
-  assert.match(ce, /forwardBars: 144,[\s\S]*?hours: 12,[\s\S]*?minTrades: 12/)
-  assert.match(ce, /Validation is now 144 bars \//)
-  assert.match(ce, /12h with minTrades 12/)
+  assert.match(ce, /version: 'forward-5m-basket-6h-v5'/)
+  assert.match(ce, /forwardBars: 72,[\s\S]*?hours: 6,[\s\S]*?minTrades: 8/)
+  assert.match(ce, /72 bars \/ 6h with minTrades 8/)
   const audit = read('../scripts/audit-classic-robustness.mjs')
   assert.match(audit, /const forwardBars = ROBUSTNESS_DEFAULTS\.forwardBars/)
   assert.match(audit, /const validationBars = evaluationPolicy\.warmup \+ evaluationPolicy\.forwardBars/)

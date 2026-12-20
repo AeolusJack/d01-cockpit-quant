@@ -20,21 +20,23 @@ import { summarizeContributionAttribution } from '../attribution.js'
 //    stressed replay, keep drawdown ≤ parent's, and trade at least minTrades.
 //    No absolute "must be profitable" is required (the recent regime can be
 //    losing for everyone); the comparison is relative to the frozen parent.
-//  - v4 (1.0.106): 4h/5 trades was too thin to separate skill from noise
-//    (~9-11 validation trades; 6/6 audited candidates later failed pre-window
-//    robustness; 40/60 never reached min trades). Validation is now 144 bars /
-//    12h with minTrades 12. Robustness audit keeps its 12×4h pre-validation
-//    windows (decoupled from validation length) so history stays comparable.
+//  - v4 (1.0.106): 12h/12 trades gave more power but candidates sat in
+//    observation for half a day and almost none reached promotion.
+//  - v5 (1.0.107): first evidence at 72 bars / 6h with minTrades 8, so a
+//    candidate can promote the same day; the 12×4h robustness audit remains
+//    the hard panel, and failed near-misses now enter a challenger pool that
+//    is re-audited on fresh rolling windows (no one-shot death, no forever
+//    observation). Robustness grid stays 4h and independent of this horizon.
 export const evaluationPolicy = Object.freeze({
-  version: 'forward-5m-basket-12h-v4',
+  version: 'forward-5m-basket-6h-v5',
   keys: ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT', 'DOGEUSDT'],
   key: 'BTCUSDT',
   interval: '5m',
   barMs: 5 * 60 * 1000,
   warmup: 150,
-  forwardBars: 144,
-  hours: 12,
-  minTrades: 12,
+  forwardBars: 72,
+  hours: 6,
+  minTrades: 8,
 })
 
 /** First 5m boundary after freeze; forward window = 48 bars (4h). */

@@ -69,9 +69,18 @@ export function runSelfEvolution({ stateRoot, now = Date.now() } = {}) {
   const lr = Number(clamp(0.10 * (0.5 + 0.5 * sampleBreadth) * (1 - 0.4 * rejectRate), 0.03, 0.25).toFixed(3))
   let classicWeight = Number(clamp(prevW.classicWeight + lr * (target - prevW.classicWeight), 0.35, 0.65).toFixed(4))
   const oldClassic = Number(prevW.classicWeight)
-  const changed = Math.abs(classicWeight - oldClassic) >= 0.002
+  let changed = Math.abs(classicWeight - oldClassic) >= 0.002
   if (!changed) classicWeight = oldClassic
-  const modelWeight = Number((1 - classicWeight).toFixed(4))
+  let modelWeight = Number((1 - classicWeight).toFixed(4))
+  // 1.0.107 trial canary: a challenger promoted on pooled evidence (not a
+  // passing gate) gets capped influence in the classic/model ensemble. At most
+  // 35% model weight and at least 65% classic; rollback monitor still watches
+  // the trial model's live outcomes and restores previousActive on breach.
+  let trialCap = false
+  const trialActive = oneActive?.trial?.trial === true
+  if (trialActive && modelWeight > 0.35) {
+    classicWeight = 0.65; modelWeight = 0.35; trialCap = true; changed = true
+  }
   const mode = !classicWinRate && modelOverall == null ? 'warmup'
     : (Math.abs(classicScore - modelScore) < 0.01 ? 'balanced'
       : (classicScore > modelScore ? 'tilt-classic' : 'tilt-model'))
@@ -81,8 +90,10 @@ export function runSelfEvolution({ stateRoot, now = Date.now() } = {}) {
     target: Number(target.toFixed(4)), learningRate: lr, recentRejectRate: Number(rejectRate.toFixed(3)), bounds: { min: 0.35, max: 0.65, meanRevert: 0.5 }, mode,
     reason: `经典近${nClassic}笔胜率${classicWinRate == null ? '—' : (classicWinRate * 100).toFixed(1) + '%'}（edge ${(classicEdge * 100).toFixed(1)}pp，信心${classicConfidence.toFixed(2)}）；ONE ${oneActive?.version ?? '—'} overall ${fmtPct(modelOverall)} / 高置信 ${fmtPct(modelHc)}（edge ${(modelEdge * 100).toFixed(1)}pp）→ 目标权重 classic ${target.toFixed(3)} / model ${(1 - target).toFixed(3)}；学习步幅 ${lr}（样本广度${sampleBreadth.toFixed(2)}，近${decided.length}个候选拒绝率${(rejectRate * 100).toFixed(0)}%），平滑后 classic ${classicWeight.toFixed(2)} / model ${modelWeight.toFixed(2)}（0.35–0.65 边界，向0.5均值回归）。`,
   }
-  const weights = { classicWeight, modelWeight, oldClassicWeight: oldClassic, min: 0.35, max: 0.65, updatedAt: at }
-  const entry = { at, weights, meta, source: 'meta-controller' }
+  const metaTrial = trialCap ? { trialCap: true, modelWeightCap: 0.35, trialVersion: oneActive?.version ?? null } : null
+  if (metaTrial) { meta.trialCap = metaTrial; meta.reason += `；试验性模型 ${oneActive?.version ?? '—'}：组合权重封顶 model≤35%/classic≥65%，回滚监控跟踪中` }
+  const weights = { classicWeight, modelWeight, oldClassicWeight: oldClassic, min: 0.35, max: 0.65, trialCap, updatedAt: at }
+  const entry = { at, weights, meta, source: trialCap ? 'trial-cap' : 'meta-controller' }
   const next = { at, weights, weightsUpdatedAt: changed ? at : (prev.weightsUpdatedAt ?? at), meta, history: [...history, ...(changed || history.length === 0 ? [entry] : [])].slice(-80) }
   writeJson(p.self, next)
   return next
@@ -105,9 +116,10 @@ function candidateText(c, now) {
   const base = `样本 ${c.sample ?? c.trainSample ?? '—'} 笔；拟调整：${chText || '仅微调 stop/target 包络'}${more}${tuneText}${attribText}`
   const v = c.validation || null
   if (st === 'candidate') return { tone: 'wait', title: `经典候选 ${shortId(c.id)} · 观察中`, text: `${base}；冻结于 ${fmtTime(c.createdAt)}，正在走 ${evaluationPolicy.hours}h 独立前瞻窗口${remainH != null ? `（还剩约 ${remainH < 1 ? Math.max(1, Math.round(remainH * 60)) + ' 分钟' : remainH.toFixed(1) + ' 小时'}）` : ''}；${c.meta?.reason ? '学习步幅 ' + c.meta.stepScale + '（小样本/失败多时自动缩小）' : '小步调整'}；过门才自动晋级，失败保留旧权重。` }
-  if (st === 'eligible') return { tone: 'good', title: `经典候选 ${shortId(c.id)} · 验证通过待晋级`, text: `${base}；12h 独立验证通过（交易 ${v?.sample ?? '—'} 笔，净 ${Number(v?.net ?? 0).toFixed(2)} vs 基线 ${Number(v?.parentNet ?? 0).toFixed(2)}；压力净 ${Number(v?.stressedNet ?? 0).toFixed(2)} vs 基线压力 ${Number(v?.baselineStressedNet ?? 0).toFixed(2)}；回撤 ${Number(v?.drawdownPct ?? 0).toFixed(2)}% ≤ 基线 ${Number(v?.baselineDrawdownPct ?? 0).toFixed(2)}%）→ 下一轮自动晋级。` }
-  if (st === 'champion') return { tone: 'good', title: `经典候选 ${shortId(c.id)} · 已自动晋级`, text: `${base}；晋级于 ${fmtTime(c.promotedAt)}：${v?.passed ? `5m多标的篮子12h独立验证：交易 ${v.sample ?? '—'} 笔（基线 ${v.baselineTrades ?? '—'}）；净 ${Number(v.net ?? 0).toFixed(2)} vs 基线 ${Number(v.parentNet ?? 0).toFixed(2)}（改善 +${Number((Number(v.net ?? 0) - Number(v.parentNet ?? 0))).toFixed(2)}，两者均可能为负）；压力净 ${Number(v.stressedNet ?? 0).toFixed(2)} vs 基线压力 ${Number(v.baselineStressedNet ?? 0).toFixed(2)}；回撤 ${Number(v.drawdownPct ?? 0).toFixed(2)}% ≤ 基线 ${Number(v.baselineDrawdownPct ?? 0).toFixed(2)}%` : '验证通过'}；tuning 已写入 config 并留 trace（旧权重/tuning 可回滚）。` }
-  if (st === 'insufficient') return { tone: 'bad', title: `经典候选 ${shortId(c.id)} · 验证未通过`, text: `${base}；12h独立验证未过：交易 ${v?.sample ?? '—'} 笔，净 ${Number(v?.net ?? 0).toFixed(2)} vs 基线 ${Number(v?.parentNet ?? 0).toFixed(2)}，压力净 ${Number(v?.stressedNet ?? 0).toFixed(2)} vs 基线压力 ${Number(v?.baselineStressedNet ?? 0).toFixed(2)}，回撤 ${Number(v?.drawdownPct ?? 0).toFixed(2)}%（需交易≥${evaluationPolicy.minTrades}、净超基线、压力净超基线压力、回撤≤基线）→ 保留旧权重/tuning，候选归档。` }
+  if (st === 'challenger') { const ch = c.challenger || {}; const att = ch.attempts || []; const last = att[att.length - 1] || {}; return { tone: 'wait', title: `经典候选 ${shortId(c.id)} · 挑战者池复核`, text: `${base}；失败未一次否决：已累计 ${att.length} 次独立审计，最近均值差 ${last.meanNetDiff ?? '—'}U/窗、胜 ${last.wins ?? '—'}/${Number(last.wins ?? 0) + Number(last.losses ?? 0)}、通过率 ${last.passRate != null ? (Number(last.passRate) * 100).toFixed(0) + '%' : '—'}；下次滚动审计 ${ch.nextAuditAt ? fmtTime(ch.nextAuditAt) : '—'}；通过或池累积证据转正→试验性上线，连续为负/耗尽→退休。` } }
+  if (st === 'eligible') return { tone: 'good', title: `经典候选 ${shortId(c.id)} · 验证通过待晋级`, text: `${base}；6h 独立验证通过（交易 ${v?.sample ?? '—'} 笔，净 ${Number(v?.net ?? 0).toFixed(2)} vs 基线 ${Number(v?.parentNet ?? 0).toFixed(2)}；压力净 ${Number(v?.stressedNet ?? 0).toFixed(2)} vs 基线压力 ${Number(v?.baselineStressedNet ?? 0).toFixed(2)}；回撤 ${Number(v?.drawdownPct ?? 0).toFixed(2)}% ≤ 基线 ${Number(v?.baselineDrawdownPct ?? 0).toFixed(2)}%）→ 下一轮自动晋级。` }
+  if (st === 'champion') return { tone: 'good', title: `经典候选 ${shortId(c.id)} · 已自动晋级`, text: `${base}；晋级于 ${fmtTime(c.promotedAt)}：${v?.passed ? `5m多标的篮子6h独立验证：交易 ${v.sample ?? '—'} 笔（基线 ${v.baselineTrades ?? '—'}）；净 ${Number(v.net ?? 0).toFixed(2)} vs 基线 ${Number(v.parentNet ?? 0).toFixed(2)}（改善 +${Number((Number(v.net ?? 0) - Number(v.parentNet ?? 0))).toFixed(2)}，两者均可能为负）；压力净 ${Number(v.stressedNet ?? 0).toFixed(2)} vs 基线压力 ${Number(v.baselineStressedNet ?? 0).toFixed(2)}；回撤 ${Number(v.drawdownPct ?? 0).toFixed(2)}% ≤ 基线 ${Number(v.baselineDrawdownPct ?? 0).toFixed(2)}%` : '验证通过'}；tuning 已写入 config 并留 trace（旧权重/tuning 可回滚）。` }
+  if (st === 'insufficient') return { tone: 'bad', title: `经典候选 ${shortId(c.id)} · 验证未通过`, text: `${base}；6h独立验证未过：交易 ${v?.sample ?? '—'} 笔，净 ${Number(v?.net ?? 0).toFixed(2)} vs 基线 ${Number(v?.parentNet ?? 0).toFixed(2)}，压力净 ${Number(v?.stressedNet ?? 0).toFixed(2)} vs 基线压力 ${Number(v?.baselineStressedNet ?? 0).toFixed(2)}，回撤 ${Number(v?.drawdownPct ?? 0).toFixed(2)}%（需交易≥${evaluationPolicy.minTrades}、净超基线、压力净超基线压力、回撤≤基线）→ 保留旧权重/tuning，候选归档。` }
   if (st === 'superseded') return { tone: 'info', title: `经典候选 ${shortId(c.id)} · 基线过期归并`, text: `${base}；候选冻结后已有新 champion 权重/tuning 落地，旧基线不再参与晋级；保留为历史 trace，不重复验证。` }
   return { tone: 'wait', title: `经典候选 ${shortId(c.id)} · ${st || '存档'}`, text: base }
 }
@@ -130,9 +142,10 @@ export function selfEvolutionView({ stateRoot, now = Date.now() } = {}) {
   const weights = self.weights || { classicWeight: 0.60, modelWeight: 0.40 }
   const candsOrdered = [...cands].sort((a, b) => { if ((a.status === 'champion') !== (b.status === 'champion')) return a.status === 'champion' ? -1 : 1; return String(b.createdAt ?? '').localeCompare(String(a.createdAt ?? '')) })
   const classicRecent = candsOrdered.slice(0, 8).map(c => ({ id: c.id, at: c.promotedAt ?? c.createdAt, status: c.status, ...candidateText(c, now) }))
-  const clsCounts = { total: cands.length, waiting: 0, eligible: 0, promoted: 0, rejected: 0, insufficient: 0, robustnessRejected: 0, rolledBack: 0, superseded: 0, other: 0 }
+  const clsCounts = { total: cands.length, waiting: 0, challengers: 0, eligible: 0, promoted: 0, rejected: 0, insufficient: 0, robustnessRejected: 0, rolledBack: 0, superseded: 0, other: 0 }
   for (const c of cands) {
     if (c.status === 'candidate') clsCounts.waiting += 1
+    else if (c.status === 'challenger') clsCounts.challengers += 1
     else if (c.status === 'eligible') clsCounts.eligible += 1
     else if (c.status === 'champion') clsCounts.promoted += 1
     else if (c.status === 'rejected') { clsCounts.robustnessRejected += 1; clsCounts.rejected += 1 }
@@ -197,14 +210,16 @@ export function selfEvolutionView({ stateRoot, now = Date.now() } = {}) {
   // 1.0.100: expose the latest ONE gate's bias/calibration/fold/regime checks so
   // the self-evolution page can show why the model did/didn't change.
   const oneLg = oneStatus.lastGate || null
+  const oneChallengers = oneStatus.challengers || null
   const oneBias = oneLg ? {
     passed: Boolean(oneLg.passed), reasons: (oneLg.reasons || []).slice(0, 4),
     bias: oneLg.biasChecks || null, calibration: oneLg.calibration || null,
     folds: oneLg.foldChecks || [], regimes: oneLg.regimeChecks || [], active: oneLg.activeChecks || null,
     consecutiveRejects: oneStatus.consecutiveRejects ?? null,
-    exploration: oneStatus.lastExploration ? { cycle: oneStatus.lastExploration.cycle ?? null, initFrom: oneStatus.lastExploration.initFrom ?? null, epochs: oneStatus.lastExploration.epochs ?? null, blocks: oneStatus.lastExploration.maxTrainBlocks ?? null, lr: oneStatus.lastExploration.lr ?? null, reason: oneStatus.lastExploration.reason ?? '' } : null,
+    challengers: oneChallengers, lastTrial: oneStatus.lastTrial || null,
+    exploration: oneStatus.lastExploration ? { cycle: oneStatus.lastExploration.cycle ?? null, initFrom: oneStatus.lastExploration.initFrom ?? null, epochs: oneStatus.lastExploration.epochs ?? null, blocks: oneStatus.lastExploration.maxTrainBlocks ?? null, lr: oneStatus.lastExploration.lr ?? null, classBalance: oneStatus.lastExploration.classBalance ?? null, seedBase: oneStatus.lastExploration.seedBase ?? null, reason: oneStatus.lastExploration.reason ?? '' } : null,
   } : null
-  const summary = `截至 ${fmtTime(new Date(now).toISOString())}：经典策略候选累计 ${clsCounts.total} 个（等待 12h 独立窗口 ${clsCounts.waiting} · 已验证 ${clsCounts.eligible + clsCounts.promoted + clsCounts.rejected} · 已自动晋级 ${clsCounts.promoted} · 拒绝 ${clsCounts.rejected} · 基线过期归并 ${clsCounts.superseded}）；ONE 自动进化 ${modelCounts.total} 轮（通过并落地 ${modelCounts.accepted} · 拒绝 ${modelCounts.rejected}），当前 active ${oneActive?.version ?? '—'}，${oneStatus?.nextTrainAt ? '下轮训练 ' + fmtTime(oneStatus.nextTrainAt) : '等待训练调度'}；协调权重 classic ${Number(weights.classicWeight).toFixed(2)} / model ${Number(weights.modelWeight).toFixed(2)}（0.35–0.65 边界，${meta.mode === 'balanced' ? '双方优势接近→保持均衡' : (meta.mode === 'tilt-classic' ? '略偏经典' : (meta.mode === 'tilt-model' ? '略偏模型' : '预热/样本少→保守'))}）；回滚监控：经典 ${rbClassicText} / ONE ${rbOneText}；一致性检查：${consText}。以下只展示最近 ${recent.length} 条明细，更早的约 ${olderCount} 条已归并。`
+  const summary = `截至 ${fmtTime(new Date(now).toISOString())}：经典策略候选累计 ${clsCounts.total} 个（等待 ${evaluationPolicy.hours}h 独立窗口 ${clsCounts.waiting} · 挑战者池 ${clsCounts.challengers} · 已验证 ${clsCounts.eligible + clsCounts.promoted + clsCounts.rejected} · 已自动晋级 ${clsCounts.promoted} · 拒绝 ${clsCounts.rejected} · 基线过期归并 ${clsCounts.superseded}）；ONE 自动进化 ${modelCounts.total} 轮（通过并落地 ${modelCounts.accepted} · 拒绝 ${modelCounts.rejected}），当前 active ${oneActive?.version ?? '—'}，${oneStatus?.nextTrainAt ? '下轮训练 ' + fmtTime(oneStatus.nextTrainAt) : '等待训练调度'}；协调权重 classic ${Number(weights.classicWeight).toFixed(2)} / model ${Number(weights.modelWeight).toFixed(2)}（0.35–0.65 边界，${meta.mode === 'balanced' ? '双方优势接近→保持均衡' : (meta.mode === 'tilt-classic' ? '略偏经典' : (meta.mode === 'tilt-model' ? '略偏模型' : '预热/样本少→保守'))}）；回滚监控：经典 ${rbClassicText} / ONE ${rbOneText}；一致性检查：${consText}。以下只展示最近 ${recent.length} 条明细，更早的约 ${olderCount} 条已归并。`
   return {
     ok: true, at: new Date(now).toISOString(), summary, weights, weightsHistory: wHistory, meta,
     coordination: {
@@ -216,7 +231,7 @@ export function selfEvolutionView({ stateRoot, now = Date.now() } = {}) {
       note: '权重学习是“如何学习”的元控制：样本少/近期失败多时自动缩小步幅并回归均衡，避免单边极端或过拟合；旧 active 与经典旧权重均可回滚。',
     },
     classic: { counts: clsCounts, recent: classicRecent, note: evo.note ?? '', at: evo.at ?? null, errors: (evo.errors || []).slice(-3), windowHours: evaluationPolicy.hours, minTrades: evaluationPolicy.minTrades, waiting: evo.waiting ?? clsCounts.waiting, metaStepScale: cands[0]?.meta?.stepScale ?? null, activeWeights, activeTuning, latestPending, lastRejected, rolledBackCount: clsCounts.rolledBack, journalTrades: journal.length, autotrain: { status: autotrain.status ?? null, riskScale: autotrain.riskScale ?? null, lastAt: autotrain.lastDecision?.at ?? null, lastAction: autotrain.lastDecision?.action ?? null, lastReason: autotrain.lastDecision?.reason ?? null } },
-    model: { counts: modelCounts, recent: modelRecent, active: oneActive ? { version: oneActive.version, parent: oneActive.parent ?? null, initial: Boolean(oneActive.initial), metrics: oneActive.metrics || {}, previous: oneActive.previousActive ? { version: oneActive.previousActive.version, metrics: oneActive.previousActive.metrics || null } : null } : null, status: { state: oneStatus.state ?? null, training: oneStatus.training ?? null, rounds: oneStatus.rounds ?? 0, lastTrainAt: oneStatus.lastTrainAt ?? null, nextTrainAt: oneStatus.nextTrainAt ?? null, lastGate: oneStatus.lastGate ?? null, lastError: oneStatus.lastError ?? null }, observations: collector.observations ?? 0, factorCount: collector.factorCount ?? null, lastCollectAt: collector.lastCollectAt ?? null },
+    model: { counts: modelCounts, recent: modelRecent, active: oneActive ? { version: oneActive.version, parent: oneActive.parent ?? null, initial: Boolean(oneActive.initial), metrics: oneActive.metrics || {}, trial: oneActive.trial || null, previous: oneActive.previousActive ? { version: oneActive.previousActive.version, metrics: oneActive.previousActive.metrics || null } : null } : null, status: { state: oneStatus.state ?? null, training: oneStatus.training ?? null, rounds: oneStatus.rounds ?? 0, lastTrainAt: oneStatus.lastTrainAt ?? null, nextTrainAt: oneStatus.nextTrainAt ?? null, lastGate: oneStatus.lastGate ?? null, lastError: oneStatus.lastError ?? null }, challengers: oneChallengers, lastTrial: oneStatus.lastTrial || null, lastTrialPromoted: oneStatus.lastTrialPromoted || null, exploration: oneStatus.lastExploration ? { cycle: oneStatus.lastExploration.cycle ?? null, classBalance: oneStatus.lastExploration.classBalance ?? null, seedBase: oneStatus.lastExploration.seedBase ?? null, epochs: oneStatus.lastExploration.epochs ?? null, explore: oneStatus.lastExploration.explore === true } : null, observations: collector.observations ?? 0, factorCount: collector.factorCount ?? null, lastCollectAt: collector.lastCollectAt ?? null },
     recent, olderCount, timelineCount: cands.length + rounds.length + (Array.isArray(self.history) ? self.history.length : 0),
     rollback: rollback ? { at: rollback.at ?? null, classic: rollback.classic ?? null, one: rollback.one ?? null, history: rbHistory } : null,
     consistency: consistency ? { ok: consistency.ok, at: consistency.at ?? null, issues: (consistency.issues ?? []).slice(0, 6), checksCount: (consistency.checks ?? []).length, backfilled: consistency.backfilled ?? [], runtime: consistency.runtime ?? null } : null,

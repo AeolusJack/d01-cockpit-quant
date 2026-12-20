@@ -20,6 +20,7 @@ import { mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { loadConfig, saveConfig } from '../config.js'
+import { CLASSIC_POOL, classicAuditPromising, classicCumulative } from './challenger-ladder.js'
 
 const FILE = join(process.env.D01_STATE_DIR ?? join(homedir(), '.dsh', 'd01-quant', 'state'), 'strategy-profiles.json')
 const TRACE_FILE = join(process.env.D01_STATE_DIR ?? join(homedir(), '.dsh', 'd01-quant', 'state'), 'strategy-traces.json')
@@ -212,10 +213,10 @@ export function evolveFromJournal({ journal = [], context = {} } = {}) {
   // flooded the queue (40 of 60 candidates ended "insufficient" without ever
   // getting a fair sample). Existing active candidate is returned so callers
   // stay idempotent.
-  const CANDIDATE_MIN_GAP_MS = 6 * 3600000
+  const CANDIDATE_MIN_GAP_MS = 3 * 3600000
   const recentActive = priorCandidates.find(c => ['candidate', 'eligible'].includes(c.status))
   if (recentActive && Date.now() - Date.parse(recentActive.createdAt ?? 0) < CANDIDATE_MIN_GAP_MS) {
-    return { ...load(), candidate: recentActive, skipped: 'candidate-cooldown-6h' }
+    return { ...load(), candidate: recentActive, skipped: 'candidate-cooldown-3h' }
   }
   const candidate = {
     id,
@@ -241,7 +242,7 @@ export function evolveFromJournal({ journal = [], context = {} } = {}) {
       dollarRisk: context.dollarRisk ?? null,
     },
     tuningChanges,
-    reason: `候选由最近 ${rows.length} 笔已平仓交易归因生成；${meta.reason} 拟对 ${changes.length} 个策略权重、${tuningChanges.length} 个 tuning 参数做小幅调整（权重单次≤±8%、范围0.65–1.8；tuning≤±10%、硬界；最多 1 上调+1 下调）；进入 5m六标的篮子12h独立前瞻窗口（≥12 笔），过门自动晋级，失败保留旧权重。`,
+    reason: `候选由最近 ${rows.length} 笔已平仓交易归因生成；${meta.reason} 拟对 ${changes.length} 个策略权重、${tuningChanges.length} 个 tuning 参数做小幅调整（权重单次≤±8%、范围0.65–1.8；tuning≤±10%、硬界；最多 1 上调+1 下调）；进入 5m六标的篮子6h独立前瞻窗口（≥8 笔），过门后审计；失败近失进入挑战者池滚动复核，不再一次否决。`,
   }
   saveCandidates([candidate, ...loadCandidates()])
 
@@ -282,7 +283,7 @@ export function supersedeStaleCandidates() {
   const nowStrat = loadConfig().strategies ?? {}
   let n = 0
   for (const c of rows) {
-    if (!c || c.status !== 'candidate' || !c.parent) continue
+    if (!c || !['candidate', 'challenger'].includes(c.status) || !c.parent) continue
     const pw = c.parent.weights ?? {}; const pt = c.parent.tuning ?? {}
     if (Object.keys(pw).length === 0) continue
     if (JSON.stringify(pw) !== JSON.stringify(nowStrat.weights ?? {}) || JSON.stringify(pt) !== JSON.stringify(nowStrat.tuning ?? {})) {
@@ -410,7 +411,111 @@ export function setCandidateRobustness(id, verdict) {
   return candidate
 }
 
-export function promoteCandidate(id) {
+function auditAttempt(verdict, now = Date.now()) {
+  const w = verdict.windows
+  const windows = typeof w === 'number' ? w : (w && typeof w === 'object' ? Number(w.n ?? w.summary?.n ?? (Array.isArray(w.grid) ? w.grid.length : 0)) : 0) || 12
+  const meanNetDiff = Number(verdict.meanNetDiff)
+  return {
+    at: verdict.auditedAt || new Date(now).toISOString(),
+    anchor: verdict.anchor ?? null,
+    passed: verdict.passed === true,
+    windows,
+    meanNetDiff: Number.isFinite(meanNetDiff) ? meanNetDiff : null,
+    totalNetDiff: verdict.totalNetDiff ?? (Number.isFinite(meanNetDiff) ? Number((meanNetDiff * windows).toFixed(2)) : null),
+    wins: verdict.wins ?? null,
+    losses: verdict.losses ?? null,
+    passCount: verdict.passCount ?? null,
+    passRate: verdict.passRate ?? null,
+    permutationP: verdict.permutationP ?? null,
+    bh05: verdict.bh05 ?? null,
+    masterM: verdict.masterM ?? null,
+    reasons: (verdict.reasons ?? []).slice(0, 6),
+  }
+}
+
+/**
+ * Record one classic robustness audit using the challenger ladder (1.0.107).
+ * A passing audit → eligible. A failed audit is no longer an automatic death:
+ * a non-catastrophic near-miss goes to the challenger pool and is re-audited
+ * on fresh rolling 12×4h windows; accumulated evidence decides trial
+ * promotion or retirement. `setCandidateRobustness` keeps its old strict
+ * semantics for tests/legacy callers.
+ */
+export function recordClassicAudit(id, verdict, { now = Date.now(), nextAuditAt = null, initial = false } = {}) {
+  const rows = loadCandidates()
+  const candidate = rows.find(row => row.id === id)
+  if (!candidate) throw new Error('candidate not found')
+  candidate.robustness = { ...verdict, auditedAt: new Date().toISOString() }
+  const prev = candidate.challenger?.attempts ?? []
+  const attempts = [...prev, auditAttempt(verdict, now)].slice(-CLASSIC_POOL.maxAttempts)
+  const cumulative = classicCumulative(attempts)
+  const promise = classicAuditPromising(verdict)
+  const at = new Date(now).toISOString()
+  if (verdict.passed === true) {
+    candidate.status = 'eligible'
+    candidate.challenger = { ...(candidate.challenger || {}), attempts, cumulative, passedAt: at }
+    delete candidate.rejectedAt; delete candidate.rejectionReason
+    saveCandidates(rows)
+    return { candidate, action: 'pass', cumulative, trial: false, promising: true }
+  }
+  if (cumulative.promote) {
+    candidate.status = 'eligible'
+    candidate.challenger = { ...(candidate.challenger || {}), attempts, cumulative, promote: true, promoteAt: at }
+    saveCandidates(rows)
+    return { candidate, action: 'promote', cumulative, trial: cumulative.trial, promising: promise.promising }
+  }
+  const shouldRetire = cumulative.exhausted || (initial && !promise.promising) || (!promise.promising && attempts.length >= 2)
+  if (shouldRetire) {
+    candidate.status = 'rejected'
+    candidate.rejectedAt = at
+    candidate.rejectionReason = `挑战者池复核未通过（${attempts.length} 次审计）：${(verdict.reasons || []).join('；') || promise.reason}`
+    candidate.challenger = { ...(candidate.challenger || {}), attempts, cumulative, retiredAt: at, retireReason: cumulative.exhausted ? 'max-attempts/cumulative-negative' : promise.reason }
+    saveCandidates(rows)
+    return { candidate, action: 'reject', cumulative, trial: false, promising: promise.promising }
+  }
+  candidate.status = 'challenger'
+  candidate.challenger = {
+    ...(candidate.challenger || {}), attempts, cumulative,
+    enteredAt: candidate.challenger?.enteredAt || at,
+    nextAuditAt: new Date(nextAuditAt ?? (now + CLASSIC_POOL.reauditAfterHours * 3600000)).toISOString(),
+    lastAuditAt: at, promiseReason: promise.reason,
+  }
+  delete candidate.rejectedAt; delete candidate.rejectionReason
+  saveCandidates(rows)
+  return { candidate, action: 'watch', cumulative, trial: false, promising: true }
+}
+
+/**
+ * Migrate legacy `rejected` near-misses into the challenger pool once, so the
+ * candidates rejected under the old one-shot rule get a rolling second look
+ * instead of staying dead forever. Hard blow-ups are left rejected.
+ */
+export function seedClassicChallengers({ now = Date.now() } = {}) {
+  const rows = loadCandidates()
+  const nowStrat = loadConfig().strategies ?? {}
+  let seeded = 0
+  for (const c of rows) {
+    if (!c || c.status !== 'rejected' || !c.robustness || c.challenger) continue
+    const promise = classicAuditPromising(c.robustness)
+    if (!promise.promising) continue
+    const pw = c.parent?.weights ?? {}; const pt = c.parent?.tuning ?? {}
+    if (Object.keys(pw).length && (JSON.stringify(pw) !== JSON.stringify(nowStrat.weights ?? {}) || JSON.stringify(pt) !== JSON.stringify(nowStrat.tuning ?? {}))) continue
+    const attempts = [auditAttempt(c.robustness, now)]
+    c.status = 'challenger'
+    c.challenger = {
+      attempts, cumulative: classicCumulative(attempts), enteredAt: new Date(now).toISOString(),
+      migratedAt: new Date(now).toISOString(), promiseReason: promise.reason,
+      nextAuditAt: new Date(now + CLASSIC_POOL.firstReauditDelayMin * 60_000).toISOString(),
+      legacyRejected: true,
+    }
+    delete c.rejectedAt; delete c.rejectionReason
+    seeded += 1
+  }
+  if (seeded) saveCandidates(rows)
+  return seeded
+}
+
+export function promoteCandidate(id, { trial = false, reason = null } = {}) {
   const rows = loadCandidates()
   const candidate = rows.find(row => row.id === id)
   if (!candidate) throw new Error('candidate not found')
@@ -419,7 +524,8 @@ export function promoteCandidate(id) {
   // filter. A candidate cannot become champion without a passed multi-window /
   // multi-slippage / multiple-comparison robustness audit for the same artifact.
   const hashNow = strategyArtifactHash(candidate.weights, candidate.tuning)
-  if (candidate.robustness?.passed !== true) throw new Error('候选缺少多窗口稳健性审计通过标记；单窗口 9 笔改善不能直接晋级 champion')
+  const cumulativeTrial = candidate.challenger?.cumulative?.promote === true
+  if (candidate.robustness?.passed !== true && !(trial && cumulativeTrial)) throw new Error('候选缺少多窗口稳健性审计通过标记；单窗口 9 笔改善不能直接晋级 champion')
   if (candidate.robustness.artifactHash && candidate.robustness.artifactHash !== hashNow) throw new Error('稳健性审计对象与落地对象不一致（artifactHash 不同）')
   // Compare only the tunable surface (weights + tuning): config.strategies also
   // carries fields like `disabled`/metadata that are not part of the frozen
@@ -436,8 +542,17 @@ export function promoteCandidate(id) {
   saveConfig({ strategies: { weights: candidate.weights, tuning: candidate.tuning } })
   candidate.status = 'champion'
   candidate.promotedAt = new Date().toISOString()
+  if (trial && candidate.robustness?.passed !== true) {
+    candidate.probation = {
+      trial: true, since: candidate.promotedAt,
+      reason: reason || `挑战者池 ${candidate.challenger?.attempts?.length ?? 0} 次独立窗口审计累积证据转正（非单次通过），由回滚监控跟踪`,
+      cumulative: candidate.challenger?.cumulative ?? null,
+    }
+  } else {
+    delete candidate.probation
+  }
   saveCandidates(rows)
-  saveTrace({ reason: `自动晋级候选 ${id}（artifact ${hash.slice(0, 10)}）`, source: 'promotion', plans: [] })
+  saveTrace({ reason: reason || (trial ? `挑战者池累积证据试验性晋级候选 ${id}（artifact ${hash.slice(0, 10)}）` : `自动晋级候选 ${id}（artifact ${hash.slice(0, 10)}）`), source: 'promotion', plans: [] })
   return candidate
 }
 

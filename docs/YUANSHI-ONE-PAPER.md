@@ -577,6 +577,20 @@ r7–r10 的 7 天滚动窗口逐位相同（overall 49.00%、hc 45.09%、高置
 
 **四、测试/资产。** 全量 JS 764/763/1(skip)/0；新增 `strategy-quality-106` 2 项（6h 冷却；MIN=10/aligned≥50%/top1+1/12h v4/审计解耦与 windowBars），更新 contribution/ensemble/classic-transparency 断言；Python 未改。v1.0.106 exe 116,295,053 / SHA-256 `7CDCBD5039E11478FAA6F4674A082A77699D1C893E6A0E1EE7B68EE36C148AD9`；blockmap 121,991；桌面/下载 1.0.106。当前 app 50308、worker 50184（rounds 55、r34）、live 51080、health ok、唯一窗口。
 
+## 补记（1.0.107）：挑战者梯——失败不再一次否决，跨窗/跨轮累积，试验性上线 + 回滚；修掉实测发现的 4 个 bug
+
+**问题。** ONE 27 连拒：探索只变 init/epochs/lr（`one_train.py` 写死 seed 41、无类别平衡），每轮复现同一指标（r54=r57=r60：overall 52.69%/高置信 49.62%、高置信全空；r56=r59：46.24%/43.22%）；门控正确拦全空高置信，但无池/累积/试验→被拒即丢。经典 11 个等 12h、16 个 rejected 一次稳健性失败即死、40 个 insufficient；近失（23b9：8/12 胜、passRate 50%）无第二次机会；12h 验证 + 6h 冷却过慢。
+
+**方案（Challenger Ladder，`world/challenger-ladder.js`）。** 硬安全照旧，软失败进池，跨窗口/跨轮累积，证据足够 trial 上线，回滚监控保护，有上限不永久观察。
+- 经典：验证 6h/≥8 笔（v5，bars72）+ 冷却 3h；稳健性仍 12×4h×5 滑点×分层/BH。审计失败：mean<−180 或过弱→退休；近失（passRate≥33% 且 wins≥4，或 wins≥6）→ challenger 池，每 4h 用最新 4h 边界的滚动 12×4h 重审（含新行情），最多 4 次；任一审计通过→正常晋级；或 ≥2 次合并 mean>0、wins>losses、passRate≥50%→eligible 并 **trial 晋升**（probation，trace 写明池累积证据，回滚监控跟踪）；耗尽→退休。旧 16 rejected 迁入 **9** 个近失；11:55Z 滚动重审 6 个：23b9 累计 24 窗 15胜/9负、均值 −51.95U/窗；6ae −81.67；dc −112.15；仍负→继续观察，下一轮 15:55Z。当前 12 等待、9 挑战者、0 eligible。
+- ONE：探索 4 周期轮换 class_weight/focal/class_weight_focal、seedBase 变化、init 交替；`one_train.py --seed-base` + class 透传。r62 focal/106→46.70/46.50；r63 class_weight_focal/119→46.70/46.59（不同输出，仍全空被硬拦）。池入非退化近失（overall≥49%、hc≥47%、hc样本≥50、整体预测不塌缩、baseline 差≤7pp、不劣于 active 超阈）；**高置信全空但 overall 有真实 edge、整体不塌缩**=软失败可 trial，**整体全空/全多、训练失败、样本不足、缺基线、overall<49%**=硬失败永不 trial。池内每轮 watchedRounds+1；近 20 轮 rejected 按指标签名分组，重复轮数计入（r54/55/57/58/60/61 的 52.69/49.62 重复 7 轮，r61 watched=8）；**观察≥2 轮且（连续拒绝≥4 或历史种子）**才 trial，单次出现绝不 trial。
+- 试验：active.trial 记录 watched/source/base/score，previousActive r34；**组合权重封顶 model≤35%/classic≥65%**（`self-evolve.json trialCap=true`），回滚监控 breach 自动回 r34；trial 过的候选不再重试；正常晋级清 trial 标记。
+
+**实测与 bug 修复。** ①审计返回把 `robustnessGate.windows`（12）覆盖成网格对象→classicCumulative 全 incomplete、池不累积；改为 `auditGrid` 并归一化旧记录。②ONE `oneShouldTrial` 在 rejects≥6 时绕过 minWatchedRounds→单次出现的 r64（49.12/48.24，低于 active）被 trial；已 `/yuanxi/one/rollback` 回 r34（11:58Z），修守卫为始终 watched≥2（历史种子重复轮数计入）。③rollback 改了 r34.activatedAt，历史种子按 activatedAt 过滤会排除 r54–61；改为近 20 轮。④正常晋级继承旧 trial 标记；清掉。
+**当前 ONE**：r61（overall 52.69%、高置信 49.62% 全空、overall vs alwaysDown +6.76pp CI [5.70,7.78]；同窗 active r34 49.66/49.31，net −0.23% vs −0.38%）在 r67（12:09Z）**trial 上线**，watched=8/score .52391；self-evolve classic .65/model .35 trialCap；prev r34。它不是门控通过，是累积证据+权重封顶+回滚保护的试验；差则自动回 r34。
+
+**测试/资产。** 全量 JS 768/767/1(skip)/0；新增 `evolution-accumulation-107` 4 项；更新 one-gate/classic/recovery/strategy-quality/robustness 断言。最终 exe 116,305,185 / SHA-256 `29D2500955B9522E04E64899E8DBC2C68C2C245EA502EED668A4364BF86623DD`；blockmap 121,978；桌面/下载 1.0.107；app 51496、worker 39208（rounds67）、live 27784、唯一窗口、health ok。经典 9 挑战者/12 等待/0 eligible；下一次滚动审计 15:55Z；旧候选 12:17Z 起验证；ONE 下次自动训练约 12:47Z。
+
 ## 附录 A：术语
 
 - **ONE / YUANSHI-ONE**：当前唯一活跃的元始模型（FullMarketNetV3 ALL），输出方向概率与净收益期望。
