@@ -79,22 +79,32 @@ export function runSelfEvolution({ stateRoot, now = Date.now() } = {}) {
   let trialCap = false
   const trialActive = oneActive?.trial?.trial === true
   if (trialActive && modelWeight > 0.35) {
-    classicWeight = 0.65; modelWeight = 0.35; trialCap = true; changed = true
+    classicWeight = 0.65; modelWeight = 0.35; trialCap = true
+    // 1.0.108: pinning to the cap is NOT a weight change. Previously changed=true
+    // fired every 5 min and wrote 80 identical 0.65/0.35 entries.
+    changed = Math.abs(classicWeight - oldClassic) >= 0.002
   }
-  const mode = !classicWinRate && modelOverall == null ? 'warmup'
+  const capChanged = trialCap !== Boolean(prev.meta?.trialCap)
+  const rawMode = !classicWinRate && modelOverall == null ? 'warmup'
     : (Math.abs(classicScore - modelScore) < 0.01 ? 'balanced'
       : (classicScore > modelScore ? 'tilt-classic' : 'tilt-model'))
+  // mode reflects the weights actually applied (trial cap => classic-heavy),
+  // while targetMode preserves what the meta-controller wanted.
+  const mode = trialCap ? 'trial-cap-classic-heavy' : rawMode
   const meta = {
     classic: { trades: nClassic, winRate: classicWinRate, edge: Number(classicEdge.toFixed(4)), confidence: Number(classicConfidence.toFixed(3)), score: Number(classicScore.toFixed(4)) },
     model: { overallAcc: modelOverall, highConfAcc: modelHc, edge: Number(modelEdge.toFixed(4)), confidence: modelConfidence, score: Number(modelScore.toFixed(4)), version: oneActive?.version ?? null },
-    target: Number(target.toFixed(4)), learningRate: lr, recentRejectRate: Number(rejectRate.toFixed(3)), bounds: { min: 0.35, max: 0.65, meanRevert: 0.5 }, mode,
+    target: Number(target.toFixed(4)), targetMode: rawMode, learningRate: lr, recentRejectRate: Number(rejectRate.toFixed(3)), bounds: { min: 0.35, max: 0.65, meanRevert: 0.5 }, mode,
     reason: `经典近${nClassic}笔胜率${classicWinRate == null ? '—' : (classicWinRate * 100).toFixed(1) + '%'}（edge ${(classicEdge * 100).toFixed(1)}pp，信心${classicConfidence.toFixed(2)}）；ONE ${oneActive?.version ?? '—'} overall ${fmtPct(modelOverall)} / 高置信 ${fmtPct(modelHc)}（edge ${(modelEdge * 100).toFixed(1)}pp）→ 目标权重 classic ${target.toFixed(3)} / model ${(1 - target).toFixed(3)}；学习步幅 ${lr}（样本广度${sampleBreadth.toFixed(2)}，近${decided.length}个候选拒绝率${(rejectRate * 100).toFixed(0)}%），平滑后 classic ${classicWeight.toFixed(2)} / model ${modelWeight.toFixed(2)}（0.35–0.65 边界，向0.5均值回归）。`,
   }
   const metaTrial = trialCap ? { trialCap: true, modelWeightCap: 0.35, trialVersion: oneActive?.version ?? null } : null
   if (metaTrial) { meta.trialCap = metaTrial; meta.reason += `；试验性模型 ${oneActive?.version ?? '—'}：组合权重封顶 model≤35%/classic≥65%，回滚监控跟踪中` }
   const weights = { classicWeight, modelWeight, oldClassicWeight: oldClassic, min: 0.35, max: 0.65, trialCap, updatedAt: at }
   const entry = { at, weights, meta, source: trialCap ? 'trial-cap' : 'meta-controller' }
-  const next = { at, weights, weightsUpdatedAt: changed ? at : (prev.weightsUpdatedAt ?? at), meta, history: [...history, ...(changed || history.length === 0 ? [entry] : [])].slice(-80) }
+  // History only on a real numeric change or trial-cap state transition; drop consecutive duplicates.
+  const compact = []
+  for (const h of history) { const last = compact[compact.length - 1]; if (last && last.weights?.classicWeight === h.weights?.classicWeight && last.weights?.modelWeight === h.weights?.modelWeight) continue; compact.push(h) }
+  const next = { at, weights, weightsUpdatedAt: (changed || capChanged) ? at : (prev.weightsUpdatedAt ?? at), meta, history: [...compact, ...((changed || capChanged || history.length === 0) ? [entry] : [])].slice(-80) }
   writeJson(p.self, next)
   return next
 }
@@ -181,23 +191,38 @@ export function selfEvolutionView({ stateRoot, now = Date.now() } = {}) {
     const m = r.metrics || {}
     const gate = r.gate || {}
     const reasons = Array.isArray(gate.reasons) ? gate.reasons : []
-    const tone = r.accepted ? 'good' : 'bad'
+    // 1.0.108: distinguish a real gate pass from a trial promotion. Old rows
+    // with accepted=true + gate.passed=false (r64/r61/r68/r69/r74/r79...) are trials.
+    const isTrial = r.accepted === true && (r.promotion === 'trial' || r.trial != null || gate.passed === false)
+    const isGate = r.accepted === true && !isTrial
+    const tone = isGate ? 'good' : isTrial ? 'info' : 'bad'
     let text = `候选 ${r.candidateVersion ?? '—'}（parent ${r.versionBefore ?? '—'}）：overall ${fmtPct(m.overallAcc)} / 高置信 ${fmtPct(m.highConfAcc)} / 净收益均值 ${m.netMean != null ? (Number(m.netMean) * 100).toFixed(3) + '%' : '—'} / 留出 ${m.samples ?? '—'}；`
-    if (r.accepted) {
+    if (isGate) {
       text += `门控通过（${gate.baselineBestName ?? '基线'} ${fmtPct(gate.baselineBest)}，候选更高/接近≤1pp）→ 自动落地为 active${r.deploy?.deployed ? `，重启 v3 loop${r.deploy.pid ? ' pid ' + r.deploy.pid : ''}` : (r.deploy ? '（落地失败，已恢复旧 deploy）' : '')}；旧版本 ${r.versionBefore ?? '—'} 保留可回滚。`
+    } else if (isTrial) {
+      const actual = oneActive && oneActive.version === r.versionAfter ? oneActive.metrics : null
+      text += `门控未通过${reasons.length ? '（' + reasons.slice(0, 3).join('；') + '…）' : ''} → 仍作试验上线为 active ${r.versionAfter ?? '—'}（未过门控；组合权重封顶 35%，4h 观察窗内不被覆盖，到期无确认证据自动回滚）${actual ? `；实际 active 指标 overall ${fmtPct(actual.overallAcc)} / 高置信 ${fmtPct(actual.highConfAcc)}（候选自身指标不是当前模型指标）` : ''}。`
     } else {
       text += `门控未通过${reasons.length ? '：' + reasons.join('；') : ''} → 不落地，旧 active ${r.activeVersion ?? r.versionBefore ?? '—'} 继续。`
     }
-    return { round: r.round, at: r.at, accepted: Boolean(r.accepted), tone, title: `ONE 模型 R${r.round} · ${r.accepted ? '已自动落地' : '已拒绝'}`, text, deploy: r.deploy || null }
+    return { round: r.round, at: r.at, accepted: Boolean(r.accepted), gatePassed: r.accepted === true && gate.passed === true, trial: isTrial, promotion: r.promotion ?? (isTrial ? 'trial' : isGate ? 'gate' : null), tone, title: `ONE 模型 R${r.round} · ${isGate ? '门控通过并落地' : isTrial ? '试验上线（未过门控）' : '已拒绝'}`, text, deploy: r.deploy || null, trialDeploy: r.trialDeploy || null, candidateMetrics: m, actualMetrics: oneActive && oneActive.version === r.versionAfter ? (oneActive.metrics || null) : null }
   })
-  const modelCounts = { total: rounds.length, accepted: rounds.filter(r => r.accepted).length, rejected: rounds.filter(r => !r.accepted).length, lastAt: rounds.length ? rounds[rounds.length - 1].at : null }
-  const wHistory = (Array.isArray(self.history) ? self.history : []).slice(-8).reverse().map(h => ({ at: h.at, classicWeight: h.weights?.classicWeight, modelWeight: h.weights?.modelWeight, reason: h.meta?.reason ?? '', mode: h.meta?.mode ?? null }))
+  const modelCounts = { total: rounds.length, accepted: rounds.filter(r => r.accepted).length, gateAccepted: rounds.filter(r => r.accepted === true && r.gate?.passed === true && r.promotion !== 'trial' && r.trial == null).length, trialPromoted: rounds.filter(r => r.accepted === true && (r.promotion === 'trial' || r.trial != null || r.gate?.passed === false)).length, rejected: rounds.filter(r => !r.accepted).length, lastAt: rounds.length ? rounds[rounds.length - 1].at : null }
+  // Show only real weight changes (or the latest trial-cap state), not duplicates.
+  const rawWHistory = (Array.isArray(self.history) ? self.history : []).slice(-80)
+  const dedupW = []
+  for (let i = rawWHistory.length - 1; i >= 0; i -= 1) {
+    const h = rawWHistory[i]; const last = dedupW[dedupW.length - 1]
+    if (last && last.weights?.classicWeight === h.weights?.classicWeight && last.weights?.modelWeight === h.weights?.modelWeight && (last.meta?.trialCap?.trialVersion === h.meta?.trialCap?.trialVersion)) continue
+    dedupW.push(h); if (dedupW.length >= 8) break
+  }
+  const wHistory = dedupW.map(h => ({ at: h.at, classicWeight: h.weights?.classicWeight, modelWeight: h.weights?.modelWeight, reason: h.meta?.reason ?? '', mode: h.meta?.mode ?? null, trialCap: Boolean(h.meta?.trialCap) }))
   // Unified recent timeline: classic candidates (recent 4) + model rounds (recent 4) + weight changes (recent 3), newest first; older aggregated.
   const events = []
   for (const c of candsOrdered.slice(0, 4)) { const t = candidateText(c, now); events.push({ at: c.promotedAt ?? c.createdAt, kind: 'classic', title: t.title, text: t.text, tone: t.tone }) }
   for (const r of rounds.slice(-4)) { const t = modelRecent.find(x => x.round === r.round); if (t) events.push({ at: r.at, kind: 'model', title: t.title, text: t.text, tone: t.tone }) }
   for (const h of wHistory.slice(0, 3)) events.push({ at: h.at, kind: 'weights', title: '协调权重自学习', text: h.reason, tone: 'info' })
-  const rbHistory = Array.isArray(rollback?.history) ? rollback.history.slice(-4) : []
+  const rbHistory = Array.isArray(rollback?.history) ? rollback.history.slice(-12).sort((a, b) => Date.parse(b.at ?? 0) - Date.parse(a.at ?? 0)).slice(0, 6) : []
   for (const h of rbHistory) events.push({ at: h.at, kind: 'rollback', title: `自动回滚监控 · ${h.kind === 'classic' ? '经典 champion' : 'ONE 模型'} · ${h.action === 'rollback' ? '已回滚' : h.action === 'rollback_failed' ? '回滚失败' : h.action === 'holding' ? '跟踪正常' : h.action === 'collecting' ? '采集中' : h.action}`, text: h.reason ?? '', tone: h.action === 'rollback_failed' ? 'bad' : h.action === 'rollback' ? 'bad' : h.action === 'holding' ? 'good' : 'info' })
   if (consistency && consistency.ok === false) events.push({ at: consistency.at, kind: 'consistency', title: '一致性检查异常', text: (consistency.issues || []).filter(x => x.severity !== 'warn').map(x => x.message).slice(0, 3).join('；'), tone: 'bad' })
   events.sort((a, b) => String(b.at ?? '').localeCompare(String(a.at ?? '')))

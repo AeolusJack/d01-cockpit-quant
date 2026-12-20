@@ -14,6 +14,7 @@ import { perpBars, ashareBars } from '../bars.js'
 import { defOf } from '../engine.js'
 import { loadConfig, publicConfig } from '../config.js'
 import { completeJson } from '../llm.js'
+import { learnExperienceFailure, recordFailureLesson } from './failure-lessons.js'
 import {
   getExperience, insertExperience, updateExperience, listExperiences, getEvent,
   insertExperiment, getExperiment, listExperiments, sha, metaGet, metaSet, upsertNode, upsertEdge, memoryDb, insertEvent,
@@ -149,7 +150,25 @@ export async function validateExperience(id, { days = 180, step = 1, db = memory
   if (!candles?.length) return { ok: false, error: '没有可用 K 线' }
   const normal = runVersion(def, config, candles, 'normal')
   const reverse = runVersion(def, config, candles, 'reverse')
-  const comparison = compareVersions(normal, reverse)
+  // 1.0.108: regime-conditioned hypotheses are tested on the trades of that
+  // regime only. The old validator ignored testSpec.regime and compared the
+  // global strategy, so regime lessons ("trendUp 做多无优势") were judged on
+  // unrelated trades and always falsified.
+  let comparison
+  let regimeSample = null
+  const regime = spec.regime ? String(spec.regime) : null
+  if (regime && normal.byRegime?.[regime] && reverse.byRegime?.[regime]) {
+    const rn = normal.byRegime[regime], rr = reverse.byRegime[regime]
+    const nn = { trades: rn.trades ?? 0, wins: rn.wins ?? 0, expectancy: rn.trades ? (rn.pnl ?? 0) / rn.trades : 0 }
+    const nr = { trades: rr.trades ?? 0, wins: rr.wins ?? 0, expectancy: rr.trades ? (rr.pnl ?? 0) / rr.trades : 0 }
+    comparison = compareVersions(nn, nr)
+    regimeSample = { regime, normal: nn, reverse: nr }
+  } else if (regime) {
+    comparison = { sample: 0, enough: false, delta: 0, verdict: { label: '样本不足', reason: `regime ${regime} 在回测中没有足够成交样本，按未知处理` } }
+    regimeSample = { regime, normal: { trades: 0 }, reverse: { trades: 0 } }
+  } else {
+    comparison = compareVersions(normal, reverse)
+  }
   const metrics = {
     normal: summaryOf(normal),
     reverse: summaryOf(reverse),
@@ -157,6 +176,8 @@ export async function validateExperience(id, { days = 180, step = 1, db = memory
     verdict: comparison.verdict,
     applied: normal.applied,
     transformMode: spec.transformMode ?? 'normal',
+    regime: regime || null,
+    regimeSample,
   }
   const experimentId = `ex:${sha(`${id}|${Date.now()}`, 12)}`
   const row = insertExperiment(db, {
@@ -222,9 +243,9 @@ function removeExperienceRows(db, id) {
  *   still awaiting enough data; prunes failed/stale/archived rows and their
  *   graph/experiment debris.
  */
-export async function autoEvolveExperiences({ db = memoryDb(), now = Date.now(), maxValidate = 20, staleHours = 12, retryMinutes = 180, failedKeepHours = 1, prune = true, config = loadConfig() } = {}) {
+export async function autoEvolveExperiences({ db = memoryDb(), now = Date.now(), maxValidate = 20, staleHours = 12, retryMinutes = 180, failedKeepHours = 168, prune = true, config = loadConfig() } = {}) {
   const all = () => db.prepare('SELECT * FROM memory_experiences ORDER BY updated_at ASC').all()
-  const validated = [], falsified = [], expired = [], insufficient = [], pruned = [], errors = []
+  const validated = [], falsified = [], expired = [], insufficient = [], pruned = [], errors = [], failureLessons = []
   const parse = text => { try { return JSON.parse(text || 'null') } catch { return null } }
   const before = all()
   const pending = before.filter(row => ['candidate', 'validating'].includes(row.status))
@@ -248,6 +269,16 @@ export async function autoEvolveExperiences({ db = memoryDb(), now = Date.now(),
       errors.push({ id: row.id, error: String(r?.error ?? 'validate failed').slice(0, 160) }); continue
     }
     const outcome = r.auto?.outcome
+    if (outcome === 'falsified' || outcome === 'expired') {
+      // 1.0.108: failures are learning evidence. Persist a durable failure
+      // lesson BEFORE any retention pruning, and keep the experience row for
+      // failedKeepHours (default 7 days) instead of deleting it in 1h.
+      try {
+        const exp = getExperience(db, row.id) || row
+        const lesson = learnExperienceFailure(exp, r.metrics, outcome, { now })
+        if (lesson?.ok) failureLessons.push(lesson.lesson?.id || row.id)
+      } catch { /* best effort */ }
+    }
     if (outcome === 'validated') validated.push(row.id)
     else if (outcome === 'falsified') falsified.push(row.id)
     else if (outcome === 'expired') expired.push(row.id)
@@ -259,7 +290,7 @@ export async function autoEvolveExperiences({ db = memoryDb(), now = Date.now(),
     }
   }
   if (prune) {
-    const failedKeep = Number(failedKeepHours) === 0 ? 0 : Math.max(1, Number(failedKeepHours) || 1)
+    const failedKeep = Number(failedKeepHours) === 0 ? 0 : Math.max(1, Number(failedKeepHours) || 168)
     const failedCut = now - failedKeep * 3600000
     const staleCut = now - Math.max(1, Number(staleHours) || 24) * 3600000
     const disputedCut = now - 7 * 86400000
@@ -269,7 +300,8 @@ export async function autoEvolveExperiences({ db = memoryDb(), now = Date.now(),
       const status = row.status
       const hadVerdict = Boolean(parse(row.metrics)?.verdict?.label)
       const created = Number(row.created_at) || age
-      const drop = status === 'expired' || status === 'archived'
+      const drop = (status === 'expired' && age < failedCut)
+        || (status === 'archived' && age < disputedCut)
         || (status === 'falsified' && age < failedCut)
         || (status === 'disputed' && age < disputedCut)
         || (['candidate', 'validating'].includes(status) && created < staleCut && hadVerdict)
@@ -281,7 +313,7 @@ export async function autoEvolveExperiences({ db = memoryDb(), now = Date.now(),
   const kept = all()
   return {
     ok: true, at: now, attempted: attempts, validated, falsified, expired, insufficient, pruned,
-    errors, kept: kept.length, keptValidated: kept.filter(r => r.status === 'validated').length,
+    errors, failureLessons: failureLessons.length, kept: kept.length, keptValidated: kept.filter(r => r.status === 'validated').length,
     keptPending: kept.filter(r => ['candidate', 'validating'].includes(r.status)).length,
     keptStatuses: kept.reduce((acc, r) => { acc[r.status] = (acc[r.status] || 0) + 1; return acc }, {}),
     changed: validated.length + falsified.length + expired.length + pruned.length > 0,
@@ -320,66 +352,90 @@ export function validationPlan(experience) {
 }
 
 /** Turn a completed review into candidate lessons (rule-based, no LLM). */
-export function distillReview(review, snapshot = null, { db = memoryDb() } = {}) {
+export function distillReview(review, snapshot = null, { db = memoryDb(), now = Date.now() } = {}) {
   if (!review) return { ok: false, error: '没有复盘内容' }
   const created = []
-  const byRegime = review.byRegime ?? []
-  const worst = [...byRegime].filter(row => row.n >= 3).sort((a, b) => (a.pnl ?? 0) - (b.pnl ?? 0))[0]
-  const best = [...byRegime].filter(row => row.n >= 3).sort((a, b) => (b.pnl ?? 0) - (a.pnl ?? 0))[0]
+  const failedLessons = []
+  const recent = new Set()
+  try {
+    for (const row of db.prepare('SELECT title FROM memory_experiences WHERE created_at > ?').all(now - 12 * 3600000)) recent.add(row.title)
+  } catch { /* best effort */ }
+  const byRegime = Array.isArray(review.byRegime) ? review.byRegime : []
+  const bySymbol = Array.isArray(review.bySymbol) ? review.bySymbol : []
+  const worst = [...byRegime].filter(row => Number(row.n) >= 3).sort((a, b) => (a.pnl ?? 0) - (b.pnl ?? 0))[0]
+  const best = [...byRegime].filter(row => Number(row.n) >= 3).sort((a, b) => (b.pnl ?? 0) - (a.pnl ?? 0))[0]
+  const usableKey = (k) => { try { return Boolean(k) && Boolean(defOf(k)) } catch { return false } }
+  const snapKey = snapshot?.instruments?.find(i => usableKey(i?.key))?.key
+  const symbolKeys = bySymbol.map(r => r.key).filter(usableKey)
+  const key = symbolKeys[0] || (usableKey(snapKey) ? snapKey : 'BTCUSDT')
   const flow = snapshot?.market?.flow ?? null
-  const marketContext = snapshot?.market ? {
-    flow: flow?.side ?? null,
-    flowScore: flow?.score ?? null,
-    breadth: flow?.breadth ?? null,
-    world: snapshot.market.world ?? null,
-    session: snapshot.session?.label ?? null,
-  } : null
-  const scope = { key: review.instrumentsWatched?.[0] ?? snapshot?.instruments?.[0]?.key ?? 'BTCUSDT', ...(marketContext ? { marketContext } : {}) }
+  const marketContext = snapshot?.market ? { flow: flow?.side ?? null, flowScore: flow?.score ?? null, breadth: flow?.breadth ?? null, world: snapshot.market.world ?? null, session: snapshot.session?.label ?? null } : null
+  const scope = { key, ...(marketContext ? { marketContext } : {}) }
+  const pushCandidate = (input) => {
+    if (created.length >= 4) return
+    if (recent.has(input.title)) return
+    const candidate = proposeExperience({ ...input, supportIds: [], dataset: { runId: review.session?.runId ?? review.sessionStartedAt ?? null, ...(input.dataset || {}), asOf: now, n: input.n ?? input.dataset?.n ?? 0 }, source: 'review' }, { db, source: 'review' })
+    if (candidate.ok) { created.push(candidate.experience); recent.add(input.title) }
+  }
+  // Regime hypotheses are genuinely regime-conditioned in 1.0.108; use the
+  // average (pnl / n), not the total, and never claim a total is a per-trade mean.
   if (worst && worst.pnl < 0) {
-    const candidate = proposeExperience({
-      title: `${worst.regime} 状态下的亏损集中`,
-      hypothesis: `在 ${worst.regime} 状态中，当前策略的平均每笔收益为负（${worst.pnl}），降低该状态权重或暂停应改善整体期望。`,
-      scope: { ...scope, regime: worst.regime },
-      supportIds: [],
-      dataset: { runId: review.session?.runId ?? null, asOf: Date.now(), n: worst.n },
-      metrics: worst,
-      testSpec: { key: scope.key, regime: worst.regime, transformMode: 'normal' },
-      source: 'review',
-      note: '由复盘规则自动提炼，需独立验证。',
-    }, { db, source: 'review' })
-    if (candidate.ok) created.push(candidate.experience)
+    pushCandidate({
+      title: `${worst.regime} 状态：当前规则方向是否相对镜像有正 edge`,
+      hypothesis: `在 ${worst.regime} 状态中，当前规则方向的扣费后期望相对其镜像应更高（近期 ${worst.n} 笔完整回合净 ${worst.pnl}U，均 ${(worst.pnl / Math.max(1, worst.n)).toFixed(3)}U/笔）；若无优势/反向更强则降权或暂停。`,
+      scope: { ...scope, regime: worst.regime }, metrics: { n: worst.n, totalPnl: worst.pnl, avgPnl: Number((worst.pnl / Math.max(1, worst.n)).toFixed(4)) },
+      testSpec: { key, regime: worst.regime, transformMode: 'normal', claim: 'regime_direction_edge' }, source: 'review', note: '由复盘规则自动提炼：按 regime 过滤后的正反镜像检验；失败进入失败记忆。',
+    })
   }
   if (best && best.pnl > 0) {
-    const candidate = proposeExperience({
-      title: `${best.regime} 是当前优势状态`,
-      hypothesis: `在 ${best.regime} 状态中，当前策略保持正期望（${best.pnl}），可保留或小幅提高权重。`,
-      scope: { ...scope, regime: best.regime },
-      dataset: { runId: review.session?.runId ?? null, asOf: Date.now(), n: best.n },
-      metrics: best,
-      testSpec: { key: scope.key, regime: best.regime, transformMode: 'normal' },
-      source: 'review',
-      note: '由复盘规则自动提炼；优势可能来自样本偏差。',
-    }, { db, source: 'review' })
-    if (candidate.ok) created.push(candidate.experience)
+    pushCandidate({
+      title: `${best.regime} 状态：当前规则方向的正 edge 复核`,
+      hypothesis: `在 ${best.regime} 状态中，当前规则方向相对镜像保持正期望（近期 ${best.n} 笔完整回合净 ${best.pnl}U，均 ${(best.pnl / Math.max(1, best.n)).toFixed(3)}U/笔）。`,
+      scope: { ...scope, regime: best.regime }, metrics: { n: best.n, totalPnl: best.pnl, avgPnl: Number((best.pnl / Math.max(1, best.n)).toFixed(4)) },
+      testSpec: { key, regime: best.regime, transformMode: 'normal', claim: 'regime_direction_edge' }, source: 'review', note: '由复盘规则自动提炼；优势可能来自样本偏差，按 regime 过滤后复检。',
+    })
   }
-  for (const finding of review.findings ?? []) {
-    if (created.length >= 4) break
-    const text = String(finding).slice(0, 300)
-    if (!text) continue
-    const candidate = proposeExperience({
-      title: `复盘发现：${text.slice(0, 40)}`,
-      hypothesis: `${text} 若重复出现，应能通过冻结数据集复现。`,
-      scope,
-      dataset: { runId: review.session?.runId ?? null, asOf: Date.now() },
-      testSpec: { key: scope.key, transformMode: 'normal' },
-      source: 'review',
-    }, { db, source: 'review' })
-    if (candidate.ok) created.push(candidate.experience)
+  // Positive symbol clusters with enough full round trips become testable
+  // positive candidates; negative symbols/regimes/sides become durable failure
+  // lessons + loss guards (no fake "avoid" experience that the mirror test can
+  // never confirm).
+  for (const row of bySymbol.filter(r => Number(r.n) >= 4 && usableKey(r.key)).sort((a, b) => (b.pnl ?? 0) - (a.pnl ?? 0)).slice(0, 2)) {
+    if (Number(row.pnl) <= 0) continue
+    pushCandidate({
+      title: `${row.key}：近期 ${row.n} 笔完整回合净 +${(row.pnl ?? 0).toFixed(2)}U`,
+      hypothesis: `在 ${row.key} 上，当前规则方向相对镜像有正 edge（近期 ${row.n} 笔完整回合胜率 ${row.winRate ?? '—'}%，净 ${row.pnl}U）。`,
+      scope: { key: row.key, side: 'both' }, metrics: { n: row.n, totalPnl: row.pnl, avgPnl: row.avg, winRate: row.winRate },
+      testSpec: { key: row.key, transformMode: 'normal', claim: 'symbol_direction_edge' }, source: 'review', note: '由完整回合盈利簇提炼；须过正反镜像复检才晋级。',
+    })
   }
-  return { ok: true, created: created.length, experiences: created, note: created.length ? null : '复盘样本不足，未生成候选经验' }
+  for (const row of bySymbol.filter(r => Number(r.n) >= 3 && Number(r.pnl) < 0).sort((a, b) => (a.pnl ?? 0) - (b.pnl ?? 0)).slice(0, 3)) {
+    try {
+      const l = recordFailureLesson({
+        title: `标的 ${row.key} 近期亏损`, lesson: `${row.key} 完整回合 ${row.n} 笔，胜率 ${row.winRate ?? '—'}%，净 ${Number(row.pnl).toFixed(2)}U（均 ${Number(row.avg ?? 0).toFixed(4)}U/笔）→ 暂停/降权该标的，先观察。`,
+        scope: { key: row.key, symbol: row.key }, evidence: { n: row.n, winRate: row.winRate, net: row.pnl, avg: row.avg }, source: 'review', signature: `review-symbol|${row.key}`, now,
+      }); if (l.ok) failedLessons.push(l.lesson.id)
+    } catch { /* best effort */ }
+  }
+  for (const row of byRegime.filter(r => Number(r.n) >= 3 && Number(r.pnl) < 0).slice(0, 2)) {
+    try {
+      const l = recordFailureLesson({
+        title: `regime ${row.regime} 近期亏损`, lesson: `「${row.regime}」完整回合 ${row.n} 笔，胜率 ${row.winRate ?? '—'}%，净 ${Number(row.pnl).toFixed(2)}U → 该阶段降频/小仓，避免追单。`,
+        scope: { regime: row.regime }, evidence: { n: row.n, winRate: row.winRate, net: row.pnl }, source: 'review', signature: `review-regime|${row.regime}`, now,
+      }); if (l.ok) failedLessons.push(l.lesson.id)
+    } catch { /* best effort */ }
+  }
+  for (const row of (Array.isArray(review.bySide) ? review.bySide : []).filter(r => Number(r.n) >= 5 && Number(r.pnl) < 0).slice(0, 2)) {
+    try {
+      const l = recordFailureLesson({
+        title: `${row.key === 'long' ? '做多' : '做空'}方向近期亏损`, lesson: `${row.key === 'long' ? '做多' : '做空'}完整回合 ${row.n} 笔，胜率 ${row.winRate ?? '—'}%，净 ${Number(row.pnl).toFixed(2)}U → 该方向需收敛，已进入亏损保护候选。`,
+        scope: { side: row.key }, evidence: { n: row.n, winRate: row.winRate, net: row.pnl }, source: 'review', signature: `review-side|${row.key}`, now,
+      }); if (l.ok) failedLessons.push(l.lesson.id)
+    } catch { /* best effort */ }
+  }
+  return { ok: true, created: created.length, experiences: created, failureLessons: failedLessons.length, note: created.length ? null : (failedLessons.length ? '已将亏损簇写入失败记忆/亏损保护' : '本次复盘没有可提炼的正向候选或新失败教训') }
 }
 
-/** Compare the recorded decision against its mirror on the same bars. */
+
 export async function counterfactual(eventId, { db = memoryDb(), days = 30 } = {}) {
   const event = getEvent(db, eventId)
   if (!event) return { ok: false, error: 'event not found' }

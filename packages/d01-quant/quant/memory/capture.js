@@ -789,9 +789,12 @@ function captureReview(db, snapshot) {
   const session = snapshot.session ?? {}
   const review = snapshot.review
   if (!review || !session.runId) return
-  const eventId = `rev:${session.runId}:${review.sessionStartedAt ?? session.startedAt ?? 0}`
+  // 1.0.108: periodic reviews share the run but have distinct reviewedAt;
+  // key each review by its own timestamp so every interim review is captured
+  // (the old run+start key silently ignored all but the first one).
+  const eventId = `rev:${session.runId}:${review.reviewedAt ?? review.sessionStartedAt ?? session.startedAt ?? 0}`
   if (db.prepare('SELECT 1 FROM memory_events WHERE event_id = ?').get(eventId)) return 0
-  const at = Number(session.stoppedAt ?? Date.now())
+  const at = Number(review.reviewedAt ?? review.at ?? session.stoppedAt ?? Date.now())
   const trades = db.prepare("SELECT event_id FROM memory_events WHERE type = 'execution.order' AND run_id = ? AND payload LIKE '%\"action\":\"close\"%'").all(session.runId).map(row => row.event_id)
   insertEvent(db, {
     eventId,

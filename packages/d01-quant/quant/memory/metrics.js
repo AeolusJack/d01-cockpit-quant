@@ -1,3 +1,4 @@
+import { tradeNet, tradeFees, isPartialClose } from '../trade-stats.js'
 /**
  * Evolution Memory — metrics.
  *
@@ -27,7 +28,9 @@ function closesIn(db, from, to, env = 'all') {
     SELECT occurred_at, run_id, instrument, strategy_id, regime, payload FROM memory_events
     WHERE type = 'execution.order' AND occurred_at >= ? AND occurred_at <= ?${extra} ORDER BY occurred_at ASC
   `).all(...args).map(row => ({ ...row, p: parsePayload(row) }))
-    .filter(row => row.p?.action === 'close')
+    // 1.0.108: full round trips only; partial risk cuts are not trades and
+    // must not poison win rate / expectancy / strategy groups.
+    .filter(row => row.p?.action === 'close' && !isPartialClose(row.p))
 }
 
 function decisionsIn(db, from, to, env = 'all') {
@@ -109,10 +112,16 @@ export function computeMetrics(db, options = {}) {
 
   // ---- validation coverage ------------------------------------------------
   const experiences = db.prepare('SELECT * FROM memory_experiences ORDER BY created_at DESC').all()
-  const due = experiences.filter(row => ['candidate', 'validating'].includes(row.status) && (Date.now() - row.created_at) > dueDays * 86400000)
-  const validated = due.filter(row => ['validated', 'disputed', 'falsified'].includes(row.status))
+  // 1.0.108: due = candidates created > 24h ago (not 7d, which outlived the
+  // 12h retention); resolved = those with a verdict; passed = validated.
+  // validated/terminal are independent lists (the old code intersected due
+  // [candidate] with validated -> structurally always 0).
+  const cohortMs = Math.min(Math.max(1, Number(dueDays) || 7), 1) * 86400000
+  const due = experiences.filter(row => (Date.now() - Number(row.created_at || 0)) > cohortMs)
+  const resolved = due.filter(row => ['validated', 'disputed', 'falsified', 'expired', 'archived'].includes(row.status))
   const terminal = experiences.filter(row => ['validated', 'disputed', 'falsified', 'expired', 'archived'].includes(row.status))
-  const passed = terminal.filter(row => row.status === 'validated')
+  const passed = experiences.filter(row => row.status === 'validated')
+  const validated = passed
 
   // ---- cognitive coverage: instrument × regime ---------------------------
   const contexts = new Map()
@@ -140,12 +149,12 @@ export function computeMetrics(db, options = {}) {
   const unknown = contextList.filter(ctx => ctx.cases < minSamples).sort((a, b) => a.cases - b.cases)
 
   // ---- trading / system ---------------------------------------------------
-  const totalPnl = closes.reduce((sum, row) => sum + Number(row.p.pnl ?? 0), 0)
-  const fees = closes.reduce((sum, row) => sum + Number(row.p.fee ?? 0), 0)
+  const totalPnl = closes.reduce((sum, row) => sum + tradeNet(row.p), 0)
+  const fees = closes.reduce((sum, row) => sum + tradeFees(row.p), 0)
   const funding = closes.reduce((sum, row) => sum + Number(row.p.funding ?? 0), 0)
-  const wins = closes.filter(row => Number(row.p.pnl ?? 0) > 0)
-  const grossWin = wins.reduce((sum, row) => sum + Number(row.p.pnl ?? 0), 0)
-  const grossLoss = Math.abs(closes.filter(row => Number(row.p.pnl ?? 0) <= 0).reduce((sum, row) => sum + Number(row.p.pnl ?? 0), 0))
+  const wins = closes.filter(row => tradeNet(row.p) > 0)
+  const grossWin = wins.reduce((sum, row) => sum + tradeNet(row.p), 0)
+  const grossLoss = Math.abs(closes.filter(row => tradeNet(row.p) < 0).reduce((sum, row) => sum + tradeNet(row.p), 0))
   const equity = ticks.map(row => Number(row.p.equity)).filter(value => Number.isFinite(value))
   let peak = equity[0] ?? 0
   let maxDrawdown = 0
@@ -195,8 +204,8 @@ export function computeMetrics(db, options = {}) {
     if (!match) continue
     joined.push({
       decision, close: match,
-      pnl: Number(match.p.pnl ?? 0),
-      cost: Number(match.p.fee ?? 0) + Number(match.p.funding ?? 0),
+      pnl: tradeNet(match.p),
+      cost: tradeFees(match.p) + Number(match.p.funding ?? 0),
       strategy: decision.strategy_id ?? match.strategy_id ?? 'auto',
       regime: decision.regime ?? match.regime ?? 'unknown',
       market: decision.p.market ?? match.p.market ?? 'unknown',
@@ -209,7 +218,7 @@ export function computeMetrics(db, options = {}) {
     SELECT DISTINCT run_id FROM memory_events WHERE type = 'risk.action' AND occurred_at >= ? AND occurred_at <= ? AND run_id IS NOT NULL
   `).all(from, to).map(row => row.run_id))
   const runPnl = new Map()
-  for (const close of closes) runPnl.set(close.run_id, (runPnl.get(close.run_id) ?? 0) + Number(close.p.pnl ?? 0))
+  for (const close of closes) runPnl.set(close.run_id, (runPnl.get(close.run_id) ?? 0) + tradeNet(close.p))
   const intervened = [...openRiskRuns].map(runId => runPnl.get(runId) ?? 0)
   const nonIntervened = [...runPnl.entries()].filter(([runId]) => !openRiskRuns.has(runId)).map(([, value]) => value)
 
@@ -234,9 +243,12 @@ export function computeMetrics(db, options = {}) {
     validation: {
       due: due.length,
       validated: validated.length,
-      coveragePct: pct(validated.length, due.length),
-      passRate: pct(passed.length, terminal.length),
-      candidates: experiences.filter(row => row.status === 'candidate').length,
+      resolved: resolved.length,
+      coveragePct: due.length ? pct(resolved.length, due.length) : null,
+      passRate: terminal.length ? pct(passed.length, terminal.length) : null,
+      candidates: experiences.filter(row => row.status === 'candidate' || row.status === 'validating').length,
+      falsified: experiences.filter(row => row.status === 'falsified').length,
+      expired: experiences.filter(row => row.status === 'expired').length,
       total: experiences.length,
     },
     cognitive: {

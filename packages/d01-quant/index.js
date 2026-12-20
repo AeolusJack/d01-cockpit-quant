@@ -75,6 +75,7 @@ import { solveGoalPreset } from './quant/goal-preset.js'
 import { listInbox, inboxSummary, scanQuoteGaps, resolveInboxTask } from './quant/world/inbox.js'
 import { listMessages, messagesSummary, markAllRead, markRead, pushMessage } from './quant/messages.js'
 import { knowledgeSnapshot } from './quant/memory/knowledge-snapshot.js'
+import { learnFromTrades, getFailureLessons, activeLossGuards, getLossGuards, failureLessonsPromptText } from './quant/memory/failure-lessons.js'
 import { knowledgeCore } from './quant/knowledge.js'
 import { actorDraftSummary, autoConfirmDrafts, confirmActorDraft, discardActorDraft, listActorDrafts, scanActorDrafts } from './quant/world/actors.js'
 import { saveManualQuotes } from './quant/world/sources.js'
@@ -755,11 +756,16 @@ export function apply(ctx) {
       const [wallet, rows] = info.venue === 'okx'
         ? await Promise.all([okxBalance(), okxPositions()])
         : await Promise.all([venueBalance(), venuePositions()])
+      const equity = Number.isFinite(wallet?.balance) ? wallet.balance : Number(wallet?.available ?? 0)
+      const available = Number(wallet?.available ?? 0)
+      const minLiveEquityUsd = Math.max(1, Number(loadConfig().risk?.minLiveEquityUsd ?? 50))
       return {
         ok: true,
         paper: false,
-        equity: Number.isFinite(wallet?.balance) ? wallet.balance : Number(wallet?.available ?? 0),
-        available: Number(wallet?.available ?? 0),
+        equity,
+        available,
+        minLiveEquityUsd,
+        liveGuard: { blocked: equity < minLiveEquityUsd, reason: equity < minLiveEquityUsd ? `实盘权益 ${equity.toFixed(2)}U < 最低可执行 ${minLiveEquityUsd}U：暂停实盘新开仓，已有仓位按止损/目标退出；500U 纸面训练继续。建议充值至 ≥$500 或切换纯模拟。` : null },
         positions: Array.isArray(rows) ? rows.map(row => ({ key: row.key ?? row.symbol, side: row.side, qty: row.baseQty ?? Math.abs(row.amt ?? row.qty ?? 0), entry: row.entryPrice ?? row.entry ?? 0, price: row.markPrice ?? row.price ?? 0, unrealised: row.unrealised ?? 0 })) : [],
       }
     } catch (error) {
@@ -1471,13 +1477,29 @@ export function apply(ctx) {
       return { ok: true, venue, count: map.size, sample: [...map.keys()].filter(id => /^(NVDA|TSLA|BTC|ETH|SPY|QQQ|SPCX)-/.test(id)).slice(0, 12) }
     })
 
+    // 1.0.108: make the three books + live-equity guard explicit. `equity/stats`
+    // are the primary mirror ledger (full round trips only).
+    const sessionGuardFor = (fresh, capital) => {
+      const minLiveEquityUsd = Math.max(1, Number(loadConfig().risk?.minLiveEquityUsd ?? 50))
+      const liveEquity = Number(capital?.equity ?? capital?.plan?.equity ?? 0)
+      const statsObj = fresh.stats || {}
+      return {
+        statsObj,
+        books: { primary: Number(fresh.equity ?? 0), live: liveEquity || null },
+        statsBasis: statsObj.statsBasis ?? 'full round trips only; partial risk cuts reported separately',
+        liveGuard: { blocked: venueInfo().live && liveEquity > 0 && liveEquity < minLiveEquityUsd, minLiveEquityUsd, equity: liveEquity || null, reason: venueInfo().live && liveEquity > 0 && liveEquity < minLiveEquityUsd ? `实盘 ${liveEquity.toFixed(2)}U < 最低可执行 ${minLiveEquityUsd}U：暂停实盘新开仓；纸面训练继续。` : null },
+      }
+    }
     endpoint('session', async () => {
       const fresh = freshSessionView()
+      const capital = await capitalPlan()
+      const sg = sessionGuardFor(fresh, capital)
       return {
-        session: fresh.session, equity: fresh.equity, stats: fresh.stats,
         progress: fresh.progress, serverNow: fresh.asOf,
+        session: fresh.session, equity: fresh.equity, stats: sg.statsObj,
         sessions: fresh.sessions, dual: fresh.dual,
-        venue: venueInfo(), config: publicConfig(), capital: await capitalPlan(),
+        venue: venueInfo(), config: publicConfig(), capital,
+        books: sg.books, statsBasis: sg.statsBasis, liveGuard: sg.liveGuard,
       }
     })
 
@@ -2368,17 +2390,35 @@ export function apply(ctx) {
           // the same automatic loop below.
           try {
             const snap = lastGood()
-            if (snap?.review) {
-              const distilled = distillReview(snap.review, snap, { db })
-              if (distilled?.created) {
-                logEvent({ kind: 'memory', action: 'auto-distill', status: 'ok', note: `自动从复盘提炼 ${distilled.created} 条候选经验` })
+            const reviews = []
+            if (snap?.review) reviews.push({ review: snap.review, snapshot: snap, label: 'primary' })
+            try {
+              const ps = JSON.parse(readFileSync(join(stateDir(), 'session-paper.json'), 'utf8'))
+              if (ps?.review) reviews.push({ review: ps.review, snapshot: snap || {}, label: 'paper' })
+            } catch { /* no shadow session */ }
+            for (const { review, snapshot, label } of reviews) {
+              const distilled = distillReview(review, snapshot, { db })
+              if (distilled?.created || distilled?.failureLessons) {
+                logEvent({ kind: 'memory', action: 'auto-distill', status: 'ok', note: `[${label}] 自动从复盘（${new Date(review.reviewedAt ?? review.at ?? Date.now()).toISOString().slice(11, 16)}）提炼 ${distilled.created} 条候选 / ${distilled.failureLessons || 0} 条失败教训` })
               }
             }
           } catch { /* best effort */ }
-          const result = await autoEvolveExperiences({ db, maxValidate: 4, staleHours: 12 })
+          // 1.0.108: derive durable failure lessons + loss guards from FULL round
+          // trips of BOTH tracks (partial risk cuts are ignored). The engine
+          // reads loss-guards.json every tick and blocks known losing symbols /
+          // regime-sides for a few hours; this is the direct "learn from losses"
+          // feedback into live and shadow trading.
+          try {
+            const allTrades = [...(loadState()?.trades ?? []), ...(loadState('paper')?.trades ?? [])]
+            const learned = learnFromTrades(allTrades, { now: Date.now() })
+            if (learned.lessonCount || learned.guards.symbols.length || learned.guards.sides.length) {
+              logEvent({ kind: 'memory', action: 'learn-failures', status: 'ok', note: `失败记忆新增/更新 ${learned.lessonCount} 条；亏损保护：暂停标的 [${learned.guards.symbols.join(', ')}]，方向 [${learned.guards.sides.join(', ')}]` })
+            }
+          } catch (error) { logEvent({ kind: 'memory', action: 'learn-failures', status: 'error', note: String(error?.message ?? error).slice(0, 160) }) }
+          const result = await autoEvolveExperiences({ db, maxValidate: 4, staleHours: 24, failedKeepHours: 168 })
           if (result.changed) {
             rebuildCore()
-            logEvent({ kind: 'memory', action: 'auto-evolve', status: 'ok', note: `自动验证 ${result.attempted} 条：晋级 ${result.validated.length} / 证伪 ${result.falsified.length} / 过期 ${result.expired.length} / 样本不足 ${result.insufficient.length} / 清理 ${result.pruned.length}；保留 ${result.kept}` })
+            logEvent({ kind: 'memory', action: 'auto-evolve', status: 'ok', note: `自动验证 ${result.attempted} 条：晋级 ${result.validated.length} / 证伪 ${result.falsified.length} / 过期 ${result.expired.length} / 样本不足 ${result.insufficient.length} / 失败教训 ${result.failureLessons || 0} / 清理 ${result.pruned.length}；保留 ${result.kept}` })
             for (const id of result.validated) {
               const exp = getExperience(db, id)
               if (exp) pushMessage({ category: 'system', title: `经验已自动晋级 · ${exp.title}`, body: '机械正反检验通过；已自动写入核心。人工可事后标争议/证伪/归档否决。', meta: { experienceId: id }, action: { type: 'open-panel', view: 'evolution' }, dedupeKey: `exp-validated:${id}` })
@@ -2400,7 +2440,17 @@ export function apply(ctx) {
 
     endpoint('memory/summary', async () => {
       const summary = memorySummary(mem())
-      return { ok: true, ...summary, capture: captureHealth(), session: getSession(), live: venueInfo().live === true }
+      return {
+        ok: true, ...summary, capture: captureHealth(), session: getSession(), live: venueInfo().live === true,
+        failureLessons: getFailureLessons().lessons.length,
+        lossGuards: (() => { const g = getLossGuards(); const a = activeLossGuards(); return { symbols: [...a.symbols], sides: [...a.sides], updatedAt: g.updatedAt ?? null } })(),
+        failureLessonText: failureLessonsPromptText({ limit: 6 }),
+      }
+    })
+
+    endpoint('memory/failure-lessons', async () => {
+      const store = getFailureLessons(); const guards = activeLossGuards()
+      return { ok: true, updatedAt: store.updatedAt, lessons: store.lessons, guards: { symbols: guards.raw.symbols, sides: guards.raw.sides, updatedAt: guards.raw.updatedAt ?? null }, activeGuards: { symbols: [...guards.symbols], sides: [...guards.sides] }, total: store.lessons.length }
     })
 
     endpoint('memory/events', async (url) => {
@@ -2517,7 +2567,7 @@ export function apply(ctx) {
         limit: bounded(url.searchParams.get('limit'), 50, 200),
       })
       const counts = {}
-      for (const item of listExperiences(mem(), { limit: 500 })) counts[item.status] = (counts[item.status] ?? 0) + 1
+      try { for (const row of mem().prepare('SELECT status, COUNT(*) AS n FROM memory_experiences GROUP BY status').all()) counts[row.status] = row.n } catch { /* best effort */ }
       return { ok: true, experiences, counts }
     })
 
@@ -2656,7 +2706,10 @@ export function apply(ctx) {
     endpoint('memory/concept', async (url) => {
       const from = Number(url.searchParams.get('from') ?? 0) || 0
       const to = Number(url.searchParams.get('to') ?? 0) || Date.now()
-      return buildEvolutionView({ stateRoot: stateRoot(), db: mem(), config: loadConfig(), from, to })
+      const view = buildEvolutionView({ stateRoot: stateRoot(), db: mem(), config: loadConfig(), from, to })
+      // 1.0.108: failure memory + active loss guards travel with the evolution view.
+      const fl = getFailureLessons(); const lg = getLossGuards(); const ag = activeLossGuards()
+      return { ...view, failureLessons: { lessons: fl.lessons.slice(0, 40), total: fl.lessons.length, updatedAt: fl.updatedAt ?? null, guards: { symbols: ag.raw.symbols ?? {}, sides: ag.raw.sides ?? {}, updatedAt: lg.updatedAt ?? null, activeSymbols: [...ag.symbols], activeSides: [...ag.sides] } } }
     })
     endpoint('memory/evolution', async (url) => {
       const from = Number(url.searchParams.get('from') ?? 0) || 0

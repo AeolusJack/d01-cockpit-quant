@@ -58,6 +58,37 @@ import { envInt, mapSettledLimit } from './yuanxi/concurrency.js'
 import { controlEntryThreshold, controlModelExecutes, controlNeedsClassic } from './yuanxi/arbitration.js'
 import { recordDecisionTraces } from './yuanxi/trace.js'
 import { buildDualView, dualEnabled } from './dual.js'
+import { activeLossGuards } from './memory/failure-lessons.js'
+
+// 1.0.108 risk-episode state: one partial de-risk per drawdown step / session
+// cap instead of halving all positions every 15 minutes while drawdown persists.
+const RISK_EPISODE_FILE = () => join(stateDir(), 'risk-episode.json')
+function loadRiskEpisode() {
+  try { return JSON.parse(readFileSync(RISK_EPISODE_FILE(), 'utf8')) || {} } catch { return {} }
+}
+function saveRiskEpisode(ep) {
+  try { writeFileSync(RISK_EPISODE_FILE(), JSON.stringify(ep, null, 2)) } catch { /* best effort */ }
+}
+function riskEpisodeGate({ risk, negative, sessionStartedAt, now = Date.now() }) {
+  const ep = loadRiskEpisode()
+  if (Number(ep.sessionStartedAt) !== Number(sessionStartedAt)) { ep.sessionStartedAt = sessionStartedAt; ep.lastDrawdownPct = null; ep.deriskCount = 0; ep.lastActionAt = 0 }
+  const dd = Number(risk?.drawdownPct) || 0
+  const threshold = Math.max(0.1, Number(negative?.drawdownPct ?? 2.5))
+  const stepPct = Math.max(1, Number(negative?.drawdownStepPct ?? 5))
+  const maxDerisk = Math.max(1, Number(negative?.maxDeriskActions ?? 2))
+  const deriskCooldownMs = Math.max(10, Number(negative?.deriskCooldownMinutes ?? 60)) * 60000
+  const lastDd = ep.lastDrawdownPct == null ? null : Number(ep.lastDrawdownPct)
+  // Episode re-arms only after drawdown recovers below half the trigger level;
+  // rising to a NEW deeper step (e.g. 2.5% -> 7.5%) may act again, up to cap.
+  const recovered = dd < threshold * 0.5
+  if (recovered) ep.lastDrawdownPct = null
+  const unseen = ep.lastDrawdownPct == null
+  const newStep = !unseen && dd >= Number(ep.lastDrawdownPct) + stepPct
+  const countOk = Number(ep.deriskCount || 0) < maxDerisk
+  const cooldownOk = now - Number(ep.lastActionAt || 0) >= deriskCooldownMs
+  return { ep, dd, threshold, stepPct, maxDerisk, unseen, newStep, recovered, countOk, cooldownOk, allow: (unseen || newStep) && countOk && cooldownOk, save: () => saveRiskEpisode(ep) }
+}
+let lastLiveGuardLogAt = 0
 
 export function recoveryStatus() {
   const info = venueInfo()
@@ -750,7 +781,7 @@ export async function stopPaperShadow(reason = 'manual') {
     try {
       const after = paper.loadState('paper')
       const summary = paper.summarise(after, marks)
-      const review = buildReview({ session: getSession('paper'), summary, events: closed, instruments: [] })
+      const review = buildReview({ session: getSession('paper'), summary, events: closed, instruments: [], trades: after.trades ?? [] })
       saveReview(review, 'paper')
     } catch { /* review is best effort */ }
   }
@@ -882,6 +913,7 @@ export async function runPaperShadowTick({ instruments = [], config = loadConfig
   sizing.balance = { ...(config.balance ?? {}) }
   sizing.exposureMultByKey = {}
   const shadowBlocks = new Set()
+  try { const lg = activeLossGuards(); for (const k of lg.symbols) shadowBlocks.add(k); for (const u of updates) if (u.direction && lg.sides.has(`${u.regime ?? 'unknown'}|${u.direction}`)) shadowBlocks.add(u.key) } catch { /* best effort */ }
   const shadowBalance = evaluateBalance({
     updates, openPositions: Object.values(state.positions ?? {}),
     prices: Object.fromEntries(updates.map(u => [u.key, u.price])), equity: Number(state.equity) || 0, config,
@@ -936,7 +968,7 @@ export async function runPaperShadowTick({ instruments = [], config = loadConfig
   const result = paper.step(state, updates, {
     threshold: entryThreshold, fees: config.fees,
     trail: scaleTrail(config.exitPolicy?.trail ?? null, overlay?.trailBias),
-    sizing, blockOpen: coreGate.blockOpen === true ? true : new Set([...(coreGate.blockOpen ?? []), ...shadowBlocks]), blockAll, proposals: null,
+    sizing, blockOpen: coreGate.blockOpen === true ? true : new Set([...(coreGate.blockOpen ?? []), ...shadowBlocks]), blockAll, proposals: null, allowFlip: config.exitPolicy?.allowFlip === true,
   })
   const current = result.state
   paper.saveState(current, 'paper')
@@ -981,7 +1013,7 @@ export async function runPaperShadowTick({ instruments = [], config = loadConfig
     }
     paperLogEvent({ kind: 'session', action: 'stop', status: markOutcome.reason ?? 'goal', note: `paper shadow · ${markOutcome.reason ?? 'goal'}` })
     try {
-      const review = buildReview({ session: getSession('paper'), summary, events, instruments })
+  const review = buildReview({ session: getSession('paper'), summary, events, instruments, trades: current.trades ?? [] })
       saveReview(review, 'paper')
     } catch { /* best effort */ }
   }
@@ -1590,7 +1622,30 @@ async function buildSnapshot({ tick = false } = {}) {
     }
     const proposals = armed ? [] : null
     const blockAll = !validRun() || worldBlock || portfolio.block || recovery.blocked || (armed && reconcileState.ok !== true)
-    const blockOpenForStep = coreGate.blockOpen === true ? true : new Set([...(coreGate.blockOpen ?? []), ...playbookBlocks, ...balanceBlocks])
+    let blockOpenForStep = coreGate.blockOpen === true ? true : new Set([...(coreGate.blockOpen ?? []), ...playbookBlocks, ...balanceBlocks])
+    // 1.0.108: loss guards learned from full round trips (both tracks) block
+    // known losing symbols and one-sided regime/side buckets for a few hours.
+    try {
+      const lg = activeLossGuards()
+      if (blockOpenForStep !== true) {
+        for (const k of lg.symbols) blockOpenForStep.add(k)
+        for (const u of updates) if (u.direction && lg.sides.has(`${u.regime ?? 'unknown'}|${u.direction}`)) blockOpenForStep.add(u.key)
+      }
+    } catch { /* best effort */ }
+    // 1.0.108: a sub-minimum live account cannot satisfy the venue lot /
+    // notional / diversification constraints. Keep managing exits, but stop
+    // opening new real-money positions; the 500U paper shadow keeps learning.
+    const minLiveEquityUsd = Math.max(1, Number(config.risk?.minLiveEquityUsd ?? 50))
+    // NOTE: summary is computed later in buildSnapshot (after exits); use the
+    // current book equity here to avoid a TDZ ReferenceError at tick start.
+    const liveEquityGuard = venueInfo().live && validRun() && Number(current?.equity ?? 0) < minLiveEquityUsd
+    if (liveEquityGuard) blockOpenForStep = true
+    if (liveEquityGuard && Date.now() - lastLiveGuardLogAt > 3600000) {
+      lastLiveGuardLogAt = Date.now()
+      const note = `实盘权益 ${Number(current?.equity ?? 0).toFixed(2)}U < 最低可执行 ${minLiveEquityUsd}U → 暂停实盘新开仓（已有仓位按止损/目标退出）；模拟训练继续。建议充值至 ≥$500 或切换纯模拟`
+      logEvent({ kind: 'risk', action: 'live-guard', status: 'blocked', reason: 'live-underfunded', note })
+      try { pushMessage({ category: 'risk', title: '实盘资金低于最低可执行规模，已暂停实盘新开仓', body: note, dedupeKey: 'live-guard:underfunded' }) } catch { /* best effort */ }
+    }
     // Forced-entry valve (timeout → force one; one-sided → small hedge leg).
     // Enrich updates with raw/model/classic metadata the valve uses to pick an
     // opposite hedge; note this runs only when blockAll is false (hard gates stay).
@@ -1636,7 +1691,7 @@ async function buildSnapshot({ tick = false } = {}) {
         }
       } catch { /* forced valve never blocks the tick */ }
     }
-    const result = paper.step(state, updates, { threshold: entryThreshold, fees: config.fees, trail: scaleTrail(config.exitPolicy?.trail ?? null, overlay?.trailBias), sizing, blockOpen: forceBlock, blockAll, proposals })
+    const result = paper.step(state, updates, { threshold: entryThreshold, fees: config.fees, trail: scaleTrail(config.exitPolicy?.trail ?? null, overlay?.trailBias), sizing, blockOpen: forceBlock, blockAll, proposals, allowFlip: config.exitPolicy?.allowFlip === true })
     for (const gate of coreGate.gates) {
       const stamp = `${gate.key}:${gate.action}`
       if (Date.now() - (coreLogged.get(stamp) ?? 0) < 10 * 60 * 1000) continue
@@ -1684,6 +1739,7 @@ async function buildSnapshot({ tick = false } = {}) {
         closed: result.events ?? [], trades: dualCfg ? (trainingBook.trades ?? []) : (current.trades ?? []),
         openPositions: dualCfg ? Object.values(trainingBook.positions ?? {}) : Object.values(current.positions ?? {}),
         source: venueInfo().live ? 'live' : 'paper',
+        adjustRisk: !dualCfg,
       })
     } catch { /* 训练状态写入失败不影响交易 */ }
     for (const trail of result.trails ?? []) {
@@ -1719,8 +1775,15 @@ async function buildSnapshot({ tick = false } = {}) {
         portfolio.block && portfolio.reasons.join('；'), recovery.blocked && '订单待回放',
         armed && reconcileState.ok !== true && '对账待确认', coreGate.blockOpen?.has(candidate.key) && '标的闸门',
         candidate.dataQuality !== 'live' && '行情降级',
+        // 1.0.108: name the real skip cause instead of 233/233 placeholders.
+        balance?.perSymbol?.[candidate.key]?.block && `均衡/市场配额(${balance.perSymbol[candidate.key].block})`,
+        blockOpenForStep instanceof Set && blockOpenForStep.has(candidate.key) && !balance?.perSymbol?.[candidate.key]?.block && '开仓闸门（核心/playbook/亏损保护）',
+        (() => { try { const lg = activeLossGuards(); return lg.symbols.has(candidate.key) && '亏损保护：暂停该标的'; } catch { return false } })(),
+        liveEquityGuard && `实盘权益 ${Number(current?.equity ?? 0).toFixed(2)}U 低于最低可执行 ${minLiveEquityUsd}U（暂停实盘新开仓）`,
+        forceBlock === true && '强制入场目标被闸门阻断',
+        Object.keys(current.positions ?? {}).length >= Number(config.risk?.maxPositions ?? 6) && `持仓已达上限 ${config.risk?.maxPositions ?? 6}`,
       ].filter(Boolean)
-      const reason = reasons.join('；') || '未成交，具体原因待核对'
+      const reason = reasons.join('；') || '未成交，具体原因待核对（可能为阈值/仓位/手数/保证金约束）'
       logDecision({
         key: candidate.key,
         label: candidate.label,
@@ -1807,6 +1870,9 @@ async function buildSnapshot({ tick = false } = {}) {
         label: event.label,
         side: event.side,
         qty: Number((event.qty ?? 0).toFixed(6)),
+        entry: event.entry,
+        exit: event.exit,
+        costs: event.costs ?? null,
         price: event.exit,
         pnl: event.pnl,
         fee: event.fee,
@@ -1867,7 +1933,7 @@ async function buildSnapshot({ tick = false } = {}) {
         try {
           recordAutotrain({
             equity: shadow.equity, closed: shadow.events ?? [], trades: shadow.trades ?? [],
-            openPositions: shadow.positions ?? [], source: 'paper',
+            openPositions: shadow.positions ?? [], source: 'paper', adjustRisk: true,
           })
         } catch { /* best effort */ }
       }
@@ -1951,10 +2017,16 @@ async function buildSnapshot({ tick = false } = {}) {
     const cooldownMs = Math.max(0, Math.min(180, Number(config.risk?.cooldownMinutes ?? 20))) * 60000
     const cooling = (act.kind === 'derisk' || act.kind === 'lock')
       && Date.now() - Math.max(riskActionAt, lastRiskPartialAt) < cooldownMs
-    if (act.kind !== 'none' && !cooling) {
+    // 1.0.108 risk-episode gate: a persistent drawdown must NOT halve every
+    // position every 15 minutes. Act at most once per session + once per new
+    // deeper step (default 5pp), and only again after drawdown recovers below
+    // half the trigger; total derisk actions are capped (default 2/session).
+    const epGate = riskEpisodeGate({ risk, negative: config.risk?.negative, sessionStartedAt: sessionBefore?.startedAt ?? session?.startedAt ?? 0, now: Date.now() })
+    const episodeOk = epGate.allow
+    if (act.kind !== 'none' && !cooling && (act.kind !== 'derisk' && act.kind !== 'lock' && act.kind !== 'freeze' || episodeOk)) {
       logEvent({ kind: 'risk', action: act.kind, status: risk.group, note: risk.summary, reason: act.reason })
     }
-    if ((act.kind === 'derisk' || act.kind === 'lock') && !cooling) {
+    if ((act.kind === 'derisk' || act.kind === 'lock') && !cooling && episodeOk) {
       const targets = risk.triggers.filter(item => item.key)
       const keys = act.kind === 'lock'
         ? (summary.openPositions ?? []).filter(position => position.unrealised > 0).map(position => position.key)
@@ -1991,12 +2063,20 @@ async function buildSnapshot({ tick = false } = {}) {
       if (touched) {
         notePartial(touched)
         riskActionAt = Date.now()
+        epGate.ep.lastDrawdownPct = epGate.dd
+        epGate.ep.deriskCount = Number(epGate.ep.deriskCount || 0) + 1
+        epGate.ep.lastActionAt = Date.now()
+        epGate.save()
       }
       summary = paper.summarise(current, marks)
     }
-    if (act.kind === 'freeze') {
+    if (act.kind === 'freeze' && episodeOk) {
       const freezeMs = Math.max(1, Math.min(240, Number(config.risk?.freezeMinutes ?? 45))) * 60000
       frozenUntil = Math.max(frozenUntil, Date.now() + freezeMs)
+      epGate.ep.lastDrawdownPct = epGate.dd
+      epGate.ep.deriskCount = Number(epGate.ep.deriskCount || 0) + 1
+      epGate.ep.lastActionAt = Date.now()
+      epGate.save()
       logEvent({
         kind: 'risk',
         action: 'freeze',
@@ -2043,6 +2123,19 @@ async function buildSnapshot({ tick = false } = {}) {
   }
   const fresh = session.review && session.review.sessionStartedAt && session.review.sessionStartedAt === session.startedAt
   let review = fresh ? session.review : null
+  // 1.0.108: while a run is live, produce an interim review every 30 min
+  // (or after >=8 new full round trips) from ALL full closes of the run. This
+  // feeds auto-distill, failure memory and loss guards instead of waiting for
+  // the 64h session stop; partial risk cuts are excluded from win-rate.
+  try {
+    const revEveryMs = Math.max(60000, Number(config.training?.reviewEveryMin ?? 30) * 60000)
+    if (session.status === 'running' && session.startedAt && (!session.review || Date.now() - Number(session.review.reviewedAt ?? 0) >= revEveryMs || ((session.trades ?? 0) - Number(session.review?.trades ?? 0) >= 8))) {
+      const interim = buildReview({ session, summary, events, instruments, trades: current.trades ?? [] })
+      saveReview(interim)
+      review = interim
+      session = getSession()
+    }
+  } catch { /* best effort */ }
   if (live && validRun()) {
     const outcome = markEquity(summary.equity)
     session = outcome.session ?? getSession()
@@ -2051,7 +2144,7 @@ async function buildSnapshot({ tick = false } = {}) {
         await closeEverything(current, marks, config, `session-stop:${outcome.reason}`, Date.now())
         summary = paper.summarise(current, marks)
       }
-      review = buildReview({ session, summary, events, instruments })
+      review = buildReview({ session, summary, events, instruments, trades: current.trades ?? [] })
       saveReview(review)
       session = getSession()
       logEvent({ kind: 'session', action: 'stop', status: outcome.reason, note: `权益 ${Math.round(summary.equity)} U` })
@@ -2067,7 +2160,7 @@ async function buildSnapshot({ tick = false } = {}) {
       }).catch(() => null)
     }
   } else if (session.status === 'stopped' && !session.review) {
-    review = buildReview({ session, summary, events, instruments })
+    review = buildReview({ session, summary, events, instruments, trades: current.trades ?? [] })
     saveReview(review)
     session = getSession()
   }

@@ -189,7 +189,7 @@ async function trainCycle({ config }) {
   const gate = { ...gateCandidate(res, config, active), bias: res.bias || null, calibration: res.calibration || null, activeBaseline: res.activeBaseline || null }
   const assessment = oneChallengerAssessment(gate, res, active)
   const candidateVersion = res.version || `one-r${round}`
-  const roundRecord = { round, at: new Date().toISOString(), accepted: false, candidateVersion, versionBefore: active.version, versionAfter: active.version, activeVersion: active.version, parentVersion: active.version, metrics: { overallAcc: res.overallAcc, highConfAcc: res.highConfAcc, highConfSamples: res.highConfSamples, netMean: res.netMean, samples: res.testSamples }, baselines: res.baselines || {}, gate, elapsedSec: res.elapsedSec, split: res.split || null, exploration: plan, bias: res.bias || null, calibration: res.calibration || null, reportPath: res.reportPath || null, checkpointPath: res.checkpointPath || null, logs: res.logs || null, error: res.error || null, challenger: { assessment: assessment.hardBlocked ? 'hard-blocked' : (assessment.poolEligible ? 'pool-eligible' : 'gate-passed-or-noop'), hard: assessment.hard, score: assessment.score } }
+  const roundRecord = { round, at: new Date().toISOString(), accepted: false, promotion: null, gatePassed: gate.passed === true, trial: null, candidateVersion, versionBefore: active.version, versionAfter: active.version, activeVersion: active.version, parentVersion: active.version, metrics: { overallAcc: res.overallAcc, highConfAcc: res.highConfAcc, highConfSamples: res.highConfSamples, netMean: res.netMean, samples: res.testSamples }, baselines: res.baselines || {}, gate, elapsedSec: res.elapsedSec, split: res.split || null, exploration: plan, bias: res.bias || null, calibration: res.calibration || null, reportPath: res.reportPath || null, checkpointPath: res.checkpointPath || null, logs: res.logs || null, error: res.error || null, challenger: { assessment: assessment.hardBlocked ? 'hard-blocked' : (assessment.poolEligible ? 'pool-eligible' : 'gate-passed-or-noop'), hard: assessment.hard, score: assessment.score } }
   // ---- challenger pool: accumulate non-degenerate near-misses --------------
   let pool = loadChallengers()
   if (!pool.items.some(x => x.trialed !== true && !x.retiredAt)) pool = seedOneChallengersFromHistory(pool, active, round)
@@ -205,28 +205,36 @@ async function trainCycle({ config }) {
     try { copyFileSync(res.checkpointPath, dest) } catch { /* best effort */ }
     const existing = pool.items.find(x => x.version === candidateVersion)
     if (existing) {
-      Object.assign(existing, { metrics: assessment.metrics, score: assessment.score, reasons: assessment.reasons, round, watchedRounds: Math.max(1, existing.watchedRounds || 1), activeBaseline: res.activeBaseline || existing.activeBaseline || null })
+      Object.assign(existing, { metrics: assessment.metrics, score: assessment.score, reasons: assessment.reasons, round, watchedRounds: Math.max(1, existing.watchedRounds || 1), liveProfileOk: assessment.liveProfileOk === true, activeBaseline: res.activeBaseline || existing.activeBaseline || null })
       addedChallenger = existing
     } else {
-      addedChallenger = { version: candidateVersion, round, checkpoint: dest, metrics: assessment.metrics, score: assessment.score, reasons: assessment.reasons, hardBlocked: false, addedAt: new Date().toISOString(), watchedRounds: 1, trialed: false, activeBaseline: res.activeBaseline || null, source: 'soft-near-miss' }
+      addedChallenger = { version: candidateVersion, round, checkpoint: dest, metrics: assessment.metrics, score: assessment.score, reasons: assessment.reasons, liveProfileOk: assessment.liveProfileOk === true, hardBlocked: false, addedAt: new Date().toISOString(), watchedRounds: 1, trialed: false, activeBaseline: res.activeBaseline || null, source: 'soft-near-miss' }
       pool.items.unshift(addedChallenger)
     }
   }
   let promoted = false; let deployResult = null; let trialPromoted = false; let trialInfo = null; let promotedVersion = candidateVersion
+  // 1.0.108: a trial must be observable before another trial can replace it.
+  // Previously the next trial overwrote active every ~2h while rollback needs
+  // 4h (or 30 outcomes), so no trial was ever evaluated and active quality
+  // ratcheted down r61 -> r68 -> r69 -> r74. Never overwrite an active trial.
+  const activeTrialLocked = active.trial?.trial === true
   if (gate.passed && res.ok && existsSync(res.checkpointPath)) {
     const dest = join(paths.modelsDir, `${candidateVersion}.pt`)
     copyFileSync(res.checkpointPath, dest)
     const candidate = { ...active, version: candidateVersion, checkpoint: dest, parent: active.version, parentCheckpoint: active.checkpoint, initial: false, activatedAt: new Date().toISOString(), metrics: { overallAcc: res.overallAcc, netMean: res.netMean, highConfAcc: res.highConfAcc, highConfSamples: res.highConfSamples, highConfCoverage: res.highConfCoverage ?? null, samples: res.testSamples } }
-    delete candidate.trial; delete candidate.trialEligible; delete candidate.probation
+    delete candidate.trial; delete candidate.trialEligible; delete candidate.probation; delete candidate.rollbackFrom
     writeJsonAtomic(paths.active, candidate)
     const prevMetrics = res.activeBaseline && !res.activeBaseline.error
       ? { overallAcc: res.activeBaseline.overallAcc, highConfAcc: res.activeBaseline.highConfAcc, highConfSamples: res.activeBaseline.highConfSamples, netMean: res.activeBaseline.netMean, samples: res.activeBaseline.samples, basis: 'same_test_window' }
       : (active.metrics || null)
-    candidate.previousActive = { version: active.version, checkpoint: active.checkpoint, metrics: prevMetrics, threshold: active.threshold ?? null, architecture: active.architecture ?? null, profiles: active.profiles ?? null }
+    // previousActive should be the last GOOD model (not another trial). If the
+    // current active is a trial, use its stored baseline (the safe model).
+    const gateBaseline = active.trial?.baseline || (active.trial?.trial ? (active.previousActive || active) : active)
+    candidate.previousActive = { version: gateBaseline.version, checkpoint: gateBaseline.checkpoint, metrics: gateBaseline.metrics || active.metrics || null, threshold: gateBaseline.threshold ?? active.threshold ?? null, architecture: gateBaseline.architecture ?? active.architecture ?? null, profiles: gateBaseline.profiles ?? active.profiles ?? null }
     writeJsonAtomic(paths.active, candidate)
     deployResult = await deployOneCandidate({ candidate, res, config })
     promoted = true
-    roundRecord.accepted = true; roundRecord.versionAfter = candidateVersion; roundRecord.activeVersion = candidateVersion; roundRecord.promotedAt = candidate.activatedAt; roundRecord.deploy = deployResult
+    roundRecord.accepted = true; roundRecord.promotion = 'gate'; roundRecord.versionAfter = candidateVersion; roundRecord.activeVersion = candidateVersion; roundRecord.promotedAt = candidate.activatedAt; roundRecord.deploy = deployResult
     pool.items = pool.items.filter(item => item.version !== candidateVersion)
     log(`PROMOTED round ${round} ${candidateVersion} deploy=${JSON.stringify(deployResult)}`)
     if (deployResult?.deployed === false && config.autoDeploy !== false) roundRecord.note = 'candidate promoted in ONE registry; live deploy failed and previous loop/deploy restored'
@@ -236,22 +244,27 @@ async function trainCycle({ config }) {
     // active model, protected by the same rollback monitor; if it fails, the
     // monitor restores previousActive automatically. Hard-blocked candidates
     // (e.g. all-short highConf) never enter the pool.
-    const trialPlan = oneShouldTrial({ consecutiveRejects: (rejects || 0) + 1, challengers: pool.items })
+    const trialPlan = activeTrialLocked
+      ? { trial: false, reason: `trial pending: active ${active.version} is still being observed — no replacement before the trial is evaluated` }
+      : oneShouldTrial({ consecutiveRejects: (rejects || 0) + 1, challengers: pool.items.map(x => ({ ...x, liveProfileOk: x.liveProfileOk === true })) })
     trialInfo = { trial: trialPlan.trial, reason: trialPlan.reason, version: trialPlan.challenger?.version || null, watchedRounds: trialPlan.challenger?.watchedRounds ?? null, score: trialPlan.challenger?.score ?? null }
     if (trialPlan.trial && trialPlan.challenger?.checkpoint && existsSync(trialPlan.challenger.checkpoint)) {
       const best = trialPlan.challenger
       const prevActive = active
+      // Baseline is the last non-trial (good) model, never the previous trial.
+      const trialBaseline = active.trial?.baseline || (active.trial?.trial ? (active.previousActive || active) : active)
       const candidate = {
         ...active, version: best.version, checkpoint: best.checkpoint,
         parent: active.version, parentCheckpoint: active.checkpoint, initial: false,
         activatedAt: new Date().toISOString(), metrics: best.metrics,
-        trial: { trial: true, since: new Date().toISOString(), round, reason: trialPlan.reason, watchedRounds: best.watchedRounds, sourceScore: best.score, baseVersion: active.version, sourceRound: best.round },
+        trial: { trial: true, since: new Date().toISOString(), round, reason: trialPlan.reason, watchedRounds: best.watchedRounds, sourceScore: best.score, baseVersion: trialBaseline.version, sourceRound: best.round, baseline: { version: trialBaseline.version, checkpoint: trialBaseline.checkpoint, metrics: trialBaseline.metrics || null, threshold: trialBaseline.threshold ?? null, architecture: trialBaseline.architecture ?? null, profiles: trialBaseline.profiles ?? null } },
         trialEligible: true,
       }
+      delete candidate.rollbackFrom
       const prevMetrics = best.activeBaseline && !best.activeBaseline.error
         ? { overallAcc: best.activeBaseline.overallAcc, highConfAcc: best.activeBaseline.highConfAcc, highConfSamples: best.activeBaseline.highConfSamples, netMean: best.activeBaseline.netMean, samples: best.activeBaseline.samples, basis: 'same_test_window' }
         : (active.metrics || null)
-      candidate.previousActive = { version: active.version, checkpoint: active.checkpoint, metrics: prevMetrics, threshold: active.threshold ?? null, architecture: active.architecture ?? null, profiles: active.profiles ?? null }
+      candidate.previousActive = { version: trialBaseline.version, checkpoint: trialBaseline.checkpoint, metrics: prevMetrics, threshold: trialBaseline.threshold ?? null, architecture: trialBaseline.architecture ?? null, profiles: trialBaseline.profiles ?? null }
       writeJsonAtomic(paths.active, candidate)
       deployResult = await deployOneCandidate({ candidate, res: {}, config })
       best.trialed = true; best.trialedAt = new Date().toISOString(); best.trialRound = round; best.trialVersion = best.version
@@ -262,7 +275,7 @@ async function trainCycle({ config }) {
         log(`TRIAL DEPLOY FAILED round ${round} ${best.version}: ${deployResult?.error || 'live start failed'}`)
       } else {
         promoted = true; trialPromoted = true; promotedVersion = best.version
-        roundRecord.accepted = true; roundRecord.versionAfter = best.version; roundRecord.activeVersion = best.version; roundRecord.promotedAt = candidate.activatedAt
+        roundRecord.accepted = true; roundRecord.promotion = 'trial'; roundRecord.versionAfter = best.version; roundRecord.activeVersion = best.version; roundRecord.promotedAt = candidate.activatedAt
         roundRecord.trial = candidate.trial; roundRecord.trialDeploy = deployResult; roundRecord.promotedFromChallenger = best.version
         log(`TRIAL PROMOTED round ${round} ${best.version} (watched ${best.watchedRounds} rounds, score ${best.score}) deploy=${JSON.stringify(deployResult)}`)
       }
@@ -276,7 +289,7 @@ async function trainCycle({ config }) {
   const statusPatch = {
     training: 'idle', lastTrainAt: new Date().toISOString(), nextTrainAt: new Date(now + Math.max(1, Number(config.trainEveryMin || 30)) * 60_000).toISOString(),
     lastRound: round, rounds: round, lastGate: gate, consecutiveRejects: promoted ? 0 : rejects + 1, lastExploration: plan,
-    challengers: chSummary, lastTrial: trialInfo, lastTrialPromoted: trialPromoted ? { version: promotedVersion, trial: trialInfo } : (st.lastTrialPromoted || null),
+    challengers: chSummary, trialLocked: activeTrialLocked, lastTrial: trialPromoted ? { ...trialInfo, version: promotedVersion } : (st.lastTrial || null), lastTrialAttempt: trialInfo, lastTrialPromoted: trialPromoted ? { version: promotedVersion, trial: trialInfo } : (st.lastTrialPromoted || null),
     lastResult: { version: promoted ? promotedVersion : candidateVersion, metrics: promoted && trialPromoted ? (pool.items.find(x => x.version === promotedVersion)?.metrics || roundRecord.metrics) : roundRecord.metrics, accepted: roundRecord.accepted, reportPath: res.reportPath || null, checkpointPath: res.checkpointPath || null, deploy: deployResult, error: res.error || null, trial: trialPromoted },
     lastError: res.ok ? null : (res.error || 'train failed'),
   }

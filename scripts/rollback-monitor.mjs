@@ -118,8 +118,23 @@ export async function runRollbackMonitor({ stateRoot = process.env.D01_STATE_DIR
   let outcomes = []
   try { outcomes = readFileSync(p.outcomes, 'utf8').trim().split('\n').filter(Boolean).map(l => { try { return JSON.parse(l) } catch { return null } }).filter(Boolean) } catch { outcomes = [] }
   if (active?.version) {
-    const decision = evaluateOneRollback({ active, outcomes, now, thresholds: cfg.training?.rollback?.one ?? {} })
-    oneView = { ...decision, checkedAt: new Date(now).toISOString() }
+    let decision = evaluateOneRollback({ active, outcomes, now, thresholds: cfg.training?.rollback?.one ?? {} })
+    // 1.0.108: ONE outcomes are not written by live_v3 (they stopped 12-18), so
+    // evidence-based rollback was blind. A trial is time-boxed: after
+    // trialMaxHours (default 4h) with no confirming outcome/gate evidence it
+    // automatically returns to the stored safe baseline. This breaks the
+    // "trial overwritten every 2h forever" loop without pretending outcomes exist.
+    const trialMaxHours = Math.max(1, Number(cfg.training?.rollback?.one?.trialMaxHours ?? 4))
+    const trialAgeH = active.trial?.trial && active.activatedAt ? (now - Date.parse(active.activatedAt)) / 3600000 : null
+    if (active.trial?.trial && Number.isFinite(trialAgeH) && trialAgeH >= trialMaxHours) {
+      const baseline = active.trial?.baseline || active.previousActive
+      if (baseline?.checkpoint && existsSync(baseline.checkpoint)) {
+        decision = { ...decision, action: 'rollback', status: 'trial_timeout', post: decision.post || { n: 0 }, pre: decision.pre || null, reason: `trial 已观察 ${trialAgeH.toFixed(1)}h（上限 ${trialMaxHours}h）；live outcomes 无到期证据，按保守规则自动回到安全基线 ${baseline.version}` }
+      } else {
+        decision = { ...decision, status: 'trial_no_baseline', reason: `trial 已观察 ${trialAgeH.toFixed(1)}h，但找不到安全 baseline checkpoint；请人工检查/回滚` }
+      }
+    }
+    oneView = { ...decision, checkedAt: new Date(now).toISOString(), activeVersion: active.version, previousVersion: active.trial?.baseline?.version ?? active.previousActive?.version ?? null, trial: active.trial?.trial === true, trialAgeH: trialAgeH == null ? null : Number(trialAgeH.toFixed(2)), trialMaxHours }
     if (decision.action === 'rollback') {
       try {
         const rb = await rollbackOne({ stateRoot })
@@ -132,8 +147,9 @@ export async function runRollbackMonitor({ stateRoot = process.env.D01_STATE_DIR
         oneView.reason = `${decision.reason} 回滚执行异常：${oneView.rollback.error}`
         newHistory.push({ at: new Date(now).toISOString(), kind: 'one', action: 'rollback_failed', reason: oneView.reason, from: active.version })
       }
-    } else if (prev.one?.status !== decision.status) {
-      newHistory.push({ at: new Date(now).toISOString(), kind: 'one', action: decision.status, reason: decision.reason, activeVersion: active.version })
+    } else {
+      if (prev.one?.status !== decision.status) newHistory.push({ at: new Date(now).toISOString(), kind: 'one', action: decision.status, reason: decision.reason, activeVersion: active.version })
+      if (prev.one?.activeVersion !== active.version) newHistory.push({ at: new Date(now).toISOString(), kind: 'one', action: active.trial?.trial ? 'trial_started' : 'active_changed', reason: active.trial?.trial ? '试验性上线（未过门控）；4h 内不可被下一次 trial 覆盖，到期无确认证据自动回滚' : '新模型上线', activeVersion: active.version, previousVersion: prev.one?.activeVersion ?? null, trial: active.trial?.trial === true })
     }
   } else {
     oneView = { ...(prev.one ?? {}), status: 'no_active', action: 'hold', reason: '没有 active ONE 模型；无需回滚监控。', checkedAt: new Date(now).toISOString() }

@@ -221,6 +221,8 @@ export function backtest(candles, options = {}) {
     },
     trailEvents: trailEvents.length,
     reasons,
+    // 1.0.108: regime-conditioned comparisons for experience validation.
+    byRegime,
     ...statsFrom(trades),
   }
 }

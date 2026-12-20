@@ -18,13 +18,18 @@ const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v))
 export function evaluateBalance({ updates = [], openPositions = [], prices = {}, equity = 0, config = {} } = {}) {
   const cfg = config?.balance ?? {}
   const enabled = cfg.enabled !== false
-  const maxSideSharePct = clamp(num(cfg.maxSideSharePct, 70), 30, 100)
-  const maxNetExposurePct = clamp(num(cfg.maxNetExposurePct, 60), 10, 300)
-  const minBalancePositions = Math.max(2, Math.min(20, Math.round(num(cfg.minBalancePositions, 4))))
+  // 1.0.108: with maxSideSharePct=30 + minBalancePositions=2 any 2-3 position
+  // book is mathematically locked (33/67 or 50/50 both >=30%). Clamp to a
+  // feasible policy: side share at least 60%, net at least 30%, build-up grace
+  // until 4 positions, per-market cap at least 25% (was floor 5% = 1 slot at
+  // maxPositions=20, which blocked every market after its first symbol).
+  const maxSideSharePct = clamp(num(cfg.maxSideSharePct, 70), 60, 100)
+  const maxNetExposurePct = clamp(num(cfg.maxNetExposurePct, 60), 30, 300)
+  const minBalancePositions = Math.max(4, Math.min(20, Math.round(num(cfg.minBalancePositions, 4))))
   const hedgeBoostPct = clamp(num(cfg.hedgeBoostPct, 5), 0, 30)
   const hedgeSizeMultPct = clamp(num(cfg.hedgeSizeMultPct, 100), 30, 200)
   const weights = { crypto: clamp(num(cfg.cryptoWeight, 1), 0.1, 3), us: clamp(num(cfg.usWeight, 1.1), 0.1, 3), other: clamp(num(cfg.otherWeight, 0.9), 0.1, 3) }
-  const caps = { crypto: clamp(num(cfg.cryptoMaxSharePct, 70), 5, 100), us: clamp(num(cfg.usMaxSharePct, 70), 5, 100), other: clamp(num(cfg.otherMaxSharePct, 40), 5, 100) }
+  const caps = { crypto: clamp(num(cfg.cryptoMaxSharePct, 70), 25, 100), us: clamp(num(cfg.usMaxSharePct, 70), 25, 100), other: clamp(num(cfg.otherMaxSharePct, 40), 25, 100) }
   const maxPositions = Math.max(1, Math.min(30, Math.round(num(config?.risk?.maxPositions, 6))))
   const marketCaps = { crypto: Math.max(1, Math.floor(maxPositions * caps.crypto / 100)), us: Math.max(1, Math.floor(maxPositions * caps.us / 100)), other: Math.max(1, Math.floor(maxPositions * caps.other / 100)) }
 

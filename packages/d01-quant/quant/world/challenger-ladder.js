@@ -41,7 +41,50 @@ export function classicAuditPromising(audit = {}) {
  * - exhausted: after maxAttempts or a catastrophic pooled mean → retire.
  */
 export function classicCumulative(attempts = [], { maxAttempts = CLASSIC_POOL.maxAttempts } = {}) {
-  const valid = attempts.filter(a => a && Number.isFinite(Number(a.windows)) && Number(a.windows) > 0 && Number.isFinite(Number(a.meanNetDiff)))
+  // 1.0.108: rolling audits share 8-11 of their 12 4h windows. Summing the
+  // per-attempt counts inflated "36 windows" from ~7 unique windows and could
+  // false-promote on repeated evidence. New audits carry per-window diffs /
+  // pass flags / windowStarts; we pool by unique window start. Legacy attempts
+  // without that detail are ignored for pooled promotion (kept for the pool
+  // entry/retirement history only) — old heavy rows no longer count as proof.
+  const all = attempts.filter(a => a && Number.isFinite(Number(a.windows)) && Number(a.windows) > 0 && Number.isFinite(Number(a.meanNetDiff)))
+  const rich = all.filter(a => Array.isArray(a.windowDiffs) && a.windowDiffs.length > 0)
+  if (rich.length) {
+    const uniq = new Map()
+    for (const a of rich) {
+      const starts = Array.isArray(a.windowStarts) && a.windowStarts.length === a.windowDiffs.length ? a.windowStarts : a.windowDiffs.map((_, i) => `${a.anchor || a.at || 'x'}:${i}`)
+      for (let i = 0; i < a.windowDiffs.length; i += 1) {
+        const key = String(starts[i] ?? `${a.anchor || a.at || 'x'}:${i}`)
+        const pass = Array.isArray(a.windowPass) && a.windowPass.length > i ? a.windowPass[i] === true : null
+        const prev = uniq.get(key)
+        // same window audited twice: keep the conservative result (later audit wins only if it is stricter)
+        if (!prev) uniq.set(key, { diff: Number(a.windowDiffs[i]) || 0, pass })
+        else uniq.set(key, { diff: Number(a.windowDiffs[i]) || 0, pass: prev.pass === true && pass === true ? true : (pass === true || prev.pass === true) ? false : (pass ?? prev.pass) })
+      }
+    }
+    const rows = [...uniq.values()]
+    const windows = rows.length
+    const wins = rows.filter(r => r.diff > 0).length
+    const losses = rows.filter(r => r.diff < 0).length
+    const passCount = rows.filter(r => r.pass === true).length
+    const totalNetDiff = rows.reduce((s, r) => s + r.diff, 0)
+    const meanNetDiff = windows ? totalNetDiff / windows : null
+    const passRate = windows ? passCount / windows : null
+    const anyPassed = rich.some(a => a.passed === true)
+    const pooledPositive = rich.length >= 2 && windows >= 12 && meanNetDiff > 0 && wins > losses && passRate >= 0.5
+    const promote = anyPassed || pooledPositive
+    const exhausted = !promote && (rich.length >= maxAttempts || (rich.length >= 2 && meanNetDiff < -100 && passRate < 0.25))
+    return {
+      attempts: rich.length, windows, distinctWindows: windows, countedWindows: all.reduce((s, a) => s + (Number(a.windows) || 0), 0), wins, losses, passCount,
+      passRate: passRate == null ? null : Number(passRate.toFixed(4)),
+      totalNetDiff: Number(totalNetDiff.toFixed(2)),
+      meanNetDiff: meanNetDiff == null ? null : Number(meanNetDiff.toFixed(2)),
+      anyPassed, pooledPositive, promote, trial: promote && !anyPassed, exhausted,
+      windowPolicy: 'unique 4h window starts; rich attempts only', legacyAttemptsIgnored: all.length - rich.length,
+    }
+  }
+  // Legacy path (tests / pre-1.0.108 attempts without window detail): old semantics.
+  const valid = all
   let windows = 0, wins = 0, losses = 0, passCount = 0, totalNetDiff = 0
   for (const a of valid) {
     windows += Number(a.windows) || 0
@@ -57,13 +100,12 @@ export function classicCumulative(attempts = [], { maxAttempts = CLASSIC_POOL.ma
   const promote = anyPassed || pooledPositive
   const exhausted = !promote && (valid.length >= maxAttempts || (valid.length >= 2 && meanNetDiff < -100 && passRate < 0.25))
   return {
-    attempts: valid.length, windows, wins, losses, passCount,
+    attempts: valid.length, windows, distinctWindows: windows, countedWindows: windows, wins, losses, passCount,
     passRate: passRate == null ? null : Number(passRate.toFixed(4)),
     totalNetDiff: Number(totalNetDiff.toFixed(2)),
     meanNetDiff: meanNetDiff == null ? null : Number(meanNetDiff.toFixed(2)),
-    anyPassed, pooledPositive, promote,
-    trial: promote && !anyPassed,
-    exhausted,
+    anyPassed, pooledPositive, promote, trial: promote && !anyPassed, exhausted,
+    windowPolicy: 'legacy-undeduplicated', legacyAttemptsIgnored: 0,
   }
 }
 
@@ -123,6 +165,10 @@ export function oneChallengerAssessment(gate = {}, res = {}, active = null) {
   if (am && Number.isFinite(Number(am.highConfAcc)) && (Number(am.highConfAcc) - hc) > ONE_POOL.maxActiveHighConfDrop) hard.push('active-highConf-drop')
   const hcEdge = Number(res?.highConfEdgeVsAlwaysDown?.delta?.acc)
   const overallEdge = Number(res?.overallEdgeVsAlwaysDown?.delta?.acc)
+  // 1.0.108: the live loop uses config.yuanxi.timeframe (12h|1). A candidate
+  // whose live profile fails (low hc / negative post-cost net / missing) must
+  // never enter the trial pool, even if its pooled 4-profile metrics look good.
+  const liveProfileOk = Boolean(res?.profiles) && !(gate?.reasons || []).some(r => String(r).includes('实盘周期'))
   const score = acc * 0.45 + hc * 0.45
     + clampNum(hcEdge, -0.05, 0.05) * 2.0
     + clampNum(overallEdge, -0.05, 0.05) * 1.5
@@ -131,6 +177,7 @@ export function oneChallengerAssessment(gate = {}, res = {}, active = null) {
     hardBlocked: hard.length > 0,
     hard,
     softFlags,
+    liveProfileOk,
     poolEligible: hard.length === 0 && reasons.length > 0,
     gatePassed: gate.passed === true,
     reasons: reasons.slice(0, 8),
@@ -142,8 +189,11 @@ export function oneChallengerAssessment(gate = {}, res = {}, active = null) {
 
 /** Best still-untried challenger by score; watchedRounds is accumulated evidence. */
 export function onePickChallenger(challengers = []) {
+  // Profile-gated when the pool has explicit liveProfileOk flags; legacy/test
+  // pools without the field keep the old behavior.
+  const profileGated = (challengers || []).some(c => c && c.liveProfileOk !== undefined)
   return [...(challengers || [])]
-    .filter(c => c && c.trialed !== true && c.hardBlocked !== true && Number(c.watchedRounds || 0) >= 1)
+    .filter(c => c && c.trialed !== true && c.hardBlocked !== true && Number(c.watchedRounds || 0) >= 1 && (!profileGated || c.liveProfileOk === true))
     .sort((a, b) => Number(b.score || 0) - Number(a.score || 0) || Number(b.watchedRounds || 0) - Number(a.watchedRounds || 0))[0] || null
 }
 

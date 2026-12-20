@@ -13,6 +13,7 @@ import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { stateDir } from './paths.js'
+import { fullCloseTrades, partialCloseTrades, summarizeTrades, summarizePartialTrades, tradeNet } from './trade-stats.js'
 
 const STATE_DIR = stateDir()
 const FILE = join(STATE_DIR, 'session.json')
@@ -375,44 +376,52 @@ export function progressOf(session, equity, { positionsCount = null, inheritedPo
  * Rule-based review, written from the paper book after a stop.
  * It answers: what happened, which regimes paid, and what to change next run.
  */
-export function buildReview({ session, summary, events, instruments }) {
+export function buildReview({ session, summary, events = [], instruments = [], trades: ledgerTrades = null } = {}) {
+  const now = Date.now()
   const base = session?.baselineEquity ?? summary?.equity ?? 0
   const equity = summary?.equity ?? base
-  const pnl = Number((equity - base).toFixed(2))
+  const pnl = Number((equity - base).toFixed(4))
   const pnlPct = base ? Number(((pnl / base) * 100).toFixed(3)) : 0
   const since = session?.startedAt ?? 0
-  const trades = (summary?.recentTrades ?? []).filter(trade => (trade.closedAt ?? 0) >= since)
-  const wins = trades.filter(trade => (trade.pnl ?? 0) > 0)
-  const losses = trades.filter(trade => (trade.pnl ?? 0) <= 0)
-  const grossWin = wins.reduce((sum, trade) => sum + trade.pnl, 0)
-  const grossLoss = Math.abs(losses.reduce((sum, trade) => sum + trade.pnl, 0))
-  const profitFactor = grossLoss > 0 ? Number((grossWin / grossLoss).toFixed(2)) : null
+  // Full round trips only. Partial risk cuts are reported separately; mixing
+  // them in made the win rate look like ~7% and taught the wrong lessons.
+  const sourceTrades = Array.isArray(ledgerTrades) ? ledgerTrades : (Array.isArray(summary?.recentTrades) ? summary.recentTrades : [])
+  const allSince = sourceTrades.filter(t => (t.closedAt ?? t.at ?? now) >= since)
+  const trades = fullCloseTrades(allSince)
+  const partialSince = partialCloseTrades(allSince)
+  const stats = summarizeTrades(trades)
+  const partialStats = summarizePartialTrades(allSince)
+  const wins = trades.filter(t => tradeNet(t) > 0)
+  const losses = trades.filter(t => tradeNet(t) < 0)
+  const breakeven = trades.filter(t => tradeNet(t) === 0)
+  const profitFactor = stats.profitFactor
+  const pnlValues = t => tradeNet(t)
   const byRegime = {}
-  for (const trade of trades) {
-    const key = trade.regime ?? 'unknown'
-    const bucket = byRegime[key] ?? { n: 0, pnl: 0, wins: 0 }
-    bucket.n += 1
-    bucket.pnl += trade.pnl ?? 0
-    if ((trade.pnl ?? 0) > 0) bucket.wins += 1
-    byRegime[key] = bucket
+  const bySide = {}
+  const bySymbol = {}
+  const byStrategy = {}
+  const addBucket = (map, key, trade) => {
+    if (key == null || key === '') return
+    const b = map[key] ?? { n: 0, pnl: 0, wins: 0 }
+    b.n += 1; b.pnl += pnlValues(trade); if (pnlValues(trade) > 0) b.wins += 1; map[key] = b
   }
-  const best = [...trades].sort((a, b) => (b.pnl ?? 0) - (a.pnl ?? 0))[0] ?? null
-  const worst = [...trades].sort((a, b) => (a.pnl ?? 0) - (b.pnl ?? 0))[0] ?? null
-  const reasonText = {
-    profit: '达到止盈目标',
-    loss: '触达亏损上限',
-    time: '计划周期结束',
-    trades: '达到平仓笔数上限',
-    manual: '手动停止',
-    'risk-negative': '风险监控停止（多个负向信号同时触发）',
-    'risk-positive': '风险监控落袋停止',
-    'risk-negative-single': '风险监控停止',
-    'risk-positive-single': '风险监控落袋停止',
-  }[session?.stopReason ?? 'manual'] ?? '停止'
+  for (const trade of trades) {
+    addBucket(byRegime, trade.regime ?? 'unknown', trade)
+    addBucket(bySide, trade.side ?? 'unknown', trade)
+    addBucket(bySymbol, trade.key ?? 'unknown', trade)
+    addBucket(byStrategy, (trade.strategyIds ?? [])[0] ?? 'unknown', trade)
+  }
+  const asRows = map => Object.entries(map).map(([k, b]) => ({ key: k, n: b.n, pnl: Number(b.pnl.toFixed(4)), wins: b.wins, winRate: b.n ? Number((b.wins / b.n * 100).toFixed(1)) : null, avg: b.n ? Number((b.pnl / b.n).toFixed(4)) : null })).sort((a, b) => a.pnl - b.pnl)
+  const best = [...trades].sort((a, b) => pnlValues(b) - pnlValues(a))[0] ?? null
+  const worst = [...trades].sort((a, b) => pnlValues(a) - pnlValues(b))[0] ?? null
+  const stopMap = {
+    profit: '达到止盈目标', loss: '触达亏损上限', time: '计划周期结束', trades: '达到平仓笔数上限', manual: '手动停止',
+    running: '运行中周期复盘', 'risk-negative': '风险监控停止（多个负向信号同时触发）', 'risk-positive': '风险监控落袋停止',
+    'risk-negative-single': '风险监控停止', 'risk-positive-single': '风险监控落袋停止',
+  }
+  const stopReason = session?.stopReason ?? (session?.status === 'running' ? 'running' : 'manual')
+  const reasonText = stopMap[stopReason] ?? '停止'
 
-  // Which rules actually did the work this run: count how often each rule held a
-  // non-zero view and how much weight it carried, so the review can say
-  // "这一轮真正在用的是趋势回归 + 区间突破" instead of listing all seven.
   const ruleWeight = new Map()
   const ruleHits = new Map()
   for (const item of instruments ?? []) {
@@ -422,68 +431,46 @@ export function buildReview({ session, summary, events, instruments }) {
       ruleWeight.set(contribution.id, (ruleWeight.get(contribution.id) ?? 0) + (contribution.weight ?? 0))
     }
   }
-  const strategies = [...ruleHits.entries()]
-    .map(([id, hits]) => ({ id, hits, weight: Number(((ruleWeight.get(id) ?? 0) / hits).toFixed(3)) }))
-    .sort((a, b) => b.hits - a.hits)
+  const strategies = [...ruleHits.entries()].map(([id, hits]) => ({ id, hits, weight: Number(((ruleWeight.get(id) ?? 0) / hits).toFixed(3)) })).sort((a, b) => b.hits - a.hits)
 
   const openCount = summary?.openPositions?.length ?? 0
   const findings = []
-  if (strategies.length) {
-    const top = strategies.slice(0, 3).map(rule => rule.id).join(' · ')
-    findings.push(`这一轮真正在投票的是：${top}（按命中次数排序，全部 ${strategies.length} 条规则参与过）。`)
-  }
-  findings.push(`${reasonText}：本轮从 ${Math.round(base).toLocaleString('en-US')} 到 ${Math.round(equity).toLocaleString('en-US')}，${pnl >= 0 ? '盈利' : '亏损'} ${Math.abs(pnl).toFixed(0)} U（${pnlPct >= 0 ? '+' : ''}${pnlPct.toFixed(2)}%）。`)
-  if (trades.length === 0) {
-    findings.push(openCount > 0
-      ? `本轮没有已平仓的成交，上面的盈亏来自 ${openCount} 个仍在持有的仓位（浮动盈亏）；下轮可以把周期放长，或把门槛下调一档让信号更容易触发。`
-      : '本轮没有成交：门槛偏严或市场处于观望期，下轮可以下调目标收益、放宽周期，或只做主升阶段。')
-  } else {
-    findings.push(`成交 ${trades.length} 笔，胜率 ${Math.round((wins.length / trades.length) * 100)}%，盈亏比 ${profitFactor ?? '—'}。`)
-    const regimeRows = Object.entries(byRegime).sort((a, b) => b[1].pnl - a[1].pnl)
-    if (regimeRows.length) {
-      const strong = regimeRows[0]
-      const weak = regimeRows[regimeRows.length - 1]
-      findings.push(`贡献最大的是「${strong[0]}」阶段（${strong[1].n} 笔，${strong[1].pnl >= 0 ? '+' : ''}${strong[1].pnl.toFixed(0)} U）；最拖后腿的是「${weak[0]}」阶段（${weak[1].n} 笔，${weak[1].pnl >= 0 ? '+' : ''}${weak[1].pnl.toFixed(0)} U）。`)
-      if (weak[1].pnl < 0 && weak[0] !== strong[0]) findings.push(`下一轮可以在「${weak[0]}」阶段把仓位减半或直接停手——这类行情里规则的胜率明显偏低。`)
-    }
-    if (best) findings.push(`最好一笔：${best.label ?? best.key} ${best.side === 'long' ? '多' : '空'}，${(best.pnl ?? 0) >= 0 ? '+' : ''}${(best.pnl ?? 0).toFixed(0)} U（${best.reason ?? '—'}）。`)
-    if (worst && (worst.pnl ?? 0) < 0) findings.push(`最差一笔：${worst.label ?? worst.key} ${worst.side === 'long' ? '多' : '空'}，${(worst.pnl ?? 0).toFixed(0)} U（${worst.reason ?? '—'}）——如果止损经常被扫，可以适度放宽到 1.6 倍 ATR。`)
-  }
-  if (openCount > 0) findings.push(`停止时仍有 ${openCount} 个持仓未平，它们不再受引擎管理，请在面板里按计划处理。`)
-  const decisions = (events ?? []).filter(event => event.kind === 'decision').length
-  if (decisions > 0) findings.push(`本轮共记录 ${decisions} 次观察决策，可以作为下一轮调门槛的依据。`)
+  if (strategies.length) findings.push(`这一轮真正在投票的是：${strategies.slice(0, 3).map(r => r.id).join(' · ')}（按命中次数排序，全部 ${strategies.length} 条规则参与过）。`)
+  findings.push(`${reasonText}：本轮从 ${Number(base).toFixed(2)} 到 ${Number(equity).toFixed(2)}，${pnl >= 0 ? '盈利' : '亏损'} ${Math.abs(pnl).toFixed(2)} U（${pnlPct >= 0 ? '+' : ''}${pnlPct.toFixed(2)}%）。`)
+  findings.push(`完整回合 ${trades.length} 笔（胜 ${stats.wins} / 负 ${stats.losses} / 平 ${stats.breakeven}），胜率 ${stats.winRate ?? '—'}%，盈亏比 ${profitFactor ?? '—'}，期望 ${stats.expectancy ?? '—'} U/笔；另有 ${partialSince.length} 次部分减仓（${partialStats.net} U，单独统计，不计入胜负）。`)
+  if (stats.fees > 0) findings.push(`完整回合费用/滑点合计 ${stats.fees.toFixed(2)} U，净盈亏 ${stats.net.toFixed(2)} U；成本占毛利比需持续跟踪。`)
+  if (trades.length === 0) findings.push(openCount > 0 ? `本轮还没有完整回合，浮动盈亏来自 ${openCount} 个持仓；不把部分减仓当交易样本。` : '本轮尚未产生完整回合。')
+  const symRows = asRows(bySymbol)
+  const weakSym = symRows.filter(r => r.n >= 3 && r.pnl < 0).slice(0, 3)
+  if (weakSym.length) findings.push(`亏损集中的标的：${weakSym.map(r => `${r.key} ${r.n} 笔 ${r.winRate}% 胜 / ${r.pnl}U`).join('；')} → 已进入失败经验/亏损保护候选。`)
+  const regRows = asRows(byRegime)
+  if (regRows.length > 1) findings.push(`regime 最好「${regRows.at(-1).key}」${regRows.at(-1).pnl}U；最差「${regRows[0].key}」${regRows[0].pnl}U（${regRows[0].n} 笔，胜率 ${regRows[0].winRate}%）。`)
+  if (best && pnlValues(best) !== 0) findings.push(`最好一笔：${best.label ?? best.key} ${best.side === 'long' ? '多' : '空'} +${pnlValues(best).toFixed(2)}U（${best.reason ?? '—'}）。`)
+  if (worst && pnlValues(worst) < 0) findings.push(`最差一笔：${worst.label ?? worst.key} ${worst.side === 'long' ? '多' : '空'} ${pnlValues(worst).toFixed(2)}U（${worst.reason ?? '—'}）。`)
+  const bySideRows = asRows(bySide)
+  for (const row of bySideRows.filter(r => r.n >= 5 && r.pnl < 0).slice(0, 2)) findings.push(`${row.key === 'long' ? '做多' : '做空'}方向：${row.n} 笔，胜率 ${row.winRate}%，净 ${row.pnl}U → 失败经验已记录，方向/仓位需收敛。`)
+  if (openCount > 0) findings.push(`当前仍有 ${openCount} 个持仓；部分减仓/移动止损是管理动作，不改变完整回合的统计口径。`)
+
   const nextIdeas = []
-  if (pnlPct >= (session?.goals?.profitPct ?? 3)) nextIdeas.push('目标达成：下一轮把止盈目标上调 0.5–1%，或把单笔风险从 1% 降到 0.8% 以保住战果。')
-  else if (pnlPct <= -(session?.goals?.lossPct ?? 2)) nextIdeas.push('触达亏损上限：先复盘阶段判断是否滞后，再把单笔风险降到 0.5% 试跑一轮。')
-  else nextIdeas.push('未到边界就停止：说明周期设得比行情短，下一轮把周期放宽到 48 小时更合适。')
-  nextIdeas.push('把结论写进「我的规则」文件，下一轮让引擎带着你自己的判断开跑。')
+  if (pnlPct >= (session?.goals?.profitPct ?? 3)) nextIdeas.push('目标达成：不要放大倍数；把已证明有效的模式写入正经验，并把亏损模式继续拉黑一段时间。')
+  else if (pnlPct <= -(session?.goals?.lossPct ?? 2)) nextIdeas.push('触达亏损上限：优先暂停亏损标的/方向，检查 flip 与重复减仓，不要靠加仓回本。')
+  else nextIdeas.push('未到边界：继续积累完整回合；每 30 分钟复盘一次，按失败经验自动缩圈（标的/方向/成本）。')
+  nextIdeas.push('正经验须过正反镜像并可复现才晋级；失败经验进入失败记忆与亏损保护，不删除。')
 
   return {
-    at: Date.now(),
-    sessionStartedAt: session?.startedAt ?? null,
-    stopReason: session?.stopReason ?? 'manual',
-    reasonText,
-    startedAt: session?.startedAt ?? null,
-    endedAt: Date.now(),
-    hours: session?.startedAt ? Number(((Date.now() - session.startedAt) / 3600000).toFixed(2)) : 0,
+    at: now, reviewedAt: now, periodic: session?.status === 'running', reviewKey: `${session?.runId ?? ''}:${now}`,
+    sessionStartedAt: session?.startedAt ?? null, stopReason, reasonText,
+    startedAt: session?.startedAt ?? null, endedAt: now,
+    hours: session?.startedAt ? Number(((now - session.startedAt) / 3600000).toFixed(2)) : 0,
     goals: session?.goals ?? { ...DEFAULT_GOALS },
-    baselineEquity: base,
-    equity,
-    pnl,
-    pnlPct,
-    trades: trades.length,
-    winRate: trades.length ? Math.round((wins.length / trades.length) * 100) : null,
-    profitFactor,
-    byRegime: Object.entries(byRegime).map(([regime, bucket]) => ({
-      regime,
-      n: bucket.n,
-      pnl: Number(bucket.pnl.toFixed(2)),
-      winRate: bucket.n ? Math.round((bucket.wins / bucket.n) * 100) : null,
-    })),
-    findings,
-    nextIdeas,
-    strategies,
-    instrumentsWatched: instruments?.length ?? 0,
+    baselineEquity: base, equity, pnl, pnlPct,
+    trades: stats.n, wins: stats.wins, losses: stats.losses, breakeven: stats.breakeven, partialCloses: partialSince.length, partialPnl: partialStats.net,
+    winRate: stats.winRate == null ? null : Number(stats.winRate.toFixed(1)),
+    profitFactor, expectancy: stats.expectancy, fees: stats.fees, net: stats.net,
+    byRegime: asRows(byRegime).map(r => ({ regime: r.key, n: r.n, pnl: Number(r.pnl.toFixed(2)), winRate: r.winRate, wins: r.wins, avg: r.avg })),
+    bySide: asRows(bySide), bySymbol: asRows(bySymbol), byStrategy: asRows(byStrategy),
+    findings, nextIdeas, strategies, instrumentsWatched: instruments?.length ?? 0,
+    statsBasis: 'full-round-trips-only; partial risk cuts reported separately',
   }
 }
 

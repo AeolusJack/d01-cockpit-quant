@@ -133,7 +133,31 @@ export function gateCandidate(res, config, active = null) {
     }
     if (enough < 2) reasons.push(`regime 分层样本不足：只有 ${enough} 个 regime 桶达到高置信样本 ${g.minRegimeHighConfSamples ?? 100}（需要≥2）`)
   }
-  return { passed: reasons.length === 0, reasons, baselineBest: baselineBest > 0 ? baselineBest : null, baselineBestName: bestName, thresholds: g, candidate: { overallAcc: acc, highConfAcc: hc, highConfSamples: hcN, netMean: net, samples }, edge: { highConfDeltaAcc: hcEdge ? hcDeltaAcc : null, highConfCI: hcCI, overallDeltaAcc: overallEdge ? overallDeltaAcc : null, overallCI, overallDeltaNet, netGapVsAlwaysDown: netGap }, activeChecks, biasChecks, foldChecks, regimeChecks }
+  // 1.0.108: the live loop trades ONE forecast profile (config.yuanxi.timeframe,
+  // default 12h|1). A candidate can look good on the pooled 4 profiles while
+  // its live profile has zero high-confidence signals (r74: 12h highConf 0,
+  // 24h 150/150 short) or negative post-cost net. Require the LIVE profile to
+  // show a real post-cost edge before it may be promoted / trial-promoted.
+  const liveProfileKey = `${config?.yuanxi?.timeframe || '12h'}|1`
+  let liveProfileCheck = null
+  if (res.profiles && typeof res.profiles === 'object') {
+    const lp = res.profiles[liveProfileKey]
+    liveProfileCheck = {
+      key: liveProfileKey,
+      acc: lp?.acc ?? null, highConfAcc: lp?.highConfAcc ?? null, highConfSamples: lp?.highConfSamples ?? null,
+      netMean: lp?.netMean ?? null, hitRateAfterCost: lp?.hitRateAfterCost ?? null, samples: lp?.samples ?? null,
+    }
+    if (!lp) reasons.push(`缺少实盘周期 ${liveProfileKey} 的独立评估（不能只看四周期混合指标）`)
+    else {
+      if (!(Number(lp.samples) >= Number(g.minSamples ?? 300))) reasons.push(`实盘周期 ${liveProfileKey} 样本 ${lp.samples ?? '—'} < ${g.minSamples ?? 300}`)
+      if (!(Number(lp.acc) >= 0.50)) reasons.push(`实盘周期 ${liveProfileKey} 准确率 ${Number.isFinite(Number(lp.acc)) ? (Number(lp.acc) * 100).toFixed(2) : '—'}% < 50%`)
+      if (!(Number(lp.highConfAcc) >= Number(g.minHighConfAcc ?? 0.50))) reasons.push(`实盘周期 ${liveProfileKey} 高置信准确率 ${Number.isFinite(Number(lp.highConfAcc)) ? (Number(lp.highConfAcc) * 100).toFixed(2) : '—'}% < ${(Number(g.minHighConfAcc ?? 0.50) * 100).toFixed(0)}%`)
+      if (!(Number(lp.highConfSamples) >= Number(g.minHighConfSamples ?? 50))) reasons.push(`实盘周期 ${liveProfileKey} 高置信样本 ${lp.highConfSamples ?? 0} < ${g.minHighConfSamples ?? 50}`)
+      if (!(Number(lp.netMean) > 0)) reasons.push(`实盘周期 ${liveProfileKey} 扣费后净收益均值 ${Number.isFinite(Number(lp.netMean)) ? (Number(lp.netMean) * 100).toFixed(3) : '—'}% 未 > 0`)
+      if (!(Number(lp.hitRateAfterCost) >= 0.50)) reasons.push(`实盘周期 ${liveProfileKey} 扣费后命中率 ${Number.isFinite(Number(lp.hitRateAfterCost)) ? (Number(lp.hitRateAfterCost) * 100).toFixed(2) : '—'}% < 50%`)
+    }
+  }
+  return { passed: reasons.length === 0, liveProfileCheck, reasons, baselineBest: baselineBest > 0 ? baselineBest : null, baselineBestName: bestName, thresholds: g, candidate: { overallAcc: acc, highConfAcc: hc, highConfSamples: hcN, netMean: net, samples }, edge: { highConfDeltaAcc: hcEdge ? hcDeltaAcc : null, highConfCI: hcCI, overallDeltaAcc: overallEdge ? overallDeltaAcc : null, overallCI, overallDeltaNet, netGapVsAlwaysDown: netGap }, activeChecks, biasChecks, foldChecks, regimeChecks }
 }
 
 /**

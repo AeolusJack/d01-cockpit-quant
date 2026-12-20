@@ -1,3 +1,13 @@
+# 1.0.108
+
+- **先止血（真钱 4.38U）**：新增实盘最低可执行资金保护（默认 50U，低于则只禁止实盘新开仓，已有仓位照常止损/目标退出；500U 影子继续训练）。`risk.negative.action` 默认由反复 derisk 改为 **freeze**；显式 derisk 也只允许每个回撤台阶/每会话一次（默认 5pp、最多 2 次），彻底停掉 172 次每 15 分钟砍半。`balance` 的 30%/10%/min2/5% 死锁值被钳制并迁移为 70/60/4/70（63/63 信号被拦 → 解除）。默认关闭 flip、taker 5bps、stop 1.5ATR/target 2R/3R。
+- **统计/学习修正**：partial 减仓（`risk-derisk/risk-lock`）不再当交易；新增 `trade-stats.js`，全成本/高精度 PnL，零 PnL 记 breakeven；`paper.summarise`、`buildReview`、`memory/metrics` 全部改为**完整回合**；review 用整轮 full trades（不再 recent 12）；运行中每 30min/每 8 笔生成周期复盘并落库自动蒸馏。
+- **学会失败**：失败经验不再 1h 删除（保留 7 天）并写入 `failure-lessons.json`；新增 `loss-guards.json`：从主+影子完整回合聚合亏损标的/regime×方向，4h 内暂停（如 AEON 18 笔 -32.8U）；经验验证按 `testSpec.regime` 过滤；UI 新增失败记忆/亏损保护区。`autotrain` dual live 不再写 journal/调 riskScale；修复 200 条 journal 淘汰导致 offset 错位；risk 调整要求 6h/≥8 笔。
+- **ONE 不再 trial 轮换**：实盘周期（12h|1）独立门控（acc≥50%、高置信≥50%、扣费净收益>0、命中率≥50%、样本≥300）；trial 期间禁止下一次 trial 覆盖；`previousActive/trial.baseline` 指最近安全非 trial；rollback-monitor 4h 超时无确认证据自动回安全基线。当前 r74 已回滚 r34。accepted 拆 gate/trial；ONE 卡明确 TRIAL（未过门控）与 holdout≠实盘。
+- **经典/展示**：`classicCumulative` 按唯一 4h 窗口去重，不再把 6–8 个窗算成 36；pin rolled_back；清 stale/watching/robustnessFailures 幽灵；`/evolution/classic` active 优先/due 排序并带下次审计；self-evolve 权重只记真实变化，trialCap 不再灌 80 条同值；页面展示 10 个经典候选、trial 状态、失败记忆、30s 自动刷新；`/session` 明确 primary/live 两本账与 liveGuard；not_executed 写真实原因。
+- **实测**：OKX 实盘 4.38U vs 镜像 4.68U；旧 7.4% 胜率是 172 条 partial+舍入污染，完整回合约 31%；500U 影子 +10.2U（+2.04%，t≈0.26 不显著，费用 57U，靠 AAVE 集中）；r74 gate 12 条失败仍 trial；outcomes 自 12-18 空；23 条候选经验 0 晋级后删光；review 94→12 笔。
+- **测试**：全量 JS 775 / 774 pass / 1 skip / 0 fail；新增 `learning-profit-108` 7 项。未解决：ONE outcomes 生产化（以 4h 超时门控替代，未伪造）、live_v3 12h 预测迟到、实盘镜像对账差 0.30U、资金费、PIUSDT 取消重试。
+
 # 1.0.107
 
 - **挑战者梯（解决“被拒即死 / 永远观察”）**：硬安全照旧；近失进池，跨窗口/跨轮累积证据，证据足够先**试验性上线**（回滚监控保护），有次数上限、到点转正或退休。新增共享 `challenger-ladder.js`。

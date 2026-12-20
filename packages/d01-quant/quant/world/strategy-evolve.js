@@ -267,7 +267,10 @@ function saveCandidates(rows) {
   // champion + eligible rows, then keep the newest candidates up to 60 (or
   // at least all pinned rows).
   const list = Array.isArray(rows) ? rows.filter(Boolean) : []
-  const pinned = list.filter(row => row.status === 'champion' || row.status === 'eligible')
+  // const pinned = list.filter(row => row.status === 'champion' || row.status === 'eligible')
+  // 1.0.108: also pin rolled_back champion history (the 60 cap used to evict
+  // the only rolled-back champion and the UI reported '历史回滚 0').
+  const pinned = list.filter(row => row.status === 'champion' || row.status === 'eligible' || row.status === 'rolled_back')
   const rest = list.filter(row => !pinned.includes(row))
   const merged = [...pinned, ...rest].slice(0, Math.max(60, pinned.length))
   writeFileSync(tmp, JSON.stringify(merged, null, 2))
@@ -418,6 +421,9 @@ function auditAttempt(verdict, now = Date.now()) {
   return {
     at: verdict.auditedAt || new Date(now).toISOString(),
     anchor: verdict.anchor ?? null,
+    windowStarts: Array.isArray(verdict.windowStarts) ? verdict.windowStarts : null,
+    windowDiffs: Array.isArray(verdict.windowDiffs) ? verdict.windowDiffs.map(Number) : null,
+    windowPass: Array.isArray(verdict.windowPass) ? verdict.windowPass.map(x => x === true) : null,
     passed: verdict.passed === true,
     windows,
     meanNetDiff: Number.isFinite(meanNetDiff) ? meanNetDiff : null,

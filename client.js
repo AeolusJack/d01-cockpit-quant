@@ -6371,10 +6371,17 @@ function TacticalPanel({ state, t, compact = false }) {
               )
             }),
             (ev.experiences?.experiences ?? []).length === 0
-              ? h('div', { style: { fontSize: 9.5, color: MUTED } }, '还没有经验。停止一轮后点“从最近复盘提炼”，或手动提交一条可证伪假设。')
+              ? h('div', { style: { fontSize: 9.5, color: MUTED } }, '当前没有正经验（会自动从每 30 分钟复盘/每 6h Meta 提出并机械验证）。失败经验不会删除：见下方“失败记忆与亏损保护”。')
               : null,
           ),
           meta.note ? h('div', { style: { fontSize: 9, color: MUTED } }, meta.note) : null,
+          h(Section, { title: '失败记忆与亏损保护', hint: `失败教训 ${ev.failureLessons?.total ?? 0} 条 · 暂停标的 ${(ev.failureLessons?.guards?.activeSymbols ?? []).length} · 暂停方向 ${(ev.failureLessons?.guards?.activeSides ?? []).length}` },
+            h('div', { style: { fontSize: 8.8, color: MUTED, lineHeight: 1.6 } }, '失败经验/复盘亏损簇/完整回合亏损标的会写入失败记忆；引擎每 tick 读取亏损保护，暂停已知亏损标的与 regime×方向（默认 4h，自动过期）。partial 减仓不算亏损教训。'),
+            ((ev.failureLessons?.guards?.activeSymbols ?? []).length || (ev.failureLessons?.guards?.activeSides ?? []).length) ? h('div', { style: { fontSize: 9, color: WARN, lineHeight: 1.6 } }, [...(ev.failureLessons?.guards?.activeSymbols ?? []), ...(ev.failureLessons?.guards?.activeSides ?? [])].map(k => `${k}${ev.failureLessons.guards.symbols?.[k]?.reason ? '：' + ev.failureLessons.guards.symbols[k].reason : ev.failureLessons.guards.sides?.[k]?.reason ? '：' + ev.failureLessons.guards.sides[k].reason : ''}`).join(' · ')) : null,
+            (ev.failureLessons?.lessons ?? []).slice(0, 12).map(item => h('div', { key: item.id, style: { borderTop: `1px solid ${LINE}`, padding: '4px 0', fontSize: 9 } },
+              h('div', { style: { color: INK, fontWeight: 600 } }, `${item.title} `, h('span', { style: { color: MUTED, fontWeight: 400 } }, `×${item.count} · ${item.source} · ${evTime(item.lastAt)}`)),
+              h('div', { style: { color: MUTED, lineHeight: 1.55 } }, item.lesson))),
+            (ev.failureLessons?.lessons ?? []).length === 0 ? h('div', { style: { fontSize: 9.5, color: MUTED } }, '暂无失败教训；下一次证伪/亏损簇/复盘后自动出现。') : null),
           ev.experience
             ? h(Drawer, {
               title: ev.experience.title ?? '经验',
@@ -7153,6 +7160,9 @@ function TacticalPanel({ state, t, compact = false }) {
       const evEn = /^Paper \+ live/.test(String(t('dual.title') ?? ''))
       useEffect(() => {
         if (!ev.graph) void loadEvolution()
+        // 1.0.108: the evolution memory page used to load once and never refresh.
+        const timer = setInterval(() => { void loadEvolution() }, 30000)
+        return () => clearInterval(timer)
       }, [])
       // 切换页签/范围时收起所有抽屉，避免旧快照的证据盖在新页面上。
       const closeDrawers = {
@@ -8194,14 +8204,14 @@ function TacticalPanel({ state, t, compact = false }) {
         rbLine('ONE 模型', rb?.one, rb?.one?.activeVersion),
         h('div', { 'data-consistency': 'true', style: { fontSize: 9.8, color: INK, lineHeight: 1.65, borderTop: `1px dashed ${LINE}`, paddingTop: 4 } },
           h('b', null, '一致性检查 '), h('span', { style: { color: evo.consistency && evo.consistency.ok === false ? UP : MUTED, fontWeight: 650 } }, evo.consistency ? (evo.consistency.ok ? `通过（${evo.consistency.checksCount ?? 0} 项检查${evo.consistency.runtime?.skipped ? '；运行时清单未包含' : '；含运行时清单 sha256'}）` : `异常 ${(evo.consistency.issues || []).filter(x => x.severity !== 'warn').length} 项`) : '未运行'), ' ', evo.consistency?.ok === false ? (evo.consistency.issues || []).filter(x => x.severity !== 'warn').map(x => x.message).slice(0, 3).join('；') : '校验：验证对象/落地对象 artifactHash、config 权重与 tuning、ONE active/deploy/evolution 一致、协调权重边界、运行时脚本 sha256。'),
-        h('div', { style: { fontSize: 8.8, color: MUTED, lineHeight: 1.55 } }, `触发条件（默认）：经典上线后 ≥6 笔或 ≥2h 且胜率/笔均显著差于上线前，或训练账本已实现回撤 ≥6%；ONE 到期 outcomes ≥30 条或 ≥4h 且 ≥10 条，overall/高置信/扣费净收益显著差于 previousActive，或触发硬阈值。回滚会恢复父代权重/tuning 或 previousActive，并写入 trace/历史；未达门槛只观察、不动作。`))
+        h('div', { style: { fontSize: 8.8, color: MUTED, lineHeight: 1.55 } }, `触发条件（默认）：经典上线后 ≥6 笔或 ≥2h 且胜率/笔均显著差于上线前，或训练账本已实现回撤 ≥6%；ONE 试验上线后 4h 观察窗内不被下一次 trial 覆盖，到期仍无到期 outcomes/确认证据则自动回滚到安全 baseline（v3 loop 重启）；gate 通过的正常上线仍按到期 outcomes ≥30 条或 ≥4h 且 ≥10 条比较 previousActive。回滚会恢复父代权重/tuning 或 previousActive，并写入 history；未达门槛只观察、不动作。`))
       const ob = evo.oneBias || null
       const pct1 = v => v == null || !Number.isFinite(Number(v)) ? '—' : `${(Number(v) * 100).toFixed(1)}%`
       const pp = v => v == null || !Number.isFinite(Number(v)) ? '—' : `${v >= 0 ? '+' : ''}${(Number(v) * 100).toFixed(1)}pp`
       const biasCard = ob ? h('div', { 'data-bias-monitor': 'true', style: { padding: '9px 11px', borderRadius: 9, border: `1px solid ${LINE}`, display: 'flex', flexDirection: 'column', gap: 5 } },
         h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
           h('span', { style: { fontSize: 12, fontWeight: 700, color: INK } }, '多空偏置与概率校准'),
-          h('span', { style: { fontSize: 9.5, color: ob.passed ? DOWN : WARN, fontWeight: 650 } }, ob.passed ? '最近 gate 通过' : '最近 gate 拒绝（未上线）'),
+          h('span', { style: { fontSize: 9.5, color: ob.passed ? DOWN : WARN, fontWeight: 650 } }, ob.passed ? '最近 gate 通过' : (evo.model?.active?.trial?.trial ? '最近 gate 拒绝；当前 active 为试验上线（未过门控）' : '最近 gate 拒绝（未上线）')),
           h('span', { style: { fontSize: 9.5, color: MUTED } }, `连续被拒 ${ob.consecutiveRejects ?? '—'} 轮`)),
         h('div', { style: { fontSize: 9.8, color: INK, lineHeight: 1.65 } }, `高置信：多 ${pct1(ob.bias?.highConfLongShare)}（${ob.bias?.highConfLongCount ?? '—'}）/ 空 ${pct1(ob.bias?.highConfShortShare)}（${ob.bias?.highConfShortCount ?? '—'}）· 整体预测做多 ${pct1(ob.bias?.predLongShare)} · 防单边门槛：多/空各≥15%`),
         h('div', { style: { fontSize: 9.5, color: MUTED, lineHeight: 1.65 } }, `Platt 校准：${ob.calibration?.method ?? 'none'}${ob.calibration?.method === 'platt_logit_binary' ? ` · a=${ob.calibration.a} · b=${ob.calibration.b}（验证集拟合，test 不参与）` : ''}`),
@@ -8210,9 +8220,9 @@ function TacticalPanel({ state, t, compact = false }) {
         ob.exploration ? h('div', { style: { fontSize: 9.5, color: MUTED, lineHeight: 1.65 } }, `最近探索：cycle ${ob.exploration.cycle ?? '—'} · ${ob.exploration.epochs ?? '—'} ep / ${ob.exploration.blocks ?? '—'} blocks / lr ${ob.exploration.lr ?? '—'}${ob.exploration.reason ? ' · ' + String(ob.exploration.reason).slice(0, 120) : ''}`) : null,
         !ob.passed && ob.reasons?.length ? h('div', { style: { fontSize: 9.5, color: WARN, lineHeight: 1.65 } }, `本次拒绝原因：${ob.reasons.join('；')}`) : null) : null
       const cls = evo.classic || {}
-      const classicRows = (cls.recent || []).slice(0, 5).map(c => h('div', { key: c.id, 'data-selfevo-classic-candidate': c.id, style: { fontSize: 9.8, color: INK, lineHeight: 1.65, borderTop: `1px dashed ${LINE}`, paddingTop: 4 } },
+      const classicRows = (cls.recent || []).slice(0, 10).map(c => h('div', { key: c.id, 'data-selfevo-classic-candidate': c.id, style: { fontSize: 9.8, color: INK, lineHeight: 1.65, borderTop: `1px dashed ${LINE}`, paddingTop: 4 } },
         h('span', { style: { color: tone(c), fontWeight: 650 } }, `${c.title} `), c.text))
-      if (cls.counts?.total > 5) classicRows.push(h('div', { key: 'classic-more', style: { fontSize: 9.5, color: MUTED } }, `更早的 ${cls.counts.total - 5} 个经典候选已归并（等待 ${cls.counts.waiting} / 晋级 ${cls.counts.promoted} / 拒绝 ${cls.counts.rejected}）。`))
+      if (cls.counts?.total > 10) classicRows.push(h('div', { key: 'classic-more', style: { fontSize: 9.5, color: MUTED } }, `更早的 ${cls.counts.total - 10} 个经典候选已归并（等待 ${cls.counts.waiting} / 晋级 ${cls.counts.promoted} / 拒绝 ${cls.counts.rejected}）。`))
       const classicCard = h('div', { 'data-selfevo-classic': 'true', style: { padding: '9px 11px', borderRadius: 9, border: `1px solid ${LINE}`, display: 'flex', flexDirection: 'column', gap: 6 } },
         h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
           h('span', { style: { fontSize: 12, fontWeight: 700, color: INK } }, '经典策略自进化'),
@@ -8227,14 +8237,14 @@ function TacticalPanel({ state, t, compact = false }) {
       const mActive = md.active
       const modelRows = (md.recent || []).slice(0, 5).map(r => h('div', { key: `mr-${r.round}`, 'data-selfevo-model-round': r.round, style: { fontSize: 9.8, color: INK, lineHeight: 1.65, borderTop: `1px dashed ${LINE}`, paddingTop: 4 } },
         h('span', { style: { color: tone(r), fontWeight: 650 } }, `${r.title} `), r.text))
-      if (md.counts?.total > 5) modelRows.push(h('div', { key: 'model-more', style: { fontSize: 9.5, color: MUTED } }, `更早的 ${md.counts.total - 5} 轮模型进化已归并（通过 ${md.counts.accepted} / 拒绝 ${md.counts.rejected}）。`))
+      if (md.counts?.total > 5) modelRows.push(h('div', { key: 'model-more', style: { fontSize: 9.5, color: MUTED } }, `更早的 ${md.counts.total - 5} 轮模型进化已归并（门控通过 ${md.counts.gateAccepted ?? 0} / 试验 ${md.counts.trialPromoted ?? 0} / 拒绝 ${md.counts.rejected}）。`))
       const modelCard = h('div', { 'data-selfevo-model': 'true', style: { padding: '9px 11px', borderRadius: 9, border: `1px solid ${LINE}`, display: 'flex', flexDirection: 'column', gap: 6 } },
         h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
           h('span', { style: { fontSize: 12, fontWeight: 700, color: INK } }, 'YUANSHI-ONE 模型自进化'),
-          h('span', { style: { fontSize: 9.5, color: MUTED } }, `自动训练 ${md.counts?.total ?? 0} 轮 · 通过落地 ${md.counts?.accepted ?? 0} · 拒绝 ${md.counts?.rejected ?? 0}`)),
-        h('div', { style: { fontSize: 9.8, color: MUTED, lineHeight: 1.65 } }, `当前 active ${mActive?.version ?? '—'}${mActive?.parent ? `（parent ${mActive.parent}）` : ''}；准确率 ${mActive?.metrics?.overallAcc != null ? (Number(mActive.metrics.overallAcc) * 100).toFixed(2) + '%' : '—'} / 高置信 ${mActive?.metrics?.highConfAcc != null ? (Number(mActive.metrics.highConfAcc) * 100).toFixed(2) + '%' : '—'} / 净收益均值 ${mActive?.metrics?.netMean != null ? (Number(mActive.metrics.netMean) * 100).toFixed(3) + '%' : '—'}；观察 ${md.observations ?? 0} 次 / ${md.factorCount ?? '—'} 因子；${md.status?.nextTrainAt ? '下轮训练 ' + fmtAt(md.status.nextTrainAt) : ''}。`),
+          h('span', { style: { fontSize: 9.5, color: MUTED } }, `自动训练 ${md.counts?.total ?? 0} 轮 · 正常门控通过 ${md.counts?.gateAccepted ?? 0} · 试验上线 ${md.counts?.trialPromoted ?? 0} · 拒绝 ${md.counts?.rejected ?? 0}`)),
+        h('div', { style: { fontSize: 9.8, color: MUTED, lineHeight: 1.65 } }, `当前 active ${mActive?.version ?? '—'}${mActive?.trial?.trial ? ' · TRIAL（未过门控）' : ''}${mActive?.parent ? `（parent ${mActive.parent}）` : ''}；候选 holdout 准确率 ${mActive?.metrics?.overallAcc != null ? (Number(mActive.metrics.overallAcc) * 100).toFixed(2) + '%' : '—'} / 高置信 ${mActive?.metrics?.highConfAcc != null ? (Number(mActive.metrics.highConfAcc) * 100).toFixed(2) + '%' : '—'} / 净收益均值 ${mActive?.metrics?.netMean != null ? (Number(mActive.metrics.netMean) * 100).toFixed(3) + '%' : '—'}；观察 ${md.observations ?? 0} 次 / ${md.factorCount ?? '—'} 因子；${md.status?.nextTrainAt ? '下轮训练 ' + fmtAt(md.status.nextTrainAt) : ''}。`),
         md.challengers ? h('div', { 'data-selfevo-one-challengers': 'true', style: { fontSize: 9.5, color: MUTED, lineHeight: 1.65 } }, `ONE 挑战者池 ${md.challengers.count ?? 0} 个非退化近失（≥${md.challengers.trialAfterRejects ?? 4} 连续拒绝且观察≥${md.challengers.minWatchedRounds ?? 2} 轮 → 最优试验性上线，回滚监控保护）；${md.challengers.best ? `当前最优 ${md.challengers.best.version}（score ${Number(md.challengers.best.score || 0).toFixed(3)}，观察 ${md.challengers.best.watchedRounds} 轮，差：${(md.challengers.best.reasons || []).slice(0, 2).join('；')}）` : '当前无（全空/方向塌缩等硬失败不进池，只积累非退化近失）'}；探索 ${md.exploration?.classBalance ?? '—'} / seed ${md.exploration?.seedBase ?? '—'}；硬拒/退化候选不试验。`) : null,
-        md.lastTrial ? h('div', { 'data-selfevo-one-trial': 'true', style: { fontSize: 9.5, color: WARN, lineHeight: 1.65 } }, `最近挑战者试验：${md.lastTrial.version ?? '—'} · ${md.lastTrial.reason || '—'}${md.active?.trial ? '（当前 active 为试验性上线，回滚监控跟踪中）' : ''}`) : null,
+        md.lastTrial ? h('div', { 'data-selfevo-one-trial': 'true', style: { fontSize: 9.5, color: WARN, lineHeight: 1.65 } }, `最近试验上线：${md.lastTrial.version ?? '—'} · ${md.lastTrial.reason || '—'}${md.active?.trial?.trial ? `（当前 active ${md.active.version} 为 trial；4h 观察窗内不被覆盖，到期无确认证据自动回滚 baseline）` : ''}`) : null,
         h('div', { style: { fontSize: 9.8, color: MUTED, lineHeight: 1.65 } }, '机制：30–60s 观察结构化→每约30分钟滚动留出（7天滚动：train≤d-14/val d-13..d-7/test最近6天）warm-start GPU 小步训练→验证集 Platt 校准→门控（同窗 active 对比/alwaysDown 同批 edge/反单边/时间折/regime/扣费）→过门自动落地并重启 v3 loop；失败不落地，旧 deploy 自动回滚；previousActive 可回滚。'),
         ...modelRows)
       return h('div', { 'data-selfevo-page': 'true', style: { display: 'flex', flexDirection: 'column', gap: 10 } },
@@ -17178,6 +17188,7 @@ function Panel({ t, locale }) {
         // compatibility/audit, but the operator only sees ONE.
         const oneOn = !one || one.enabled !== false
         const oneMetrics = one?.active?.metrics || {}
+        const oneTrial = one?.active?.trial?.trial === true
         const oneGate = one?.training?.lastGate || null
         const oneRounds = Array.isArray(one?.evolution) ? one.evolution.slice(-6).reverse() : []
         const oneCfg = one?.config || {}
@@ -17188,6 +17199,7 @@ function Panel({ t, locale }) {
           h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
             h('span', { style: { fontSize: 14, fontWeight: 750, color: INK } }, '◆ YUANSHI-ONE · 单一全市场持续进化模型'),
             chip('唯一模型', BRAND, true), chip('434 维 ALL', BRAND, true), chip('GPU 持续训练', WARN, true),
+            oneTrial ? chip('TRIAL 试验上线 · 未过门控', WARN, true) : null,
             chip(one?.running ? '持续进化运行中' : (one?.state === 'disabled' ? '已暂停' : '未启动'), one?.running ? DOWN : WARN, true),
             one?.pid ? h('span', { style: { fontSize: 9.5, color: MUTED } }, `pid ${one.pid}`) : null,
             h('div', { style: { marginLeft: 'auto', display: 'flex', gap: 6, flexWrap: 'wrap' } },
@@ -17199,7 +17211,7 @@ function Panel({ t, locale }) {
           h('div', { style: { fontSize: 10, color: MUTED, lineHeight: 1.6, wordBreak: 'break-word' } }, one?.note ?? '单一模型：FullMarketNetV3 ALL（434 = 全市场 v2 361 + 证据 73，含 attention / 中国术数 / 全球宏观 / 事件 / 经验 / 成交反馈）；核心设计（证据先行、风险闸门、单写者/tick、纸面优先、人工最终否决、经典策略层）保留。'),
           oneMsg ? h('div', { role: 'status', style: { fontSize: 10.5, color: oneMsg.startsWith('失败') ? UP : DOWN } }, oneMsg) : null,
           h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(128px, 1fr))', gap: 6 } },
-            [['当前模型版本', one?.modelVersion ?? '—'], ['输入维度', `${one?.modelInputDim ?? 434}（${one?.factorGroups?.length ?? 15} 组 / ${one?.factorCategories?.length ?? 10} 大类）`], ['当前 active 准确率', onePct(oneMetrics.overallAcc)], ['高置信准确率', onePct(oneMetrics.highConfAcc)], ['净收益均值', oneMetrics.netMean != null ? `${(Number(oneMetrics.netMean) * 100).toFixed(3)}%` : '—'], ['阈值', one?.active?.threshold ?? one?.threshold ?? '—'], ['观察样本', mInt ? mInt(one?.collector?.observations ?? 0) : String(one?.collector?.observations ?? 0)], ['最后采集', yxTime(one?.collector?.lastCollectAt)], ['采集因子', one?.collector?.factorCount ?? '—'], ['训练状态', one?.training?.state ?? '—'], ['最近训练', yxTime(one?.training?.lastTrainAt)], ['下次训练', yxTime(one?.training?.nextTrainAt)]].map(([k, v]) => h('div', { key: k, style: { border: `1px solid ${LINE}`, borderRadius: 7, padding: '5px 7px', display: 'flex', flexDirection: 'column', gap: 1, minWidth: 0 } },
+            [['当前模型版本', `${one?.modelVersion ?? '—'}${oneTrial ? ' · TRIAL' : ''}`], ['输入维度', `${one?.modelInputDim ?? 434}（${one?.factorGroups?.length ?? 15} 组 / ${one?.factorCategories?.length ?? 10} 大类）`], ['候选 holdout 准确率（非实盘）', onePct(oneMetrics.overallAcc)], ['高置信准确率（holdout）', onePct(oneMetrics.highConfAcc)], ['净收益均值', oneMetrics.netMean != null ? `${(Number(oneMetrics.netMean) * 100).toFixed(3)}%` : '—'], ['阈值', one?.active?.threshold ?? one?.threshold ?? '—'], ['观察样本', mInt ? mInt(one?.collector?.observations ?? 0) : String(one?.collector?.observations ?? 0)], ['最后采集', yxTime(one?.collector?.lastCollectAt)], ['采集因子', one?.collector?.factorCount ?? '—'], ['训练状态', one?.training?.state ?? '—'], ['最近训练', yxTime(one?.training?.lastTrainAt)], ['下次训练', yxTime(one?.training?.nextTrainAt)]].map(([k, v]) => h('div', { key: k, style: { border: `1px solid ${LINE}`, borderRadius: 7, padding: '5px 7px', display: 'flex', flexDirection: 'column', gap: 1, minWidth: 0 } },
               h('span', { style: { fontSize: 8.5, color: MUTED } }, k), h('span', { title: String(v), style: { fontSize: 10.5, fontWeight: 650, color: INK, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } }, v)))),
           h('div', { 'data-one-factors': 'true', style: { display: 'flex', gap: 4, flexWrap: 'wrap', alignItems: 'center' } },
             h('span', { style: { fontSize: 9.5, color: MUTED } }, `模型输入 ${one?.modelInputDim ?? 434} 维：`),
@@ -17211,15 +17223,16 @@ function Panel({ t, locale }) {
           h('div', { 'data-one-live': 'true', style: { fontSize: 9.5, color: MUTED, lineHeight: 1.6 } }, `7 天 live loop：${one?.liveLoop ? `${one.liveLoop.running ? '运行中' : '未运行'} · 模型 ${one.liveLoop.modelVersion ?? '—'} · lastTick ${yxTime(one.liveLoop.lastTickAt)}${one.liveLoop.lastError ? ' · 错误 ' + one.liveLoop.lastError : ''}` : '—'} · 采集源状态：${(one?.collector?.sources || []).map(s => `${s.id}:${s.ok ? 'ok' : 'fail'}${s.stale ? '(stale)' : ''}`).join(' · ') || '仅本地快照/宏观缓存'}`),
           h('div', { 'data-one-actions': 'true', style: { fontSize: 9.5, color: MUTED, lineHeight: 1.6 } }, `自动评估/落地：默认开启（autoPromote=${oneCfg.autoPromote !== false ? 'on' : 'off'}，autoDeploy=${oneCfg.autoDeploy !== false ? 'on' : 'off'}）· 每 ${oneCfg.trainEveryMin ?? 30} 分钟训练 · 每 ${Math.round((oneCfg.collectMs ?? 30000) / 1000)} 秒采集；候选只在隔离目录训练，过门（准确率/高置信/净收益/基线差距）才自动落地并保留回滚。`),
           one?.training?.lastError ? h('div', { style: { fontSize: 10, color: UP } }, `最近错误：${one.training.lastError}`) : null,
-          oneGate ? h('div', { 'data-one-gate': oneGate.passed ? 'passed' : 'rejected', style: { fontSize: 10, color: oneGate.passed ? DOWN : WARN, lineHeight: 1.6 } }, `最近门控：${oneGate.passed ? '通过' : '未通过'}${oneGate.reasons?.length ? ' · ' + oneGate.reasons.join('；') : ''}`) : null,
+          oneTrial ? h('div', { 'data-one-trial-state': 'true', style: { fontSize: 9.8, color: WARN, lineHeight: 1.6 } }, `当前 active ${one?.active?.version ?? '—'} 是试验上线（trial，未过门控）；自 ${yxTime(one?.active?.activatedAt)} 起观察，4h 内不会被下一次 trial 覆盖，到期仍无到期 outcomes/确认证据自动回滚到安全 baseline ${one?.active?.trial?.baseline?.version ?? one?.active?.previousActive?.version ?? '—'}。实盘只交易 ${oneCfg?.timeframe ?? '12h'} 周期；候选 holdout 指标不代表实盘表现。`) : null,
+          oneGate ? h('div', { 'data-one-gate': oneGate.passed ? 'passed' : 'rejected', style: { fontSize: 10, color: oneGate.passed ? DOWN : WARN, lineHeight: 1.6 } }, `最近候选门控：${oneGate.passed ? '通过' : '未通过'}${oneGate.reasons?.length ? ' · ' + oneGate.reasons.join('；') : ''}${oneTrial ? `（当前 active 仍为 trial ${one?.active?.version ?? ''}，此门控不是当前 active 的门控）` : ''}`) : null,
           oneRounds.length ? h('div', { 'data-one-evolution': 'true', style: { borderTop: `1px dashed ${LINE}`, paddingTop: 7, display: 'flex', flexDirection: 'column', gap: 4 } },
             h('span', { style: { fontSize: 10.5, fontWeight: 650, color: INK } }, '自动进化记录（最近）'),
             oneRounds.map((r, i) => h('div', { key: `one-round-${i}`, style: { fontSize: 9.5, color: MUTED, lineHeight: 1.55, display: 'flex', gap: 6, flexWrap: 'wrap' } },
-              h('span', { style: { color: r.accepted ? DOWN : WARN, fontWeight: 650 } }, `${r.accepted ? '已落地' : '已拒绝'}`),
+              h('span', { style: { color: r.accepted && r.gate?.passed === true && r.promotion !== 'trial' && r.trial == null ? DOWN : r.accepted ? WARN : WARN, fontWeight: 650 } }, `${r.accepted ? (r.gate?.passed === true && r.promotion !== 'trial' && r.trial == null ? '门控通过并落地' : '试验上线（未过门控）') : '已拒绝'}`),
               h('span', null, `R${r.round} ${r.versionBefore ?? '—'} → ${r.versionAfter ?? '—'}`),
               h('span', null, `acc ${onePct(r.metrics?.overallAcc)} · hc ${onePct(r.metrics?.highConfAcc)} · net ${r.metrics?.netMean != null ? (Number(r.metrics.netMean) * 100).toFixed(3) + '%' : '—'}`),
               h('span', null, yxTime(r.at)),
-              r.accepted && r.deploy ? h('span', { style: { color: r.deploy.deployed ? DOWN : WARN } }, r.deploy.deployed ? `自动落地${r.deploy.pid ? ' pid ' + r.deploy.pid : ''}` : `落地失败，已回滚 ${r.deploy.rolledBackTo ?? ''}`) : null,
+              r.accepted ? (() => { const d = r.deploy || r.trialDeploy; return d ? h('span', { style: { color: d.deployed ? (r.gate?.passed === true && r.promotion !== 'trial' ? DOWN : WARN) : WARN } }, d.deployed ? `${r.promotion === 'trial' || r.gate?.passed === false ? '试验上线' : '自动落地'}${d.pid ? ' pid ' + d.pid : ''}` : `落地失败，已回滚 ${d.rolledBackTo ?? ''}`) : null })() : null,
               !r.accepted && r.gate?.reasons?.length ? h('span', { title: r.gate.reasons.join('；') }, `· ${r.gate.reasons[0]}`) : null))) : h('div', { style: { fontSize: 9.5, color: MUTED } }, '尚无自动进化记录；首次采集/训练后这里会出现每轮结果（过门才落地）。'))
 
         body = h('div', { style: { flex: 1, minHeight: 0, overflow: 'auto', padding: 16, display: 'flex', flexDirection: 'column', gap: 14 } },

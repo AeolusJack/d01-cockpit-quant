@@ -37,17 +37,21 @@ export const CONFIG_DEFAULTS = {
   // time (or by hand). It exists to collect data, not to protect capital.
   mode: { extreme: false, extremeNote: null },
   // 'keep' | 'close'; trail moves the stop up once a position is in profit
-  exitPolicy: { onStop: 'keep', trail: { enabled: true, beAtR: 1, trailAtR: 1.6, trailR: 0.8 } },
+  exitPolicy: { onStop: 'keep', allowFlip: false, trail: { enabled: true, beAtR: 1, trailAtR: 1.6, trailR: 0.8 } },
   margin: { mode: 'isolated', leverage: 2 },      // 逐仓 by default, 2x
   // Position sizing envelope. `margin.leverage` decides the multiplier; these
   // cap how much one symbol and the whole book may occupy. The engine scales
   // the risk budget by the tape's regime before applying them.
   sizing: { maxSymbolPct: 0.2, maxGrossPct: 1.5, minNotional: 25, maintenanceMarginRate: 0.005, positionMode: 'auto', singlePositionPct: 0.15, minPositionPct: 0.05, maxPositionPct: 0.30, maxVolumeParticipationPct: 0.0005, riskPerTrade: 0.01, smallBookRiskPct: 0.05, mediumBookRiskPct: 0.02, riskHardCapMult: 2, maxLeverage: 1.5, profitLockEnabled: true, profitLockTriggerPct: 20, profitLockRatioPct: 50, manualNotionalUsd: 0, minSinglePositionPct: 0.20, minSinglePositionUsd: 25, smallBookUsd: 100 },
-  fees: { takerBps: 4, slippageBps: 2, fundingAware: true },
+  // 1.0.108: observed OKX taker fills were 5.0bps; slippage stays explicit.
+  fees: { takerBps: 5, slippageBps: 2, fundingAware: true },
   risk: {
     maxPositions: 6, maxHeatPct: 8, maxPortfolioNotionalPct: 150, maxPerMarket: 8, maxSameSide: 10, maxFactorHeatPct: 4,
-    cooldownMinutes: 20, freezeMinutes: 45, brainFreezeMinutes: 20,
-    negative: { action: 'derisk', drawdownPct: 2.5, velocityPct: 1.2, fundingApr: 120, basisBps: 45 },
+    cooldownMinutes: 20, freezeMinutes: 45, brainFreezeMinutes: 20, minLiveEquityUsd: 50,
+    // 1.0.108: default negative action is freeze-new-entries, not repeated 50%
+    // cuts (172 derisks drained winners). If derisk is explicitly chosen, the
+    // engine gates it to one action per drawdown step / session and caps it.
+    negative: { action: 'freeze', drawdownPct: 2.5, velocityPct: 1.2, fundingApr: 120, basisBps: 45, drawdownStepPct: 5, maxDeriskActions: 2, deriskCooldownMinutes: 60 },
     positive: { action: 'notify', givebackPct: 1.2, armPct: 1.5 },
   },
   // Time / pattern auxiliary playbook (advisory only; see quant/playbook.js).
@@ -65,7 +69,7 @@ export const CONFIG_DEFAULTS = {
     cryptoMaxSharePct: 70, usMaxSharePct: 70, otherMaxSharePct: 40,
   },
   // Stage/trend direction alignment (trendUp→long, trendDown→short; classicNet confirmation).
-  trendAlign: { enabled: true, minClassic: 0.08, flatNonTrend: true, stopAtrMult: 1.2, target1R: 1.5, target2R: 2.2, hedgeEnabled: true, hedgeMax: 3, hedgeRsiHigh: 68, hedgeRsiLow: 32, hedgeConviction: 0.42 },
+  trendAlign: { enabled: true, minClassic: 0.08, flatNonTrend: true, stopAtrMult: 1.5, target1R: 2.0, target2R: 3.0, hedgeEnabled: true, hedgeMax: 3, hedgeRsiHigh: 68, hedgeRsiLow: 32, hedgeConviction: 0.42 },
   // Forced-entry valve: don't wait forever; and one-sided book → small hedge leg.
   forcedEntry: { enabled: true, afterMinutes: 15, minPositions: 2, bothSides: true, sideMinPositions: 1, hedgeSizePct: 30, maxPriceUsd: 50, convictionBonus: 0.02 },
   // Rule library tuning: which built-in rules are off, and per-rule weight nudges.

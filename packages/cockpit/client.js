@@ -6111,6 +6111,7 @@ window.__ModuleLoader__.load({
         // compatibility/audit, but the operator only sees ONE.
         const oneOn = !one || one.enabled !== false
         const oneMetrics = one?.active?.metrics || {}
+        const oneTrial = one?.active?.trial?.trial === true
         const oneGate = one?.training?.lastGate || null
         const oneRounds = Array.isArray(one?.evolution) ? one.evolution.slice(-6).reverse() : []
         const oneCfg = one?.config || {}
@@ -6121,6 +6122,7 @@ window.__ModuleLoader__.load({
           h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
             h('span', { style: { fontSize: 14, fontWeight: 750, color: INK } }, '◆ YUANSHI-ONE · 单一全市场持续进化模型'),
             chip('唯一模型', BRAND, true), chip('434 维 ALL', BRAND, true), chip('GPU 持续训练', WARN, true),
+            oneTrial ? chip('TRIAL 试验上线 · 未过门控', WARN, true) : null,
             chip(one?.running ? '持续进化运行中' : (one?.state === 'disabled' ? '已暂停' : '未启动'), one?.running ? DOWN : WARN, true),
             one?.pid ? h('span', { style: { fontSize: 9.5, color: MUTED } }, `pid ${one.pid}`) : null,
             h('div', { style: { marginLeft: 'auto', display: 'flex', gap: 6, flexWrap: 'wrap' } },
@@ -6132,7 +6134,7 @@ window.__ModuleLoader__.load({
           h('div', { style: { fontSize: 10, color: MUTED, lineHeight: 1.6, wordBreak: 'break-word' } }, one?.note ?? '单一模型：FullMarketNetV3 ALL（434 = 全市场 v2 361 + 证据 73，含 attention / 中国术数 / 全球宏观 / 事件 / 经验 / 成交反馈）；核心设计（证据先行、风险闸门、单写者/tick、纸面优先、人工最终否决、经典策略层）保留。'),
           oneMsg ? h('div', { role: 'status', style: { fontSize: 10.5, color: oneMsg.startsWith('失败') ? UP : DOWN } }, oneMsg) : null,
           h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(128px, 1fr))', gap: 6 } },
-            [['当前模型版本', one?.modelVersion ?? '—'], ['输入维度', `${one?.modelInputDim ?? 434}（${one?.factorGroups?.length ?? 15} 组 / ${one?.factorCategories?.length ?? 10} 大类）`], ['当前 active 准确率', onePct(oneMetrics.overallAcc)], ['高置信准确率', onePct(oneMetrics.highConfAcc)], ['净收益均值', oneMetrics.netMean != null ? `${(Number(oneMetrics.netMean) * 100).toFixed(3)}%` : '—'], ['阈值', one?.active?.threshold ?? one?.threshold ?? '—'], ['观察样本', mInt ? mInt(one?.collector?.observations ?? 0) : String(one?.collector?.observations ?? 0)], ['最后采集', yxTime(one?.collector?.lastCollectAt)], ['采集因子', one?.collector?.factorCount ?? '—'], ['训练状态', one?.training?.state ?? '—'], ['最近训练', yxTime(one?.training?.lastTrainAt)], ['下次训练', yxTime(one?.training?.nextTrainAt)]].map(([k, v]) => h('div', { key: k, style: { border: `1px solid ${LINE}`, borderRadius: 7, padding: '5px 7px', display: 'flex', flexDirection: 'column', gap: 1, minWidth: 0 } },
+            [['当前模型版本', `${one?.modelVersion ?? '—'}${oneTrial ? ' · TRIAL' : ''}`], ['输入维度', `${one?.modelInputDim ?? 434}（${one?.factorGroups?.length ?? 15} 组 / ${one?.factorCategories?.length ?? 10} 大类）`], ['候选 holdout 准确率（非实盘）', onePct(oneMetrics.overallAcc)], ['高置信准确率（holdout）', onePct(oneMetrics.highConfAcc)], ['净收益均值', oneMetrics.netMean != null ? `${(Number(oneMetrics.netMean) * 100).toFixed(3)}%` : '—'], ['阈值', one?.active?.threshold ?? one?.threshold ?? '—'], ['观察样本', mInt ? mInt(one?.collector?.observations ?? 0) : String(one?.collector?.observations ?? 0)], ['最后采集', yxTime(one?.collector?.lastCollectAt)], ['采集因子', one?.collector?.factorCount ?? '—'], ['训练状态', one?.training?.state ?? '—'], ['最近训练', yxTime(one?.training?.lastTrainAt)], ['下次训练', yxTime(one?.training?.nextTrainAt)]].map(([k, v]) => h('div', { key: k, style: { border: `1px solid ${LINE}`, borderRadius: 7, padding: '5px 7px', display: 'flex', flexDirection: 'column', gap: 1, minWidth: 0 } },
               h('span', { style: { fontSize: 8.5, color: MUTED } }, k), h('span', { title: String(v), style: { fontSize: 10.5, fontWeight: 650, color: INK, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } }, v)))),
           h('div', { 'data-one-factors': 'true', style: { display: 'flex', gap: 4, flexWrap: 'wrap', alignItems: 'center' } },
             h('span', { style: { fontSize: 9.5, color: MUTED } }, `模型输入 ${one?.modelInputDim ?? 434} 维：`),
@@ -6144,15 +6146,16 @@ window.__ModuleLoader__.load({
           h('div', { 'data-one-live': 'true', style: { fontSize: 9.5, color: MUTED, lineHeight: 1.6 } }, `7 天 live loop：${one?.liveLoop ? `${one.liveLoop.running ? '运行中' : '未运行'} · 模型 ${one.liveLoop.modelVersion ?? '—'} · lastTick ${yxTime(one.liveLoop.lastTickAt)}${one.liveLoop.lastError ? ' · 错误 ' + one.liveLoop.lastError : ''}` : '—'} · 采集源状态：${(one?.collector?.sources || []).map(s => `${s.id}:${s.ok ? 'ok' : 'fail'}${s.stale ? '(stale)' : ''}`).join(' · ') || '仅本地快照/宏观缓存'}`),
           h('div', { 'data-one-actions': 'true', style: { fontSize: 9.5, color: MUTED, lineHeight: 1.6 } }, `自动评估/落地：默认开启（autoPromote=${oneCfg.autoPromote !== false ? 'on' : 'off'}，autoDeploy=${oneCfg.autoDeploy !== false ? 'on' : 'off'}）· 每 ${oneCfg.trainEveryMin ?? 30} 分钟训练 · 每 ${Math.round((oneCfg.collectMs ?? 30000) / 1000)} 秒采集；候选只在隔离目录训练，过门（准确率/高置信/净收益/基线差距）才自动落地并保留回滚。`),
           one?.training?.lastError ? h('div', { style: { fontSize: 10, color: UP } }, `最近错误：${one.training.lastError}`) : null,
-          oneGate ? h('div', { 'data-one-gate': oneGate.passed ? 'passed' : 'rejected', style: { fontSize: 10, color: oneGate.passed ? DOWN : WARN, lineHeight: 1.6 } }, `最近门控：${oneGate.passed ? '通过' : '未通过'}${oneGate.reasons?.length ? ' · ' + oneGate.reasons.join('；') : ''}`) : null,
+          oneTrial ? h('div', { 'data-one-trial-state': 'true', style: { fontSize: 9.8, color: WARN, lineHeight: 1.6 } }, `当前 active ${one?.active?.version ?? '—'} 是试验上线（trial，未过门控）；自 ${yxTime(one?.active?.activatedAt)} 起观察，4h 内不会被下一次 trial 覆盖，到期仍无到期 outcomes/确认证据自动回滚到安全 baseline ${one?.active?.trial?.baseline?.version ?? one?.active?.previousActive?.version ?? '—'}。实盘只交易 ${oneCfg?.timeframe ?? '12h'} 周期；候选 holdout 指标不代表实盘表现。`) : null,
+          oneGate ? h('div', { 'data-one-gate': oneGate.passed ? 'passed' : 'rejected', style: { fontSize: 10, color: oneGate.passed ? DOWN : WARN, lineHeight: 1.6 } }, `最近候选门控：${oneGate.passed ? '通过' : '未通过'}${oneGate.reasons?.length ? ' · ' + oneGate.reasons.join('；') : ''}${oneTrial ? `（当前 active 仍为 trial ${one?.active?.version ?? ''}，此门控不是当前 active 的门控）` : ''}`) : null,
           oneRounds.length ? h('div', { 'data-one-evolution': 'true', style: { borderTop: `1px dashed ${LINE}`, paddingTop: 7, display: 'flex', flexDirection: 'column', gap: 4 } },
             h('span', { style: { fontSize: 10.5, fontWeight: 650, color: INK } }, '自动进化记录（最近）'),
             oneRounds.map((r, i) => h('div', { key: `one-round-${i}`, style: { fontSize: 9.5, color: MUTED, lineHeight: 1.55, display: 'flex', gap: 6, flexWrap: 'wrap' } },
-              h('span', { style: { color: r.accepted ? DOWN : WARN, fontWeight: 650 } }, `${r.accepted ? '已落地' : '已拒绝'}`),
+              h('span', { style: { color: r.accepted && r.gate?.passed === true && r.promotion !== 'trial' && r.trial == null ? DOWN : r.accepted ? WARN : WARN, fontWeight: 650 } }, `${r.accepted ? (r.gate?.passed === true && r.promotion !== 'trial' && r.trial == null ? '门控通过并落地' : '试验上线（未过门控）') : '已拒绝'}`),
               h('span', null, `R${r.round} ${r.versionBefore ?? '—'} → ${r.versionAfter ?? '—'}`),
               h('span', null, `acc ${onePct(r.metrics?.overallAcc)} · hc ${onePct(r.metrics?.highConfAcc)} · net ${r.metrics?.netMean != null ? (Number(r.metrics.netMean) * 100).toFixed(3) + '%' : '—'}`),
               h('span', null, yxTime(r.at)),
-              r.accepted && r.deploy ? h('span', { style: { color: r.deploy.deployed ? DOWN : WARN } }, r.deploy.deployed ? `自动落地${r.deploy.pid ? ' pid ' + r.deploy.pid : ''}` : `落地失败，已回滚 ${r.deploy.rolledBackTo ?? ''}`) : null,
+              r.accepted ? (() => { const d = r.deploy || r.trialDeploy; return d ? h('span', { style: { color: d.deployed ? (r.gate?.passed === true && r.promotion !== 'trial' ? DOWN : WARN) : WARN } }, d.deployed ? `${r.promotion === 'trial' || r.gate?.passed === false ? '试验上线' : '自动落地'}${d.pid ? ' pid ' + d.pid : ''}` : `落地失败，已回滚 ${d.rolledBackTo ?? ''}`) : null })() : null,
               !r.accepted && r.gate?.reasons?.length ? h('span', { title: r.gate.reasons.join('；') }, `· ${r.gate.reasons[0]}`) : null))) : h('div', { style: { fontSize: 9.5, color: MUTED } }, '尚无自动进化记录；首次采集/训练后这里会出现每轮结果（过门才落地）。'))
 
         body = h('div', { style: { flex: 1, minHeight: 0, overflow: 'auto', padding: 16, display: 'flex', flexDirection: 'column', gap: 14 } },

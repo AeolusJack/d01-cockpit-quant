@@ -18,6 +18,7 @@ import { entryRoom } from './risk.js'
 import { PERP_DEFAULTS, sizeEntry } from './portfolio.js'
 import { profitLockTarget } from './profit-lock.js'
 import { computeTradeAttribution } from './attribution.js'
+import { fullCloseTrades, partialCloseTrades, summarizeTrades, summarizePartialTrades, tradeNet, tradeGross, tradeFees } from './trade-stats.js'
 
 const STATE_DIR = stateDir()
 const STATE_FILE = path.join(STATE_DIR, 'paper.json')
@@ -187,7 +188,7 @@ export function closePosition(state, key, position, price, reason, ts, costs, po
   // and return on entry notional. Compute BEFORE building `trade`: referencing
   // `trade.costs` inside the trade object initializer was a TDZ ReferenceError
   // (broken every close/replay); attribution now uses these local values.
-  const fullNetPnl = Number((gross - totalFees + funding).toFixed(2))
+  const fullNetPnl = Number((gross - totalFees + funding).toFixed(4))
   const tradePnlPct = Number(((pnl / (position.entry * qty || 1)) * 100).toFixed(3))
   const trade = {
     id: `${key}-${ts}`,
@@ -197,19 +198,19 @@ export function closePosition(state, key, position, price, reason, ts, costs, po
     entry: position.entry,
     exit: price,
     qty: Number(qty.toFixed(8)),
-    pnl: Number(pnl.toFixed(2)),
+    pnl: Number(pnl.toFixed(4)),
     pnlPct: tradePnlPct,
-    fee: Number(exitCost.toFixed(2)),
-    funding: Number(funding.toFixed(2)),
+    fee: Number(exitCost.toFixed(4)),
+    funding: Number(funding.toFixed(4)),
     costs: {
       feeKind: 'inferred', slippageKind: 'inferred', fundingKind: position.fundingEstimated ? 'inferred' : 'unknown',
-      entryFee: Number(entryFee.toFixed(2)),
-      exitFee: Number(exitFee.toFixed(2)),
-      entrySlippage: Number(entrySlippage.toFixed(2)),
-      exitSlippage: Number(exitSlippage.toFixed(2)),
-      funding: Number(funding.toFixed(2)),
-      totalFees: Number(totalFees.toFixed(2)),
-      totalCost: Number((totalFees - funding).toFixed(2)),
+      entryFee: Number(entryFee.toFixed(4)),
+      exitFee: Number(exitFee.toFixed(4)),
+      entrySlippage: Number(entrySlippage.toFixed(4)),
+      exitSlippage: Number(exitSlippage.toFixed(4)),
+      funding: Number(funding.toFixed(4)),
+      totalFees: Number(totalFees.toFixed(4)),
+      totalCost: Number((totalFees - funding).toFixed(4)),
       netPnL: fullNetPnl,
     },
     reason,
@@ -217,7 +218,7 @@ export function closePosition(state, key, position, price, reason, ts, costs, po
     conviction: position.conviction,
     planId: position.planId ?? null, decisionId: position.decisionId ?? null,
     strategyIds: position.strategyIds ?? [],
-    notional: Number(entryNotional.toFixed(2)),
+    notional: Number(entryNotional.toFixed(4)),
     contributions: Array.isArray(position.contributions) ? position.contributions : [],
     ensemble: position.ensemble ?? null,
     attribution: computeTradeAttribution({
@@ -275,7 +276,7 @@ function canExecute(update, buy, entry) {
  * One engine tick.
  * updates: [{ key, label, price, high, low, atr, regime, conviction, direction }]
  */
-export function step(state, updates, { threshold = PAPER_DEFAULTS.threshold, ts = Date.now(), fees = null, fundingAware = undefined, trail = null, sizing = null, blockOpen = null, blockAll = false, proposals = null } = {}) {
+export function step(state, updates, { threshold = PAPER_DEFAULTS.threshold, ts = Date.now(), fees = null, fundingAware = undefined, trail = null, sizing = null, blockOpen = null, blockAll = false, proposals = null, allowFlip = false } = {}) {
   const costs = costOf({ fees })
   const useFunding = fundingAware ?? costs.fundingAware
   // Trailing stop is opt-out: once a position is up `beAtR` risk units the stop
@@ -391,7 +392,7 @@ export function step(state, updates, { threshold = PAPER_DEFAULTS.threshold, ts 
         // still wins when both happen inside the same bar.
         exit = update.price
         reason = update.closeReason ?? 'model-flat'
-      } else if (update.direction && update.direction !== position.side && update.conviction >= threshold) {
+      } else if (allowFlip && update.direction && update.direction !== position.side && update.conviction >= threshold) {
         exit = update.price
         reason = 'flip'
       }
@@ -560,16 +561,16 @@ function sharpe(curve) {
 
 export function summarise(state, marks = {}) {
   const startEquity = Number(state.startEquity ?? PAPER_DEFAULTS.startEquity) || PAPER_DEFAULTS.startEquity
-  const trades = state.trades
-  const wins = trades.filter(trade => trade.pnl > 0)
-  const losses = trades.filter(trade => trade.pnl <= 0)
-  const grossWin = wins.reduce((sum, trade) => sum + trade.pnl, 0)
-  const grossLoss = Math.abs(losses.reduce((sum, trade) => sum + trade.pnl, 0))
-  const openPositions = Object.values(state.positions).map(position => ({
+  const allTrades = Array.isArray(state.trades) ? state.trades : []
+  const trades = fullCloseTrades(allTrades)
+  const partialTrades = partialCloseTrades(allTrades)
+  const stats = summarizeTrades(trades)
+  const partialStats = summarizePartialTrades(allTrades)
+  const openPositions = Object.values(state.positions ?? {}).map(position => ({
     ...position,
     lastPrice: marks[position.key] ?? position.lastPrice ?? position.entry,
     unrealised: Number((((marks[position.key] ?? position.lastPrice ?? position.entry) - position.entry) * position.qty
-      * (position.side === 'long' ? 1 : -1) + (position.accruedFunding ?? 0)).toFixed(2)),
+      * (position.side === 'long' ? 1 : -1) + (position.accruedFunding ?? 0)).toFixed(4)),
   }))
   const openPnl = openPositions.reduce((sum, position) => sum + position.unrealised, 0)
   const equity = state.equity + openPnl
@@ -583,60 +584,63 @@ export function summarise(state, marks = {}) {
   for (const trade of trades) {
     const bucket = byInstrument[trade.key] ?? { trades: 0, pnl: 0, wins: 0 }
     bucket.trades += 1
-    bucket.pnl = Number((bucket.pnl + trade.pnl).toFixed(2))
-    if (trade.pnl > 0) bucket.wins += 1
+    bucket.pnl = Number((bucket.pnl + tradeNet(trade)).toFixed(4))
+    if (tradeNet(trade) > 0) bucket.wins += 1
     byInstrument[trade.key] = bucket
   }
-  // Aggregate the additive round-trip cost breakdown recorded on each trade.
-  // Older trades (before the costs field existed) fall back to their raw fields.
-  let totalFees = 0
-  let totalSlippage = 0
-  let totalFunding = 0
-  let grossPnL = 0
-  let turnover = 0
-  for (const trade of trades) {
-    const sign = trade.side === 'long' ? 1 : -1
-    grossPnL += (trade.exit - trade.entry) * trade.qty * sign
+  // Costs/turnover cover ALL closes (partial closes are real cash flows), while
+  // win rate / profit factor / expectancy cover full round trips only.
+  let totalFees = 0, totalSlippage = 0, totalFunding = 0, grossPnL = 0, turnover = 0
+  for (const trade of allTrades) {
+    grossPnL += tradeGross(trade)
     turnover += Math.abs(trade.entry * trade.qty) + Math.abs(trade.exit * trade.qty)
     if (trade.costs) {
-      totalFees += trade.costs.totalFees
-      totalSlippage += trade.costs.entrySlippage + trade.costs.exitSlippage
-      totalFunding += trade.costs.funding
+      totalFees += Number(trade.costs.totalFees ?? 0)
+      totalSlippage += Number(trade.costs.entrySlippage ?? 0) + Number(trade.costs.exitSlippage ?? 0)
+      totalFunding += Number(trade.costs.funding ?? 0)
     } else {
       totalFees += Number(trade.fee ?? 0)
       totalFunding += Number(trade.funding ?? 0)
     }
   }
   return {
-    equity: Number(equity.toFixed(2)),
-    cash: Number(state.equity.toFixed(2)),
+    equity: Number(equity.toFixed(4)),
+    cash: Number(state.equity.toFixed(4)),
     startEquity,
-    pnl: Number((equity - startEquity).toFixed(2)),
+    pnl: Number((equity - startEquity).toFixed(4)),
     pnlPct: Number((((equity / startEquity) - 1) * 100).toFixed(2)),
-    openPnl: Number(openPnl.toFixed(2)),
-    trades: trades.length,
-    wins: wins.length,
-    losses: losses.length,
-    winRate: trades.length ? Number(((wins.length / trades.length) * 100).toFixed(1)) : null,
-    avgWin: wins.length ? Number((grossWin / wins.length).toFixed(2)) : null,
-    avgLoss: losses.length ? Number((grossLoss / losses.length).toFixed(2)) : null,
-    profitFactor: grossLoss > 0 ? Number((grossWin / grossLoss).toFixed(2)) : null,
-    expectancy: trades.length ? Number(((grossWin - grossLoss) / trades.length).toFixed(2)) : null,
+    openPnl: Number(openPnl.toFixed(4)),
+    trades: stats.n,
+    fullTrades: stats.n,
+    wins: stats.wins,
+    losses: stats.losses,
+    breakeven: stats.breakeven,
+    winRate: stats.winRate,
+    avgWin: stats.avgWin,
+    avgLoss: stats.avgLoss,
+    profitFactor: stats.profitFactor,
+    expectancy: stats.expectancy,
+    partialCloses: partialTrades.length,
+    partialPnl: partialStats.net,
+    partialWins: partialStats.wins,
+    partialLosses: partialStats.losses,
+    statsBasis: 'full-round-trips-only; risk-derisk/risk-lock are reported separately as partialCloses',
     maxDrawdownPct: Number((maxDrawdown * 100).toFixed(2)),
     sharpe: sharpe(state.curve),
     openPositions,
     byInstrument,
-    costs: trades.length ? {
-      grossPnL: Number(grossPnL.toFixed(2)),
-      totalFees: Number(totalFees.toFixed(2)),
-      totalSlippage: Number(totalSlippage.toFixed(2)),
-      totalFunding: Number(totalFunding.toFixed(2)),
-      totalCost: Number((totalFees - totalFunding).toFixed(2)),
-      netPnL: Number((grossPnL - totalFees + totalFunding).toFixed(2)),
+    costs: allTrades.length ? {
+      grossPnL: Number(grossPnL.toFixed(4)),
+      totalFees: Number(totalFees.toFixed(4)),
+      totalSlippage: Number(totalSlippage.toFixed(4)),
+      totalFunding: Number(totalFunding.toFixed(4)),
+      totalCost: Number((totalFees - totalFunding).toFixed(4)),
+      netPnL: Number((grossPnL - totalFees + totalFunding).toFixed(4)),
       turnover: Number(turnover.toFixed(2)),
       costRatioPct: turnover > 0 ? Number(((totalFees / turnover) * 100).toFixed(2)) : null,
     } : null,
     curve: state.curve.slice(-240),
     recentTrades: trades.slice(-12).reverse(),
+    recentPartialTrades: partialTrades.slice(-6).reverse(),
   }
 }

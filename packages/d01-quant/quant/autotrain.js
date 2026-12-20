@@ -12,6 +12,7 @@ import { dirname, join } from 'node:path'
 import { addNote } from './notes.js'
 import { pushMessage } from './messages.js'
 import { evolveFromJournal } from './world/strategy-evolve.js'
+import { tradeNet, isPartialClose } from './trade-stats.js'
 import { computeTradeAttribution } from './attribution.js'
 
 const FILE = join(process.env.D01_STATE_DIR ?? join(homedir(), '.dsh', 'd01-quant', 'state'), 'autotrain.json')
@@ -196,7 +197,7 @@ export function resetAutotrainCapital(capital, { now = Date.now(), source = 'cus
 }
 
 /** 收盘后调用：按本轮结果小步调整风险；达标/超回撤时停手并留痕。 */
-export function recordAutotrain({ equity, closed = [], trades = [], openPositions = [], source = 'paper' } = {}) {
+export function recordAutotrain({ equity, closed = [], trades = [], openPositions = [], source = 'paper', adjustRisk = true } = {}) {
   const state = load()
   if (!state.enabled) return { ...state, progress: progressOf(state, equity) }
   state.openPositions = (Array.isArray(openPositions) ? openPositions : []).map(position => ({
@@ -219,6 +220,11 @@ export function recordAutotrain({ equity, closed = [], trades = [], openPosition
     source: position.source ?? 'paper',
   }))
   for (const trade of (Array.isArray(closed) ? closed : [])) {
+    // 1.0.108: dual live-track calls only mirror equity/open positions; never
+    // append live cents to the paper training journal or learn from them.
+    if (!adjustRisk) break
+    if (isPartialClose(trade)) continue
+    const prevLen = state.journal?.length ?? 0
     state.journal = [...(state.journal ?? []), {
       at: trade.closedAt ?? new Date().toISOString(),
       key: trade.key ?? null,
@@ -227,7 +233,7 @@ export function recordAutotrain({ equity, closed = [], trades = [], openPosition
       entry: num(trade.entry),
       exit: num(trade.exit),
       qty: num(trade.qty),
-      pnl: num(trade.costs?.netPnL ?? trade.netPnL ?? trade.pnl),
+      pnl: num(tradeNet(trade)),
       pnlPct: num(trade.pnlPct),
       reason: trade.reason ?? null,
       regime: trade.regime ?? null,
@@ -242,15 +248,25 @@ export function recordAutotrain({ equity, closed = [], trades = [], openPosition
       openedAt: trade.openedAt ?? null,
       source: trade.source ?? source,
     }].slice(-200)
+    // 1.0.108: when the 200-row ring drops old rows, shift journalOffset by the
+    // same amount. Without this, "current training run" silently dropped the
+    // first 32 rows of the ring (wrong trades/realizedPnl/progress).
+    const dropped = Math.max(0, prevLen + 1 - 200)
+    if (dropped) state.journalOffset = Math.max(0, num(state.journalOffset, 0) - dropped)
   }
   state.peakEquity = Math.max(num(state.peakEquity, equity), num(equity))
   const progress = progressOf(state, equity)
   // result.events carries `pnl` (and costs.netPnL); older code only read
   // `netPnL`, which made every adjustment report "本轮净盈亏 0.00".
-  const closedTrades = (Array.isArray(closed) ? closed : []).filter(event => event && (event.exit != null || event.closedAt))
-  const pnl = closedTrades.reduce((sum, trade) => sum + num(trade.costs?.netPnL ?? trade.netPnL ?? trade.pnl), 0)
+  const closedTrades = (Array.isArray(closed) ? closed : []).filter(event => event && !isPartialClose(event) && (event.exit != null || event.closedAt))
+  const pnl = closedTrades.reduce((sum, trade) => sum + num(tradeNet(trade)), 0)
   if (closedTrades.length) { try { state.strategyEvolution = evolveFromJournal({ journal: state.journal }) } catch { /* profile is best effort */ } }
   if (!closedTrades.length && !['running', 'defensive'].includes(state.status)) { save(state); return { ...state, progress } }
+  // 1.0.108: in dual mode the live-track call only mirrors journal/open
+  // positions/peak for display. It must NEVER run drawdown risk-scaling,
+  // target/status transitions or strategy evolution from live cents; only the
+  // paper shadow call (adjustRisk=true) owns those decisions.
+  if (!adjustRisk) { save(state); return { ...state, progress } }
 
   if (progress.drawdownPct >= state.maxDrawdownPct) {
     state.riskScale = clamp((state.riskScale ?? 1) * 0.7, 0.4, 1.5)
@@ -273,14 +289,17 @@ export function recordAutotrain({ equity, closed = [], trades = [], openPosition
     return { ...state, progress: progressOf(state, equity) }
   }
 
-  // 小步调参：盈利加一点，亏损减一点；每 10 笔最多调一次。
-  if (closedTrades.length) {
+  // 小步调参：盈利加一点，亏损减一点；每 6h 且该窗口至少 8 笔完整回合才调。
+  // A single live/shadow trade (<0.01U in the old journal) must not move risk.
+  if (closedTrades.length && adjustRisk) {
     const last = state.lastAdjustAt ? Date.parse(state.lastAdjustAt) : 0
-    if (Date.now() - last > 6 * 60 * 60 * 1000) {
-      const winning = pnl > 0
+    const windowTrades = (state.journal ?? []).filter(item => Date.parse(item.at ?? 0) > last)
+    const windowPnl = windowTrades.reduce((sum, item) => sum + Number(item.pnl ?? 0), 0)
+    if (Date.now() - last > 6 * 60 * 60 * 1000 && windowTrades.length >= 8) {
+      const winning = windowPnl > 0
       state.riskScale = clamp((state.riskScale ?? 1) * (winning ? 1.05 : 0.92), 0.5, 1.3)
       state.lastAdjustAt = new Date().toISOString()
-      log(state, winning ? 'raise_risk' : 'cut_risk', `本轮净盈亏 ${pnl.toFixed(2)}`, { pnl, trades: closedTrades.length })
+      log(state, winning ? 'raise_risk' : 'cut_risk', `本窗口 ${windowTrades.length} 笔净盈亏 ${windowPnl.toFixed(2)}（仅 paper shadow 训练账本）`, { pnl: Number(windowPnl.toFixed(4)), trades: windowTrades.length })
       save(state)
     }
   }
