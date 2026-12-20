@@ -130,8 +130,40 @@ export function selfEvolutionView({ stateRoot, now = Date.now() } = {}) {
   const weights = self.weights || { classicWeight: 0.60, modelWeight: 0.40 }
   const candsOrdered = [...cands].sort((a, b) => { if ((a.status === 'champion') !== (b.status === 'champion')) return a.status === 'champion' ? -1 : 1; return String(b.createdAt ?? '').localeCompare(String(a.createdAt ?? '')) })
   const classicRecent = candsOrdered.slice(0, 8).map(c => ({ id: c.id, at: c.promotedAt ?? c.createdAt, status: c.status, ...candidateText(c, now) }))
-  const clsCounts = { total: cands.length, waiting: 0, eligible: 0, promoted: 0, rejected: 0, superseded: 0, other: 0 }
-  for (const c of cands) { if (c.status === 'candidate') clsCounts.waiting += 1; else if (c.status === 'eligible') clsCounts.eligible += 1; else if (c.status === 'champion') clsCounts.promoted += 1; else if (c.status === 'insufficient') clsCounts.rejected += 1; else if (c.status === 'superseded') clsCounts.superseded += 1; else clsCounts.other += 1 }
+  const clsCounts = { total: cands.length, waiting: 0, eligible: 0, promoted: 0, rejected: 0, insufficient: 0, robustnessRejected: 0, rolledBack: 0, superseded: 0, other: 0 }
+  for (const c of cands) {
+    if (c.status === 'candidate') clsCounts.waiting += 1
+    else if (c.status === 'eligible') clsCounts.eligible += 1
+    else if (c.status === 'champion') clsCounts.promoted += 1
+    else if (c.status === 'rejected') { clsCounts.robustnessRejected += 1; clsCounts.rejected += 1 }
+    else if (c.status === 'insufficient') { clsCounts.insufficient += 1; clsCounts.rejected += 1 }
+    else if (c.status === 'superseded') clsCounts.superseded += 1
+    else if (c.status === 'rolled_back') clsCounts.rolledBack += 1
+    else clsCounts.other += 1
+  }
+  // 1.0.105 transparency: Settings shows the ACTIVE weights; candidates may
+  // propose different weights but only take effect after 4h forward validation
+  // + 12-window robustness audit. Expose both sides plus the last rejection.
+  const stateCfg = readJson(join(p.stateRoot, 'state', 'config.json'), {}) || {}
+  const activeWeights = stateCfg.strategies?.weights ?? null
+  const activeTuning = stateCfg.strategies?.tuning ?? null
+  const pendingCandidates = cands.filter(c => c.status === 'candidate').sort((a, b) => String(b.createdAt ?? '').localeCompare(String(a.createdAt ?? '')))
+  const latestPending = pendingCandidates[0] ? {
+    id: pendingCandidates[0].id, createdAt: pendingCandidates[0].createdAt ?? null, sample: pendingCandidates[0].sample ?? null,
+    changes: pendingCandidates[0].changes ?? [], tuningChanges: pendingCandidates[0].tuningChanges ?? [],
+    tuning: pendingCandidates[0].tuning ?? null, parentTuning: pendingCandidates[0].parent?.tuning ?? null,
+    status: pendingCandidates[0].status,
+  } : null
+  const lastRejectedCandidate = cands.filter(c => c.status === 'rejected' && c.robustness).sort((a, b) => String(b.robustness?.auditedAt ?? b.createdAt ?? '').localeCompare(String(a.robustness?.auditedAt ?? a.createdAt ?? '')))[0]
+  const lastRejected = lastRejectedCandidate ? {
+    id: lastRejectedCandidate.id, at: lastRejectedCandidate.robustness?.auditedAt ?? lastRejectedCandidate.createdAt ?? null,
+    reasons: (lastRejectedCandidate.robustness?.reasons ?? []).slice(0, 4),
+    meanNetDiff: lastRejectedCandidate.robustness?.meanNetDiff ?? null,
+    wins: lastRejectedCandidate.robustness?.wins ?? null, losses: lastRejectedCandidate.robustness?.losses ?? null,
+    passRate: lastRejectedCandidate.robustness?.passRate ?? null, permutationP: lastRejectedCandidate.robustness?.permutationP ?? null,
+    bh05: lastRejectedCandidate.robustness?.bh05 ?? null, masterM: lastRejectedCandidate.robustness?.masterM ?? null,
+    changes: lastRejectedCandidate.changes ?? [],
+  } : null
   const modelRecent = rounds.slice(-8).reverse().map(r => {
     const m = r.metrics || {}
     const gate = r.gate || {}
@@ -183,7 +215,7 @@ export function selfEvolutionView({ stateRoot, now = Date.now() } = {}) {
       adaptive: '权重自学习：经典胜率/ONE准确率各算 edge；目标权重=0.5+1.5×(经典edge−模型edge)，向0.5收缩35%，0.35–0.65 硬边界；步幅=0.10×样本广度×(1−0.4×近期拒绝率)，0.03–0.25；平滑后写入 self-evolve.json，引擎每 tick 读取。',
       note: '权重学习是“如何学习”的元控制：样本少/近期失败多时自动缩小步幅并回归均衡，避免单边极端或过拟合；旧 active 与经典旧权重均可回滚。',
     },
-    classic: { counts: clsCounts, recent: classicRecent, note: evo.note ?? '', at: evo.at ?? null, errors: (evo.errors || []).slice(-3), windowHours: evaluationPolicy.hours, minTrades: evaluationPolicy.minTrades, waiting: evo.waiting ?? clsCounts.waiting, metaStepScale: cands[0]?.meta?.stepScale ?? null, journalTrades: journal.length, autotrain: { status: autotrain.status ?? null, riskScale: autotrain.riskScale ?? null, lastAt: autotrain.lastDecision?.at ?? null, lastAction: autotrain.lastDecision?.action ?? null, lastReason: autotrain.lastDecision?.reason ?? null } },
+    classic: { counts: clsCounts, recent: classicRecent, note: evo.note ?? '', at: evo.at ?? null, errors: (evo.errors || []).slice(-3), windowHours: evaluationPolicy.hours, minTrades: evaluationPolicy.minTrades, waiting: evo.waiting ?? clsCounts.waiting, metaStepScale: cands[0]?.meta?.stepScale ?? null, activeWeights, activeTuning, latestPending, lastRejected, rolledBackCount: clsCounts.rolledBack, journalTrades: journal.length, autotrain: { status: autotrain.status ?? null, riskScale: autotrain.riskScale ?? null, lastAt: autotrain.lastDecision?.at ?? null, lastAction: autotrain.lastDecision?.action ?? null, lastReason: autotrain.lastDecision?.reason ?? null } },
     model: { counts: modelCounts, recent: modelRecent, active: oneActive ? { version: oneActive.version, parent: oneActive.parent ?? null, initial: Boolean(oneActive.initial), metrics: oneActive.metrics || {}, previous: oneActive.previousActive ? { version: oneActive.previousActive.version, metrics: oneActive.previousActive.metrics || null } : null } : null, status: { state: oneStatus.state ?? null, training: oneStatus.training ?? null, rounds: oneStatus.rounds ?? 0, lastTrainAt: oneStatus.lastTrainAt ?? null, nextTrainAt: oneStatus.nextTrainAt ?? null, lastGate: oneStatus.lastGate ?? null, lastError: oneStatus.lastError ?? null }, observations: collector.observations ?? 0, factorCount: collector.factorCount ?? null, lastCollectAt: collector.lastCollectAt ?? null },
     recent, olderCount, timelineCount: cands.length + rounds.length + (Array.isArray(self.history) ? self.history.length : 0),
     rollback: rollback ? { at: rollback.at ?? null, classic: rollback.classic ?? null, one: rollback.one ?? null, history: rbHistory } : null,

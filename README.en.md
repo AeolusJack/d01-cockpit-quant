@@ -1,3 +1,10 @@
+# 1.0.105
+
+- **经典策略权重为何一直 1.6**：自动晋级 0（60 候选：等待 11 / 样本不足 40 / 稳健性拒绝 6 / 回滚 1 / 归并 2）；唯一一次是 12-19 12:17Z 人工晋级 cand_b382…，只改 tuning 1.35/2.1→1.23/1.91、权重仍 1.6，16:34Z 因回撤 7.24%≥6% 自动回滚。候选其实改过权重（33 种；最新 pending：trend→1.662、capital→1.538、shock→1.647、breakout→1.538、event→1.591；tuning→1.22/1.89），但 6 个到稳健性阶段全失败（均值差 −102~+16U/窗口；胜 3–5/12；通过率 8–25%；p 0.43–0.85；BH 0，m=73）。不放宽门槛。
+- **本版透明化**：自进化页经典卡新增 生效权重（Settings 所见）/ 待验证候选拟改权重（只是提案）/ 最近稳健性拒绝原因；统计拆分 稳健性拒绝6 / 样本不足40 / 历史回滚1；修旧文案 0.65–1.8 / 样本<2。`selfEvolutionView().classic` 增 activeWeights、activeTuning、latestPending、lastRejected、rolledBackCount。未改权重公式/前瞻/稳健性门控。
+- 全量 JS 762/761/1(skip)/0；新增 classic-transparency-105 2 项。资产 exe 116,294,004 / SHA-256 5EC8A602F2D75431F68523B7566648FD7B395C1D6B184DCC6B0034735E3D5546；blockmap 121,962；桌面/下载 1.0.105；详见 RELEASE-NOTES-v1.0.105.md。
+
+
 # 1.0.104
 
 - **进化/经验全自动，无需人工确认**：经验机械正反检验通过 → 自动晋级 validated（`auto-evolve`）并进入 memory_core；反向 → 自动 falsified；无差异 → expired；样本不足 → 重试，陈旧/不可回测自动清理。新增 15 分钟 `autoEvolveExperiences`、6h 窗口 `autoMetaPropose`、自动复盘 distill；UI 移除“人工确认晋级”，保留事后“标争议/证伪/归档”否决；`POST /memory/auto-evolve` 可立即触发。经典/ONE/自进化权重/新闻/政策剧本自动；仅实盘切换/强平与原始数据审计修正保留人工安全边界。
