@@ -108,11 +108,13 @@ export function evolveFromJournal({ journal = [], context = {} } = {}) {
   // Legacy rows without contributions keep the old aggregate fallback.
   const contribSummary = summarizeContributionAttribution(rows)
   const useContrib = contribSummary.rowsWithContrib >= 3 && contribSummary.totalObservations >= 6
-  // 3 real contribution trades have only 1-3 observations per strategy; 5 made
-  // the first real attribution candidate leave every weight untouched. Use 2
-  // as the minimum for a bounded, confidence-scaled step (n/20) and never for
-  // promotion (4h validation + 12-window robustness audit still gate it).
-  const MIN_CONTRIB_SAMPLE = 2
+  // 1.0.106 candidate-quality fix: 2 samples per strategy produced mostly noise
+  // candidates (e.g. `event` n=3/aligned 0% still moved; `trend` aligned 36.7%
+  // was raised because it lost less than average). Require n>=10; raise a
+  // strategy only when its contribution direction agrees with outcomes
+  // (alignedRate>=0.5) and relativeReturn>0; cut when it loses or disagrees;
+  // change at most one strongest up + one strongest down per candidate.
+  const MIN_CONTRIB_SAMPLE = 10
   let attributionMeta = { basis: 'legacy_strategyIds_fallback', rowsWithContributions: contribSummary.rowsWithContrib, totalContributions: contribSummary.totalObservations }
   if (useContrib) {
     attributionMeta = {
@@ -122,22 +124,34 @@ export function evolveFromJournal({ journal = [], context = {} } = {}) {
       overallAvgAlignedReturn: contribSummary.overallAvgAlignedReturn,
       minSamplePerStrategy: MIN_CONTRIB_SAMPLE,
       strategies: contribSummary.strategies,
-      note: '真实贡献归因：每策略方向 × 成交方向 × 实现净收益/名义；与全策略平均对齐收益比较后做差异化小步权重调整；样本<2的策略本轮不动；样本越小步幅越小（confidence=n/20）。',
+      note: '真实贡献归因：每策略方向 × 成交方向 × 实现净收益/名义；样本<10 不动；仅 alignedRate≥50% 且 relativeReturn>0 才上调，亏损/方向错配则下调；每次最多 1 个上调 + 1 个下调（按 |relativeReturn|×√n×对齐率强度选最强）；样本越小步幅越小（confidence=n/20）。',
     }
+    const adjustments = []
     for (const [id, s] of Object.entries(contribSummary.strategies)) {
       if (!isClassicStrategy(id) || s.n < MIN_CONTRIB_SAMPLE) continue
       const rel = Number(s.relativeReturn) || 0
+      const alignedRate = Number(s.alignedRate) || 0
+      let dir = 0
+      if (rel > 0 && alignedRate >= 0.5) dir = 1
+      else if (rel < 0 || alignedRate < 0.45) dir = -1
+      if (!dir) continue
       const confidence = Math.min(1, s.n / 20)
-      const raw = clamp(rel > 0 ? 0.06 : rel < 0 ? -0.06 : 0, -0.08, 0.08) * confidence * stepScale
+      const strength = Math.abs(rel) * Math.sqrt(s.n) * Math.max(0.25, alignedRate)
+      adjustments.push({ id, s, rel, alignedRate, confidence, dir, strength })
+    }
+    const ups = adjustments.filter(a => a.dir > 0).sort((a, b) => b.strength - a.strength).slice(0, 1)
+    const downs = adjustments.filter(a => a.dir < 0).sort((a, b) => b.strength - a.strength).slice(0, 1)
+    for (const a of [...ups, ...downs]) {
+      const raw = clamp(a.dir > 0 ? 0.06 : -0.06, -0.08, 0.08) * a.confidence * stepScale
       if (!raw) continue
-      const before = num(weights[id], 1)
+      const before = num(weights[a.id], 1)
       const after = Number(clamp(before * (1 + raw), 0.65, 1.8).toFixed(3))
       if (after !== before) {
-        weights[id] = after
-        changes.push({ id, before, after, basis: 'contribution_direction_vs_realized_pnl', samples: s.n, aligned: s.aligned, alignedRate: s.alignedRate, avgAlignedReturn: s.avgAlignedReturn, relativeReturn: s.relativeReturn })
+        weights[a.id] = after
+        changes.push({ id: a.id, before, after, basis: 'contribution_direction_vs_realized_pnl', samples: a.s.n, aligned: a.s.aligned, alignedRate: a.s.alignedRate, avgAlignedReturn: a.s.avgAlignedReturn, relativeReturn: a.s.relativeReturn, selection: a.dir > 0 ? 'strongest-aligned-up' : 'strongest-disagreement-down' })
       }
     }
-    meta.reason += ` 真实贡献归因 ${contribSummary.rowsWithContrib} 笔 / ${contribSummary.totalObservations} 条策略贡献，按“贡献方向与实现盈亏一致”计算相对表现；样本<${MIN_CONTRIB_SAMPLE} 的策略本轮不调。`
+    meta.reason += ` 真实贡献归因 ${contribSummary.rowsWithContrib} 笔 / ${contribSummary.totalObservations} 条策略贡献：样本≥${MIN_CONTRIB_SAMPLE}、alignedRate≥50% 且相对收益为正才上调；亏损/错配下调；每轮最多 1 上调 + 1 下调（按证据强度选最强）。`
   } else {
     // Legacy fallback (trades before contributions existed): only strategies
     // explicitly listed in strategyIds, min 20 samples, aggregate PnL direction.
@@ -193,6 +207,16 @@ export function evolveFromJournal({ journal = [], context = {} } = {}) {
     // duplicate candidates/validation calls with a new id just because journal grew.
     return { ...load(), candidate: newest, skipped: 'duplicate-params' }
   }
+  // 1.0.106: at most one live candidate every 6h. With the longer 12h
+  // validation window, otherwise a new candidate on every closed batch
+  // flooded the queue (40 of 60 candidates ended "insufficient" without ever
+  // getting a fair sample). Existing active candidate is returned so callers
+  // stay idempotent.
+  const CANDIDATE_MIN_GAP_MS = 6 * 3600000
+  const recentActive = priorCandidates.find(c => ['candidate', 'eligible'].includes(c.status))
+  if (recentActive && Date.now() - Date.parse(recentActive.createdAt ?? 0) < CANDIDATE_MIN_GAP_MS) {
+    return { ...load(), candidate: recentActive, skipped: 'candidate-cooldown-6h' }
+  }
   const candidate = {
     id,
     createdAt: new Date().toISOString(),
@@ -217,7 +241,7 @@ export function evolveFromJournal({ journal = [], context = {} } = {}) {
       dollarRisk: context.dollarRisk ?? null,
     },
     tuningChanges,
-    reason: `候选由最近 ${rows.length} 笔已平仓交易归因生成；${meta.reason} 拟对 ${changes.length} 个策略权重、${tuningChanges.length} 个 tuning 参数做小幅调整（权重单次≤±8%、范围0.65–1.8；tuning≤±10%、硬界）；进入 5m六标的篮子4h独立前瞻窗口，过门自动晋级，失败保留旧权重。`,
+    reason: `候选由最近 ${rows.length} 笔已平仓交易归因生成；${meta.reason} 拟对 ${changes.length} 个策略权重、${tuningChanges.length} 个 tuning 参数做小幅调整（权重单次≤±8%、范围0.65–1.8；tuning≤±10%、硬界；最多 1 上调+1 下调）；进入 5m六标的篮子12h独立前瞻窗口（≥12 笔），过门自动晋级，失败保留旧权重。`,
   }
   saveCandidates([candidate, ...loadCandidates()])
 

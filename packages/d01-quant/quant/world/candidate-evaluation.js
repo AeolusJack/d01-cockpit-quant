@@ -13,23 +13,28 @@ import { summarizeContributionAttribution } from '../attribution.js'
 //    BTCUSDT produced ZERO classic trades → every candidate was rejected for
 //    "not enough trades", and the 8 strategy weights mostly moved together, so
 //    there was no behavioural difference to measure anyway.
-//  - v3 (this file): a liquid 6-symbol basket, 5-minute bars, 150-bar warmup,
+//  - v3: a liquid 6-symbol basket, 5-minute bars, 150-bar warmup,
 //    48-bar (4h) forward window; aggregate trades/net/stress/drawdown. The same
 //    frozen costs/risk/venue are used for parent and challenger. A candidate
 //    must improve net vs parent, improve the stressed replay vs the parent's
 //    stressed replay, keep drawdown ≤ parent's, and trade at least minTrades.
 //    No absolute "must be profitable" is required (the recent regime can be
 //    losing for everyone); the comparison is relative to the frozen parent.
+//  - v4 (1.0.106): 4h/5 trades was too thin to separate skill from noise
+//    (~9-11 validation trades; 6/6 audited candidates later failed pre-window
+//    robustness; 40/60 never reached min trades). Validation is now 144 bars /
+//    12h with minTrades 12. Robustness audit keeps its 12×4h pre-validation
+//    windows (decoupled from validation length) so history stays comparable.
 export const evaluationPolicy = Object.freeze({
-  version: 'forward-5m-basket-4h-v3',
+  version: 'forward-5m-basket-12h-v4',
   keys: ['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT', 'DOGEUSDT'],
   key: 'BTCUSDT',
   interval: '5m',
   barMs: 5 * 60 * 1000,
   warmup: 150,
-  forwardBars: 48,
-  hours: 4,
-  minTrades: 5,
+  forwardBars: 144,
+  hours: 12,
+  minTrades: 12,
 })
 
 /** First 5m boundary after freeze; forward window = 48 bars (4h). */

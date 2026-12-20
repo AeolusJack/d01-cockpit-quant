@@ -44,7 +44,7 @@ export function classicEvolutionStatus() {
  * Run the multi-window / multi-slippage / multiple-comparison audit for one
  * candidate, in a child process (the audit is network-backed and CPU-bound).
  * It reads the candidate's frozen validation window as anchor and replays 12
- * earlier non-overlapping 4h windows; the candidate's 9-trade validation window
+ * earlier non-overlapping 4h windows; the candidate's 12h validation window
  * is NOT counted as evidence. A failed audit rejects the candidate; a network
  * failure throws and leaves it eligible for retry next pass (never promotes).
  */
@@ -83,7 +83,7 @@ export async function autoEvolveClassic({ now = Date.now(), verify = verifyCandi
   try { out.repaired = backfillLegacyTuning() } catch (e) { out.errors.push(`backfill: ${String(e?.message ?? e).slice(0, 100)}`) }
   try { rows = list() } catch { /* keep previous rows */ }
   out.candidates = rows.length
-  // Oldest waiting candidates first (so the 4h window actually gets checked),
+  // Oldest waiting candidates first (so the 12h window actually gets checked),
   // but cap network-backed verifications per pass (scheduler every 5min).
   const ordered = [...rows].sort((a, b) => {
     if ((a.status === 'eligible') !== (b.status === 'eligible')) return a.status === 'eligible' ? -1 : 1
@@ -150,7 +150,7 @@ export async function autoEvolveClassic({ now = Date.now(), verify = verifyCandi
   try { rows = list() } catch { /* keep previous */ }
   const waiting = rows.filter(c => c.status === 'candidate').length
   out.waiting = waiting
-  out.note = out.promoted ? `已自动晋级 ${out.promoted} 个经典策略候选（先过 5m多标的篮子4h独立前瞻验证，再过 12 窗口×滑点×分层稳健性审计/BH 多重比较；小幅权重/tuning + 相对基线/压力/回撤门控）` : (out.robustnessRejected ? `有 ${out.robustnessRejected} 个候选通过单窗口但未通过多窗口稳健性审计，已拒绝；不把一次 9 笔改善当稳定 edge` : (out.errors.length ? `有 ${out.errors.length} 个验证/审计错误，稍后重试` : (rows.length ? `${waiting} 个经典策略候选等待 5m多标的篮子4h独立前瞻窗口/样本（自动验证 + 多窗口稳健性审计，无需人工批准）` : '暂无经典策略候选（需 ≥5 笔已平仓交易才开始进化）')))
+  out.note = out.promoted ? `已自动晋级 ${out.promoted} 个经典策略候选（先过 5m多标的篮子12h独立前瞻验证（≥12 笔），再过 12 窗口×滑点×分层稳健性审计/BH 多重比较；小幅权重/tuning + 相对基线/压力/回撤门控）` : (out.robustnessRejected ? `有 ${out.robustnessRejected} 个候选通过单窗口但未通过多窗口稳健性审计，已拒绝；不把一次 12h/≥12 笔改善当稳定 edge` : (out.errors.length ? `有 ${out.errors.length} 个验证/审计错误，稍后重试` : (rows.length ? `${waiting} 个经典策略候选等待 5m多标的篮子4h独立前瞻窗口/样本（自动验证 + 多窗口稳健性审计，无需人工批准）` : '暂无经典策略候选（需 ≥5 笔已平仓交易才开始进化）')))
   if (out.stale) out.note = `${out.note}；另有 ${out.stale} 个候选的冻结基线已被新权重替代（不再参与晋级）`
   const prev = load()
   return finish({ ...prev, ...out, history: [...(prev.history ?? []), { at: out.at, verified: out.verified, promoted: out.promoted, errors: out.errors.length }].slice(-40) })

@@ -567,6 +567,16 @@ r7–r10 的 7 天滚动窗口逐位相同（overall 49.00%、hc 45.09%、高置
 
 **资产。** v1.0.105 exe 116,294,004 / SHA-256 `5EC8A602F2D75431F68523B7566648FD7B395C1D6B184DCC6B0034735E3D5546`；blockmap 121,962；桌面/下载 1.0.105；app 37960、worker 47596（rounds 52、r34）、live 42976。
 
+## 补记（1.0.106）：按建议修经典候选质量（证据门槛/1上1下/6h冷却/12h验证）+ 审计 4h 网格解耦，并修掉审计崩溃
+
+**一、候选质量（不放宽门槛）。** `MIN_CONTRIB_SAMPLE` 2→10；只有 `relativeReturn>0 且 alignedRate≥50%` 才上调，亏损/方向错配才下调；强度 `|rel|×√n×max(0.25,alignedRate)`，每候选只取**最强 1 个上调 + 最强 1 个下调**（此前最多 5 个权重变更，`event` n=3/aligned 0% 也会动）。候选冷却 **6h**（活动 candidate/eligible 创建后 6h 内不新建，返回现有候选 `candidate-cooldown-6h`）。用当前真实 journal 隔离预演：shock 1.6→1.672（15 样本，aligned 53.3%，rel +0.00972）、capital 1.6→1.504（109 样本，aligned 25.7%，rel −0.00085）；trend/breakout 不再上调、event n=3 不调；changes 5→2；6h 内第二次 `skipped:'candidate-cooldown-6h'` 同 id。
+
+**二、验证 4h/5→12h/12，稳健性网格保持 12×4h。** `candidate-evaluation.js`：`forward-5m-basket-12h-v4`、forwardBars 144、hours 12、minTrades 12。`audit-classic-robustness.mjs`：网格 `forwardBars=ROBUSTNESS_DEFAULTS.forwardBars(48)`、minTrades 5；selection 用 `validationBars = evaluationPolicy.warmup + evaluationPolicy.forwardBars = 294`；抓取/缓存/校验/报告分别区分 grid 198 与 selection 294。**发现并修复 bug**：首次 1.0.106 安装后 6 个审计全在 421 行报 bars not usable——`auditWindow` 对 selection 也用了 `expectedBars=198`；改为 `windowBars = meta.isSelection ? validationBars : expectedBars` 后审计正常完成。
+
+**三、实际验证。** 旧 insufficient 候选按新协议重验：6 个变 eligible、旧 4h 噪声候选也被重审；**共 10+ 个通过单窗口的候选全部被稳健性拒绝**（均值差 −80.88/−98.82/−134.30/−139.21/−141.83 等；胜负 5/7–7/5；通过率 33–50%；置换 p 0.74–0.90；BH 0，m=73）。当前 eligible 0、candidate 11、rejected 46（insufficient 30 + robustnessRejected 16）、rolled_back 1、superseded 2、promoted 0；生效权重仍 1.6 / tuning 1.35/2.1；`classic-evolve` 错误 0。旧 pending（08:11Z、旧公式）仍在；6h 冷却下首个**新质量**候选约 14:11Z 生成，12h 验证到次日约 02:11Z，再过稳健性才决定晋级——不伪造结果。
+
+**四、测试/资产。** 全量 JS 764/763/1(skip)/0；新增 `strategy-quality-106` 2 项（6h 冷却；MIN=10/aligned≥50%/top1+1/12h v4/审计解耦与 windowBars），更新 contribution/ensemble/classic-transparency 断言；Python 未改。v1.0.106 exe 116,295,052 / SHA-256 `B2701BCC5A4BA6B5F1F72DF703B2E366C6C1857ADC584AE4E79190A3C7ED3B48`；blockmap 121,991；桌面/下载 1.0.106。当前 app 50308、worker 50184（rounds 55、r34）、live 51080、health ok、唯一窗口。
+
 ## 附录 A：术语
 
 - **ONE / YUANSHI-ONE**：当前唯一活跃的元始模型（FullMarketNetV3 ALL），输出方向概率与净收益期望。

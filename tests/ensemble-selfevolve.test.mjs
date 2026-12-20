@@ -63,15 +63,15 @@ test('self-evolution meta-controller: bounded/smoothed weights, natural-language
   } finally { try { rmSync(root, { recursive: true, force: true }) } catch { /* ignore */ } }
 })
 
-test('wiring: classic 4h validation accepts OKX feed, bounded verifies, meta step; engine ensemble + shadow + sizing; self-evolve page/tab/endpoints/scheduler', () => {
+test('wiring: classic 12h validation accepts OKX feed, bounded verifies, meta step; engine ensemble + shadow + sizing; self-evolve page/tab/endpoints/scheduler', () => {
   const ce = read('../packages/d01-quant/quant/world/candidate-evaluation.js')
   assert.match(ce, /keys: \['BTCUSDT', 'ETHUSDT', 'SOLUSDT', 'BNBUSDT', 'XRPUSDT', 'DOGEUSDT'\]/)
-  assert.match(ce, /forwardBars: 48,[\s\S]*?hours: 4,[\s\S]*?minTrades: 5/)
+  assert.match(ce, /forwardBars: 144,[\s\S]*?hours: 12,[\s\S]*?minTrades: 12/)
   assert.match(ce, /s === 'binance-perp' \|\| s === 'okx-swap'/)
-  assert.match(ce, /forward-5m-basket-4h-v3/)
+  assert.match(ce, /forward-5m-basket-12h-v4/)
   const classic = read('../packages/d01-quant/quant/classic-evolve.js')
   assert.match(classic, /attempts >= 6/)
-  assert.match(classic, /5m多标的篮子4h独立前瞻/)
+  assert.match(classic, /5m多标的篮子12h独立前瞻/)
   assert.match(classic, /backfillLegacyTuning/)
   assert.match(classic, /supersedeStaleCandidates/)
   const se = read('../packages/d01-quant/quant/world/strategy-evolve.js')

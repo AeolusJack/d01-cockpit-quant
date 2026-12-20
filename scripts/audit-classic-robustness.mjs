@@ -254,7 +254,11 @@ const snapshot = {
 const keys = [...evaluationPolicy.keys]
 const barMs = evaluationPolicy.barMs
 const warmup = evaluationPolicy.warmup
-const forwardBars = evaluationPolicy.forwardBars
+// 1.0.106: grid/pre-validation robustness windows stay 4h (12×4h) even though
+// the candidate's frozen validation window is now 12h. Keeping them separate
+// preserves the historical robustness comparison and stats power.
+const forwardBars = ROBUSTNESS_DEFAULTS.forwardBars
+const validationBars = evaluationPolicy.warmup + evaluationPolicy.forwardBars
 const validation = evaluationWindow(candidate) // { first, from, end } from the frozen createdAt
 const anchor = args.anchor ? Date.parse(args.anchor) : validation.first
 if (!Number.isFinite(anchor)) throw new Error('invalid --anchor')
@@ -294,7 +298,7 @@ if (!args.refreshBars && existsSync(args.bars)) {
   const cached = JSON.parse(readFileSync(args.bars, 'utf8'))
   const meta = cached?.meta ?? {}
   const compatible = meta.anchor === anchor && meta.windows === args.windows && meta.warmup === warmup
-    && meta.forwardBars === forwardBars && meta.candidateId === candidate.id && meta.barsNeeded === grid.barsNeeded
+    && meta.forwardBars === forwardBars && meta.validationBars === validationBars && meta.candidateId === candidate.id && meta.barsNeeded === grid.barsNeeded
     && cached?.grid && cached?.selection && keys.every(key => Array.isArray(cached.grid[key]) && Array.isArray(cached.selection[key]))
   if (compatible) { barFile = cached; barsReused = true } else {
     console.warn(`[warn] cached bars at ${rel(args.bars)} do not match this grid/candidate; refetching`)
@@ -302,21 +306,21 @@ if (!args.refreshBars && existsSync(args.bars)) {
 }
 let barsFetchedAt = null
 if (!barFile) {
-  console.error(`fetching ${keys.length} keys x ${grid.barsNeeded} 5m bars (grid) + ${expectedBars} bars (validation window) via perpBars ...`)
+  console.error(`fetching ${keys.length} keys x ${grid.barsNeeded} 5m bars (grid) + ${validationBars} bars (validation window) via perpBars ...`)
   const fetchedAt = new Date().toISOString()
   const gridRaw = await fetchAll(grid.dataTo - 1, grid.barsNeeded)
-  const selectionRaw = await fetchAll(validation.end - 1, expectedBars)
+  const selectionRaw = await fetchAll(validation.end - 1, validationBars)
   const gridBars = {}
   const selectionBars = {}
   for (const key of keys) {
     gridBars[key] = normalizedBars(gridRaw[key], grid.dataFrom, grid.barsNeeded)
-    selectionBars[key] = normalizedBars(selectionRaw[key], validation.from, expectedBars)
+    selectionBars[key] = normalizedBars(selectionRaw[key], validation.from, validationBars)
   }
   const venueByKey = Object.fromEntries(keys.map(key => [key, [...new Set(gridBars[key].map(row => row[6]?.source).filter(Boolean))]]))
   barFile = {
     meta: {
       savedAt: new Date().toISOString(), fetchedAt, candidateId: candidate.id,
-      anchor, anchorIso: iso(anchor), windows: args.windows, warmup, forwardBars, barsNeeded: grid.barsNeeded,
+      anchor, anchorIso: iso(anchor), windows: args.windows, warmup, forwardBars, validationBars, barsNeeded: grid.barsNeeded,
       dataFrom: grid.dataFrom, dataFromIso: grid.dataFromIso, dataTo: grid.dataTo, dataToIso: grid.dataToIso,
       validationFrom: validation.from, validationEnd: validation.end,
       keys, interval: evaluationPolicy.interval, venueByKey,
@@ -344,7 +348,7 @@ for (const key of keys) {
 }
 const selectionValidation = {}
 for (const key of keys) {
-  const report = validateWindowRows(selectionBars[key], { from: validation.from, expectedBars, barMs })
+  const report = validateWindowRows(selectionBars[key], { from: validation.from, expectedBars: validationBars, barMs })
   selectionValidation[key] = report
   if (!report.ok) throw new Error(`validation-window bars for ${key} are not usable: ${JSON.stringify(report)}`)
 }
@@ -412,8 +416,12 @@ function replayOne(rows, key, strategies, slippageBps) {
  * trades gate. Returns 5 records (one per scenario).
  */
 function auditWindow({ meta, rowsByKey }) {
+  // Grid windows use the 4h robustness length; the frozen validation/selection
+  // window uses the 12h evaluationPolicy length. Validate each against its own
+  // expected bar count (1.0.106 decoupling).
+  const windowBars = meta.isSelection ? validationBars : expectedBars
   for (const key of keys) {
-    const report = validateWindowRows(rowsByKey[key], { from: meta.from, expectedBars, barMs })
+    const report = validateWindowRows(rowsByKey[key], { from: meta.from, expectedBars: windowBars, barMs })
     if (!report.ok) throw new Error(`window ${meta.id} bars for ${key} are not usable: ${JSON.stringify(report)}`)
   }
   const cache = new Map()
@@ -483,7 +491,7 @@ function auditWindow({ meta, rowsByKey }) {
       regimeLabel: regimeMode.label,
       regimeTopShare: regimeMode.topShare,
     }
-    record.gate = gateWindow({ challenger: record.challenger, parent: record.parent, stressed: record.stressed, minTrades: evaluationPolicy.minTrades })
+    record.gate = gateWindow({ challenger: record.challenger, parent: record.parent, stressed: record.stressed, minTrades: ROBUSTNESS_DEFAULTS.minTrades })
     out.push(record)
   }
   return out
@@ -534,7 +542,7 @@ const replayCrossCheck = {
 // 5. Statistics
 // ---------------------------------------------------------------------------
 function primaryStats(records) {
-  const summary = summarizeWindows(records, { minTrades: evaluationPolicy.minTrades })
+  const summary = summarizeWindows(records, { minTrades: ROBUSTNESS_DEFAULTS.minTrades })
   const diffs = summary.diffs
   return {
     summary,
@@ -770,7 +778,9 @@ const result = {
   command: ['node', 'scripts/audit-classic-robustness.mjs', ...process.argv.slice(2)].join(' '),
   protocol: {
     name: evaluationPolicy.version,
-    keys, interval: evaluationPolicy.interval, warmup, forwardBars, hours: evaluationPolicy.hours, minTrades: evaluationPolicy.minTrades,
+    keys, interval: evaluationPolicy.interval, warmup,
+    forwardBars, gridHours: Number((forwardBars * barMs / 3600000).toFixed(2)), minTrades: ROBUSTNESS_DEFAULTS.minTrades,
+    validationForwardBars: evaluationPolicy.forwardBars, validationHours: evaluationPolicy.hours, validationMinTrades: evaluationPolicy.minTrades,
     takerBps, stressRule: 'stressed leg = same replay at 2x the scenario normal slippage',
     validationWindow: { from: validation.from, first: validation.first, end: validation.end, fromIso: iso(validation.from), firstIso: iso(validation.first), endIso: iso(validation.end) },
     slippageScenarios: scenarios,
@@ -780,7 +790,7 @@ const result = {
   snapshot,
   data: {
     anchor, anchorIso: iso(anchor),
-    windows: args.windows, warmup, forwardBars, barsNeeded: grid.barsNeeded,
+    windows: args.windows, warmup, forwardBars, validationBars, barsNeeded: grid.barsNeeded,
     dataFrom: grid.dataFrom, dataFromIso: grid.dataFromIso, dataTo: grid.dataTo, dataToIso: grid.dataToIso,
     barsFile: rel(args.bars), barsFileSha256, barsReusedFromFile: barsReused, barsFetchedAt,
     gridValidation, selectionValidation,

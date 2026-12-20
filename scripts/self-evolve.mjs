@@ -2,7 +2,7 @@
  * Self-evolution meta-controller + natural-language trace view.
  *
  * Two learners:
- *  1) classic strategies: candidates from journal attribution → 4h independent
+ *  1) classic strategies: candidates from journal attribution → 12h independent
  *     forward validation → auto-promote (champion/challenger, small bounded
  *     steps; meta step-scale shrinks on thin samples / recent rejections).
  *  2) YUANSHI-ONE model: rolling warm-start GPU fine-tune → gate → auto-deploy
@@ -101,13 +101,13 @@ function candidateText(c, now) {
     ? `；tuning stop ${Number(pt.stopMultiple).toFixed(2)}→${Number(ct.stopMultiple).toFixed(2)}、target ${Number(pt.targetMultiple).toFixed(2)}→${Number(ct.targetMultiple).toFixed(2)}${c.meta?.tuningFactor ? `（edge-scaled-risk-v2 ×${c.meta.tuningFactor}，弱edge收紧、不向外放宽）` : ''}` : ''
   const attrib = c.meta?.attribution
   const attribText = attrib?.basis === 'contribution_direction_vs_realized_pnl'
-    ? `；真实贡献归因 ${attrib.rowsWithContributions} 笔 / ${attrib.totalContributions} 条策略贡献（方向×成交方向×净收益，相对全策略平均后差异化调权；样本<${attrib.minSamplePerStrategy ?? 5} 不调）` : ''
+    ? `；真实贡献归因 ${attrib.rowsWithContributions} 笔 / ${attrib.totalContributions} 条策略贡献（方向×成交方向×净收益，相对全策略平均后差异化调权；样本<${attrib.minSamplePerStrategy ?? 10} 不调）` : ''
   const base = `样本 ${c.sample ?? c.trainSample ?? '—'} 笔；拟调整：${chText || '仅微调 stop/target 包络'}${more}${tuneText}${attribText}`
   const v = c.validation || null
   if (st === 'candidate') return { tone: 'wait', title: `经典候选 ${shortId(c.id)} · 观察中`, text: `${base}；冻结于 ${fmtTime(c.createdAt)}，正在走 ${evaluationPolicy.hours}h 独立前瞻窗口${remainH != null ? `（还剩约 ${remainH < 1 ? Math.max(1, Math.round(remainH * 60)) + ' 分钟' : remainH.toFixed(1) + ' 小时'}）` : ''}；${c.meta?.reason ? '学习步幅 ' + c.meta.stepScale + '（小样本/失败多时自动缩小）' : '小步调整'}；过门才自动晋级，失败保留旧权重。` }
-  if (st === 'eligible') return { tone: 'good', title: `经典候选 ${shortId(c.id)} · 验证通过待晋级`, text: `${base}；4h 独立验证通过（交易 ${v?.sample ?? '—'} 笔，净 ${Number(v?.net ?? 0).toFixed(2)} vs 基线 ${Number(v?.parentNet ?? 0).toFixed(2)}；压力净 ${Number(v?.stressedNet ?? 0).toFixed(2)} vs 基线压力 ${Number(v?.baselineStressedNet ?? 0).toFixed(2)}；回撤 ${Number(v?.drawdownPct ?? 0).toFixed(2)}% ≤ 基线 ${Number(v?.baselineDrawdownPct ?? 0).toFixed(2)}%）→ 下一轮自动晋级。` }
-  if (st === 'champion') return { tone: 'good', title: `经典候选 ${shortId(c.id)} · 已自动晋级`, text: `${base}；晋级于 ${fmtTime(c.promotedAt)}：${v?.passed ? `5m多标的篮子4h独立验证：交易 ${v.sample ?? '—'} 笔（基线 ${v.baselineTrades ?? '—'}）；净 ${Number(v.net ?? 0).toFixed(2)} vs 基线 ${Number(v.parentNet ?? 0).toFixed(2)}（改善 +${Number((Number(v.net ?? 0) - Number(v.parentNet ?? 0))).toFixed(2)}，两者均可能为负）；压力净 ${Number(v.stressedNet ?? 0).toFixed(2)} vs 基线压力 ${Number(v.baselineStressedNet ?? 0).toFixed(2)}；回撤 ${Number(v.drawdownPct ?? 0).toFixed(2)}% ≤ 基线 ${Number(v.baselineDrawdownPct ?? 0).toFixed(2)}%` : '验证通过'}；tuning 已写入 config 并留 trace（旧权重/tuning 可回滚）。` }
-  if (st === 'insufficient') return { tone: 'bad', title: `经典候选 ${shortId(c.id)} · 验证未通过`, text: `${base}；4h独立验证未过：交易 ${v?.sample ?? '—'} 笔，净 ${Number(v?.net ?? 0).toFixed(2)} vs 基线 ${Number(v?.parentNet ?? 0).toFixed(2)}，压力净 ${Number(v?.stressedNet ?? 0).toFixed(2)} vs 基线压力 ${Number(v?.baselineStressedNet ?? 0).toFixed(2)}，回撤 ${Number(v?.drawdownPct ?? 0).toFixed(2)}%（需交易≥${evaluationPolicy.minTrades}、净超基线、压力净超基线压力、回撤≤基线）→ 保留旧权重/tuning，候选归档。` }
+  if (st === 'eligible') return { tone: 'good', title: `经典候选 ${shortId(c.id)} · 验证通过待晋级`, text: `${base}；12h 独立验证通过（交易 ${v?.sample ?? '—'} 笔，净 ${Number(v?.net ?? 0).toFixed(2)} vs 基线 ${Number(v?.parentNet ?? 0).toFixed(2)}；压力净 ${Number(v?.stressedNet ?? 0).toFixed(2)} vs 基线压力 ${Number(v?.baselineStressedNet ?? 0).toFixed(2)}；回撤 ${Number(v?.drawdownPct ?? 0).toFixed(2)}% ≤ 基线 ${Number(v?.baselineDrawdownPct ?? 0).toFixed(2)}%）→ 下一轮自动晋级。` }
+  if (st === 'champion') return { tone: 'good', title: `经典候选 ${shortId(c.id)} · 已自动晋级`, text: `${base}；晋级于 ${fmtTime(c.promotedAt)}：${v?.passed ? `5m多标的篮子12h独立验证：交易 ${v.sample ?? '—'} 笔（基线 ${v.baselineTrades ?? '—'}）；净 ${Number(v.net ?? 0).toFixed(2)} vs 基线 ${Number(v.parentNet ?? 0).toFixed(2)}（改善 +${Number((Number(v.net ?? 0) - Number(v.parentNet ?? 0))).toFixed(2)}，两者均可能为负）；压力净 ${Number(v.stressedNet ?? 0).toFixed(2)} vs 基线压力 ${Number(v.baselineStressedNet ?? 0).toFixed(2)}；回撤 ${Number(v.drawdownPct ?? 0).toFixed(2)}% ≤ 基线 ${Number(v.baselineDrawdownPct ?? 0).toFixed(2)}%` : '验证通过'}；tuning 已写入 config 并留 trace（旧权重/tuning 可回滚）。` }
+  if (st === 'insufficient') return { tone: 'bad', title: `经典候选 ${shortId(c.id)} · 验证未通过`, text: `${base}；12h独立验证未过：交易 ${v?.sample ?? '—'} 笔，净 ${Number(v?.net ?? 0).toFixed(2)} vs 基线 ${Number(v?.parentNet ?? 0).toFixed(2)}，压力净 ${Number(v?.stressedNet ?? 0).toFixed(2)} vs 基线压力 ${Number(v?.baselineStressedNet ?? 0).toFixed(2)}，回撤 ${Number(v?.drawdownPct ?? 0).toFixed(2)}%（需交易≥${evaluationPolicy.minTrades}、净超基线、压力净超基线压力、回撤≤基线）→ 保留旧权重/tuning，候选归档。` }
   if (st === 'superseded') return { tone: 'info', title: `经典候选 ${shortId(c.id)} · 基线过期归并`, text: `${base}；候选冻结后已有新 champion 权重/tuning 落地，旧基线不再参与晋级；保留为历史 trace，不重复验证。` }
   return { tone: 'wait', title: `经典候选 ${shortId(c.id)} · ${st || '存档'}`, text: base }
 }
@@ -142,7 +142,7 @@ export function selfEvolutionView({ stateRoot, now = Date.now() } = {}) {
     else clsCounts.other += 1
   }
   // 1.0.105 transparency: Settings shows the ACTIVE weights; candidates may
-  // propose different weights but only take effect after 4h forward validation
+  // propose different weights but only take effect after 12h forward validation
   // + 12-window robustness audit. Expose both sides plus the last rejection.
   const stateCfg = readJson(join(p.stateRoot, 'state', 'config.json'), {}) || {}
   const activeWeights = stateCfg.strategies?.weights ?? null
@@ -204,7 +204,7 @@ export function selfEvolutionView({ stateRoot, now = Date.now() } = {}) {
     consecutiveRejects: oneStatus.consecutiveRejects ?? null,
     exploration: oneStatus.lastExploration ? { cycle: oneStatus.lastExploration.cycle ?? null, initFrom: oneStatus.lastExploration.initFrom ?? null, epochs: oneStatus.lastExploration.epochs ?? null, blocks: oneStatus.lastExploration.maxTrainBlocks ?? null, lr: oneStatus.lastExploration.lr ?? null, reason: oneStatus.lastExploration.reason ?? '' } : null,
   } : null
-  const summary = `截至 ${fmtTime(new Date(now).toISOString())}：经典策略候选累计 ${clsCounts.total} 个（等待 4h 独立窗口 ${clsCounts.waiting} · 已验证 ${clsCounts.eligible + clsCounts.promoted + clsCounts.rejected} · 已自动晋级 ${clsCounts.promoted} · 拒绝 ${clsCounts.rejected} · 基线过期归并 ${clsCounts.superseded}）；ONE 自动进化 ${modelCounts.total} 轮（通过并落地 ${modelCounts.accepted} · 拒绝 ${modelCounts.rejected}），当前 active ${oneActive?.version ?? '—'}，${oneStatus?.nextTrainAt ? '下轮训练 ' + fmtTime(oneStatus.nextTrainAt) : '等待训练调度'}；协调权重 classic ${Number(weights.classicWeight).toFixed(2)} / model ${Number(weights.modelWeight).toFixed(2)}（0.35–0.65 边界，${meta.mode === 'balanced' ? '双方优势接近→保持均衡' : (meta.mode === 'tilt-classic' ? '略偏经典' : (meta.mode === 'tilt-model' ? '略偏模型' : '预热/样本少→保守'))}）；回滚监控：经典 ${rbClassicText} / ONE ${rbOneText}；一致性检查：${consText}。以下只展示最近 ${recent.length} 条明细，更早的约 ${olderCount} 条已归并。`
+  const summary = `截至 ${fmtTime(new Date(now).toISOString())}：经典策略候选累计 ${clsCounts.total} 个（等待 12h 独立窗口 ${clsCounts.waiting} · 已验证 ${clsCounts.eligible + clsCounts.promoted + clsCounts.rejected} · 已自动晋级 ${clsCounts.promoted} · 拒绝 ${clsCounts.rejected} · 基线过期归并 ${clsCounts.superseded}）；ONE 自动进化 ${modelCounts.total} 轮（通过并落地 ${modelCounts.accepted} · 拒绝 ${modelCounts.rejected}），当前 active ${oneActive?.version ?? '—'}，${oneStatus?.nextTrainAt ? '下轮训练 ' + fmtTime(oneStatus.nextTrainAt) : '等待训练调度'}；协调权重 classic ${Number(weights.classicWeight).toFixed(2)} / model ${Number(weights.modelWeight).toFixed(2)}（0.35–0.65 边界，${meta.mode === 'balanced' ? '双方优势接近→保持均衡' : (meta.mode === 'tilt-classic' ? '略偏经典' : (meta.mode === 'tilt-model' ? '略偏模型' : '预热/样本少→保守'))}）；回滚监控：经典 ${rbClassicText} / ONE ${rbOneText}；一致性检查：${consText}。以下只展示最近 ${recent.length} 条明细，更早的约 ${olderCount} 条已归并。`
   return {
     ok: true, at: new Date(now).toISOString(), summary, weights, weightsHistory: wHistory, meta,
     coordination: {

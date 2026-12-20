@@ -7716,7 +7716,7 @@ function TacticalPanel({ state, t, compact = false }) {
             h('span', { style: { fontWeight: 600 } }, id),
             h('div', { style: { height: 8, background: 'var(--dsw-alias-bg-layer-2)', borderRadius: 4, position: 'relative' } },
               h('div', { style: { position: 'absolute', left: '50%', width: `${Math.min(50, Math.abs(Number(value) - 1) * 100)}%`, height: '100%', background: Number(value) >= 1 ? UP : DOWN, transform: Number(value) >= 1 ? 'none' : 'translateX(-100%)' } })),
-            h('span', { style: { textAlign: 'right', fontVariantNumeric: 'tabular-nums' } }, `×${Number(value).toFixed(2)}`)))) : h('div', { style: { fontSize: 8.5, color: MUTED, marginTop: 5 } }, '训练样本还不足以改写权重；至少 5 笔归因交易才会小步调整。'),
+            h('span', { style: { textAlign: 'right', fontVariantNumeric: 'tabular-nums' } }, `×${Number(value).toFixed(2)}`)))) : h('div', { style: { fontSize: 8.5, color: MUTED, marginTop: 5 } }, '训练样本还不足以改写权重；至少 10 笔同策略贡献归因才会小步调整。'),
         (registry.library ?? []).length ? h('div', { style: { display: 'grid', gap: 5, marginTop: 8 } },
           registry.library.slice(0, 5).map(item => h('div', { key: item.id, style: { border: `1px solid ${LINE}`, borderRadius: 8, padding: '7px 9px' } },
             h('div', { style: { display: 'flex', gap: 8, alignItems: 'baseline', flexWrap: 'wrap' } },
@@ -8218,9 +8218,9 @@ function TacticalPanel({ state, t, compact = false }) {
           h('span', { style: { fontSize: 12, fontWeight: 700, color: INK } }, '经典策略自进化'),
           h('span', { style: { fontSize: 9.5, color: MUTED } }, `候选 ${cls.counts?.total ?? 0} · 等待${cls.windowHours ?? 4}h ${cls.counts?.waiting ?? 0} · 已晋级 ${cls.counts?.promoted ?? 0} · 拒绝 ${cls.counts?.rejected ?? 0}（稳健性 ${cls.counts?.robustnessRejected ?? 0} / 样本不足 ${cls.counts?.insufficient ?? 0}）· 历史回滚 ${cls.counts?.rolledBack ?? 0} · 基线过期归并 ${cls.counts?.superseded ?? 0}`)),
         cls.activeWeights ? h('div', { 'data-classic-active-weights': 'true', style: { fontSize: 9.8, color: INK, lineHeight: 1.65 } }, `生效权重（Settings 所见）：${Object.entries(cls.activeWeights).map(([k, v]) => `${k} ${Number(v).toFixed(2)}`).join(' · ')}${cls.activeTuning ? `；tuning stop ${Number(cls.activeTuning.stopMultiple).toFixed(2)} / target ${Number(cls.activeTuning.targetMultiple).toFixed(2)}` : ''}；自动晋级 ${cls.counts?.promoted ?? 0} 次，历史上人工晋级后回滚 ${cls.rolledBackCount ?? 0} 次`) : null,
-        cls.latestPending ? h('div', { 'data-classic-latest-pending': 'true', style: { fontSize: 9.5, color: MUTED, lineHeight: 1.65 } }, `待验证候选 ${String(cls.latestPending.id).slice(0, 14)}…：拟改权 ${(cls.latestPending.changes || []).map(x => `${x.id} ${Number(x.before).toFixed(2)}→${Number(x.after).toFixed(2)}`).join(' / ') || '无'}${(cls.latestPending.tuningChanges || []).length ? `；拟调 ${cls.latestPending.tuningChanges.map(x => `${x.id} ${Number(x.before).toFixed(2)}→${Number(x.after).toFixed(2)}`).join(' / ')}` : ''}。候选权重只是提案；须先过 4h 前瞻窗口 + 12 窗口×滑点×稳健性审计才会成为生效权重`) : null,
+        cls.latestPending ? h('div', { 'data-classic-latest-pending': 'true', style: { fontSize: 9.5, color: MUTED, lineHeight: 1.65 } }, `待验证候选 ${String(cls.latestPending.id).slice(0, 14)}…：拟改权 ${(cls.latestPending.changes || []).map(x => `${x.id} ${Number(x.before).toFixed(2)}→${Number(x.after).toFixed(2)}`).join(' / ') || '无'}${(cls.latestPending.tuningChanges || []).length ? `；拟调 ${cls.latestPending.tuningChanges.map(x => `${x.id} ${Number(x.before).toFixed(2)}→${Number(x.after).toFixed(2)}`).join(' / ')}` : ''}。候选权重只是提案；须先过 12h 前瞻窗口（≥12笔）+ 12 窗口×滑点×稳健性审计才会成为生效权重`) : null,
         cls.lastRejected ? h('div', { 'data-classic-last-rejected': 'true', style: { fontSize: 9.5, color: WARN, lineHeight: 1.65 } }, `最近稳健性拒绝 ${String(cls.lastRejected.id).slice(0, 14)}…：${(cls.lastRejected.reasons || []).join('；')}`) : null,
-        h('div', { style: { fontSize: 9.8, color: MUTED, lineHeight: 1.65 } }, `机制：每≥5笔平仓按真实策略贡献归因（贡献方向×成交方向×实现净收益/名义；仅方向非0的策略计入，按相对全策略平均做差异化小步调权，单策略单次≤±8%、范围0.65–1.8；样本<2不调（只对真实贡献归因≥2笔的策略））；tuning 按 edge-scaled-risk-v2 小幅调整；5m六标的篮子4h独立前瞻+压力/回撤门控；过门自动晋级并留 trace，旧权重可回滚；champion 上线后由回滚监控跟踪后续表现。${cls.metaStepScale != null ? ` 当前学习步幅 ${cls.metaStepScale}（样本少/近拒绝多自动缩小）。` : ''}`),
+        h('div', { style: { fontSize: 9.8, color: MUTED, lineHeight: 1.65 } }, `机制：每≥5笔平仓/最多每6h一个候选，按真实策略贡献归因（贡献方向×成交方向×实现净收益/名义；仅方向非0的策略计入，按相对全策略平均做差异化小步调权，单策略单次≤±8%、范围0.65–1.8；样本<10不调；最多1上调+1下调（按证据强度选最强））；tuning 按 edge-scaled-risk-v2 小幅调整；5m六标的篮子12h独立前瞻（≥12笔）+压力/回撤门控；过门自动晋级并留 trace，旧权重可回滚；champion 上线后由回滚监控跟踪后续表现。${cls.metaStepScale != null ? ` 当前学习步幅 ${cls.metaStepScale}（样本少/近拒绝多自动缩小）。` : ''}`),
         ...classicRows,
         cls.note ? h('div', { style: { fontSize: 9.5, color: MUTED } }, `最近检查：${cls.note}（${fmtAt(cls.at)}）`) : null)
       const md = evo.model || {}
@@ -8242,7 +8242,7 @@ function TacticalPanel({ state, t, compact = false }) {
         rollbackCard,
         biasCard,
         h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(300px, 1fr))', gap: 10, alignItems: 'start' } }, classicCard, modelCard),
-        h('div', { style: { fontSize: 9.5, color: MUTED, lineHeight: 1.6, borderTop: `1px dashed ${LINE}`, paddingTop: 6 } }, '说明：这里的“自进化”= 经典策略权重/tuning 的候选→4h验证→自动晋级 + ONE 模型的持续训练→门控→自动落地 + 两者协调权重的元学习；不会修改风险上限/止损硬闸门/实盘资金，也不保证盈利；旧权重/旧 active 可回滚。'))
+        h('div', { style: { fontSize: 9.5, color: MUTED, lineHeight: 1.6, borderTop: `1px dashed ${LINE}`, paddingTop: 6 } }, '说明：这里的“自进化”= 经典策略权重/tuning 的候选→12h验证→自动晋级 + ONE 模型的持续训练→门控→自动落地 + 两者协调权重的元学习；不会修改风险上限/止损硬闸门/实盘资金，也不保证盈利；旧权重/旧 active 可回滚。'))
     }
 
     // task-58 B：模拟盘 + 实盘双轨卡片（task-54 schema：snapshot.sessions/dual）。
