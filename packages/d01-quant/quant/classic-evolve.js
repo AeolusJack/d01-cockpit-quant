@@ -150,7 +150,7 @@ export async function autoEvolveClassic({ now = Date.now(), verify = verifyCandi
   try { rows = list() } catch { /* keep previous */ }
   const waiting = rows.filter(c => c.status === 'candidate').length
   out.waiting = waiting
-  out.note = out.promoted ? `已自动晋级 ${out.promoted} 个经典策略候选（先过 5m多标的篮子12h独立前瞻验证（≥12 笔），再过 12 窗口×滑点×分层稳健性审计/BH 多重比较；小幅权重/tuning + 相对基线/压力/回撤门控）` : (out.robustnessRejected ? `有 ${out.robustnessRejected} 个候选通过单窗口但未通过多窗口稳健性审计，已拒绝；不把一次 12h/≥12 笔改善当稳定 edge` : (out.errors.length ? `有 ${out.errors.length} 个验证/审计错误，稍后重试` : (rows.length ? `${waiting} 个经典策略候选等待 5m多标的篮子4h独立前瞻窗口/样本（自动验证 + 多窗口稳健性审计，无需人工批准）` : '暂无经典策略候选（需 ≥5 笔已平仓交易才开始进化）')))
+  out.note = out.promoted ? `已自动晋级 ${out.promoted} 个经典策略候选（先过 5m多标的篮子12h独立前瞻验证（≥12 笔），再过 12 窗口×滑点×分层稳健性审计/BH 多重比较；小幅权重/tuning + 相对基线/压力/回撤门控）` : (out.robustnessRejected ? `有 ${out.robustnessRejected} 个候选通过单窗口但未通过多窗口稳健性审计，已拒绝；不把一次 12h/≥12 笔改善当稳定 edge` : (out.errors.length ? `有 ${out.errors.length} 个验证/审计错误，稍后重试` : (rows.length ? `${waiting} 个经典策略候选等待 5m多标的篮子12h独立前瞻窗口/样本（≥12 笔；自动验证 + 多窗口稳健性审计，无需人工批准）` : '暂无经典策略候选（需 ≥5 笔已平仓交易才开始进化）')))
   if (out.stale) out.note = `${out.note}；另有 ${out.stale} 个候选的冻结基线已被新权重替代（不再参与晋级）`
   const prev = load()
   return finish({ ...prev, ...out, history: [...(prev.history ?? []), { at: out.at, verified: out.verified, promoted: out.promoted, errors: out.errors.length }].slice(-40) })

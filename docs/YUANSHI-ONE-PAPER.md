@@ -575,7 +575,7 @@ r7–r10 的 7 天滚动窗口逐位相同（overall 49.00%、hc 45.09%、高置
 
 **三、实际验证。** 旧 insufficient 候选按新协议重验：6 个变 eligible、旧 4h 噪声候选也被重审；**共 10+ 个通过单窗口的候选全部被稳健性拒绝**（均值差 −80.88/−98.82/−134.30/−139.21/−141.83 等；胜负 5/7–7/5；通过率 33–50%；置换 p 0.74–0.90；BH 0，m=73）。当前 eligible 0、candidate 11、rejected 46（insufficient 30 + robustnessRejected 16）、rolled_back 1、superseded 2、promoted 0；生效权重仍 1.6 / tuning 1.35/2.1；`classic-evolve` 错误 0。旧 pending（08:11Z、旧公式）仍在；6h 冷却下首个**新质量**候选约 14:11Z 生成，12h 验证到次日约 02:11Z，再过稳健性才决定晋级——不伪造结果。
 
-**四、测试/资产。** 全量 JS 764/763/1(skip)/0；新增 `strategy-quality-106` 2 项（6h 冷却；MIN=10/aligned≥50%/top1+1/12h v4/审计解耦与 windowBars），更新 contribution/ensemble/classic-transparency 断言；Python 未改。v1.0.106 exe 116,295,052 / SHA-256 `B2701BCC5A4BA6B5F1F72DF703B2E366C6C1857ADC584AE4E79190A3C7ED3B48`；blockmap 121,991；桌面/下载 1.0.106。当前 app 50308、worker 50184（rounds 55、r34）、live 51080、health ok、唯一窗口。
+**四、测试/资产。** 全量 JS 764/763/1(skip)/0；新增 `strategy-quality-106` 2 项（6h 冷却；MIN=10/aligned≥50%/top1+1/12h v4/审计解耦与 windowBars），更新 contribution/ensemble/classic-transparency 断言；Python 未改。v1.0.106 exe 116,295,053 / SHA-256 `7CDCBD5039E11478FAA6F4674A082A77699D1C893E6A0E1EE7B68EE36C148AD9`；blockmap 121,991；桌面/下载 1.0.106。当前 app 50308、worker 50184（rounds 55、r34）、live 51080、health ok、唯一窗口。
 
 ## 附录 A：术语
 

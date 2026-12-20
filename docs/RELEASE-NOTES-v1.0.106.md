@@ -25,6 +25,6 @@
 ## 3. 测试 / 资产 / 当前
 
 - 全量 JS：**764 / 763 pass / 1 skipped(Windows symlink) / 0 fail**（`full-tests18.out.txt`）；新增 `strategy-quality-106.test.mjs` 2 项（6h 冷却；MIN=10/aligned≥50%/top1+1/12h v4/4h 网格解耦/audit windowBars）；更新 `contribution-attribution`、`ensemble-selfevolve`、`classic-transparency` 断言；Python 未改。
-- 资产：exe **116,295,052** / SHA-256 `B2701BCC5A4BA6B5F1F72DF703B2E366C6C1857ADC584AE4E79190A3C7ED3B48`；blockmap 121,991 / `7287021E5E374A1982F4C175C2D960062870E3FC5D14BF0F6816E825D268C2A3`；latest `7ECF86B13A42BAC977F9228F00A8623A8B74BBD177D464C96595C02B09D798C3`；sha512 `dX+cPlDrreWzDOKjCLjnhRtjk3ZQNVeDHKcWzOHE36RsKujzlDa8vS7bdqZXumfDaJ+XBWBol+0TXL/Z4zPVyQ==`；releaseDate `2026-12-20T08:39:52.416Z`；桌面/下载 1.0.106。
+- 资产：exe **116,295,053** / SHA-256 `7CDCBD5039E11478FAA6F4674A082A77699D1C893E6A0E1EE7B68EE36C148AD9`；blockmap 121,991 / `F8B97D80FF1B997BE35BC81459288D0BAE4023C8323EE6707FA77E8B6E6C3820`；latest `8D9099B41A0E20E108B3D5CC46D35CC50768300D43B378C0447FA88B3D1FED49`；sha512 `MVZf/wkge+vZAM3xVauXSAA1zVjBH0Hu/3njRmWXXI3Cs1iOCugfz2DoaGV3wZlPm4BzX5C+uvialG7wxBjTLA==`；releaseDate `2026-12-20T08:43:23.672Z`；桌面/下载 1.0.106。
 - 当前：app PID 50308（CDP 9389，唯一窗口）；ONE worker 50184（rounds 55、active r34）；live loop 51080；health ok；`/evolution/self` classic 显示生效权重 1.6/1.35/2.1、pending 旧候选、稳健性拒绝计数 16；`/llm/usage` 正常。
 - 未做/待时间验证：首个新质量候选约 14:11Z、12h 验证到次日 02:11Z、之后稳健性审计；是否真正产生首个自动经典晋级只能等该窗口，不能伪造。旧 pending（08:11Z）仍按旧公式，但同样要过 12h 验证 + 稳健性；当前没有 eligible/champion。

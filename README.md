@@ -3,7 +3,7 @@
 - **经典候选质量（按建议，不放宽稳健性）**：MIN_CONTRIB_SAMPLE 2→10；仅 relativeReturn>0 且 alignedRate≥50% 上调、亏损/错配下调；只取最强 1 上调+1 下调（原最多 5 项）；候选冷却 6h（原每批平仓都可新建，40/60 insufficient）。真实 journal 预演：shock 1.6→1.672（15 样本/aligned 53.3%）、capital 1.6→1.504（109 样本/aligned 25.7%）；trend/breakout 不再上调、event n=3 不调；changes 5→2；6h 内重复调用 skipped candidate-cooldown-6h。
 - **验证 4h/5→12h/12**：policy forward-5m-basket-12h-v4（forwardBars 144）；稳健性审计网格保持 12×4h/minTrades 5，与验证窗口解耦（grid 198 bars vs selection 294 bars）。修复首次安装后审计 421 行崩溃（auditWindow 对 selection 误用 expectedBars 198 → windowBars 按 meta.isSelection）；修复后审计正常。
 - **实测**：旧候选重验后 10+ 个通过单窗口的候选全部被稳健性拒绝（均值差 −80~−142U/窗口、通过率 33–50%、p 0.74–0.90、BH0）；当前 eligible0/candidate11/rejected46（insufficient30+robustness16）/rolledBack1/superseded2；promoted0；权重仍 1.6、tuning 1.35/2.1。首个新质量候选约 14:11Z（6h 冷却），12h 验证到次日约 02:11Z，再审计；不预告。
-- 全量 JS 764/763/1(skip)/0；新增 strategy-quality-106 2 项。资产 exe 116,295,052 / SHA-256 B2701BCC5A4BA6B5F1F72DF703B2E366C6C1857ADC584AE4E79190A3C7ED3B48；blockmap 121,991；桌面/下载 1.0.106；详见 RELEASE-NOTES-v1.0.106.md。
+- 全量 JS 764/763/1(skip)/0；新增 strategy-quality-106 2 项。资产 exe 116,295,053 / SHA-256 7CDCBD5039E11478FAA6F4674A082A77699D1C893E6A0E1EE7B68EE36C148AD9；blockmap 121,991；桌面/下载 1.0.106；详见 RELEASE-NOTES-v1.0.106.md。
 
 
 # 1.0.105
