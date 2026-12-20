@@ -107,6 +107,12 @@ export const CONFIG_DEFAULTS = {
     allowTrail: true,
     maxCallsPerHour: 6,
     maxTweak: 0.3,
+    // 1.0.104 token windows / budget: all automatic LLM jobs share this daily
+    // ceiling (recorded in state/llm-usage.json). Actors/news is batched once
+    // per 60m and only for unseen headlines; Meta-Brain runs at most once/6h.
+    dailyTokenBudget: 300000,
+    actorScanMinutes: 60,
+    metaEveryHours: 6,
     // Reasoning models spend most of the budget thinking before they answer; on
     // 900 tokens they returned an empty content and looked like a JSON failure.
     maxTokens: 16000,
@@ -286,6 +292,9 @@ export function loadConfig() {
       maxTokens: Math.max(16000, Number(llm.maxTokens) || 0),
       timeoutMs: Math.max(180000, Number(llm.timeoutMs) || 0),
       fallbackModel: llm.fallbackModel || 'deepseek-chat',
+      dailyTokenBudget: Math.max(0, Number(llm.dailyTokenBudget ?? 300000) || 0),
+      actorScanMinutes: Math.max(5, Number(llm.actorScanMinutes ?? 60) || 60),
+      metaEveryHours: Math.max(1, Number(llm.metaEveryHours ?? 6) || 6),
     }
     merged.configVersion = 8
     try {

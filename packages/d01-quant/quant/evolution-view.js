@@ -56,7 +56,7 @@ const LANE_DEFS = [
   { id: 'decision', label: '信号与决策', summary: '策略加权后形成动作' },
   { id: 'execution', label: '风险与执行', summary: '风控闸门与纸面成交' },
   { id: 'review', label: '复盘', summary: '一次运行结束后的归因' },
-  { id: 'experience', label: '经验与验证', summary: '提炼→检验→人工确认' },
+  { id: 'experience', label: '经验与验证', summary: '提炼→自动检验→自动晋级（人工可否决）' },
   { id: 'evolution', label: '核心与进化', summary: '审计修正后的结构化资产 + 全市场自进化轮次' },
 ]
 

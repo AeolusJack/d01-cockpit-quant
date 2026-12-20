@@ -143,7 +143,7 @@ test('experience lifecycle blocks unapproved promotion', () => {
   assert.equal(mechanical.ok, true)
   const blocked = experiences.transitionExperience(id, 'validated', { db })
   assert.equal(blocked.ok, false)
-  assert.match(blocked.error, /人工确认/)
+  assert.match(blocked.error, /确认来源|auto-evolve/)
   const allowed = experiences.transitionExperience(id, 'validated', { db, approvedBy: 'tester', note: '样本外确认' })
   assert.equal(allowed.ok, true)
   assert.equal(allowed.experience.status, 'validated')

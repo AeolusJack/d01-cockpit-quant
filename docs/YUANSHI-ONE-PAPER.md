@@ -545,6 +545,16 @@ r7–r10 的 7 天滚动窗口逐位相同（overall 49.00%、hc 45.09%、高置
 
 **五、资产。** v1.0.103 exe 116,286,834 / SHA-256 `9520231BF6AF506AD23EFA8725C629E68E84305B4803804172EA8099950B4421`；blockmap 122,039；桌面/下载 1.0.103。正常使用只有一个窗口；之前的第二窗口是审计脚本误开的，已清掉，不是 DSH 的第二个 D-01。
 
+## 补记（1.0.104）：进化/经验全自动（无需人工确认，可事后否决）、LLM token 窗口/预算、经验与备份清理
+
+**一、全自动进化。** 经验生命周期改为机械正反镜像检验直接裁决：`方向一致`且 sample≥8 → 自动 `validated`（approvedBy=`auto-evolve`）并写入 `memory_core`；`反向更强` → 自动 `falsified`；`无差异` → 自动 `expired`；样本不足 → 保留候选待更多数据（不进入核心）。新增 `autoEvolveExperiences()`（15 分钟窗口自动验证/晋级/证伪/清理，清理 experiments/graph 节点/边）、`autoMetaPropose()`（LLM 提案 6h 窗口，只在新数据时调用）、自动 `distillReview`（复盘→候选无需点按钮）；元经验只能提可回测标的 key（拒绝 regime:/yuanshi: 标签）。UI 去掉“人工确认晋级”，保留人工事后 `标争议/证伪/归档` 否决；`POST /memory/auto-evolve` 可立即跑同一自动流程。经典策略/ONE/自进化权重/新闻入库/政策剧本本来就是自动（剧本已 force 自动确认，文案更正）；仅实盘模式切换/强制平仓等不可逆资金操作仍保留人工确认，原始数据审计仍可人工修正。
+
+**二、实测（08:00–08:10Z）。** 自动 Meta 首轮 08:00:28 创建 3 条候选（BTC/SOL/ETH）；08:00:41 自动验证 4 条 → 晋级 0/证伪 3/样本不足 1/清理 1，保留 13；后续批次累计证伪/清理旧 AAOI（sample 4 不足）、重复旧候选与不可回测 key。自动流程把旧经验+自动生成但未通过检验的经验全部清掉：`memory_experiences=0`、经验图谱节点 0、`memory_core=243` 格但 `experience_ids` 引用 0。**没有一条通过正反镜像，所以没有保留任何无用经验**；下一条通过机械检验的规则会自动晋级并进入核心。单测覆盖 通过→validated / 反向→falsified / 无差异→expired / 不足→重试。旧 `retention-backup` 5 份（753MB）清理为 1 份（`retention-20261220T060738Z`，199MB），`retention.js backupKeep` 默认 5→1；DB 备份 `demo/memory-before-104.db`。`memory_events` 原始证据保留（经验验证/审计/core 的输入，非“绝对用不到”）。
+
+**三、LLM token 窗口/预算。** `llm.js` 新增 token 账本 `<state>/llm-usage.json`（按日/按 task/最近 200 次）与 `GET /d01/api/llm/usage`；默认 `dailyTokenBudget=300000`、`actorScanMinutes=60`、`metaEveryHours=6`；超预算在发起网络请求前抛 `LLM_DAILY_BUDGET`，自动 LLM 任务暂停到次日 UTC。actors：60min 窗口、只发送未见过的标题（`world-llm-cache.json`，7 天/2000 条）、每批最多 20 条一次请求、`maxTokens 4500`；无新标题 → 0 调用。Meta：`maxTokens 16000→6000`、6h 窗口且仅新数据；`autoFixAudit` `16000→6000`；brain 仍 60min/1 次（task='brain'）；coach/audit/meta 均入账。实测 08:00–08:10Z 多次调试共 7 次调用 / 31,426 tokens（prompt 22,913 + completion 8,513 + cached 2,432），预算 300,000 剩 268,574；actors 1 次 4,448 tokens（20 条新标题批量）、meta 3 次（调试重置 6h 窗口）、brain 1 次 3,613；缓存已见 20 条，下一窗口无新标题则跳过。正常节奏约 brain≤24 + actors≤24（仅新标题）+ meta≤4 次/日，远低于 30 万/日。
+
+**四、测试/资产。** 全量 JS 760/759/1(skip)/0；新增 `tests/auto-evolution-104.test.mjs` 4 项；更新 memory/session-flow 旧人工闸门断言；Python 未改（1.0.102 12 项仍通过）。v1.0.104 exe 116,292,711 / SHA-256 `C3033E9849DCC7B0DCBC3EE9801272955BC40EB360DACBFF3778351C12ED321E`；blockmap 121,948；桌面/下载 1.0.104。当前 app 50668（CDP 9385，唯一窗口）、worker 50848、live 45968、ONE active r34/rounds 51；health ok、12h/12h|1、`/evolution/self` 200、`/llm/usage` 正常；未做：实盘切换/强平仍人工（安全边界）。
+
 ## 附录 A：术语
 
 - **ONE / YUANSHI-ONE**：当前唯一活跃的元始模型（FullMarketNetV3 ALL），输出方向概率与净收益期望。

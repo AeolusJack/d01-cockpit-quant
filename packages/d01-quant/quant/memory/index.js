@@ -22,7 +22,7 @@ export { computeMetrics, cognitiveMatrix } from './metrics.js'
 
 export {
   EXPERIENCE_STATUS, canTransition, proposeExperience, transitionExperience, validateExperience,
-  validationPlan, distillReview, counterfactual, similarCases, metaPropose, simulateExternalDecision,
+  validationPlan, distillReview, counterfactual, similarCases, metaPropose, autoEvolveExperiences, autoMetaPropose, simulateExternalDecision,
   experienceDetail,
 } from './experiences.js'
 

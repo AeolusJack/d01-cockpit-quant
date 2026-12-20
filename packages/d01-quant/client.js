@@ -3727,7 +3727,7 @@ function TacticalPanel({ state, t, compact = false }) {
     // ---- evolution: 演化图谱 · 时间长河 · 决策轨迹 · 规律与验证 ----------
     //
     // 这里全部是可回溯的证据：节点/边来自 memory 投影，轨迹来自事件流，
-    // 经验验证只到 validating，晋级必须在界面里再人工确认一次。
+    // 1.0.104: 经验自动验证/晋级；人工只做事后否决。
     const EV_KINDS = {
       run: { label: '运行', color: '#7c66dc' },
       snapshot: { label: '行情快照', color: '#6366f1' },
@@ -3792,8 +3792,8 @@ function TacticalPanel({ state, t, compact = false }) {
         how: '点浮球展开当天：决策/开仓/平仓/盈亏/胜率/权益和逐笔委托；再点“看这一天轨迹”继续下钻。点“冻结到这一天”只换历史视角，不重跑。',
       },
       insights: {
-        what: '把证据变成可检验的经验：先检索相似案例与反例，再提交候选，跑正反镜像，最后人工确认。',
-        how: '分母与样本量写在卡片上；无样本显示未知。机械检验最多到“验证中”，晋级必须你点确认。',
+        what: '把证据变成可检验的经验：先检索相似案例与反例，再提交候选，跑正反镜像；通过即自动晋级，人工可事后否决。',
+        how: '分母与样本量写在卡片上；无样本显示未知。机械检验通过即自动晋级；人工可事后标争议/证伪/归档否决。',
       },
       audit: {
         what: '原始事件里不合规、缺字段、价格异常或图谱投影断链的数据，会先进入审计队列，不会直接喂给引擎。',
@@ -4664,9 +4664,8 @@ function TacticalPanel({ state, t, compact = false }) {
                   h(Chip, {
                     onClick: () => { void experienceAction('experience/validate', { id: ev.experience.id, days: 180 }) },
                   }, '正/反镜像检验'),
-                  (ev.experience.allowed ?? []).includes('validated')
-                    ? h(Chip, { active: true, onClick: () => { void experienceAction('experience/transition', { id: ev.experience.id, status: 'validated', approvedBy: '我', note: '界面人工确认' }) } }, '人工确认晋级')
-                    : null,
+                  // 1.0.104: validation auto-promotes (auto-evolve); no human
+                  // approval chip. Humans keep the veto buttons below.
                   (ev.experience.allowed ?? []).includes('disputed')
                     ? h(Chip, { onClick: () => { void experienceAction('experience/transition', { id: ev.experience.id, status: 'disputed', note: '出现反例' }) } }, '标为争议')
                     : null,
@@ -4677,7 +4676,7 @@ function TacticalPanel({ state, t, compact = false }) {
                     ? h(Chip, { onClick: () => { void experienceAction('experience/transition', { id: ev.experience.id, status: 'archived', note: '归档' }) } }, '归档')
                     : null,
                 ),
-                h('div', { style: { fontSize: 8.5, color: WARN, lineHeight: 1.6 } }, '机械检验最高只到“验证中”；晋级已验证必须人工确认，且不会自动改代码或实盘风险参数。'),
+                h('div', { style: { fontSize: 8.5, color: WARN, lineHeight: 1.6 } }, '自动进化：正/反机械检验通过即自动晋级（auto-evolve），写入核心并影响后续开仓；无需人工确认。人工看到问题可标争议/证伪/归档否决；不会自动改代码或实盘风险参数。'),
               ),
             )
             : null,
@@ -4833,8 +4832,8 @@ function TacticalPanel({ state, t, compact = false }) {
           sub: `${metrics?.evidence?.decisions ?? 0} 条决策`, hint: '部分/缺失单列，不用 0 代替。',
         },
         {
-          label: '已验证经验', value: String(metrics?.validation?.validated ?? 0), sub: '人工确认后计入',
-          hint: '机械检验最高到验证中；晋级需要人工确认。',
+          label: '已验证经验', value: String(metrics?.validation?.validated ?? 0), sub: '自动验证通过即计入（人工可否决）',
+          hint: '自动验证通过即晋级；人工可事后标争议/证伪/归档否决。',
         },
         {
           label: '数据契约', value: contract?.overallPct == null ? '—' : `${Number(contract.overallPct).toFixed(1)}%`,
@@ -4860,7 +4859,7 @@ function TacticalPanel({ state, t, compact = false }) {
             h('div', { style: { fontSize: 9.5, color: MUTED, lineHeight: 1.8 } },
               h('div', null, '1. 先看“待审计”：红色关键项处理掉，决策才不会被阻断。'),
               h('div', null, '2. 再看“概念图”：从左到右是市场→决策→执行→复盘→经验→核心。'),
-              h('div', null, '3. 经验必须跑正反检验并人工确认，才会进入核心、影响下一次开仓。'),
+              h('div', null, '3. 经验自动跑正反检验，通过即自动晋级进入核心、影响下一次开仓；人工可事后否决。'),
               h('div', null, '4. 成长度只奖励可验证的积累，不奖励单次盈利或堆数据。'),
             ),
             h('div', { style: { display: 'flex', gap: 6, flexWrap: 'wrap', marginTop: 6 } },
@@ -5130,7 +5129,7 @@ function TacticalPanel({ state, t, compact = false }) {
           h('div', { style: { width: `${growth.score}%`, height: '100%', background: BRAND } }),
         ),
         h('div', { style: { fontSize: 9.5, color: MUTED, lineHeight: 1.7 } },
-          '判定只使用可验证的本地证据：事件量、复盘覆盖、独立实验、人工确认的经验、认知覆盖、连续天数与审计卫生。每一级要求全部满足才晋级，单次盈利不会跳级。'),
+          '判定只使用可验证的本地证据：事件量、复盘覆盖、独立实验、自动验证晋级的经验、认知覆盖、连续天数与审计卫生。每一级要求全部满足才晋级，单次盈利不会跳级。'),
         growth.next
           ? h('div', { style: { fontSize: 9.5, color: INK } }, `下一级：${growth.next.name} · 已满足 ${growth.nextProgress}%`)
           : h('div', { style: { fontSize: 9.5, color: UP } }, '已到最高级：保持长期、干净、可解释的自我修正。'),
@@ -5174,7 +5173,7 @@ function TacticalPanel({ state, t, compact = false }) {
         { id: 'decision', x: 670, y: 140, label: '决策修正', note: '关键=阻断 / 谨慎=减半', color: '#f97316' },
         { id: 'paper', x: 670, y: 236, label: '纸面执行', note: '风险内开平仓·成本', color: '#30a46c' },
         { id: 'review', x: 506, y: 236, label: '复盘与归因', note: '偏差·反例·结论', color: '#eab308' },
-        { id: 'exp', x: 342, y: 236, label: '经验验证', note: '候选→正反检验→人工确认', color: '#84cc16', gate: true },
+        { id: 'exp', x: 342, y: 236, label: '经验验证', note: '候选→自动正反检验→自动晋级（人工可否决）', color: '#84cc16', gate: false },
         { id: 'lineage', x: 178, y: 236, label: '版本与策略', note: '运行/策略/提示词谱系', color: '#8b5cf6' },
       ]
       const width = 812
@@ -5211,7 +5210,7 @@ function TacticalPanel({ state, t, compact = false }) {
       }
       return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 8 } },
         h('div', { style: { fontSize: 9.5, color: MUTED, lineHeight: 1.7 } },
-          '第三视角看“系统怎么配合、怎么进化”，不是当前行情。从上到下、从左到右是主链路；红框是人工闸门，虚线是只读研究通道，不会反向触发实盘。'),
+          '第三视角看“系统怎么配合、怎么进化”，不是当前行情。从上到下、从左到右是主链路；红框是人工可干预点（不是前置审批），虚线是只读研究通道，不会反向触发实盘。'),
         h('div', { style: { border: `1px solid ${LINE}`, borderRadius: 9, background: 'var(--dsw-alias-bg-base)', overflow: 'hidden' } },
           h('svg', { viewBox: '0 0 812 310', style: { width: '100%', height: 'auto', display: 'block' } },
             h('defs', null,
@@ -5238,7 +5237,7 @@ function TacticalPanel({ state, t, compact = false }) {
                 h('text', { x: box.x + 10, y: box.y + 19, fontSize: 10.5, fontWeight: 650, fill: INK }, box.label),
                 h('text', { x: box.x + 10, y: box.y + 33, fontSize: 8, fill: MUTED }, box.note),
               )),
-            h('text', { x: 14, y: 300, fontSize: 8.5, fill: WARN }, '实线红框 = 人工闸门：审计修正、经验晋级'),
+            h('text', { x: 14, y: 300, fontSize: 8.5, fill: WARN }, '实线红框 = 人工可干预点：审计修正可手动；经验已自动晋级、可事后否决'),
             h('text', { x: 420, y: 300, fontSize: 8.5, fill: MUTED }, '虚线 = 只读：界面/MCP 不能下单或改写风险参数'),
           ),
         ),
@@ -5249,11 +5248,11 @@ function TacticalPanel({ state, t, compact = false }) {
           ),
           h(Section, { title: '为什么会自我进化', hint: '闭环' },
             h('div', { style: { fontSize: 9, color: MUTED, lineHeight: 1.8 } },
-              '复盘产出候选经验；候选必须独立回测与正反镜像，机械检验止于“验证中”；只有人工确认的已验证经验才写回核心。错误经验可被证伪、归档，核心随之重建。'),
+              '复盘产出候选经验；候选自动独立回测与正反镜像，通过即自动晋级写回核心；人工可事后标争议/证伪/归档否决，核心随之重建。'),
           ),
           h(Section, { title: '边界', hint: '私用' },
             h('div', { style: { fontSize: 9, color: MUTED, lineHeight: 1.8 } },
-              '全部在本机插件内；MCP/外部 Agent 只读或写研究草稿；不会自动改代码、密钥或实盘风险参数。审计与晋级是仅有的两处人工闸门。'),
+              '全部在本机插件内；MCP/外部 Agent 只读或写研究草稿；不会自动改代码、密钥或实盘风险参数。经验自动晋级，人工可事后否决；原始数据审计仍可人工修正。'),
           ),
         ),
       )
@@ -5522,7 +5521,7 @@ function TacticalPanel({ state, t, compact = false }) {
         ev.tab === 'snapshots' ? h(EvolutionSnapshots, { ev, t }) : null,
         h(Section, { title: '只读边界', hint: '私用增强' },
           h('div', { style: { fontSize: 9, color: MUTED, lineHeight: 1.7 } },
-            '演化视图只读取本地证据：不停止/启动量化、不修改策略版本、不触达交易所或密钥。外部 Agent 只能读取与研究草稿，晋级经验必须在这里人工确认。剪枝与导入会单独提示，并先备份。'),
+            '演化视图只读取本地证据：不停止/启动量化、不修改策略版本、不触达交易所或密钥。外部 Agent 只能读取与研究草稿，经验自动晋级，人工可在这里事后否决。剪枝与导入会单独提示，并先备份。'),
         ),
       )
     }
@@ -5783,7 +5782,7 @@ function TacticalPanel({ state, t, compact = false }) {
         } catch (err) { setError(String(err?.message ?? err)) } finally { setBusy(false) }
       }
       const items = data?.items ?? []
-      return h(CollapseSection, { title: '自动剧本草稿', hint: '公开新闻 → 模型/规则识别 → 人工确认 → 建档；未确认不参与任何计算' },
+      return h(CollapseSection, { title: '自动剧本草稿', hint: '公开新闻 → 模型/规则识别 → 自动确认 → 建档；人工可删除/否决' },
         h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, marginBottom: 6 } },
           h('span', { style: { fontSize: 9, color: MUTED } }, `待确认 ${data?.summary?.total ?? items.length} 条 · 政策 ${data?.summary?.policy ?? 0} · 人物 ${data?.summary?.actor ?? 0} · ${data?.summary?.llmReady ? '模型已启用' : '模型未启用（规则识别）'}`),
           h(Chip, { onClick: () => { void scan() }, disabled: busy }, busy ? '分析中…' : '立即分析新闻'),

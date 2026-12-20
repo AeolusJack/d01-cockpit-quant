@@ -507,7 +507,7 @@ function computeConceptGraph(db, { from, to } = {}) {
       { id: 'decision', label: '信号与决策', note: '策略加权后形成动作' },
       { id: 'execution', label: '风险与执行', note: '风控闸门与纸面成交' },
       { id: 'review', label: '复盘', note: '一次运行结束后的归因' },
-      { id: 'experience', label: '经验与验证', note: '提炼→检验→人工确认' },
+      { id: 'experience', label: '经验与验证', note: '提炼→自动检验→自动晋级（人工可否决）' },
       { id: 'evolution', label: '核心与进化', note: '审计修正后的结构化资产' },
     ],
     nodes: [...nodes.values()],

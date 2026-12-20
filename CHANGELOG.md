@@ -1,3 +1,11 @@
+# 1.0.104
+
+- **进化/经验全自动，无需人工确认**：经验机械正反检验通过 → 自动晋级 validated（`auto-evolve`）并进入 memory_core；反向 → 自动 falsified；无差异 → expired；样本不足 → 重试，陈旧/不可回测自动清理。新增 15 分钟 `autoEvolveExperiences`、6h 窗口 `autoMetaPropose`、自动复盘 distill；UI 移除“人工确认晋级”，保留事后“标争议/证伪/归档”否决；`POST /memory/auto-evolve` 可立即触发。经典/ONE/自进化权重/新闻/政策剧本自动；仅实盘切换/强平与原始数据审计修正保留人工安全边界。
+- **LLM token 窗口/预算**：token 账本 `state/llm-usage.json` + `GET /llm/usage`；默认 300k/日上限（请求前拦截）、actors 60min 窗口且只发未见标题（批量 20、maxTokens 4500、无新标题 0 调用）、Meta 6h 窗口/6000、brain 60min/1 次、audit 6000；实测 7 次/31,426 tokens，剩 268,574。
+- **只留有用经验**：自动验证失败/陈旧/不可回测经验全部清理；当前 `memory_experiences=0`、经验图谱节点 0（无一条通过镜像检验，故不保留 candidate 充数）；旧 retention-backup 5→1（753MB→199MB），`backupKeep=1`；原始 memory_events 证据保留（验证/审计输入）。
+- 全量 JS 760/759/1(skip)/0；新增 auto-evolution-104 4 项。资产 exe 116,292,711 / SHA-256 C3033E9849DCC7B0DCBC3EE9801272955BC40EB360DACBFF3778351C12ED321E；blockmap 121,948；桌面/下载 1.0.104；详见 RELEASE-NOTES-v1.0.104.md。
+
+
 # 1.0.103
 
 - **修复「两个量化窗口，一个只读要求接管写入」**：根因不是 DSH 另一个 D-01，而是 `classic-evolve.js auditCandidateRobustness()` 在桌面应用主进程用 `process.execPath`（D-01 Cockpit.exe）启动稳健性审计时没带 `ELECTRON_RUN_AS_NODE=1`，Electron 把审计脚本当入口又开了一个只读 GUI 窗口（43264/12736，父进程都是 writer 50268；命令行是 audit-classic-robustness.mjs；带 GPU/renderer）。文案硬编码「请求 DSH 内的 D-01 释放写锁」造成误解。

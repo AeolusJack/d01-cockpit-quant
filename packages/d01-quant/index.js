@@ -43,14 +43,14 @@ import {
   neighbours as memoryNeighbours, path as memoryPath, river as memoryRiver,
   listScenarios, getScenario, computeMetrics, cognitiveMatrix, similarCases, evidenceGaps,
   listExperiences, getExperience, experienceDetail, listExperiments, proposeExperience,
-  transitionExperience, validateExperience, distillReview, counterfactual, metaPropose,
+  transitionExperience, validateExperience, autoEvolveExperiences, autoMetaPropose, distillReview, counterfactual, metaPropose,
   simulateExternalDecision, lineageView, diffVersions, researchExport, captureSession,
   captureHealth, prune as pruneMemory, recordStrategyVersion, configFingerprint,
   conceptGraph, scanAudit, listAudit, fixAudit, autoFixAudit, auditSummary, ignoreAudit,
   structuredCore, coreStatus, growth as growthOf, contractAudit, CONTRACT_VERSION,
 } from './quant/memory/index.js'
 import { insertEvent as insertMemoryEvent } from './quant/memory/store.js'
-import { llmReady } from './quant/llm.js'
+import { llmReady, llmUsageStatus } from './quant/llm.js'
 import { archiveStats, getSession as getArchivedSession, importSizingPlans, listSessions, listSizingPlans, prune, tradesOf } from './quant/archive.js'
 import { addNote, listNotes, notesSummary, removeNote, updateNote } from './quant/notes.js'
 import { exportBundle } from './quant/export.js'
@@ -512,7 +512,7 @@ const readOnlyViews = new Set(['health', 'about', 'capabilities', 'session', 'ca
   // Read-only SPA views must keep working during a transient single-writer
   // handoff (second instance / restart): before this, the self-evolution page
   // showed "读取自进化记录失败：423 Locked" while another host held runtime.lock.
-  'evolution/self', 'yuanxi/one/status'])
+  'evolution/self', 'yuanxi/one/status', 'llm/usage'])
 
 function readOnlyRoute(suffix, url) {
   if (suffix === 'config') return !url.search
@@ -552,8 +552,8 @@ export function apply(ctx) {
     return () => clearInterval(timer)
   }, 'd01-quant: writer handoff')
 
-  // 人物 / 政策剧本的自动分析：启动后先扫一次，此后每 30 分钟。
-  // 只生成待确认草稿并发消息，绝不自动确认、绝不自动改权重。
+  // 人物 / 政策剧本的自动分析：启动后先扫一次，此后每 60 分钟（token 窗口）。
+  // 1.0.104: 生成后自动确认写入（人工可删除/否决）；LLM 只在出现新标题时批量调用一次。
   ctx.effect(() => {
     let timer = null
     const run = async () => {
@@ -564,7 +564,7 @@ export function apply(ctx) {
           pushMessage({
             category: item.kind === 'policy' ? 'policy' : 'actor',
             title: `剧本已自动建档 · ${item.actor}`,
-            body: `${item.action} · ${item.impact === 'bullish' ? '偏多' : item.impact === 'bearish' ? '偏空' : '中性'} · ${item.headline ?? ''}（已自动确认）`,
+            body: `${item.action} · ${item.impact === 'bullish' ? '偏多' : item.impact === 'bearish' ? '偏空' : '中性'} · ${item.headline ?? ''}（自动确认；可删除/否决）`,
             meta: { draftId: item.id },
             action: { type: 'open-panel', view: 'world' },
             dedupeKey: `draft:${item.id}`,
@@ -576,7 +576,7 @@ export function apply(ctx) {
       } catch { /* 新闻失败不阻断插件 */ }
     }
     void run()
-    timer = setInterval(() => { void run() }, 30 * 60 * 1000)
+    timer = setInterval(() => { void run() }, 60 * 60 * 1000)
     return () => { if (timer) clearInterval(timer) }
   }, 'd01-quant: actor draft scan')
 
@@ -2336,6 +2336,61 @@ export function apply(ctx) {
     const rebuildCore = (days = 30) => {
       try { return structuredCore(mem(), { from: Date.now() - days * 86400000 }) } catch { return null }
     }
+
+    // 1.0.104 auto-evolution loop: no human approval gate.
+    // Every 15 minutes (one batch window): (a) at most once per 6h auto Meta-Brain
+    // proposals if LLM is configured; (b) mechanical validation + auto promotion
+    // of experience candidates; (c) prune failed/stale/archived experiences so
+    // only validated rules and fresh candidates remain. Humans can still veto
+    // any validated rule from the UI (/memory/experience/transition).
+    ctx.effect(() => {
+      let timer = null
+      let busy = false
+      const run = async () => {
+        if (!isLockHeld() || busy) return
+        busy = true
+        try {
+          const db = mem()
+          const cfg = loadConfig()
+          let meta = null
+          try {
+            const metrics = computeMetrics(db, { from: Date.now() - 7 * 86400000, to: Date.now() })
+            meta = await autoMetaPropose({ db, config: cfg, metrics, everyHours: Math.max(1, Number(cfg.llm?.metaEveryHours) || 6) })
+            if (meta?.ok && meta.created) {
+              logEvent({ kind: 'memory', action: 'auto-meta', status: 'ok', note: `自动提出 ${meta.created} 条候选经验（${meta.windowHours}h 窗口，自动验证）` })
+              for (const exp of meta.experiences ?? []) {
+                pushMessage({ category: 'system', title: `经验自动候选 · ${exp.title}`, body: '自动验证通过即晋级；人工可事后标争议/证伪/归档否决。', action: { type: 'open-panel', view: 'evolution' }, dedupeKey: `exp-auto:${exp.id}` })
+              }
+            }
+          } catch (error) { logEvent({ kind: 'memory', action: 'auto-meta', status: 'error', note: String(error?.message ?? error).slice(0, 160) }) }
+          // Auto-distill a completed review into candidate lessons (no manual
+          // "从最近复盘提炼" click required). The candidate is then validated in
+          // the same automatic loop below.
+          try {
+            const snap = lastGood()
+            if (snap?.review) {
+              const distilled = distillReview(snap.review, snap, { db })
+              if (distilled?.created) {
+                logEvent({ kind: 'memory', action: 'auto-distill', status: 'ok', note: `自动从复盘提炼 ${distilled.created} 条候选经验` })
+              }
+            }
+          } catch { /* best effort */ }
+          const result = await autoEvolveExperiences({ db, maxValidate: 4, staleHours: 12 })
+          if (result.changed) {
+            rebuildCore()
+            logEvent({ kind: 'memory', action: 'auto-evolve', status: 'ok', note: `自动验证 ${result.attempted} 条：晋级 ${result.validated.length} / 证伪 ${result.falsified.length} / 过期 ${result.expired.length} / 样本不足 ${result.insufficient.length} / 清理 ${result.pruned.length}；保留 ${result.kept}` })
+            for (const id of result.validated) {
+              const exp = getExperience(db, id)
+              if (exp) pushMessage({ category: 'system', title: `经验已自动晋级 · ${exp.title}`, body: '机械正反检验通过；已自动写入核心。人工可事后标争议/证伪/归档否决。', meta: { experienceId: id }, action: { type: 'open-panel', view: 'evolution' }, dedupeKey: `exp-validated:${id}` })
+            }
+          }
+        } catch (error) {
+          logEvent({ kind: 'memory', action: 'auto-evolve', status: 'error', note: String(error?.message ?? error).slice(0, 180) })
+        } finally { busy = false }
+      }
+      timer = setTimeout(() => { void run(); timer = setInterval(() => { void run() }, 15 * 60 * 1000) }, 20_000)
+      return () => { if (timer) clearInterval(timer) }
+    }, 'd01-quant: experience auto-evolution')
     const bounded = (value, fallback, max) => Math.min(max, Math.max(1, Number(value ?? fallback)))
     const rangeOf = url => {
       const to = Number(url.searchParams.get('to') ?? Date.now())
@@ -2583,6 +2638,20 @@ export function apply(ctx) {
       logEvent({ kind: 'memory', action: 'prune', status: 'ok', note: JSON.stringify(result).slice(0, 160) })
       return { ok: true, ...result }
     }, 'POST')
+
+    // 1.0.104: manual trigger for the same automatic experience loop (no
+    // approval needed; this simply runs it now instead of waiting 15 minutes).
+    // Also useful for tests/diagnostics. Human veto remains experience/transition.
+    endpoint('memory/auto-evolve', async (_url, req) => {
+      const body = req.method === 'POST' ? await readJson(req).catch(() => ({})) : {}
+      const result = await autoEvolveExperiences({ db: mem(), maxValidate: Number(body.maxValidate ?? 20), staleHours: Number(body.staleHours ?? 12), failedKeepHours: body.failedKeepHours !== undefined ? Number(body.failedKeepHours) : 1 })
+      if (result.changed) rebuildCore()
+      logEvent({ kind: 'memory', action: 'auto-evolve', status: 'ok', note: `手动触发：晋级 ${result.validated.length} / 证伪 ${result.falsified.length} / 过期 ${result.expired.length} / 清理 ${result.pruned.length}` })
+      return result
+    }, 'POST')
+
+    // LLM token-window / budget visibility (read-only).
+    endpoint('llm/usage', async () => ({ ok: true, ...llmUsageStatus() }))
 
     endpoint('memory/concept', async (url) => {
       const from = Number(url.searchParams.get('from') ?? 0) || 0

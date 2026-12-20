@@ -55,7 +55,9 @@ export const DEFAULT_RETENTION_POLICY = Object.freeze({
   logRotateBytes: 512 * 1024,  // rotate inactive logs above this size
   logKeepTailLines: 200,
   archiveBudgetMb: 150,        // soft archive budget (trim oldest high-freq detail first)
-  backupKeep: 5,
+  // 1.0.104: keep only the newest retention backup (one rollback point). Older
+  // full copies are never read by evolution/trading and were 5 × ~150MB.
+  backupKeep: 1,
   autoIntervalHours: 6,
   auto: true,
   vacuum: true,

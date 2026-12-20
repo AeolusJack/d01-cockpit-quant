@@ -34,7 +34,7 @@ const LEVELS = [
     { key: 'validatingPlus', label: '进入验证的经验', need: 1 },
     { key: 'decisions', label: '决策记录', need: 300 },
   ] },
-  { level: 6, name: '沉淀者', motto: '经验经过人工确认，能反过来约束决策', criteria: [
+  { level: 6, name: '沉淀者', motto: '经验经自动验证晋级，能反过来约束决策', criteria: [
     { key: 'validated', label: '已验证经验', need: 3 },
     { key: 'reviewCoveragePct', label: '复盘覆盖率', need: 50, unit: '%' },
     { key: 'candidates', label: '经验候选', need: 5 },
