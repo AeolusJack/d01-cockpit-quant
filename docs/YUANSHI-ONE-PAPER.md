@@ -521,6 +521,18 @@ r7–r10 的 7 天滚动窗口逐位相同（overall 49.00%、hc 45.09%、高置
 
 **结论：** 数据/信号互通=是；但 paper-parallel 不是实盘账本的复制。把影子 500U 的收益额当 5U 实盘预期是错的（绝对额差约 85×，且影子不模拟 OKX 约束/对账/真实成交）；「实盘开不了的都是高优先级高确认盈利标的」只部分成立：高价美股确实受最小手数影响，但影子主要利润来自加密 alt，且 live 没开它们主要是名义上限+对账/路径差异。后续应让训练影子模拟 OKX 最小手数/500% 名义上限/拒单/对账，并只用 live-feasible 成交训练；当前未做，不冒充完成。另：止损/止盈仍是本地引擎检查后发 reduce-only 单，不是交易所原生条件单；app 挂掉/断网时没有服务端保护，这是尚未解决的架构风险。
 
+## 补记（1.0.102）：自进化页 423 Locked + 「12h|1 不在部署 profiles（4h）」
+
+**一、423 Locked。** D-01 用 `runtime.lock` 单写者锁：另一实例持锁时当前 host 只读，GET 路由仅 `readOnlyViews` 白名单放行，其余 423「另一实例持有写入锁」。用户报错时（约 12-20 07:26:53Z）请求落在只读 host：锁在 07:26:57–07:27:07Z 刚重新获取，而 `/evolution/self` 不在白名单 → 自进化页 GET 被 423 拒；不是自进化数据损坏。修复：白名单增加 `evolution/self`、`yuanxi/one/status`；只读页面在单写者交接/只读实例期间可读，写操作（POST tick/训练/回滚）仍需 writer 锁。当前 writer PID 50268。
+
+**二、12h|1 不在部署 profiles（4h）——live loop 到期子集覆盖部署范围。** `live.py run_loop` 只把当前到期 profile 传给 `run_once_v3`；04:03Z 只有 4h 到期 → args.profiles 收窄为 `4h|1`；`live_v3.run_once_v3` 的 `build_deploy_v3(profiles=profiles_all)` 用收窄子集重写 deploy.json → `profiles ['4h']/profileKeys ['4h|1']`、只产 172 条 4h 预测；status.profiles 被心跳写回 4 个而 profileKeys 仍 4h|1。配置 `yuanxi.timeframe=12h` → 宏引擎校验 `12h|1` 不在 deploy profiles → 用户看到的「最近错误」。此前 00:03Z 四个 profile 都到期时是 688 条预测、deploy 4 个；所以是「只在该边界出现」的确定性 bug。
+
+**三、修复。** `live.py loop_sub_args(args, due_profiles, all_profiles)`：本次只预测到期 profile，但带 `_all_profiles` 完整集；`live_v3.run_once_v3` 用 `deploy_profiles = _all_profiles or profiles_all` 写 deploy 的 `profiles/profileKeys` 与 status 的 `profiles/profileKeys`。测试 `tests/test_one_live_profiles.py` 3 项 + 原 9 项 Python = 12 通过；全量 JS 756/755/1(skip)/0。
+
+**四、修复后实测（07:31–07:34Z）。** 1.0.102 安装后恢复 deploy profiles 4 个并重启 live loop（48244/50824）；07:31:50 tick：deploy `profiles ['4h','8h','12h','24h']`、`profileKeys` 4 个、status slots 4 个、forecasts **688**、highConf 238、lastError null；`/d01/api/yuanxi/status` engine=macro、timeframe=12h、profile=12h|1、profiles 4 个、loopRunning=true、validSignals=70、**error 消失**；`/d01/api/evolution/self` HTTP 200；`/d01/api/yuanxi/one/status` HTTP 200；health ok、writer lock 50268；ONE active r34、rounds 50、下轮约 16:03；classic no_champion（12-19 16:34Z 自动回滚记录保留）。
+
+**五、资产。** v1.0.102：exe 116,286,216 / SHA-256 `3C7E12A5E53ACBF8D13D2DEDDBA2CD9C9DF0DA7DF02D98209531F0AD68C86DC8`；blockmap 122,057；桌面/下载 1.0.102；测试日志 `full-tests13.out.txt`。本版未改止损/止盈执行（1.0.101）与 ONE 训练/门控。
+
 ## 附录 A：术语
 
 - **ONE / YUANSHI-ONE**：当前唯一活跃的元始模型（FullMarketNetV3 ALL），输出方向概率与净收益期望。

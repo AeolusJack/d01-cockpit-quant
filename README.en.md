@@ -1,3 +1,12 @@
+# 1.0.102
+
+- **自进化页 423 Locked**：单写者锁交接期间只读 host 的 GET /evolution/self 不在 readOnlyViews 白名单 → 423；修复：白名单加入 evolution/self、yuanxi/one/status（写操作仍需 writer 锁）。当前 writer 50268，/evolution/self 200。
+- **「当前周期 12h|1 不在部署 profiles（4h）」根因**：live.py run_loop 仅把当前到期 profile 传给 run_once_v3；04:03Z 只有 4h 到期 → build_deploy_v3 用收窄的 profiles_all=['4h|1'] 重写 deploy → profiles ['4h']/profileKeys ['4h|1']、只产 172 条 4h 预测（00:03Z 四到期时为 688 条）；status.profiles 被心跳写回 4 个但 profileKeys 仍 1 个。配置 12h|1 于是被宏引擎拒绝。
+- **修复**：loop_sub_args 带 _all_profiles 完整集；live_v3.run_once_v3 用 deploy_profiles = _all_profiles or profiles_all 写 deploy 与 status 的 profiles/profileKeys；新增 test_one_live_profiles.py 3 项；Python 12 项通过，JS 756/755/1(skip)/0。
+- **实测**：恢复 deploy profiles 4 个并重启 live loop；07:31:50Z tick：deploy/profileKeys/status slots 均 4 个、forecasts 688、highConf 238、lastError null；/yuanxi/status timeframe=12h、profile=12h|1、loopRunning=true、validSignals=70、error 消失；/evolution/self 200；health ok；ONE active r34/rounds 50；classic no_champion（12-19 16:34Z 自动回滚记录保留）。
+- 资产：exe 116,286,216 / SHA-256 3C7E12A5E53ACBF8D13D2DEDDBA2CD9C9DF0DA7DF02D98209531F0AD68C86DC8；blockmap 122,057；桌面/下载 1.0.102；详见 RELEASE-NOTES-v1.0.102.md。
+
+
 # 1.0.101
 
 - **紧急实盘修复：止损/止盈/减仓平仓被最小手数拒单**。根因：实盘仓位 qty 浮点 0.09999999999999998 / 0.009999999999999997，`venue-okx floorTo` 向下取整成 0 张 → 「OKX 最小 0.1 张，当前分配不足」。修复前 rejected：stop NVDL 119 / MSTU 51 / MSTR 29；risk-derisk BTW 166 / INIT 8；entry SPY 6 / QQQ 3 / META 2 / O 1。止盈同走 reduceOnly→floor 路径，同样会受影响。

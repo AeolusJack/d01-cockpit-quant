@@ -29,7 +29,7 @@
   - live status：`profiles` 4 个、`profileKeys` 4 个、`slots` 4 个、`forecasts **688**`、`highConf 238`、`lastError null`、`lastTickAt 07:33:35Z`；
   - `/d01/api/yuanxi/status`：engine=macro，timeframe=12h，horizonBars=1，profile=12h|1，profiles 4 个，liveState=running，loopRunning=true，validSignals=70，**error 字段已消失**；
   - `/d01/api/evolution/self`：HTTP **200**（423 修复生效）；`/d01/api/yuanxi/one/status`：HTTP 200。
-  - 当前 app PID 50268；ONE worker 34920；live loop 48244（python 子进程 50824）；`runtime.lock` held by 50268；health ok；ONE active 仍 r34，rounds 50，下轮训练约 16:03；classic 仍 no_champion（16:34Z 的自动回滚记录保留）。
+  - 当前 app PID 50268；ONE worker 34920；live loop 48244（python 子进程 50824）；`runtime.lock` held by 50268；health ok；ONE active 仍 r34，rounds 50，下轮训练约 16:03；classic 仍 no_champion（12-19 16:34Z 的自动回滚记录保留）。
 
 ## 4. 资产 / 测试
 
