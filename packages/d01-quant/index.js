@@ -508,7 +508,11 @@ function buildBacktest(def, config, bars, step, transformMode) {
 
 const readOnlyViews = new Set(['health', 'about', 'capabilities', 'session', 'capital', 'knowledge', 'config', 'defaults', 'catalog',
   'snapshot', 'execution', 'archive', 'archive/session', 'archive/trades', 'messages', 'notes', 'memory/summary', 'memory/concept', 'memory/evolution', 'memory/decision-log', 'autotrain/status', 'yuanxi/status',
-  'yuanxi/macro/status', 'yuanxi/models', 'yuanxi/models/detail'])
+  'yuanxi/macro/status', 'yuanxi/models', 'yuanxi/models/detail',
+  // Read-only SPA views must keep working during a transient single-writer
+  // handoff (second instance / restart): before this, the self-evolution page
+  // showed "读取自进化记录失败：423 Locked" while another host held runtime.lock.
+  'evolution/self', 'yuanxi/one/status'])
 
 function readOnlyRoute(suffix, url) {
   if (suffix === 'config') return !url.search

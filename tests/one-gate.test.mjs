@@ -133,4 +133,6 @@ test('gate wiring: pure module imported by one-evolve/core, active is passed, su
   assert.match(worker, /--compare-from', active\.checkpoint/); assert.match(py, /--compare-from/); assert.match(py, /activeBaseline/)
   assert.match(py, /testFolds/); assert.match(py, /regimeBias/)
   assert.match(read('../scripts/self-evolve.mjs'), /oneBias/); assert.match(read('../packages/d01-quant/client.js'), /'data-bias-monitor': 'true'/); assert.match(read('../packages/d01-quant/client.js'), /多空偏置与概率校准/)
+  // 1.0.102: read-only SPA views stay readable during single-writer handoff.
+  assert.match(read('../packages/d01-quant/index.js'), /'evolution\/self', 'yuanxi\/one\/status'/)
 })
