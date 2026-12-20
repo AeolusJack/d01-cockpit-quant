@@ -691,7 +691,7 @@ export function apply(ctx) {
               }
               res.statusCode = 409
               res.setHeader('content-type', 'application/json; charset=utf-8')
-              res.end(JSON.stringify({ ok: false, error: 'DSH 内 D-01 正在运行；请先在 DSH 停止量化，再点接管写入' }))
+              res.end(JSON.stringify({ ok: false, error: '另一个 D-01 实例正在运行；请先停止该实例的量化/退出它，再点接管写入' }))
               return
             }
             if (!isLockHeld() && (method !== 'GET' || !readOnlyRoute(suffix, url))) {

@@ -1,3 +1,11 @@
+# 1.0.103
+
+- **修复「两个量化窗口，一个只读要求接管写入」**：根因不是 DSH 另一个 D-01，而是 `classic-evolve.js auditCandidateRobustness()` 在桌面应用主进程用 `process.execPath`（D-01 Cockpit.exe）启动稳健性审计时没带 `ELECTRON_RUN_AS_NODE=1`，Electron 把审计脚本当入口又开了一个只读 GUI 窗口（43264/12736，父进程都是 writer 50268；命令行是 audit-classic-robustness.mjs；带 GPU/renderer）。文案硬编码「请求 DSH 内的 D-01 释放写锁」造成误解。
+- **修复**：审计 env 强制 `ELECTRON_RUN_AS_NODE=1`（无窗口 Node 子进程）；`main.cjs` 加 `app.requestSingleInstanceLock()`，重复启动只聚焦已有窗口并退出（演示可用 `D01_ALLOW_MULTI_INSTANCE=1` 绕过）；接管文案改为「另一个 D-01 实例」；回归断言。
+- **实测**：1.0.103 安装/重启后只有 1 个主窗口（writer 37864）；审计子进程无窗口运行并退出；再启动一次 exe（pid 41572）7 秒内退出，主窗口仍只有 37864；health ok、`/evolution/self` 200、ONE running r34/rounds 51、live loop 4 profiles/688 forecasts/12h error 消失；全量 JS 756/755/1(skip)/0。
+- 资产：exe 116,286,834 / SHA-256 9520231BF6AF506AD23EFA8725C629E68E84305B4803804172EA8099950B4421；blockmap 122,039；桌面/下载 1.0.103；详见 RELEASE-NOTES-v1.0.103.md。
+
+
 # 1.0.102
 
 - **自进化页 423 Locked**：单写者锁交接期间只读 host 的 GET /evolution/self 不在 readOnlyViews 白名单 → 423；修复：白名单加入 evolution/self、yuanxi/one/status（写操作仍需 writer 锁）。当前 writer 50268，/evolution/self 200。

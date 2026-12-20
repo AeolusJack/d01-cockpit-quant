@@ -54,7 +54,11 @@ export async function auditCandidateRobustness(candidate, { windows = 12 } = {})
   mkdirSync(dir, { recursive: true })
   const out = join(dir, `${candidate.id}.json`)
   const bars = join(dir, `${candidate.id}.bars.json`)
-  const env = { ...process.env }
+  // The robustness audit runs in this app process. process.execPath is the
+  // Electron binary (D-01 Cockpit.exe); without ELECTRON_RUN_AS_NODE the child
+  // boots a SECOND GUI window (read-only, showing "接管写入") instead of running
+  // the audit script as Node. That was the mysterious duplicate quant window.
+  const env = { ...process.env, ELECTRON_RUN_AS_NODE: '1' }
   if (!env.HTTPS_PROXY && !env.https_proxy && !env.HTTP_PROXY && !env.http_proxy) { env.HTTPS_PROXY = 'http://127.0.0.1:7890'; env.HTTP_PROXY = 'http://127.0.0.1:7890' }
   try {
     await execFileAsync(process.execPath, [AUDIT_SCRIPT, '--candidate', candidate.id, '--windows', String(windows), '--out', out, '--bars', bars, '--refresh-bars'], { cwd: REPO_ROOT, env, timeout: 180_000, maxBuffer: 16 * 1024 * 1024 })

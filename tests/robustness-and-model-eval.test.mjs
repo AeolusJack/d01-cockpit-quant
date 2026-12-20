@@ -91,5 +91,14 @@ test('future classic promotion is hard-gated on robustness: promoteCandidate ref
   assert.match(ce, /if \(c\.status === 'eligible' && c\.validation\?\.passed === true\) \{\s*\n\s*\/\/ 1\.0\.97:[\s\S]{0,160}await auditThenPromote\(c\)/)
   assert.match(ce, /setRobustness\(c\.id, verdict\)/)
   assert.match(build, /audit-classic-robustness\.mjs/)
+  // 1.0.103: the robustness audit is spawned from the Electron app process;
+  // without ELECTRON_RUN_AS_NODE=1 it booted a second read-only quant window.
+  assert.match(ce, /ELECTRON_RUN_AS_NODE: '1'/)
+  const mainCjs = read('../apps/desktop/electron/main.cjs')
+  assert.match(mainCjs, /requestSingleInstanceLock\(\)/)
+  assert.match(mainCjs, /D01_ALLOW_MULTI_INSTANCE/)
+  const shell = read('../apps/desktop/shell/main.jsx')
+  assert.match(shell, /另一个 D-01 实例/)
+  assert.doesNotMatch(shell, /请求 DSH 内的 D-01/)
   assert.match(cons, /audit-classic-robustness\.mjs/)
 })

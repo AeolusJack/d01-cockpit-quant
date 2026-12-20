@@ -261,26 +261,45 @@ ipcMain.on('d01:theme', (event, theme) => {
   try { win.setTitleBarOverlay(windowsOverlay(theme)) } catch { /* older Electron: keep the static palette */ }
 })
 
-app.whenReady().then(async () => {
-  // In-app updates for the installed NSIS build. A portable/dev folder lacks
-  // resources/app-update.yml and reports unsupported instead of self-replacing.
-  updater = createUpdater({
-    getWindows: () => BrowserWindow.getAllWindows(),
-    onBeforeInstall: () => {
-      // electron-updater calls app.quit(); skip the async before-quit gate and
-      // stop our model-service child synchronously so NSIS can replace files.
-      quitting = true
-      try { yuanxi?.killSync() } catch { /* ignore */ }
-    },
-  })
-  updater.init()
-  await boot()
-  updater.autoCheck(3500)
-}).catch((error) => {
-  console.error(error)
-  booting = false
+// 1.0.103: one desktop window per userData. Before this a second launch (or a
+// leaked audit child) could open a second read-only window showing "接管写入",
+// which looked like two quant apps fighting over the same state. The robustness
+// audit is now headless (ELECTRON_RUN_AS_NODE=1), and an intentional second
+// launch just focuses the existing window. Set D01_ALLOW_MULTI_INSTANCE=1 only
+// for deliberate read-only/handoff demos with a separate D01_STATE_DIR.
+const allowMultiInstance = process.env.D01_ALLOW_MULTI_INSTANCE === '1'
+const singleInstance = allowMultiInstance ? true : app.requestSingleInstanceLock()
+if (!singleInstance) {
   app.quit()
-})
+} else {
+  if (!allowMultiInstance) app.on('second-instance', () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      if (mainWindow.isMinimized()) mainWindow.restore()
+      mainWindow.show()
+      mainWindow.focus()
+    }
+  })
+  app.whenReady().then(async () => {
+    // In-app updates for the installed NSIS build. A portable/dev folder lacks
+    // resources/app-update.yml and reports unsupported instead of self-replacing.
+    updater = createUpdater({
+      getWindows: () => BrowserWindow.getAllWindows(),
+      onBeforeInstall: () => {
+        // electron-updater calls app.quit(); skip the async before-quit gate and
+        // stop our model-service child synchronously so NSIS can replace files.
+        quitting = true
+        try { yuanxi?.killSync() } catch { /* ignore */ }
+      },
+    })
+    updater.init()
+    await boot()
+    updater.autoCheck(3500)
+  }).catch((error) => {
+    console.error(error)
+    booting = false
+    app.quit()
+  })
+}
 
 app.on('window-all-closed', async () => {
   await shutdown()

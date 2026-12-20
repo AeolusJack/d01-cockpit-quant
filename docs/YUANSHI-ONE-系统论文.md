@@ -533,6 +533,18 @@ r7–r10 的 7 天滚动窗口逐位相同（overall 49.00%、hc 45.09%、高置
 
 **五、资产。** v1.0.102：exe 116,286,216 / SHA-256 `3C7E12A5E53ACBF8D13D2DEDDBA2CD9C9DF0DA7DF02D98209531F0AD68C86DC8`；blockmap 122,057；桌面/下载 1.0.102；测试日志 `full-tests13.out.txt`。本版未改止损/止盈执行（1.0.101）与 ONE 训练/门控。
 
+## 补记（1.0.103）：两个量化窗口的根因——稳健性审计子进程误开 GUI 窗口
+
+**一、现象。** 15:38:53Z 出现两个 `D-01 Cockpit` 主窗口：writer 50268（持 `runtime.lock`）与只读窗口 43264；43264 的父进程是 50268，命令行是 `D-01 Cockpit.exe ... audit-classic-robustness.mjs --candidate cand_a83...`，并带 GPU/renderer/utility 子进程，是完整 GUI 窗口；15:41:31Z 又出现同类 12736（`cand_b3a8...`）。只读窗口显示「接管写入 / 请求 DSH 内的 D-01 释放写锁」——文案硬编码 DSH，实际不是 DSH 另一个 D-01。
+
+**二、根因。** `packages/d01-quant/quant/classic-evolve.js` 的 `auditCandidateRobustness()` 在桌面应用主进程里 `execFileAsync(process.execPath, [AUDIT_SCRIPT,...], { env: {...process.env} })`；`process.execPath` 是 `D-01 Cockpit.exe`，app 进程环境没有 `ELECTRON_RUN_AS_NODE=1`（该变量只在 worker/终端子进程有）。Electron 于是把审计脚本当应用入口又启动一个窗口，同 userData/同状态目录 → 拿不到写锁 → 只读 + 接管提示。上一轮 423 与此同源：只读 host 的 `/evolution/self` 当时不在白名单（1.0.102 已修只读白名单与 live loop profile）；本版修掉制造第二窗口的审计启动 bug。
+
+**三、修复。** ① 审计 env 强制 `ELECTRON_RUN_AS_NODE: '1'`，无窗口 Node 子进程；② `apps/desktop/electron/main.cjs` 加 `app.requestSingleInstanceLock()`：重复启动立即退出并 restore/show/focus 已有窗口；故意只读/接管演示可设 `D01_ALLOW_MULTI_INSTANCE=1` 绕过；DSH 独立 host 仍按单写者锁；③ 文案改为「另一个 D-01 实例」；④ 回归断言（审计 env、单实例锁、文案）。全量 JS 756/755/1(skip)/0。
+
+**四、实测。** 1.0.103 安装重启后只有 1 个主窗口（writer 37864，CDP 9381）；审计子进程运行并正常退出，无 renderer/GPU、无新窗口；再启动一次 `D-01 Cockpit.exe`（pid 41572）→ exited=True，主窗口仍只有 37864，锁不变。当前 health ok、session running、tickError null；`/evolution/self` 200；ONE running pid 48416、rounds 51、active r34；`/yuanxi/status` 12h/12h|1、profiles 4、loopRunning true、validSignals 70、error 消失；live status 688 forecasts、profiles/slots 4、highConf 238；deploy profiles 4；下轮训练约 16:19。
+
+**五、资产。** v1.0.103 exe 116,286,834 / SHA-256 `9520231BF6AF506AD23EFA8725C629E68E84305B4803804172EA8099950B4421`；blockmap 122,039；桌面/下载 1.0.103。正常使用只有一个窗口；之前的第二窗口是审计脚本误开的，已清掉，不是 DSH 的第二个 D-01。
+
 ## 附录 A：术语
 
 - **ONE / YUANSHI-ONE**：当前唯一活跃的元始模型（FullMarketNetV3 ALL），输出方向概率与净收益期望。
