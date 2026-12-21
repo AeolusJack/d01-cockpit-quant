@@ -1,3 +1,11 @@
+# 1.0.110
+
+- **自动训练页严格 paper-only（修“实盘/模拟又搅在一起”）**：`/autotrain/start`、`/autotrain/session/start`、`/autotrain/stop` 统一只操作训练 account（dual→paper shadow；paper-only→paper 主账本；live-only 拒绝），**绝不再启动/停止 live 主会话或使用 live 主账本**。之前“开始训练”走旧 `/autotrain/start`：用 live 主账本权益 4.65U、启动 live 会话并忽略自定义资金；`/autotrain/session/start` 默认 `live` 又用实盘权益重置 shadow；`/autotrain/stop` 无 account 停的是 live；训练页 `sessionRunning` 读 live 会话 → 明明 shadow 在跑却提示“训练模拟盘未运行”。全部修正。
+- **自定义训练资金真正生效**：训练页默认“保持当前训练资金”；选“自定义 U”后“开始训练/启动训练盘/应用资金并重启训练盘”都传 `capitalMode/capitalUsd`，只重置训练盘；`live` 模式必须显式选择，仅把真实钱包金额复制为训练盘基准、不动实盘；`startAutotrain` 保留 journal/history，不再每次开始清空经典学习证据。实测训练盘已恢复 **500U**、live 仍 stopped(manual)/flat/未动。
+- **规律与验证 SQLite 报错修复**：`/memory/experience` 返回 `{ok,experience}`，前端 `loadExperience` 曾把 wrapper 当经验对象 → `ev.experience.id` undefined → 校验 POST 无 id → `getExperience(db, undefined)` 抛 `Provided value cannot be bound to SQLite parameter 1`。已解包 `data.experience ?? data`、校验 id；后端 validate/transition/detail 与端点加缺 id 守卫返回清晰错误。实测候选经验可正常详情/校验。
+- **认知盲区不再固定 0/5**：认知覆盖改为覆盖 / **有决策场景（activeContexts）**；`unknown` 只列 **1..minSamples-1 条决策的活跃场景**（按 cases 高→低）并带 `key/instrument/minSamples`；0 决策 tick 场景只计入 `unseenContexts`、不进列表/分母；UI 显示“已定义/有决策/达到最小样本/未触及”，随新决策真实变化。
+- 全量 JS **782 / 781 pass / 1 skip / 0 fail**；新增 `separation-learning-ui-110` 4 项。实测：训练盘 500U 自定义生效；live 会话/账户未动；`/autotrain/stop` 只停 shadow；经验详情/校验无 SQLite 错误；认知 metrics 不再有 0-case 主导的 0/5 列表。
+
 # 1.0.109
 
 - **在线自适应学习器（经典不再卡 1.6）**：新增 `quant/online-learner.js`；只用 **500U paper shadow 完整回合**学习；每笔平仓立即按归因盈亏调策略权重（赢加/亏减，1.2% 均值回归，0.65–1.80 硬边界，处理 id 持久化去重）。首轮 175 笔 shadow 试算：trend 1.6→1.07、breakout→0.78、capital→0.65、其余→~1.04–1.07；写入共享 config，未来 ~500U 实盘直接生效。

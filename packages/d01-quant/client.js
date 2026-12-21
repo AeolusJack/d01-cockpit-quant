@@ -1879,14 +1879,20 @@ h('div', { style: { height: '100%', width: `${(Math.max(0, Math.min(1, value)) *
         `训练中 ${Number(p.profitPct ?? 0).toFixed(1)}% / ${Number(p.targetProfitPct ?? 0).toFixed(0)}%`)
     }
 
-    function AutotrainCard({ t, sessionRunning = true }) {
+    function AutotrainCard({ t, sessionRunning = true, onStart = null }) {
       const [train, setTrain] = useState(null)
       const [form, setForm] = useState({ targetDays: 30, targetProfitPct: 8, minTrades: 30, maxDrawdownPct: 12, fast: false })
       const [busy, setBusy] = useState(false)
       const [historyShown, setHistoryShown] = useState(6)
       const load = useCallback(async () => { try { setTrain(await readJson(`${API}/autotrain/status`)) } catch { /* keep previous */ } }, [])
       useEffect(() => { void load(); const timer = setInterval(() => { void load() }, train?.enabled ? 5000 : 15000); return () => clearInterval(timer) }, [load, train?.enabled])
-      const start = async () => { setBusy(true); try { setTrain(await postJson('autotrain/start', form)) } finally { setBusy(false) } }
+      const start = async () => {
+        setBusy(true)
+        try {
+          if (onStart) { await onStart(form); try { setTrain(await readJson(`${API}/autotrain/status`)) } catch { /* refresh later */ } }
+          else setTrain(await postJson('autotrain/start', form))
+        } finally { setBusy(false) }
+      }
       const stop = async () => { setBusy(true); try { setTrain(await postJson('autotrain/stop', {})) } finally { setBusy(false) } }
       const p = train?.progress ?? {}
       // Old builds summed an undefined field and logged "本轮净盈亏 0.00"
@@ -3958,6 +3964,11 @@ function TacticalPanel({ state, t, compact = false }) {
                 patch.conceptV2 = value.concept ?? value.conceptV2 ?? null
                 patch.thirdPerson = value.thirdPerson ?? null
                 patch.rawLog = value.rawLog ?? null
+                // 1.0.110: failure memory + guards travel on the concept payload
+                // (the UI's loadEvolution fetches memory/concept, not
+                // memory/evolution); without copying them ev.failureLessons
+                // stayed undefined and the card always read "失败教训 0 条".
+                patch.failureLessons = value.failureLessons ?? null
               }
               evPatch(patch)
             }
@@ -4012,7 +4023,13 @@ function TacticalPanel({ state, t, compact = false }) {
       evPatch({ experience: { loading: true, id } })
       try {
         const data = await readJson(`${API}/memory/experience?id=${encodeURIComponent(id)}`)
-        evPatch({ experience: data })
+        // 1.0.110: the endpoint returns {ok, experience}; the drawer used to
+        // store the wrapper as ev.experience, so ev.experience.id was undefined
+        // and the "正/反镜像检验" button posted {days:180} with no id → SQLite
+        // "Provided value cannot be bound to SQLite parameter 1". Unwrap it.
+        const experience = data?.experience ?? data
+        if (!experience || !experience.id) throw new Error('经验不存在或 id 缺失')
+        evPatch({ experience })
       } catch (error) {
         evPatch({ experience: { error: String(error?.message ?? error) } })
       }
@@ -4607,7 +4624,7 @@ function TacticalPanel({ state, t, compact = false }) {
             h(MetricCell, { label: '行情快照完整率', value: pct(evidence.tickCompletenessPct), hint: '含失败/超时标记的快照比例。' }),
             h(MetricCell, { label: '复盘覆盖率', value: pct(review.coveragePct), hint: '合格复盘 / 运行超过 60 秒的应复盘轮次。' }),
             h(MetricCell, { label: '验证覆盖率', value: pct(validation.coveragePct), hint: `到期候选 ${validation.due ?? 0} 条，已验证 ${validation.validated ?? 0} 条。` }),
-            h(MetricCell, { label: '认知覆盖', value: pct(cognitive.coveragePct), hint: '达到最小样本的场景 / 已定义场景；无样本显示未知而非 0%。' }),
+            h(MetricCell, { label: '认知覆盖', value: pct(cognitive.coveragePct), hint: `达到最小样本 ${cognitive.coveredContexts ?? 0} / 有决策场景 ${cognitive.activeContexts ?? '—'}；未触及 ${cognitive.unseenContexts ?? 0} 个不计入分母，无样本显示未知而非 0%。` }),
             h(MetricCell, { label: '净成本期望', value: system.expectancy == null ? '未知' : fmtMoney(system.expectancy), color: system.expectancy > 0 ? UP : system.expectancy < 0 ? DOWN : INK }),
             h(MetricCell, { label: '最大回撤', value: system.maxDrawdownPct == null ? '未知' : `${Number(system.maxDrawdownPct).toFixed(2)}%` }),
             h(MetricCell, { label: '平均延迟', value: system.avgLatencyMs == null ? '未知' : `${Math.round(system.avgLatencyMs)}ms` }),
@@ -4715,14 +4732,15 @@ function TacticalPanel({ state, t, compact = false }) {
             ),
           ),
           h(Section, { title: '认知盲区', hint: '样本不足 = 未知，不填 0' },
-            h('div', { style: { fontSize: 9, color: MUTED, lineHeight: 1.6 } }, `已定义场景 ${cognitive.definedContexts ?? 0} · 达到最小样本 ${cognitive.coveredContexts ?? 0}`),
+            h('div', { style: { fontSize: 9, color: MUTED, lineHeight: 1.6 } }, `已定义场景 ${cognitive.definedContexts ?? 0} · 有决策 ${cognitive.activeContexts ?? 0} · 达到最小样本 ${cognitive.coveredContexts ?? 0} · 未触及 ${cognitive.unseenContexts ?? 0}（0 决策，不计入覆盖率）`),
             h('div', { style: { display: 'flex', flexDirection: 'column', gap: 3, maxHeight: 120, overflowY: 'auto' } },
               (cognitive.unknown ?? []).slice(0, 12).map(item =>
-                h('div', { key: `${item.key}|${item.regime}`, style: { display: 'flex', gap: 6, fontSize: 9 } },
-                  h('span', { style: { color: INK } }, item.key),
+                h('div', { key: `${item.key ?? item.instrument}|${item.regime}`, style: { display: 'flex', gap: 6, fontSize: 9 } },
+                  h('span', { style: { color: INK } }, item.key ?? item.instrument ?? '—'),
                   h('span', { style: { color: MUTED } }, item.regime ?? '未分类'),
-                  h('span', { style: { marginLeft: 'auto', color: WARN } }, `${item.cases ?? 0}/${item.minSamples ?? 5} 样本`))),
-              (cognitive.unknown ?? []).length === 0 ? h('div', { style: { fontSize: 9, color: MUTED } }, '没有样本不足的场景。') : null,
+                  h('span', { style: { marginLeft: 'auto', color: WARN } }, `${item.cases ?? 0}/${item.minSamples ?? cognitive.minSamples ?? 5} 样本`))),
+              (cognitive.unknown ?? []).length === 0 ? h('div', { style: { fontSize: 9, color: MUTED } }, `当前没有 1–${Math.max(1, (cognitive.minSamples ?? 5) - 1)} 样本的活跃盲区；有决策场景已达最小样本（未触及 ${cognitive.unseenContexts ?? 0} 个尚无决策，未计入覆盖率）。`) : null,
+              (cognitive.unknownTotal ?? 0) > 12 ? h('div', { style: { fontSize: 8.5, color: MUTED } }, `仅显示进度最高的 12 个 / 共 ${cognitive.unknownTotal} 个活跃低样本场景`) : null,
             ),
           ),
         ),
@@ -6300,22 +6318,32 @@ function TacticalPanel({ state, t, compact = false }) {
       const [train, setTrain] = useState(null)
       const [shown, setShown] = useState(20)
       const [sessionBusy, setSessionBusy] = useState(false)
-      const [capitalMode, setCapitalMode] = useState('live')
+      const [capitalMode, setCapitalMode] = useState('keep')
       const [capitalUsd, setCapitalUsd] = useState('')
       const [capitalBusy, setCapitalBusy] = useState(false)
       const [capitalMsg, setCapitalMsg] = useState('')
-      const sessionRunning = state?.session?.status === 'running'
-      const liveEquity = Number(state?.snapshot?.reconcile?.equity ?? state?.snapshot?.stats?.equity ?? 0)
-      const startSession = async () => { setSessionBusy(true); try { await postJson('autotrain/session/start', {}); setTrain(await readJson(`${API}/autotrain/status`)) } finally { setSessionBusy(false) } }
-      const applyTrainingCapital = async () => {
-        setCapitalBusy(true); setCapitalMsg('')
+      // 1.0.110: the auto-training tab is PAPER-ONLY. Its running state must be
+      // the training session (paper shadow), never the live primary session;
+      // the old code read state.session (live) and therefore showed "训练模拟盘
+      // 未运行" + asked to start it again even while the shadow was running.
+      const sessionRunning = train?.trainingSessionRunning === true
+      // Real live wallet equity for the explicit "copy live equity as training
+      // capital" option only; it is never the default and never trades live.
+      const liveEquity = Number(state?.session?.books?.live ?? state?.snapshot?.reconcile?.equity ?? state?.snapshot?.stats?.equity ?? 0)
+      const runTrainingStart = async (form = {}, { restart = false } = {}) => {
+        setSessionBusy(true); setCapitalBusy(true); setCapitalMsg('')
         try {
-          const r = await postJson('autotrain/session/start', { capitalMode, capitalUsd: Number(capitalUsd), restart: true })
-          if (!r?.ok) throw new Error(r?.error ?? '重设失败')
-          setCapitalMsg(r.message ?? `已按 ${r.capitalUsd ?? capitalUsd}U 重启训练盘`)
+          if (capitalMode === 'custom' && !(Number(capitalUsd) > 0)) throw new Error('自定义训练资金需要 > 0')
+          if (capitalMode === 'custom' && Number(capitalUsd) > 1e7) throw new Error('自定义训练资金过大（≤1e7）')
+          const body = { ...(form || {}), capitalMode, ...(capitalMode === 'custom' ? { capitalUsd: Number(capitalUsd) } : {}), restart }
+          const r = await postJson('autotrain/start', body)
+          if (!r?.ok) throw new Error(r?.error ?? '启动训练盘失败')
+          setCapitalMsg(r.message ?? `训练盘已启动：${r.capitalUsd ?? r.trainingEquity ?? ''}U`)
           setTrain(await readJson(`${API}/autotrain/status`))
-        } catch (e) { setCapitalMsg(`失败：${String(e?.message ?? e)}`) } finally { setCapitalBusy(false) }
+        } catch (e) { setCapitalMsg(`失败：${String(e?.message ?? e)}`) } finally { setSessionBusy(false); setCapitalBusy(false) }
       }
+      const startSession = async () => { await runTrainingStart({}, { restart: false }) }
+      const applyTrainingCapital = async () => { await runTrainingStart({}, { restart: true }) }
       useEffect(() => {
         let stop = false
         const load = async () => { try { const next = await readJson(`${API}/autotrain/status`); if (!stop) setTrain(next) } catch { /* ignore */ } }
@@ -6342,14 +6370,15 @@ function TacticalPanel({ state, t, compact = false }) {
           onBack ? h('button', { type: 'button', 'data-back-to-desk': 'true', onClick: onBack, style: { fontSize: 10, fontWeight: 650, padding: '3px 10px', borderRadius: 6, border: `1px solid ${BRAND}`, background: 'transparent', color: BRAND, cursor: 'pointer' } }, '← 返回运行台') : null,
           onOpenSelfEvolve ? h('button', { type: 'button', 'data-open-selfevo-from-training': 'true', onClick: onOpenSelfEvolve, style: { fontSize: 10, fontWeight: 650, padding: '3px 10px', borderRadius: 6, border: `1px solid ${WARN}`, background: 'transparent', color: WARN, cursor: 'pointer' } }, '查看自进化过程 →') : null,
           h('span', null, '自动训练 = paper 训练盘专属：训练资金 / 影子持仓（与运行台并排区块同一批仓）/ 训练成交 / 经典策略自动进化；实盘主轨与实盘账户在运行台。')),
-        h(AutotrainCard, { t, sessionRunning }),
+        h(AutotrainCard, { t, sessionRunning, onStart: (form) => runTrainingStart(form, { restart: false }) }),
         h('div', { 'data-training-capital': 'true', style: { display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', fontSize: 9, padding: '5px 7px', border: `1px solid ${LINE}`, borderRadius: 8 } },
           h('span', { style: { color: INK, fontWeight: 650 } }, '训练资金（每次启动训练前可设）：'),
           h('select', { value: capitalMode, onChange: e => setCapitalMode(e.target.value), style: { fontSize: 9, padding: '2px 4px', border: `1px solid ${LINE}`, borderRadius: 5 } },
-            h('option', { value: 'live' }, `实盘资金 ${fmtMoney(liveEquity)}U`),
-            h('option', { value: 'custom' }, '自定义 U')),
+            h('option', { value: 'keep' }, `保持当前训练资金 ${fmtMoney(train?.trainingEquity ?? 0)}U`),
+            h('option', { value: 'custom' }, '自定义 U（只用于训练盘）'),
+            h('option', { value: 'live' }, `以实盘资金 ${fmtMoney(liveEquity)}U 重置训练盘`)),
           capitalMode === 'custom' ? h('input', { type: 'number', min: 1, step: 10, value: capitalUsd, placeholder: '例如 100', onChange: e => setCapitalUsd(e.target.value), style: { width: 82, fontSize: 9, padding: '2px 4px', border: `1px solid ${LINE}`, borderRadius: 5 } }) : null,
-          h('button', { type: 'button', 'data-training-capital-apply': 'true', disabled: capitalBusy || (capitalMode === 'custom' && !(Number(capitalUsd) > 0)), onClick: () => { void applyTrainingCapital() }, style: { fontSize: 9.5, fontWeight: 650, padding: '3px 10px', borderRadius: 6, border: `1px solid ${BRAND}`, background: 'transparent', color: BRAND, cursor: 'pointer' } }, capitalBusy ? '重启中…' : '以该资金重启训练盘'),
+          h('button', { type: 'button', 'data-training-capital-apply': 'true', disabled: capitalBusy || (capitalMode === 'custom' && !(Number(capitalUsd) > 0)), onClick: () => { void applyTrainingCapital() }, style: { fontSize: 9.5, fontWeight: 650, padding: '3px 10px', borderRadius: 6, border: `1px solid ${BRAND}`, background: 'transparent', color: BRAND, cursor: 'pointer' } }, capitalBusy ? '应用中…' : '应用资金并重启训练盘'),
           h('span', { style: { color: MUTED } }, capitalMsg || `当前训练资金 ${fmtMoney(train?.trainingEquity ?? 0)}U（${train?.trainingSource === 'paper-shadow' ? 'paper shadow 影子盘' : (train?.trainingSource === 'paper' ? '纸面训练盘' : '—')}）；重启只重置训练盘，live 主轨不变。`)),
         h('div', { 'data-training-shadow-summary': 'true', 'data-classic-evolution': 'true', style: { fontSize: 9.2, color: MUTED, lineHeight: 1.6, padding: '5px 7px', border: `1px dashed ${LINE}`, borderRadius: 8 } },
           `训练账户：${fmtMoney(train?.trainingEquity ?? 0)}U（${shadowTraining ? 'paper shadow 影子盘' : (train?.trainingSource === 'paper' ? '纸面训练盘' : '—')}）· 影子持仓 ${positions.length} 笔 · 训练成交累计 ${(train?.journal ?? []).length} 笔（progress.trades=${train?.progress?.trades ?? 0} 本轮）· 与运行台「paper模拟盘/实盘」并排区块是同一批影子仓。`,

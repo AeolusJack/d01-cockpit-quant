@@ -65,6 +65,7 @@ export function proposeExperience(input = {}, { db = memoryDb(), source = 'user'
 }
 
 export function transitionExperience(id, status, { approvedBy = null, note = null, db = memoryDb() } = {}) {
+  if (typeof id !== 'string' || !id.trim()) return { ok: false, error: '缺少经验 id' }
   const current = getExperience(db, id)
   if (!current) return { ok: false, error: 'not found' }
   if (!EXPERIENCE_STATUS.includes(status)) return { ok: false, error: `unknown status ${status}` }
@@ -133,6 +134,7 @@ function compareVersions(normal, reverse, minTrades = 8) {
 
 /** Mechanical check: does the current configuration beat its mirror image? */
 export async function validateExperience(id, { days = 180, step = 1, db = memoryDb() } = {}) {
+  if (typeof id !== 'string' || !id.trim()) return { ok: false, error: '缺少经验 id（请先点开一条经验再校验）' }
   const experience = getExperience(db, id)
   if (!experience) return { ok: false, error: 'not found' }
   if (TERMINAL.has(experience.status) && experience.status !== 'validated') return { ok: false, error: `经验已 ${experience.status}，不再运行验证` }
@@ -615,6 +617,7 @@ export async function simulateExternalDecision(input = {}, { db = memoryDb() } =
 }
 
 export function experienceDetail(id, { db = memoryDb() } = {}) {
+  if (typeof id !== 'string' || !id.trim()) return null
   const experience = getExperience(db, id)
   if (!experience) return null
   return {

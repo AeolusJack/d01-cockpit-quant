@@ -27,7 +27,8 @@ test('training positions map shadow lastPrice/target1 into price/unrealised/take
 test('/autotrain/status in dual uses paper-shadow equity + exposes trainingSource; TrainingView renders train.openPositions as shadow positions', () => {
   assert.match(index, /const trainingEquity = dual \? Number\(loadState\('paper'\)\.equity \?\? 0\) : Number\(loadState\(\)\.equity \?\? 0\)/)
   assert.match(index, /const trainingSource = dual \? 'paper-shadow' : \(cfg\.trading\?\.mode === 'paper' \? 'paper' : 'live'\)/)
-  assert.match(index, /trainingSource, trainingEquity, progress: progressOf\(state, trainingEquity\), evolution: classicEvolutionStatus\(\)/)
+  assert.match(index, /trainingSource, trainingEquity, trainingSession, trainingSessionRunning: trainingSession\?\.status === 'running'/)
+  assert.match(index, /trainingEquity, trainingSession, trainingSessionRunning: trainingSession\?\.status === 'running', trainingAccount/)
   assert.match(client, /const shadowTraining = train\?\.trainingSource === 'paper-shadow'/)
   assert.match(client, /const positions = train\?\.openPositions \?\? \[\]/)
   assert.match(client, /影子\/模拟训练持仓 = 运行台双轨里的 paper shadow 同一批仓/)

@@ -69,7 +69,7 @@ test('IA separation: 运行台 keeps the paper/live side-by-side block with 看�
 
 test('capital endpoint resets autotrain baseline after resetting training ledger; old journal preserved for learning', () => {
   const index = readFileSync(new URL('../packages/d01-quant/index.js', import.meta.url), 'utf8')
-  assert.match(index, /resetAutotrainCapital\(capital, \{ source: mode, liveEquity \}\)/)
-  assert.equal((index.match(/resetAutotrainCapital\(capital, \{ source: mode, liveEquity \}\)/g) || []).length, 2, 'both dual and paper-only paths')
-  assert.match(index, /先重置 paper shadow|只重置 paper shadow 训练盘，live 主轨不变/)
+  assert.match(index, /resetAutotrainCapital\(capital, \{ source: capMode, liveEquity: liveEquityNow \}\)/)
+  assert.equal((index.match(/resetAutotrainCapital\(capital, \{ source: capMode, liveEquity: liveEquityNow \}\)/g) || []).length, 1, 'single training-track path')
+  assert.match(index, /只重置 \$\{dual \? 'paper shadow 训练盘' : '纸面训练盘'\}，live 主轨\/实盘会话完全未动/)
 })

@@ -76,8 +76,16 @@ export function setAutoSession(flag) {
 }
 
 export function startAutotrain(options = {}, equity = null) {
+  // 1.0.110: starting/restarting training must NOT wipe the journal/history.
+  // The old code built state from DEFAULTS, so clicking "开始训练" erased every
+  // prior shadow trade from autotrain.json and reset classic learning evidence
+  // to zero. Keep old journal for learning; only the current-run cursor moves.
+  const prev = load()
+  const resume = prev.enabled === true && prev.status === 'running'
+  const prevJournal = Array.isArray(prev.journal) ? prev.journal : []
   const state = {
     ...DEFAULTS,
+    ...prev,
     enabled: true,
     status: 'running',
     startedAt: new Date().toISOString(),
@@ -87,6 +95,11 @@ export function startAutotrain(options = {}, equity = null) {
     targetProfitPct: clamp(num(options.targetProfitPct, 8), 1, 200),
     minTrades: clamp(num(options.minTrades, 30), 1, 10000),
     maxDrawdownPct: clamp(num(options.maxDrawdownPct, 12), 1, 80),
+    journal: prevJournal,
+    journalOffset: resume ? Math.max(0, Number(prev.journalOffset) || 0) : prevJournal.length,
+    history: Array.isArray(prev.history) ? prev.history.slice(-60) : [],
+    openPositions: [],
+    autoSession: false,
   }
   log(state, 'start', `目标 ${state.targetDays} 天 / 盈利 ${state.targetProfitPct}% / 至少 ${state.minTrades} 笔`, { startEquity: state.startEquity })
   save(state)
@@ -184,7 +197,8 @@ export function applyCapitalReset(state, capital, { now = Date.now(), source = '
   next.capitalSource = source
   next.capitalUsd = next.startEquity
   next.liveEquityAtReset = liveEquity == null ? null : Number(liveEquity)
-  log(next, 'capital_reset', `训练资金重设为 ${next.startEquity}U（${source === 'custom' ? '自定义' : '实盘资金' + (liveEquity != null ? ' ' + Number(liveEquity).toFixed(2) + 'U' : '')}）；盈亏/进度从新基准 0 起算，旧 journal 保留用于经典进化`, { capital: next.startEquity, journalOffset: next.journalOffset })
+  const sourceLabel = source === 'custom' ? '自定义' : source === 'keep' ? '保持当前训练资金' : '实盘资金' + (liveEquity != null ? ' ' + Number(liveEquity).toFixed(2) + 'U' : '')
+  log(next, 'capital_reset', `训练资金重设为 ${next.startEquity}U（${sourceLabel}）；盈亏/进度从新基准 0 起算，旧 journal 保留用于经典进化`, { capital: next.startEquity, journalOffset: next.journalOffset })
   return next
 }
 

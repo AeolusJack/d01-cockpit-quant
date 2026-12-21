@@ -1043,7 +1043,8 @@ export function apply(ctx) {
       // are the paper shadow ledger (paper-parallel.json), not the live primary.
       const trainingEquity = dual ? Number(loadState('paper').equity ?? 0) : Number(loadState().equity ?? 0)
       const trainingSource = dual ? 'paper-shadow' : (cfg.trading?.mode === 'paper' ? 'paper' : 'live')
-      return { ...state, trainingSource, trainingEquity, progress: progressOf(state, trainingEquity), evolution: classicEvolutionStatus() }
+      const trainingSession = dual ? getSession('paper') : (cfg.trading?.mode === 'paper' ? getSession() : null)
+      return { ...state, trainingSource, trainingEquity, trainingSession, trainingSessionRunning: trainingSession?.status === 'running', trainingAccount: dual ? 'paper' : (cfg.trading?.mode === 'paper' ? 'primary' : null), progress: progressOf(state, trainingEquity), evolution: classicEvolutionStatus() }
     })
     endpoint('evolution/classic', async () => classicEvolutionStatus())
     endpoint('evolution/self', async () => {
@@ -1080,85 +1081,117 @@ export function apply(ctx) {
     endpoint('evolution/consistency/tick', async () => {
       try { const consistency = runConsistencyCheck({ stateRoot: stateRoot(), runtimeRoot: join(import.meta.dirname, '..', '..') }); return { ok: true, consistency } } catch (error) { return { ok: false, error: String(error?.message ?? error) } }
     }, 'POST')
-    endpoint('autotrain/start', async (url, req) => {
-      const body = await readJson(req)
-      if ('fast' in body) saveConfig({ training: { ...loadConfig().training, fast: Boolean(body.fast) } })
-      const equity = loadState().equity
-      let state = startAutotrain(body, equity)
-      const live = getSession()
-      if (live.status === 'running') {
-        // Adopt the run the user already started; training only governs its risk.
-        state = setAutoSession(false)
-      } else {
-        const result = startSession({
-          profitPct: state.targetProfitPct,
-          lossPct: state.maxDrawdownPct,
-          hours: Math.max(1, Math.round(state.targetDays * 24)),
-          maxTrades: 100000,
-          equity,
-        })
-        if (result.ok) {
-          state = setAutoSession(true)
-          logEvent({ kind: 'session', action: 'start', status: 'running', note: `自动训练 · 目标 ${state.targetDays} 天 / 盈利 ${state.targetProfitPct}% / 回撤 ${state.maxDrawdownPct}%` })
-        }
-      }
-      return { ...state, progress: progressOf(state, loadState().equity), session: getSession() }
-    }, 'POST')
-    // 启动/重设自动训练资金：可在每次启动训练前选「实盘资金」或自定义 U。
-    // 双轨时只重置 paper shadow（训练盘），live 主轨完全不动；纸面单轨时重置
-    // paper 主账本；live-only（无 paper shadow）不允许用训练资金改真实账户。
-    endpoint('autotrain/session/start', async (_url, req) => {
-      const body = await readJson(req).catch(() => ({}))
-      const train = autotrainStatus()
-      if (!train.enabled) return { ok: false, error: '训练未开启' }
+    // 1.0.110: the automatic-training tab is a PAPER-TRAINING surface. It must
+    // never start/stop the live primary session and must honour the chosen
+    // training capital (custom / keep / explicit live-reset). All routes below
+    // operate on account='paper' (dual shadow) or the paper-only primary; a
+    // live-only setup has no training book and is refused.
+    async function startTrainingTrack(body = {}) {
       const cfg = loadConfig()
       const dual = dualEnabled(cfg)
-      const liveEquity = Number(loadState().equity ?? 0)
-      const mode = body?.capitalMode === 'custom' ? 'custom' : 'live'
-      let capital = mode === 'custom' ? Number(body?.capitalUsd) : liveEquity
-      if (!Number.isFinite(capital) || capital <= 0) return { ok: false, error: '训练资金无效：请填 >0 的 U 数', capitalSource: mode }
-      capital = Number(Math.min(1e7, Math.max(1, capital)).toFixed(4))
-      const trainGoals = { profitPct: train.targetProfitPct, lossPct: train.maxDrawdownPct, hours: Math.max(1, Math.round(train.targetDays * 24)), maxTrades: 100000, equity: capital }
-      if (dual) {
-        // Restart ONLY the paper shadow training ledger/session at chosen capital.
-        try {
-          if (getSession('paper').status === 'running') stopSession('autotrain-restart', Number(loadState('paper').equity ?? capital), 'paper')
-        } catch { /* best effort */ }
-        resetPaperState(capital, 'paper')
-        const result = startSession(trainGoals, 'paper')
-        if (!result?.ok) return { ok: false, error: `训练盘启动失败：${result?.error ?? 'unknown'}`, capitalSource: mode, capitalUsd: capital }
-        setAutoSession(true)
-        const resetState = resetAutotrainCapital(capital, { source: mode, liveEquity })
-        const note = `自动训练资金重设：${capital}U（${mode === 'custom' ? '自定义' : '实盘资金 ' + liveEquity.toFixed(2) + 'U'}）；只重置 paper shadow 训练盘，live 主轨不变`
-        logEvent({ kind: 'session', action: 'autotrain-capital', status: 'ok', note })
-        try { pushMessage({ category: 'system', title: '训练盘资金已重设', body: `${note}；下一 tick 起训练持仓/权益按新资金计算。`, dedupeKey: `autotrain:capital:${Date.now()}` }) } catch { /* best effort */ }
-        return { ok: true, restarted: true, capitalSource: mode, capitalUsd: capital, trainingSource: 'paper-shadow', trainingEquity: capital, session: getSession('paper'), message: note, training: { ...resetState, progress: progressOf(resetState, capital) } }
+      const paperOnly = cfg.trading?.mode === 'paper'
+      if (!dual && !paperOnly) {
+        return { ok: false, error: '自动训练只在 paper 训练盘运行：当前是仅实盘（没有 paper shadow）。请先在运行台开启双轨/纸面训练；此操作不会动用实盘资金或实盘会话。', trainingSource: 'live-only' }
       }
-      if (cfg.trading?.mode === 'live') return { ok: false, error: '当前是仅实盘（parallelPaper=false）；训练资金只能用于 paper shadow/模拟盘。请先开启双轨或补回 paper shadow。', capitalSource: mode }
-      // paper-only primary track — may restart the paper training run at chosen capital.
-      try { if (getSession().status === 'running') stopSession('autotrain-restart', Number(loadState().equity ?? capital)) } catch { /* best effort */ }
-      resetPaperState(capital)
-      const result = startSession(trainGoals)
-      if (!result?.ok) return { ok: false, error: `训练盘启动失败：${result?.error ?? 'unknown'}`, capitalSource: mode, capitalUsd: capital }
-      setAutoSession(true)
-      const resetState = resetAutotrainCapital(capital, { source: mode, liveEquity })
-      const note = `自动训练资金重设：${capital}U（${mode === 'custom' ? '自定义' : '实盘资金/纸面权益 ' + liveEquity.toFixed(2) + 'U'}）；纸面训练盘已按新资金重启`
-      logEvent({ kind: 'session', action: 'autotrain-capital', status: 'ok', note })
-      return { ok: true, restarted: true, capitalSource: mode, capitalUsd: capital, trainingSource: 'paper', trainingEquity: capital, session: getSession(), message: note, training: { ...resetState, progress: progressOf(resetState, capital) } }
+      const account = dual ? 'paper' : ''
+      const trainingSource = dual ? 'paper-shadow' : 'paper'
+      let train = autotrainStatus()
+      const ledger = dual ? loadState('paper') : loadState()
+      const currentEquity = Number(ledger?.equity ?? 0)
+      const rawMode = String(body.capitalMode ?? '').toLowerCase()
+      const capMode = rawMode === 'custom' ? 'custom' : rawMode === 'live' ? 'live' : 'keep'
+      let capital = currentEquity
+      if (capMode === 'custom') {
+        capital = Number(body.capitalUsd)
+        if (!Number.isFinite(capital) || capital <= 0) return { ok: false, error: '训练资金无效：自定义 U 需要 > 0', capitalSource: capMode }
+      } else if (capMode === 'live') {
+        capital = await realLiveEquity(currentEquity)
+      }
+      if (!Number.isFinite(capital) || capital <= 0) return { ok: false, error: '训练资金无效', capitalSource: capMode }
+      capital = Number(Math.min(1e7, Math.max(1, capital)).toFixed(4))
+      const targetDays = Math.max(1, Math.min(365, Number(body.targetDays ?? train.targetDays ?? 30) || 30))
+      const targetProfitPct = Math.max(1, Math.min(200, Number(body.targetProfitPct ?? train.targetProfitPct ?? 8) || 8))
+      const minTrades = Math.max(1, Math.min(10000, Number(body.minTrades ?? train.minTrades ?? 30) || 30))
+      const maxDrawdownPct = Math.max(1, Math.min(80, Number(body.maxDrawdownPct ?? train.maxDrawdownPct ?? 12) || 12))
+      const goals = { profitPct: targetProfitPct, lossPct: maxDrawdownPct, hours: Math.max(1, Math.round(targetDays * 24)), maxTrades: 100000, equity: capital }
+      const session = getSession(account)
+      const liveEquityNow = venueInfo().live ? await realLiveEquity(currentEquity) : null
+      const restartRequested = body.restart === true
+      const capitalDiffers = Math.abs(Number(session.baselineEquity ?? 0) - capital) >= 0.01
+      const shouldReset = (capMode === 'custom' || capMode === 'live') && (capitalDiffers || restartRequested || session.status !== 'running')
+      let restarted = false
+      let message = ''
+      if (shouldReset) {
+        try { if (session.status === 'running') stopSession('autotrain-restart', currentEquity, account) } catch { /* best effort */ }
+        resetPaperState(capital, account)
+        const started = startSession(goals, account)
+        if (!started?.ok) return { ok: false, error: `训练盘启动失败：${started?.error ?? 'unknown'}`, capitalSource: capMode, capitalUsd: capital }
+        startAutotrain({ targetDays, targetProfitPct, minTrades, maxDrawdownPct }, capital)
+        resetAutotrainCapital(capital, { source: capMode, liveEquity: liveEquityNow })
+        setAutoSession(true)
+        restarted = true
+        const sourceLabel = capMode === 'custom' ? '自定义' : `实盘资金 ${Number(liveEquityNow).toFixed(2)}U（仅作为训练盘基准复制，不动实盘账户）`
+        message = `自动训练资金重设为 ${capital}U（${sourceLabel}）；只重置 ${dual ? 'paper shadow 训练盘' : '纸面训练盘'}，live 主轨/实盘会话完全未动`
+        logEvent({ kind: 'session', action: 'autotrain-capital', status: 'ok', note: message })
+        try { pushMessage({ category: 'system', title: '训练盘资金已重设', body: message, dedupeKey: `autotrain:capital:${Date.now()}` }) } catch { /* best effort */ }
+        train = autotrainStatus()
+      } else {
+        // keep the current training ledger/capital; only start/enable the training track
+        if (session.status !== 'running') {
+          const started = startSession({ ...goals, equity: currentEquity }, account)
+          if (!started?.ok) return { ok: false, error: `训练盘启动失败：${started?.error ?? 'unknown'}`, capitalSource: 'keep' }
+        }
+        if (train.enabled !== true || train.status !== 'running') startAutotrain({ targetDays, targetProfitPct, minTrades, maxDrawdownPct }, currentEquity)
+        setAutoSession(true)
+        message = `自动训练已启动：保持当前训练资金 ${currentEquity}U（${dual ? 'paper shadow 训练盘' : '纸面训练盘'}）；未使用/未改动实盘资金与实盘会话`
+        logEvent({ kind: 'session', action: 'autotrain-start', status: 'ok', note: message })
+        train = autotrainStatus()
+      }
+      const freshLedger = dual ? loadState('paper') : loadState()
+      const trainingEquity = Number(freshLedger?.equity ?? capital)
+      const trainingSession = getSession(account)
+      return {
+        ok: true, ...autotrainStatus(), restarted, capitalSource: capMode, capitalUsd: capital,
+        trainingSource, trainingEquity, trainingSession, trainingSessionRunning: trainingSession?.status === 'running',
+        trainingAccount: dual ? 'paper' : 'primary', session: trainingSession,
+        progress: progressOf(autotrainStatus(), trainingEquity), message,
+      }
+    }
+    endpoint('autotrain/start', async (_url, req) => {
+      const body = await readJson(req).catch(() => ({}))
+      if ('fast' in body) saveConfig({ training: { ...loadConfig().training, fast: Boolean(body.fast) } })
+      return await startTrainingTrack(body)
+    }, 'POST')
+    // Start/apply training capital. Modes: keep (default; current training book,
+    // no reset), custom (use capitalUsd), live (explicitly copy live wallet as
+    // training capital — never places orders or changes live session).
+    endpoint('autotrain/session/start', async (_url, req) => {
+      const body = await readJson(req).catch(() => ({}))
+      return await startTrainingTrack({ ...body, restart: body.restart !== false })
     }, 'POST')
     endpoint('autotrain/stop', async () => {
+      const cfg = loadConfig()
+      const dual = dualEnabled(cfg)
+      const paperOnly = cfg.trading?.mode === 'paper'
+      const account = dual ? 'paper' : (paperOnly ? '' : null)
       const before = autotrainStatus()
       const state = stopAutotrain('manual')
-      if (before.autoSession && getSession().status === 'running') {
-        const { equity } = equityNow()
-        const result = stopSession('autotrain-stop', equity)
+      // 1.0.110: stop ONLY the training (paper) session. The old code called
+      // getSession()/stopSession() without an account and stopped the LIVE
+      // primary session from the auto-training tab.
+      if (account !== null && before.autoSession && getSession(account).status === 'running') {
+        const eq = Number((dual ? loadState('paper') : loadState()).equity ?? 0)
+        const result = stopSession('autotrain-stop', eq, account)
         if (result.stopped) {
-          const config = loadConfig()
-          if (config.exitPolicy?.onStop === 'close') await closePaper(['all'], 'autotrain-stop')
-          logEvent({ kind: 'session', action: 'stop', status: 'autotrain-stop', note: '自动训练停止，训练会话一并停止' })
+          if (cfg.exitPolicy?.onStop === 'close') {
+            try { if (dual) await closePaperShadow(['all'], 'autotrain-stop'); else await closePaper(['all'], 'autotrain-stop') } catch { /* best effort */ }
+          }
+          logEvent({ kind: 'session', action: 'stop', status: 'autotrain-stop', note: `自动训练停止，仅停止 ${dual ? 'paper shadow' : 'paper'} 训练会话；live 主轨未动` })
         }
       }
-      return { ...state, progress: progressOf(state, loadState().equity) }
+      const eq = Number((dual ? loadState('paper') : loadState()).equity ?? 0)
+      const trainingSession = account === null ? null : getSession(account)
+      return { ...state, progress: progressOf(state, eq), trainingSource: dual ? 'paper-shadow' : (paperOnly ? 'paper' : 'live'), trainingEquity: eq, trainingSession, trainingSessionRunning: trainingSession?.status === 'running' }
     }, 'POST')
     endpoint('world/override/save', async (url, req) => saveWorldOverride(await readJson(req)), 'POST')
     endpoint('world/inbox', async () => ({ ok: true, items: listInbox(), summary: inboxSummary() }))
@@ -2685,14 +2718,16 @@ export function apply(ctx) {
     }, 'POST')
 
     endpoint('memory/experience/transition', async (_url, req) => {
-      const body = await readJson(req)
+      const body = await readJson(req).catch(() => ({}))
+      if (typeof body?.id !== 'string' || !body.id.trim()) return { ok: false, error: '缺少经验 id' }
       const result = transitionExperience(body.id, body.status, { approvedBy: body.approvedBy ?? null, note: body.note ?? null, db: mem() })
       if (result.ok) { logEvent({ kind: 'memory', action: 'transition', status: 'ok', note: `${body.id} → ${body.status}` }); rebuildCore() }
       return result
     }, 'POST')
 
     endpoint('memory/experience/validate', async (_url, req) => {
-      const body = await readJson(req)
+      const body = await readJson(req).catch(() => ({}))
+      if (typeof body?.id !== 'string' || !body.id.trim()) return { ok: false, error: '缺少经验 id（请先点开一条经验再校验）' }
       const result = await validateExperience(body.id, { days: Number(body.days ?? 180), step: Number(body.step ?? 1), db: mem() })
       logEvent({ kind: 'memory', action: 'validate', status: result.ok ? 'ok' : 'error', note: String(body.id ?? '') })
       if (result.ok) rebuildCore()
@@ -2761,7 +2796,12 @@ export function apply(ctx) {
     endpoint('memory/evolution', async (url) => {
       const from = Number(url.searchParams.get('from') ?? 0) || 0
       const to = Number(url.searchParams.get('to') ?? 0) || Date.now()
-      return buildEvolutionView({ stateRoot: stateRoot(), db: mem(), config: loadConfig(), from, to })
+      const view = buildEvolutionView({ stateRoot: stateRoot(), db: mem(), config: loadConfig(), from, to })
+      // 1.0.110: failure memory + guards must travel with the EVOLUTION view
+      // (the 1.0.108 patch accidentally attached it to memory/concept only, so
+      // the 规律与验证 UI showed "失败教训 0 条" even when 32 existed).
+      const fl = getFailureLessons(); const lg = getLossGuards(); const ag = activeLossGuards()
+      return { ...view, failureLessons: { lessons: fl.lessons.slice(0, 40), total: fl.lessons.length, updatedAt: fl.updatedAt ?? null, guards: { symbols: ag.raw.symbols ?? {}, sides: ag.raw.sides ?? {}, updatedAt: lg.updatedAt ?? null, activeSymbols: [...ag.symbols], activeSides: [...ag.sides] } } }
     })
     endpoint('memory/decision-log', async (url) => readDecisionLog({
       stateRoot: stateRoot(),

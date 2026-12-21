@@ -144,9 +144,16 @@ export function computeMetrics(db, options = {}) {
     }
     contexts.get(key).cases = count
   }
-  const contextList = [...contexts.values()]
-  const covered = contextList.filter(ctx => ctx.cases >= minSamples)
-  const unknown = contextList.filter(ctx => ctx.cases < minSamples).sort((a, b) => a.cases - b.cases)
+  // 1.0.110: "认知盲区" used to list zero-decision tick contexts (cases=0)
+  // first, forever: 0/5 samples never changed and the UI looked frozen. Define
+  // coverage over contexts that actually have decisions; show only low-sample
+  // ACTIVE contexts (1..minSamples-1) sorted by progress, and report unseen
+  // (0-decision) contexts separately. Add explicit key/minSamples for the UI.
+  const contextList = [...contexts.values()].map(ctx => ({ ...ctx, key: ctx.instrument, minSamples }))
+  const activeContexts = contextList.filter(ctx => ctx.cases > 0)
+  const covered = activeContexts.filter(ctx => ctx.cases >= minSamples)
+  const unknown = activeContexts.filter(ctx => ctx.cases < minSamples).sort((a, b) => (b.cases - a.cases) || String(a.key).localeCompare(String(b.key)))
+  const unseen = contextList.filter(ctx => ctx.cases <= 0)
 
   // ---- trading / system ---------------------------------------------------
   const totalPnl = closes.reduce((sum, row) => sum + tradeNet(row.p), 0)
@@ -253,10 +260,14 @@ export function computeMetrics(db, options = {}) {
     },
     cognitive: {
       definedContexts: contextList.length,
+      activeContexts: activeContexts.length,
       coveredContexts: covered.length,
-      coveragePct: pct(covered.length, contextList.length),
+      coveragePct: pct(covered.length, activeContexts.length),
       minSamples,
       unknown: unknown.slice(0, 40),
+      unknownTotal: unknown.length,
+      unseenContexts: unseen.length,
+      note: activeContexts.length ? null : '还没有任何带决策的场景；认知覆盖率显示未知',
     },
     system: {
       trades: closes.length,
