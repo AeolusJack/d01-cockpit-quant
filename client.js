@@ -3024,8 +3024,7 @@ h('div', { style: { height: '100%', width: `${(Math.max(0, Math.min(1, value)) *
           ),
           h('div', { style: { display: 'flex', flexDirection: 'column', gap: 7, alignItems: 'flex-end' } },
             h('div', { style: { display: 'flex', gap: 6, alignItems: 'center' } },
-              h(Chip, { active: !live, onClick: () => { void switchVenue('paper') } }, t('venue.paper')),
-              h(Chip, { active: live, onClick: () => { void switchVenue('live') } }, t('venue.live')),
+              h('span', { style: { fontSize: 9.5, fontWeight: 650, color: BRAND, border: `1px solid ${BRAND}`, borderRadius: 999, padding: '1px 8px' } }, '实盘 live · 运行台专属'),
               shadow ? h('span', { style: { fontSize: 9.5, color: WARN } }, t('venue.shadow')) : null,
             ),
             state.confirmStop
@@ -3100,10 +3099,7 @@ h('div', { style: { height: '100%', width: `${(Math.max(0, Math.min(1, value)) *
             }),
           ),
           h('div', { style: { display: 'flex', flexDirection: 'column', gap: 5 } },
-            h('div', { style: { display: 'flex', gap: 5 } },
-              h(Chip, { active: !live, onClick: () => { void switchVenue('paper') } }, t('venue.paper')),
-              h(Chip, { active: live, onClick: () => { void switchVenue('live') } }, t('venue.live')),
-            ),
+            h('div', { style: { fontSize: 9.5, color: MUTED, lineHeight: 1.5 } }, '运行台只做实盘 live；模拟盘/训练盘请到「自动训练」页签。'),
             h('label', { style: { display: 'flex', alignItems: 'center', gap: 4, fontSize: 9.5, color: state.extreme ? WARN : MUTED, cursor: 'pointer' }, title: t('run.extremeTip') },
               h('input', {
                 type: 'checkbox',
@@ -3132,16 +3128,6 @@ h('div', { style: { height: '100%', width: `${(Math.max(0, Math.min(1, value)) *
             }, t('run.start')),
           ),
         ),
-      !running && state.snapshot?.dual && state.snapshot.dual.liveReady === true && state.snapshot.dual.enabled !== true
-        ? h('div', { 'data-start-both-row': 'true', style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', fontSize: 9.5, color: WARN } },
-            h('button', {
-              type: 'button', 'data-start-both': 'true',
-              onClick: () => { void startRun('both') },
-              disabled: Boolean(state.actionBusy),
-              style: { fontSize: 10.5, fontWeight: 650, padding: '5px 10px', borderRadius: 7, border: `1px solid ${WARN}`, background: 'transparent', color: WARN, cursor: state.actionBusy ? 'not-allowed' : 'pointer' },
-            }, state.actionBusy === 'start' ? '…' : t('dual.startBoth')),
-            h('span', null, t('dual.startBothHint')))
-        : null,
       stopped && state.review
         ? h('div', { style: { fontSize: 10, color: MUTED } }, `${t('run.lastStop')} ${state.review.reasonText} · ${fmtPct(state.review.pnlPct)}`)
         : null,
@@ -3244,7 +3230,7 @@ h('div', { style: { height: '100%', width: `${(Math.max(0, Math.min(1, value)) *
               h('span', { style: { fontSize: 10.5, fontWeight: 650, color: INK } }, '仓位拨盘 · 单笔占权益'),
               h('span', { style: { fontSize: 9, color: MUTED } }, `当前权益 ${fmtMoney(eqNow)} U · ${levNow}x · 可手动微调 5%–50%`)),
             manualDial,
-            h('div', { style: { fontSize: 9, color: MUTED } }, '资金目标模式（按利用率/单笔范围自动配置）只适用于实盘账户；模拟盘可用上方手动拨盘。'))
+            h('div', { style: { fontSize: 9, color: MUTED } }, '资金目标模式（按利用率/单笔范围自动配置）只适用于实盘账户。'))
         }
         const plan = goalPreview?.plan
         const res = plan?.result
@@ -3728,7 +3714,6 @@ function TacticalPanel({ state, t, compact = false }) {
         title: '盘面与策略判定',
         hint: '同一份快照 · 盘面 → 策略贡献 → 净分 → 闸门',
         right: h('div', { style: { display: 'flex', gap: 4, alignItems: 'center' } },
-          h(AutotrainBadge, null),
           compact
             ? h(Chip, { onClick: () => store.patch({ view: 'tactical' }) }, '展开盘面策略')
             : [h('span', { key: 'label', style: { fontSize: 8.5, color: MUTED } }, '执行'),
@@ -8099,8 +8084,10 @@ function TacticalPanel({ state, t, compact = false }) {
         h('div', { 'data-training-scope': 'true', style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 9.5, color: MUTED } },
           onBack ? h('button', { type: 'button', 'data-back-to-desk': 'true', onClick: onBack, style: { fontSize: 10, fontWeight: 650, padding: '3px 10px', borderRadius: 6, border: `1px solid ${BRAND}`, background: 'transparent', color: BRAND, cursor: 'pointer' } }, '← 返回运行台') : null,
           onOpenSelfEvolve ? h('button', { type: 'button', 'data-open-selfevo-from-training': 'true', onClick: onOpenSelfEvolve, style: { fontSize: 10, fontWeight: 650, padding: '3px 10px', borderRadius: 6, border: `1px solid ${WARN}`, background: 'transparent', color: WARN, cursor: 'pointer' } }, '查看自进化过程 →') : null,
-          h('span', null, '自动训练 = paper 训练盘专属：训练资金 / 影子持仓（与运行台并排区块同一批仓）/ 训练成交 / 经典策略自动进化；实盘主轨与实盘账户在运行台。')),
+          h('span', null, '自动训练 = paper 训练盘专属：训练资金 / 训练盘会话 / 训练持仓 / 训练成交 / 经典策略自动进化；模拟盘只在本页，运行台只做实盘。')),
         h(AutotrainCard, { t, sessionRunning, onStart: (form) => runTrainingStart(form, { restart: false }) }),
+        // 1.0.111: the paper shadow session card now lives HERE (moved from 运行台).
+        h(DualSessionsCard, { state, t, scope: 'training' }),
         h('div', { 'data-training-capital': 'true', style: { display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', fontSize: 9, padding: '5px 7px', border: `1px solid ${LINE}`, borderRadius: 8 } },
           h('span', { style: { color: INK, fontWeight: 650 } }, '训练资金（每次启动训练前可设）：'),
           h('select', { value: capitalMode, onChange: e => setCapitalMode(e.target.value), style: { fontSize: 9, padding: '2px 4px', border: `1px solid ${LINE}`, borderRadius: 5 } },
@@ -8111,13 +8098,13 @@ function TacticalPanel({ state, t, compact = false }) {
           h('button', { type: 'button', 'data-training-capital-apply': 'true', disabled: capitalBusy || (capitalMode === 'custom' && !(Number(capitalUsd) > 0)), onClick: () => { void applyTrainingCapital() }, style: { fontSize: 9.5, fontWeight: 650, padding: '3px 10px', borderRadius: 6, border: `1px solid ${BRAND}`, background: 'transparent', color: BRAND, cursor: 'pointer' } }, capitalBusy ? '应用中…' : '应用资金并重启训练盘'),
           h('span', { style: { color: MUTED } }, capitalMsg || `当前训练资金 ${fmtMoney(train?.trainingEquity ?? 0)}U（${train?.trainingSource === 'paper-shadow' ? 'paper shadow 影子盘' : (train?.trainingSource === 'paper' ? '纸面训练盘' : '—')}）；重启只重置训练盘，live 主轨不变。`)),
         h('div', { 'data-training-shadow-summary': 'true', 'data-classic-evolution': 'true', style: { fontSize: 9.2, color: MUTED, lineHeight: 1.6, padding: '5px 7px', border: `1px dashed ${LINE}`, borderRadius: 8 } },
-          `训练账户：${fmtMoney(train?.trainingEquity ?? 0)}U（${shadowTraining ? 'paper shadow 影子盘' : (train?.trainingSource === 'paper' ? '纸面训练盘' : '—')}）· 影子持仓 ${positions.length} 笔 · 训练成交累计 ${(train?.journal ?? []).length} 笔（progress.trades=${train?.progress?.trades ?? 0} 本轮）· 与运行台「paper模拟盘/实盘」并排区块是同一批影子仓。`,
+          `训练账户：${fmtMoney(train?.trainingEquity ?? 0)}U（${shadowTraining ? 'paper shadow 训练盘' : (train?.trainingSource === 'paper' ? '纸面训练盘' : '—')}）· 训练持仓 ${positions.length} 笔 · 训练成交累计 ${(train?.journal ?? []).length} 笔（progress.trades=${train?.progress?.trades ?? 0} 本轮）· 模拟盘只在本页；运行台只显示实盘。`,
           h('div', { style: { marginTop: 2, color: evo?.candidates?.length ? INK : MUTED } }, `经典策略自动进化：候选 ${evo?.candidates?.length ?? 0} 个 · 最近运行 ${evo?.at ? new Date(evo.at).toLocaleString('zh-CN', { hour12: false }) : '—'} · ${evo?.note ?? '等待调度'}`)),
         h('div', { style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', fontSize: 9, padding: '2px 2px' } },
           h('span', { style: { color: sessionRunning ? DOWN : WARN, fontWeight: 700 } }, sessionRunning ? '● 训练模拟盘运行中' : '● 训练模拟盘未运行'),
           !sessionRunning && train?.enabled ? h(Chip, { onClick: startSession, disabled: sessionBusy }, sessionBusy ? '启动中…' : '启动训练盘') : null,
           h('span', { style: { color: MUTED } }, sessionRunning ? '正在等趋势；候选出现“做多/做空”才会开仓。' : (train?.enabled ? '训练开关已开，但模拟盘停了；点左侧按钮恢复。' : '未开始训练。'))),
-        h(Section, { title: '训练持仓', hint: `当前 ${positions.length} 笔；${shadowTraining ? '影子/模拟训练持仓 = 运行台双轨里的 paper shadow 同一批仓（paper-parallel 账本），不是 live 主轨仓位' : '训练模拟盘持仓'}；现价、止损、止盈、浮动盈亏实时刷新` },
+        h(Section, { title: '训练持仓', hint: `当前 ${positions.length} 笔；${shadowTraining ? '训练盘持仓 = paper shadow（paper-parallel 账本），不是 live 主轨仓位；模拟盘只在本页' : '训练模拟盘持仓'}；现价、止损、止盈、浮动盈亏实时刷新` },
           positions.length ? h('div', { 'data-training-positions': 'true', style: { display: 'flex', flexDirection: 'column', gap: 3, fontSize: 9, overflowX: 'auto', maxWidth: '100%' } },
             h('div', { 'data-training-positions-header': 'true', style: { display: 'grid', gridTemplateColumns: posCols, gap: 6, minWidth: 920, color: MUTED, fontSize: 8, padding: '0 4px', boxSizing: 'border-box' } },
               ['标的', '方向', '开仓价', '数量', '止损', '止盈', '现价', '浮动盈亏', '开仓时间'].map((label, index) => h('span', { key: label, style: { textAlign: posAligns[index], whiteSpace: 'nowrap' } }, label))),
@@ -8301,48 +8288,36 @@ function TacticalPanel({ state, t, compact = false }) {
         h('div', { style: { fontSize: 9.5, color: MUTED, lineHeight: 1.6, borderTop: `1px dashed ${LINE}`, paddingTop: 6 } }, '说明：这里的“自进化”= 经典策略权重/tuning 的候选→6h验证→审计/挑战者池滚动复核→自动晋级或试验性转正 + ONE 模型的持续训练→门控/挑战者池（类别平衡/种子多样化探索，观察≥2轮可试验性上线）→自动落地 + 两者协调权重的元学习；不会修改风险上限/止损硬闸门/实盘资金，也不保证盈利；旧权重/旧 active 可回滚。'))
     }
 
-    // task-58 B：模拟盘 + 实盘双轨卡片（task-54 schema：snapshot.sessions/dual）。
-    // 只有 dual.enabled && 两轨 running 才显示“双轨运行中”；否则按真实 session 显示单轨/未运行，绝不假装。
-    function DualSessionsCard({ state, t, onOpenTraining }) {
+    // 1.0.111: paper shadow moved OUT of 运行台. 运行台 renders ONLY the live
+    // session card; 自动训练 renders ONLY the paper shadow (training) session
+    // card. One component, explicit scope, never both tracks in one view.
+    function DualSessionsCard({ state, t, scope = 'live' }) {
       const snapshot = state.snapshot ?? {}
-      const dual = snapshot.dual && typeof snapshot.dual === 'object' ? snapshot.dual : null
       const sessions = snapshot.sessions && typeof snapshot.sessions === 'object' && !Array.isArray(snapshot.sessions) ? snapshot.sessions : null
-      const hasTracks = Boolean(sessions && (sessions.paper || sessions.live))
-      const paper = sessions?.paper ?? null
-      const live = sessions?.live ?? null
-      const dualStr = (v) => (v == null ? '' : (typeof v === 'object' ? JSON.stringify(v) : String(v)))
+      const trainingScope = scope === 'training'
+      const scopeKey = trainingScope ? 'paper' : 'live'
+      const track = trainingScope ? (sessions?.paper ?? null) : (sessions?.live ?? null)
       const nowMs = toMs(snapshot.serverNow ?? snapshot.asOf ?? snapshot.ts) ?? Date.now()
-      const isRunningTrack = (track) => Boolean(track && (track.running === true || track.session?.status === 'running' || track.active === true))
-      const paperRunning = isRunningTrack(paper)
-      const liveRunning = isRunningTrack(live)
-      const dualRunning = Boolean(hasTracks && dual && dual.enabled === true && paperRunning && liveRunning)
-      const fallbackRunning = state.session?.status === 'running'
-      const fallbackVenue = state.venue?.live === true ? 'live' : 'paper'
-      const stateKey = hasTracks
-        ? (dualRunning ? 'dual' : (liveRunning && !paperRunning ? 'live' : (paperRunning ? 'paper' : 'idle')))
-        : (fallbackRunning ? fallbackVenue : 'idle')
-      const stateLabel = dualRunning ? t('dual.running') : stateKey === 'live' ? t('dual.onlyLive') : stateKey === 'paper' ? t('dual.onlyPaper') : t('dual.idle')
-      const stateColor = dualRunning ? DOWN : stateKey === 'idle' ? MUTED : BRAND
-      const stopTrack = (key) => {
-        if (state.actionBusy) return
-        store.patch({ actionBusy: `stop-${key}`, error: null })
-        void readJson(`${API}/stop?target=${key}&reason=manual`, 90000).then(() => loadAll({ tick: false })).catch((error) => store.patch({ error: String(error?.message ?? error) })).finally(() => store.patch({ actionBusy: null }))
-      }
-      const trackCard = (key, track) => {
-        if (!track || typeof track !== 'object') return null
+      const isRunning = Boolean(track && (track.running === true || track.session?.status === 'running' || track.active === true))
+      const isShadowTrack = track?.source === 'shadow'
+      const stateKey = isRunning ? scopeKey : 'idle'
+      const stateLabel = trainingScope
+        ? (isRunning ? `训练模拟盘运行中（${isShadowTrack ? 'paper shadow' : 'paper'}）` : '训练模拟盘未运行')
+        : (isRunning ? t('dual.onlyLive') : t('dual.idle'))
+      const stateColor = isRunning ? DOWN : MUTED
+      const dualStr = (v) => (v == null ? '' : (typeof v === 'object' ? JSON.stringify(v) : String(v)))
+      const renderTrack = () => {
         const s = track.session && typeof track.session === 'object' ? track.session : {}
-        const p = track.progress && typeof track.progress === 'object' ? track.progress : {}
+        const pr = track.progress && typeof track.progress === 'object' ? track.progress : {}
         const st = track.stats && typeof track.stats === 'object' ? track.stats : {}
-        const running = isRunningTrack(track)
         const equity = track.equity ?? st.equity ?? null
         const pnl = track.pnl ?? (equity != null && s.baselineEquity != null ? equity - s.baselineEquity : (st.pnl ?? null))
         const pnlPct = (pnl != null && s.baselineEquity) ? (pnl / s.baselineEquity) * 100 : (st.pnlPct ?? null)
-        const trades = track.trades ?? track.closedTrades ?? p.trades ?? s.trades ?? 0
-        const opens = track.opens ?? p.opens ?? s.opens ?? 0
-        const positions = track.positionsCount ?? p.positionsCount ?? s.positionsCount ?? (Array.isArray(st.openPositions) ? st.openPositions.length : 0)
-        const started = toMs(track.startedAt ?? p.startedAt ?? s.startedAt)
-        const elapsed = running && started != null ? Math.max(0, nowMs - started) : (Number.isFinite(Number(p.elapsedHours)) ? Number(p.elapsedHours) * 3600000 : null)
-        const source = String(track.source ?? '')
+        const trades = track.trades ?? track.closedTrades ?? pr.trades ?? s.trades ?? 0
+        const opens = track.opens ?? pr.opens ?? s.opens ?? 0
+        const positions = track.positionsCount ?? pr.positionsCount ?? s.positionsCount ?? (Array.isArray(st.openPositions) ? st.openPositions.length : 0)
+        const started = toMs(track.startedAt ?? pr.startedAt ?? s.startedAt)
+        const elapsed = isRunning && started != null ? Math.max(0, nowMs - started) : (Number.isFinite(Number(pr.elapsedHours)) ? Number(pr.elapsedHours) * 3600000 : null)
         const metrics = [
           ['dual.equity', equity == null ? '—' : fmtMoney(equity), INK],
           ['dual.pnl', pnl == null ? '—' : `${pnl >= 0 ? '+' : ''}${fmtMoney(pnl)}${pnlPct != null ? ` (${pnlPct >= 0 ? '+' : ''}${Number(pnlPct).toFixed(2)}%)` : ''}`, pnl == null ? MUTED : (pnl >= 0 ? DOWN : UP)],
@@ -8351,33 +8326,26 @@ function TacticalPanel({ state, t, compact = false }) {
           ['dual.opens', fmtCount(opens), INK],
           ['dual.positions', fmtCount(positions), INK],
         ]
-        return h('div', { 'data-session-track': key, 'data-session-track-running': running ? 'true' : 'false', 'data-session-track-primary': track.primary === true ? 'true' : undefined, style: { display: 'flex', flexDirection: 'column', gap: 5, padding: '8px 10px', borderRadius: 9, border: `1px solid ${track.primary === true && running ? BRAND : (running ? DOWN : LINE)}`, background: running ? 'rgba(48,164,108,0.035)' : 'transparent', minWidth: 0 } },
+        return h('div', { 'data-session-track': scopeKey, 'data-session-track-running': isRunning ? 'true' : 'false', 'data-session-track-primary': !trainingScope ? 'true' : undefined, style: { display: 'flex', flexDirection: 'column', gap: 5, padding: '8px 10px', borderRadius: 9, border: `1px solid ${trainingScope ? WARN : LINE}`, background: trainingScope ? 'rgba(226,164,74,0.04)' : 'transparent' } },
           h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, flexWrap: 'wrap' } },
-            h('span', { style: { fontSize: 11.5, fontWeight: 700, color: INK } }, t(key === 'live' ? 'dual.live' : 'dual.paper')),
-            h('span', { 'data-session-track-status': 'true', style: { fontSize: 9.5, padding: '1px 7px', borderRadius: 999, border: `1px solid ${running ? DOWN : LINE}`, color: running ? DOWN : MUTED } }, running ? t('status.running') : (s.status ?? t('dual.inactive'))),
-            track.primary === true ? h('span', { style: { fontSize: 9, padding: '1px 6px', borderRadius: 999, border: `1px solid ${BRAND}`, color: BRAND } }, t('dual.primary')) : null,
-            source === 'shadow' ? h('span', { style: { fontSize: 9, padding: '1px 6px', borderRadius: 999, border: `1px solid ${WARN}`, color: WARN } }, t('dual.shadow')) : null,
-            track.ledger ? h('span', { style: { fontSize: 9, color: MUTED, fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace' } }, dualStr(track.ledger)) : null,
-            track.loop?.shared === true || track.loop?.running === true ? h('span', { style: { marginLeft: 'auto', fontSize: 9, color: MUTED } }, `${t('dual.loop')}${track.loop?.shared === true ? ' · shared' : ''}`) : null),
+            h('span', { style: { fontSize: 11.5, fontWeight: 700, color: INK } }, trainingScope ? (track?.source === 'shadow' ? '模拟盘（paper shadow 训练盘）' : '模拟盘（paper 训练盘）') : t('dual.live')),
+            h('span', { 'data-session-track-status': 'true', style: { fontSize: 9.5, padding: '1px 7px', borderRadius: 999, border: `1px solid ${isRunning ? DOWN : LINE}`, color: isRunning ? DOWN : MUTED } }, isRunning ? t('status.running') : (s.status ?? t('dual.inactive'))),
+            trainingScope ? h('span', { style: { fontSize: 9, padding: '1px 6px', borderRadius: 999, border: `1px solid ${WARN}`, color: WARN } }, '自动训练专属') : h('span', { style: { fontSize: 9, padding: '1px 6px', borderRadius: 999, border: `1px solid ${BRAND}`, color: BRAND } }, t('dual.primary')),
+            track.ledger ? h('span', { style: { fontSize: 9, color: MUTED, fontFamily: 'ui-monospace, SFMono-Regular, Menlo, Consolas, monospace' } }, dualStr(track.ledger)) : null),
           h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(84px, 1fr))', gap: 6, fontVariantNumeric: 'tabular-nums' } },
             metrics.map(([k, v, c]) => h('div', { key: k, 'data-session-metric': k, style: { display: 'flex', flexDirection: 'column', gap: 1, minWidth: 0 } },
               h('span', { style: { fontSize: 8.5, color: MUTED } }, t(k)),
               h('span', { title: String(v), style: { fontSize: 10.5, fontWeight: 600, color: c, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } }, v)))),
           h('div', { style: { display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', fontSize: 9.5, color: MUTED, lineHeight: 1.5, wordBreak: 'break-word' } },
-            h('span', null, `${t('dual.sources')}: ${dualStr(track.ledger ?? '—')}${track.session?.runId ? ` · ${dualStr(track.session.runId)}` : ''}${track.goals?.hours ? ` · ${track.goals.hours}h` : ''}${track.maxTrades != null ? ` · max ${fmtCount(track.maxTrades)}` : ''}${track.note ? ` · ${dualStr(track.note)}` : ''}`),
-            running && key !== (dual?.primary ?? 'paper') ? h('button', { type: 'button', 'data-session-stop': key, onClick: () => stopTrack(key), disabled: Boolean(state.actionBusy), style: { marginLeft: 'auto', appearance: 'none', cursor: state.actionBusy ? 'not-allowed' : 'pointer', fontSize: 9, padding: '2px 7px', borderRadius: 6, border: `1px solid ${LINE}`, background: 'transparent', color: MUTED } }, t('dual.stopTrack')) : null),
-        )
+            h('span', null, `${t('dual.sources')}: ${dualStr(track.ledger ?? '—')}${track.session?.runId ? ` · ${dualStr(track.session.runId)}` : ''}${track.goals?.hours ? ` · ${track.goals.hours}h` : ''}${track.maxTrades != null ? ` · max ${fmtCount(track.maxTrades)}` : ''}${track.note ? ` · ${dualStr(track.note)}` : ''}`)))
       }
-      return h('div', { 'data-dual-sessions': 'true', 'data-dual-state': stateKey, 'data-dual-enabled': dualRunning ? 'true' : 'false' },
-        h(Section, { title: t('dual.title'), right: h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
-          h('span', { 'data-dual-state-label': 'true', style: { fontSize: 9.5, fontWeight: 600, color: stateColor } }, stateLabel),
-          onOpenTraining ? h('button', { type: 'button', 'data-open-training': 'true', title: '查看 paper 影子持仓/训练成交/训练资金 → 自动训练', onClick: onOpenTraining, style: { fontSize: 9.5, fontWeight: 650, padding: '2px 9px', borderRadius: 999, border: `1px solid ${BRAND}`, background: 'transparent', color: BRAND, cursor: 'pointer' } }, '看详情 → 自动训练') : null) },
-          hasTracks
-            ? h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(240px, 1fr))', gap: 8, alignItems: 'start' } }, trackCard('paper', paper), trackCard('live', live))
-            : h('div', { 'data-dual-fallback': 'true', style: { display: 'flex', flexDirection: 'column', gap: 3, padding: '7px 9px', borderRadius: 7, border: `1px dashed ${LINE}`, fontSize: 10.5, color: INK, lineHeight: 1.6 } },
-                h('span', { style: { fontWeight: 600 } }, `${t('dual.currentReal')}：${fallbackRunning ? (fallbackVenue === 'live' ? t('dual.onlyLive') : t('dual.onlyPaper')) : t('dual.idle')}${fallbackRunning ? ` · ${dualStr(state.session?.runId ?? '')}` : ''}`),
-                h('span', { style: { fontSize: 9.5, color: MUTED } }, t('dual.singleNote'))),
-          h('div', { style: { fontSize: 9.5, color: MUTED, lineHeight: 1.6, wordBreak: 'break-word' } }, [hasTracks ? t('dual.shared') : '', dual && dual.liveReady === false ? t('dual.livePending') : '', dualRunning ? '' : t('dual.autoOff')].filter(Boolean).join(' '))))
+      return h('div', { 'data-session-scope': scopeKey, 'data-dual-sessions': 'true', 'data-dual-state': stateKey, 'data-dual-enabled': isRunning ? 'true' : 'false', 'data-training-session-card': trainingScope ? 'true' : undefined },
+        h(Section, { title: trainingScope ? '训练盘会话（自动训练专属）' : '实盘会话', right: h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },
+          h('span', { 'data-dual-state-label': 'true', style: { fontSize: 9.5, fontWeight: 600, color: stateColor } }, stateLabel) ) },
+          track ? renderTrack() : h('div', { style: { padding: '7px 9px', borderRadius: 7, border: `1px dashed ${LINE}`, fontSize: 10.5, color: MUTED, lineHeight: 1.6 } }, trainingScope ? '等待训练盘会话状态…（自动训练只显示训练盘，不读取实盘账户）' : '等待实盘主会话状态…（运行台只显示实盘，不读取训练盘）'),
+          h('div', { style: { fontSize: 9.5, color: MUTED, lineHeight: 1.6, wordBreak: 'break-word' } }, trainingScope
+            ? '训练盘（模拟盘）只在本页展示与启停，使用独立训练账本（paper shadow 或 paper 主账本）；运行台只显示实盘主会话与实盘账户。'
+            : '运行台只显示实盘主会话与实盘账户；训练盘（模拟盘）已移到「自动训练」页签。')))
     }
 
     // ── 风控 & 仓位限制拨盘：全部限制可手动、带推荐值/说明/例子、保存后下一 tick 热生效 ──
@@ -8392,7 +8360,7 @@ function TacticalPanel({ state, t, compact = false }) {
     ]
     const RISK_DIAL_ROWS = [
       { id: 'maxPositions', group: 'portfolio', path: ['risk', 'maxPositions'], label: '最大同时持仓数', unit: '个', min: 1, max: 20, step: 1, scale: 1, rec: 6,
-        hint: '同时持仓上限（paper 引擎与组合 kernel 共用）；达到后新开被 max-positions 拒绝，不会自动平仓。', example: '现 5 个：调到 6 仍最多 6；调到 8 才允许第 6–8 个（仍受热度等闸门）。推荐 6。' },
+        hint: '同时持仓上限（交易引擎与组合 kernel 共用）；达到后新开被 max-positions 拒绝，不会自动平仓。', example: '现 5 个：调到 6 仍最多 6；调到 8 才允许第 6–8 个（仍受热度等闸门）。推荐 6。' },
       { id: 'maxHeatPct', group: 'portfolio', path: ['risk', 'maxHeatPct'], label: '组合止损热度上限', unit: '%', min: 2, max: 20, step: 0.5, scale: 1, rec: 8,
         hint: '组合止损热 = Σ每仓(到止损距离×数量) ÷ 权益；超过 → portfolio.block → 新开全拦；>75%上限还会把风险缩放 0.5。', example: '现 0.49U/5.98=8.2% > 8% 正是它拦新开；调到 9% 本条不拦（仍受其它闸门）；调到 7.5% 更严。推荐 8%。' },
       { id: 'maxPortfolioNotionalPct', group: 'portfolio', path: ['risk', 'maxPortfolioNotionalPct'], label: '组合总名义上限', unit: '%权益', min: 50, max: 400, step: 10, scale: 1, rec: 150,
@@ -8881,20 +8849,34 @@ function TacticalPanel({ state, t, compact = false }) {
 
     function DeskView({ state, t, running }) {
       const [tab, setTab] = useState('desk')
+      // 1.0.111: 运行台 is LIVE ONLY. In paper-only mode the whole desk would
+      // otherwise render the paper primary RunCard/account/execution tables —
+      // the simulation the user asked to move out. Show an explicit gate and
+      // send all paper/training activity to the 自动训练 tab instead.
+      const paperOnly = state.snapshot?.dual?.mode === 'paper' || state.snapshot?.primary === 'paper'
       return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
         h('div', { style: { display: 'flex', gap: 6, alignItems: 'center', borderBottom: `1px solid ${LINE}`, paddingBottom: 6 } },
           h(Chip, { active: tab === 'desk', onClick: () => setTab('desk') }, '运行台'),
           h(Chip, { active: tab === 'training', onClick: () => setTab('training') }, '自动训练'),
-          h(Chip, { active: tab === 'selfevo', onClick: () => setTab('selfevo') }, '自进化'),
-          h('span', { style: { marginLeft: 'auto' } }, h(AutotrainBadge, null))),
+          h(Chip, { active: tab === 'selfevo', onClick: () => setTab('selfevo') }, '自进化')),
         tab === 'training'
           ? h(TrainingView, { state, t, onBack: () => setTab('desk'), onOpenSelfEvolve: () => setTab('selfevo') })
           : tab === 'selfevo'
             ? h(SelfEvolutionView, { state, t })
+            : paperOnly
+              ? h('div', { 'data-desk-paper-only': 'true', style: { display: 'flex', flexDirection: 'column', gap: 10 } },
+                  h(Section, { title: '实盘未启用', hint: '运行台只做实盘 live' },
+                    h('div', { style: { fontSize: 10.5, color: INK, lineHeight: 1.75, padding: '8px 10px', borderRadius: 8, border: `1px dashed ${LINE}`, background: 'rgba(127,127,127,0.05)' } },
+                      h('div', null, '当前是 paper-only 模拟模式（实盘未启用）；运行台不再显示或启动任何模拟盘/训练盘数据。'),
+                      h('div', { style: { color: MUTED, marginTop: 3 } }, '训练资金、训练盘会话、模拟持仓、训练成交、经典策略自适应都在「自动训练」页签；它们使用独立的 paper 账本，不占用实盘账户。'),
+                      h('div', { style: { marginTop: 6, display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' } },
+                        h('button', { type: 'button', 'data-go-training': 'true', onClick: () => setTab('training'), style: { fontSize: 10.5, fontWeight: 650, padding: '5px 11px', borderRadius: 7, border: `1px solid ${BRAND}`, background: BRAND, color: '#fff', cursor: 'pointer' } }, '前往自动训练 →'),
+                        h('span', { style: { fontSize: 9.5, color: MUTED } }, '需要实盘：请在设置中切到实盘 live / 开启双轨；本页不提供模拟盘启动或数据。')))))
             : h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
             h(TacticalPanel, { state, t, compact: true }),
             h(RiskStrip, { risk: state.snapshot?.risk, t }),
-            h(DualSessionsCard, { state, t, onOpenTraining: () => setTab('training') }),
+            // 1.0.111: paper shadow card moved to 自动训练; 运行台 renders live only.
+            h(DualSessionsCard, { state, t, scope: 'live' }),
             h(RunCard, { state, t }),
             h(LimitStatusPanel, { state }),
             h(BrainCard, { state, t }),

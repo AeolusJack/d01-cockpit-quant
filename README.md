@@ -1,3 +1,10 @@
+# 1.0.111
+
+- **模拟盘真正移出运行台**：`DualSessionsCard` 改为单轨 + 显式 scope——运行台只渲染 `scope='live'`（只有实盘会话卡，不读 paper 数据）；自动训练只渲染 `scope='training'`（paper shadow 训练盘会话卡：paper-parallel 账本/runId/权益/盈亏/笔数/持仓）。
+- **从运行台移除**：paper shadow 卡片与“paper+live 双轨”状态/文案；`同时开启模拟盘 target=both`（data-start-both 整块）；运行台 paper/live 切换 chips；运行台顶部 AutotrainBadge（训练徽标只属于自动训练）。运行台只显示实盘 live 会话/账户，最多一句“模拟盘在自动训练页签”的指引，不再出现任何 paper 数值/账本/runId/持仓。
+- **自动训练集中所有模拟盘内容**：训练资金（保持/自定义/显式实盘基准）、训练盘会话卡、训练状态/风险、训练持仓（paper shadow openPositions）、训练成交 journal、经典自进化入口；文案去掉“与运行台并排/同一批影子仓/运行台双轨”，明确“模拟盘只在本页，运行台只做实盘”。后端 1.0.110 的训练/实盘隔离与自定义资金逻辑保持不变。
+- 更新渲染/IA 测试：运行台只 live scope、无 paper track/target=both/paper venue 切换；自动训练只 paper scope、含 paper-parallel/权益/runId；无 sessions 仅等待态不伪造。全量 JS **782 / 781 pass / 1 skip / 0 fail**。
+
 # 1.0.110
 
 - **自动训练页严格 paper-only（修“实盘/模拟又搅在一起”）**：`/autotrain/start`、`/autotrain/session/start`、`/autotrain/stop` 统一只操作训练 account（dual→paper shadow；paper-only→paper 主账本；live-only 拒绝），**绝不再启动/停止 live 主会话或使用 live 主账本**。之前“开始训练”走旧 `/autotrain/start`：用 live 主账本权益 4.65U、启动 live 会话并忽略自定义资金；`/autotrain/session/start` 默认 `live` 又用实盘权益重置 shadow；`/autotrain/stop` 无 account 停的是 live；训练页 `sessionRunning` 读 live 会话 → 明明 shadow 在跑却提示“训练模拟盘未运行”。全部修正。
@@ -426,3 +433,8 @@ d01-suite/
 - **整理入口**：设置 → 数据与云 → “整理热数据”，或 `POST /d01/api/storage/maintain`，行情快照默认保留 14 天，决策/轨迹/执行/复盘等结构事件默认保留 90 天；更早数据归档并按 5 GB 热上限继续迁移；归档并校验 manifest 后才从热库删除，随后 `VACUUM` 收缩数据库。
 
 冷数据只读、可迁移；热数据可以丢弃或重建投影，但不会在没有成功写入冷库和 manifest 之前删除。
+
+### 1.4 paper-only 模式（当前 config.trading.mode=paper）也一样
+- 运行台不再用 paper 主账本渲染 RunCard/AccountCard/SignalTable/ExecutionTable/风险面板；改为显示 **“实盘未启用 · 当前 paper-only 模拟模式”** 的明确闸门 + “前往自动训练 →” 按钮，不显示/不启动任何模拟盘数据。
+- 自动训练使用 paper 主账本（训练资金/会话/持仓/成交），会话卡标题“训练盘会话（自动训练专属）”、标签“模拟盘（paper 训练盘）”；dual 时则是“模拟盘（paper shadow 训练盘）”。
+- 因此无论 live+parallel 还是 paper-only，**模拟盘都只在自动训练页签出现**；运行台不会出现模拟盘的权益/账本/runId/持仓/交易/启动按钮。

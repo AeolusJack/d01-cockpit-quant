@@ -516,20 +516,18 @@ test('量化运行控制（渲染）：elapsed 每秒实时、5s 无 tick 轮询
   assert.deepEqual(app.rt.errors, [])
 })
 
-test('量化运行控制（渲染）：mode 切换 / 停止 / 启动后立即刷新 snapshot，空闲不 5s 轮询', async () => {
+test('量化运行控制（渲染）：运行台 live-only（无模拟盘切换）/ 停止 / 启动后立即刷新 snapshot，空闲不 5s 轮询', async () => {
   let snapshot = uSnapshot(BASE_NOW)
   const app = createQuantHarness({ snapshot: () => snapshot })
   await app.boot()
   assert.deepEqual(app.rt.errors, [], `render errors:\n${app.rt.errors.map((e) => e?.stack ?? String(e)).join('\n')}`)
 
-  // mode switch (paper -> live chip): /mode then immediate snapshot fetch.
+  // 1.0.111: 运行台 no longer offers a paper/live venue switch or paper data;
+  // the paper shadow is owned by 自动训练.
+  assert.ok(!app.buttons().some((b) => app.textOf(b) === '模拟盘'), 'no paper venue switch on 运行台')
+  assert.ok(!app.buttons().some((b) => app.textOf(b) === '实盘'), 'no live venue switch chip either — 运行台 is live-only')
+  assert.ok(app.pageText().includes('实盘 live · 运行台专属'), 'desk is explicitly live-only')
   let before = app.snapshotRequests().length
-  const liveChip = app.buttons().find((b) => app.textOf(b) === '实盘')
-  assert.ok(liveChip, 'venue chip present')
-  await liveChip.props.onClick({ preventDefault() {}, stopPropagation() {} })
-  await app.settle()
-  assert.ok(app.requests.some((r) => r.url === '/d01/api/mode?set=live'), 'mode request sent')
-  assert.ok(app.snapshotRequests().length > before, 'snapshot refreshed immediately after mode switch')
 
   // Stop: two-step confirm; /stop then immediate snapshot fetch.
   before = app.snapshotRequests().length
@@ -613,64 +611,71 @@ const uDualLiveTrack = () => ({
 const uDualEnabled = () => ({ enabled: true, mode: 'live', primary: 'live', parallelPaper: true, liveReady: true, liveArmed: true, paperShadow: true, sharedLoop: true })
 const uPaperOnlyDual = () => ({ enabled: false, mode: 'paper', primary: 'paper', parallelPaper: false, liveReady: false, liveArmed: false, paperShadow: false, sharedLoop: true })
 
-test('双轨（渲染）：dual.enabled + 两轨 running 才显示双轨；paper-only 如实标仅模拟盘；无 sessions 明确单轨 fallback', async () => {
+test('1.0.111 IA 分离（渲染）：运行台只渲染实盘会话；模拟盘会话移到自动训练页签', async () => {
   const dualSnap = { ...uSnapshot(BASE_NOW), dual: uDualEnabled(), sessions: { paper: uDualPaperTrack(), live: uDualLiveTrack() } }
   const app = createQuantHarness({ snapshot: dualSnap })
   await app.boot()
   assert.deepEqual(app.rt.errors, [], `render errors:\n${app.rt.errors.map((e) => e?.stack ?? String(e)).join('\n')}`)
-  assert.equal(app.elementsOf('div').find((el) => el.props['data-dual-sessions'] === 'true').props['data-dual-state'], 'dual')
-  assert.equal(app.elementsOf('div').find((el) => el.props['data-dual-sessions'] === 'true').props['data-dual-enabled'], 'true')
+  // 运行台: live-only card, no paper track, no start-both / paper venue controls
+  let scopes = app.elementsOf('div').filter((el) => el.props['data-session-scope'])
+  assert.deepEqual(scopes.map((el) => el.props['data-session-scope']), ['live'], '运行台只渲染实盘会话')
   let tracks = app.elementsOf('div').filter((el) => el.props['data-session-track'])
-  assert.deepEqual(tracks.map((t) => t.props['data-session-track']), ['paper', 'live'], 'two real track cards (paper + live)')
-  const paperCard = tracks.find((t) => t.props['data-session-track'] === 'paper')
-  const liveCard = tracks.find((t) => t.props['data-session-track'] === 'live')
-  assert.equal(paperCard.props['data-session-track-running'], 'true')
-  assert.equal(liveCard.props['data-session-track-running'], 'true')
-  assert.ok(app.textOf(paperCard).includes('100,050'), 'paper equity from its own ledger')
-  assert.ok(app.textOf(paperCard).includes('paper-parallel'), 'paper ledger id shown, not mixed')
-  assert.ok(app.textOf(liveCard).includes('5.98'), 'live equity from primary')
-  assert.ok(app.textOf(liveCard).includes('live-1'), 'paper row must not show live runId (paper shows paper-1)')
-  assert.ok(app.textOf(paperCard).includes('paper-1'), 'paper session runId shown')
-  assert.ok(app.textOf(paperCard).includes('1') && app.textOf(liveCard).includes('2'), 'independent opens counts (paper 3 / live 2)')
-  const text = app.pageText()
-  assert.ok(text.includes('双轨运行中（live 主轨 + paper 影子）'), 'dual running label only when both running + enabled')
-  assert.ok(text.includes('同一模型 / loop / forecasts'), 'shared model/loop explanation')
-  assert.ok(!text.includes('后端双轨会话（sessions/dual）尚未启用/未返回'), 'no single-track fallback when dual is real')
+  assert.deepEqual(tracks.map((el) => el.props['data-session-track']), ['live'], '运行台没有 paper track')
+  assert.equal(tracks[0].props['data-session-track-running'], 'true')
+  const liveCard = tracks[0]
+  assert.ok(app.textOf(liveCard).includes('5.98'), 'live equity shown')
+  assert.ok(app.textOf(liveCard).includes('live-1'), 'live runId shown')
+  const deskText = app.pageText()
+  assert.ok(!deskText.includes('100,050'), 'paper equity must not appear on 运行台')
+  assert.ok(!deskText.includes('paper-parallel'), 'paper ledger must not appear on 运行台')
+  assert.ok(!deskText.includes('paper-1'), 'paper runId must not appear on 运行台')
+  assert.ok(!deskText.includes('双轨运行中'), 'no dual-running card on 运行台')
+  assert.ok(!app.buttons().some((b) => b.props['data-start-both'] === 'true'), '运行台 no longer starts paper alongside live')
+  assert.ok(!app.buttons().some((b) => app.textOf(b) === '模拟盘'), '运行台 no longer has a paper venue switch')
 
-  // paper-only: real state, never claimed as dual.
-  const paperOnlySnap = { ...uSnapshot(BASE_NOW), dual: uPaperOnlyDual(), sessions: { paper: { ...uDualPaperTrack(), primary: true, source: 'primary', ledger: 'primary' }, live: { key: 'live', active: false, running: false, primary: false, source: 'inactive', ledger: null, session: null, progress: null, stats: null, equity: null, opens: 0, trades: 0, closedTrades: 0, positionsCount: 0, loop: { shared: true, running: true, liveState: 'running' }, note: 'inactive: live not started' } } }
-  const app2 = createQuantHarness({ snapshot: paperOnlySnap })
+  // 自动训练: paper shadow card lives here; no live track
+  const trainChip = app.buttons().find((b) => app.textOf(b) === '自动训练')
+  assert.ok(trainChip, '自动训练 tab present')
+  await trainChip.props.onClick({ preventDefault() {}, stopPropagation() {} })
+  await app.settle()
+  assert.deepEqual(app.rt.errors, [])
+  scopes = app.elementsOf('div').filter((el) => el.props['data-session-scope'])
+  assert.deepEqual(scopes.map((el) => el.props['data-session-scope']), ['paper'], '自动训练只渲染 paper shadow 会话')
+  tracks = app.elementsOf('div').filter((el) => el.props['data-session-track'])
+  assert.deepEqual(tracks.map((el) => el.props['data-session-track']), ['paper'], 'training page owns the paper track')
+  assert.equal(tracks[0].props['data-session-track-running'], 'true')
+  assert.ok(app.textOf(tracks[0]).includes('100,050'), 'paper shadow equity from its own ledger')
+  assert.ok(app.textOf(tracks[0]).includes('paper-parallel'), 'paper ledger id')
+  assert.ok(app.textOf(tracks[0]).includes('paper-1'), 'paper shadow runId')
+  const trainingText = app.pageText()
+  assert.ok(trainingText.includes('训练盘会话（自动训练专属）'), 'training session card title')
+  assert.ok(trainingText.includes('训练盘（模拟盘）只在本页'), 'explicit separation copy')
+  assert.ok(!trainingText.includes('实盘主轨（live）'), 'no live track card inside 自动训练')
+
+  // paper-only mode: 运行台 shows an explicit live-only gate and NO paper data;
+  // all paper activity is reachable through 自动训练.
+  const paperOnlySnap = { ...dualSnap, dual: { ...uDualEnabled(), enabled: false, mode: 'paper', primary: 'paper', parallelPaper: false }, session: uSession({ status: 'running' }) }
+  const appPaper = createQuantHarness({ snapshot: paperOnlySnap })
+  await appPaper.boot()
+  assert.deepEqual(appPaper.rt.errors, [])
+  assert.ok(appPaper.elementsOf('div').some((el) => el.props['data-desk-paper-only'] === 'true'), 'paper-only desk gate shown')
+  assert.ok(!appPaper.elementsOf('div').some((el) => el.props['data-session-track']), 'paper-only 运行台 renders no paper session/track')
+  assert.ok(appPaper.pageText().includes('实盘未启用'), 'explicit live-disabled title')
+  const goTraining = appPaper.buttons().find((b) => b.props['data-go-training'] === 'true')
+  assert.ok(goTraining, 'go-to-training button')
+  await goTraining.props.onClick({ preventDefault() {}, stopPropagation() {} })
+  await appPaper.settle()
+  assert.ok(appPaper.elementsOf('div').some((el) => el.props['data-training-session-card'] === 'true'), 'paper track available in 自动训练')
+  assert.ok(appPaper.pageText().includes('训练盘会话（自动训练专属）'))
+
+  // no sessions -> training page shows a waiting state, never fabricates a track
+  const app2 = createQuantHarness({ snapshot: uSnapshot(BASE_NOW) })
   await app2.boot()
-  assert.deepEqual(app2.rt.errors, [])
-  const dualEl2 = app2.elementsOf('div').find((el) => el.props['data-dual-sessions'] === 'true')
-  assert.equal(dualEl2.props['data-dual-state'], 'paper')
-  assert.equal(dualEl2.props['data-dual-enabled'], 'false')
-  const text2 = app2.pageText()
-  assert.ok(text2.includes('当前仅模拟盘（paper）'), 'paper-only shown honestly')
-  assert.ok(!text2.includes('双轨运行中'), 'must not pretend dual is running')
-  assert.ok(text2.includes('live 未就绪'), 'live not ready note when dual.liveReady=false')
-  assert.ok(text2.includes('默认不自动开 live'), 'explicit safety note')
-  tracks = app2.elementsOf('div').filter((el) => el.props['data-session-track'])
-  assert.equal(tracks.find((t) => t.props['data-session-track'] === 'live').props['data-session-track-running'], 'false', 'inactive live track is not running even when shared loop runs')
-
-  // No sessions/dual from backend: explicit single-track fallback (no fake dual).
-  const app3 = createQuantHarness({ snapshot: uSnapshot(BASE_NOW) })
-  await app3.boot()
-  assert.deepEqual(app3.rt.errors, [])
-  assert.ok(app3.elementsOf('div').some((el) => el.props['data-dual-fallback'] === 'true'), 'single-track fallback block')
-  assert.ok(app3.pageText().includes('后端双轨会话（sessions/dual）尚未启用/未返回'), 'single-track note shown')
-  assert.ok(!app3.elementsOf('div').some((el) => el.props['data-session-track']), 'no fabricated track cards without sessions')
-
-  // Idle + dual.liveReady + dual not enabled -> explicit start-both control sends target=both&confirm=1.
-  const idleDualSnap = { ...uSnapshot(BASE_NOW), session: uSession({ status: 'stopped' }), dual: { enabled: false, mode: 'paper', primary: 'paper', parallelPaper: false, liveReady: true, liveArmed: false, paperShadow: false, sharedLoop: true }, sessions: { paper: { ...uDualPaperTrack(), running: false, active: false }, live: { key: 'live', active: false, running: false, primary: false, source: 'inactive', session: null, progress: null, stats: null, equity: null, opens: 0, trades: 0, closedTrades: 0, positionsCount: 0 } } }
-  const app4 = createQuantHarness({ snapshot: idleDualSnap })
-  await app4.boot()
-  const bothBtn = app4.buttons().find((b) => b.props['data-start-both'] === 'true')
-  assert.ok(bothBtn, 'start-both control present only when backend dual.liveReady and not enabled')
-  await bothBtn.props.onClick({ preventDefault() {}, stopPropagation() {} })
-  await app4.settle()
-  const startReq = app4.requests.filter((r) => r.url.startsWith('/d01/api/start')).pop()
-  assert.ok(startReq && /[?&]target=both(&|$)/.test(startReq.url) && /[?&]confirm=1(&|$)/.test(startReq.url), 'start-both sends explicit target=both&confirm=1')
+  const trainChip2 = app2.buttons().find((b) => app2.textOf(b) === '自动训练')
+  await trainChip2.props.onClick({ preventDefault() {}, stopPropagation() {} })
+  await app2.settle()
+  assert.ok(!app2.elementsOf('div').some((el) => el.props['data-session-track']), 'no fabricated track without sessions')
+  assert.ok(app2.pageText().includes('等待训练盘会话状态'), 'explicit waiting state')
 })
 
 // ── task-58 D：演化 v2（concept v2 / thirdPerson）+ 训练与审计日志（rawLog 折叠/最近≤20/导出）──

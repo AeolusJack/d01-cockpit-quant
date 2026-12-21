@@ -37,11 +37,11 @@ test('capital reset resets progress baseline (equity 100 vs old 5.85 must NOT sh
   assert.equal(liveReset.capitalSource, 'live')
 })
 
-test('IA separation: 运行台 keeps the paper/live side-by-side block with 看详情 → 自动训练; Training is paper-only (no AccountCard/TacticalPanel/ExecutionTable/live positions)', () => {
+test('IA separation (1.0.111): 运行台 live-only; paper shadow session card lives in 自动训练; Training stays paper-only', () => {
   const client = readFileSync(new URL('../packages/d01-quant/client.js', import.meta.url), 'utf8')
   const deskStart = client.indexOf('function DeskView({ state, t, running })')
   const trainingStart = client.indexOf('function TrainingView({ state, t, onBack, onOpenSelfEvolve })')
-  const dualStart = client.indexOf('function DualSessionsCard({ state, t, onOpenTraining })')
+  const dualStart = client.indexOf('function DualSessionsCard({ state, t, scope = \'live\' })')
   assert.ok(deskStart > 0 && trainingStart > 0 && dualStart > 0)
   const training = client.slice(trainingStart, dualStart)
   const dual = client.slice(dualStart, deskStart)
@@ -55,16 +55,20 @@ test('IA separation: 运行台 keeps the paper/live side-by-side block with 看�
   assert.match(training, /data-classic-evolution/)
   assert.match(training, /经典策略自动进化：候选/)
   assert.match(training, /自动训练 = paper 训练盘专属/)
-  // Dual block: 看详情 button; Desk passes handler switching to training.
-  assert.match(dual, /data-open-training/)
-  assert.match(dual, /看详情 → 自动训练/)
-  assert.match(client, /h\(DualSessionsCard, \{ state, t, onOpenTraining: \(\) => setTab\('training'\) \}\)/)
+  assert.match(training, /h\(DualSessionsCard, \{ state, t, scope: 'training' \}\)/, 'paper shadow session card rendered in 自动训练')
+  // Desk: live-only card; no paper shadow card, no paper/live dual block, no AutotrainBadge.
+  const desk = client.slice(deskStart, deskStart + 3200)
+  assert.match(desk, /h\(DualSessionsCard, \{ state, t, scope: 'live' \}\)/, '运行台 renders live-only session card')
+  assert.doesNotMatch(desk, /scope: 'training'/)
+  assert.doesNotMatch(desk, /AutotrainBadge/)
+  assert.doesNotMatch(desk, /data-open-training/)
   assert.match(client, /h\(TrainingView, \{ state, t, onBack: \(\) => setTab\('desk'\), onOpenSelfEvolve: \(\) => setTab\('selfevo'\) \}\)/)
-  // Desk still has the live operation essentials (so live control isn't lost) and the dual block.
-  const desk = client.slice(deskStart, deskStart + 3000)
-  assert.match(desk, /h\(DualSessionsCard/)
-  assert.match(desk, /h\(RunCard/)
-  assert.match(desk, /h\(RiskControlsPanel/)
+  // the component itself has explicit scope, never combines both tracks
+  assert.match(dual, /const trainingScope = scope === 'training'/)
+  assert.match(dual, /const track = trainingScope \? \(sessions\?\.paper \?\? null\) : \(sessions\?\.live \?\? null\)/)
+  assert.doesNotMatch(dual, /trackCard\('paper', paper\), trackCard\('live', live\)/)
+  assert.doesNotMatch(client, /data-start-both/)
+  assert.doesNotMatch(client, /h\(DualSessionsCard, \{ state, t, onOpenTraining/)
 })
 
 test('capital endpoint resets autotrain baseline after resetting training ledger; old journal preserved for learning', () => {
