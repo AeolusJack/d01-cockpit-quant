@@ -8084,7 +8084,7 @@ function TacticalPanel({ state, t, compact = false }) {
         h('div', { 'data-training-scope': 'true', style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 9.5, color: MUTED } },
           onBack ? h('button', { type: 'button', 'data-back-to-desk': 'true', onClick: onBack, style: { fontSize: 10, fontWeight: 650, padding: '3px 10px', borderRadius: 6, border: `1px solid ${BRAND}`, background: 'transparent', color: BRAND, cursor: 'pointer' } }, '← 返回运行台') : null,
           onOpenSelfEvolve ? h('button', { type: 'button', 'data-open-selfevo-from-training': 'true', onClick: onOpenSelfEvolve, style: { fontSize: 10, fontWeight: 650, padding: '3px 10px', borderRadius: 6, border: `1px solid ${WARN}`, background: 'transparent', color: WARN, cursor: 'pointer' } }, '查看自进化过程 →') : null,
-          h('span', null, '自动训练 = paper 训练盘专属：训练资金 / 训练盘会话 / 训练持仓 / 训练成交 / 经典策略自动进化；模拟盘只在本页，运行台只做实盘。')),
+          h('span', null, '自动训练 = paper 训练盘专属：训练资金 / 训练盘会话 / 训练持仓 / 训练成交 / 经典策略自动进化；模拟盘只在本页，运行台保留实盘。训练学到的权重 / 止损止盈 / 亏损保护与实盘共用同一套 config（通用），未来实盘直接生效。')),
         h(AutotrainCard, { t, sessionRunning, onStart: (form) => runTrainingStart(form, { restart: false }) }),
         // 1.0.111: the paper shadow session card now lives HERE (moved from 运行台).
         h(DualSessionsCard, { state, t, scope: 'training' }),
@@ -8298,7 +8298,10 @@ function TacticalPanel({ state, t, compact = false }) {
       const scopeKey = trainingScope ? 'paper' : 'live'
       const track = trainingScope ? (sessions?.paper ?? null) : (sessions?.live ?? null)
       const nowMs = toMs(snapshot.serverNow ?? snapshot.asOf ?? snapshot.ts) ?? Date.now()
-      const isRunning = Boolean(track && (track.running === true || track.session?.status === 'running' || track.active === true))
+      // 1.0.112: `active` only means the track/session object exists; a stopped
+      // live session is still active:true. Running must come from running/session
+      // status, otherwise the retained live desk would falsely read "运行中".
+      const isRunning = Boolean(track && (track.running === true || track.session?.status === 'running'))
       const isShadowTrack = track?.source === 'shadow'
       const stateKey = isRunning ? scopeKey : 'idle'
       const stateLabel = trainingScope
@@ -8849,11 +8852,6 @@ function TacticalPanel({ state, t, compact = false }) {
 
     function DeskView({ state, t, running }) {
       const [tab, setTab] = useState('desk')
-      // 1.0.111: 运行台 is LIVE ONLY. In paper-only mode the whole desk would
-      // otherwise render the paper primary RunCard/account/execution tables —
-      // the simulation the user asked to move out. Show an explicit gate and
-      // send all paper/training activity to the 自动训练 tab instead.
-      const paperOnly = state.snapshot?.dual?.mode === 'paper' || state.snapshot?.primary === 'paper'
       return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
         h('div', { style: { display: 'flex', gap: 6, alignItems: 'center', borderBottom: `1px solid ${LINE}`, paddingBottom: 6 } },
           h(Chip, { active: tab === 'desk', onClick: () => setTab('desk') }, '运行台'),
@@ -8863,15 +8861,6 @@ function TacticalPanel({ state, t, compact = false }) {
           ? h(TrainingView, { state, t, onBack: () => setTab('desk'), onOpenSelfEvolve: () => setTab('selfevo') })
           : tab === 'selfevo'
             ? h(SelfEvolutionView, { state, t })
-            : paperOnly
-              ? h('div', { 'data-desk-paper-only': 'true', style: { display: 'flex', flexDirection: 'column', gap: 10 } },
-                  h(Section, { title: '实盘未启用', hint: '运行台只做实盘 live' },
-                    h('div', { style: { fontSize: 10.5, color: INK, lineHeight: 1.75, padding: '8px 10px', borderRadius: 8, border: `1px dashed ${LINE}`, background: 'rgba(127,127,127,0.05)' } },
-                      h('div', null, '当前是 paper-only 模拟模式（实盘未启用）；运行台不再显示或启动任何模拟盘/训练盘数据。'),
-                      h('div', { style: { color: MUTED, marginTop: 3 } }, '训练资金、训练盘会话、模拟持仓、训练成交、经典策略自适应都在「自动训练」页签；它们使用独立的 paper 账本，不占用实盘账户。'),
-                      h('div', { style: { marginTop: 6, display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap' } },
-                        h('button', { type: 'button', 'data-go-training': 'true', onClick: () => setTab('training'), style: { fontSize: 10.5, fontWeight: 650, padding: '5px 11px', borderRadius: 7, border: `1px solid ${BRAND}`, background: BRAND, color: '#fff', cursor: 'pointer' } }, '前往自动训练 →'),
-                        h('span', { style: { fontSize: 9.5, color: MUTED } }, '需要实盘：请在设置中切到实盘 live / 开启双轨；本页不提供模拟盘启动或数据。')))))
             : h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10 } },
             h(TacticalPanel, { state, t, compact: true }),
             h(RiskStrip, { risk: state.snapshot?.risk, t }),

@@ -1,3 +1,11 @@
+# 1.0.112
+
+- **运行台实盘保留（修 1.0.111 的过度隐藏）**：删除 paper-only 闸门；运行台始终渲染实盘侧（live 会话卡、运行控制、实盘账户/持仓、实盘信号/执行/风控）。实盘已停止也保留显示“实盘会话 / 已停止”和“启动量化”，绝不回退 paper。修复 active=true 被误当 running 的问题（停止的实盘卡不再显示运行中）。
+- **模拟盘只在自动训练**：训练资金、训练盘会话（自动训练专属；dual=paper shadow、paper-only=paper 主账本）、训练持仓、训练成交、经典自适应都只在自动训练；运行台无 paper 权益/账本/runId/持仓/交易/启停入口/target=both/venue 切换/训练徽标。
+- **恢复 dual 状态（已备份 state/pre-dual-restore-112/）**：当前 paper 训练账本（500U/6 仓/498.16U）整体迁入 paper shadow（paper-parallel/session-paper/execution-paper），训练继续；实盘主账本复位为真实钱包 4.37U flat、session stopped(manual)；config 恢复 mode=live/liveEnabled/parallelPaper=true，**不启动实盘**；minLiveEquityUsd=5 仍拦住 4.37U 真单。
+- **训练能力通用**：自动训练页明确训练学到的权重/止损止盈/亏损保护与实盘共用同一 config；在线自适应写入的 weights（trend 1.0127/breakout 0.7864/reversion 1.0717/shock 1.0886 等）、trendAlign、失败记忆 32 条、亏损保护 5 标的+1 方向继续对实盘生效。
+- 全量 JS **782 / 781 pass / 1 skip / 0 fail**；渲染测试覆盖“实盘已停止仍保留 live 卡/启动控制、不回退 paper；自动训练只 paper；运行台无 paper 数据/入口”。
+
 # 1.0.111
 
 - **模拟盘真正移出运行台**：`DualSessionsCard` 改为单轨 + 显式 scope——运行台只渲染 `scope='live'`（只有实盘会话卡，不读 paper 数据）；自动训练只渲染 `scope='training'`（paper shadow 训练盘会话卡：paper-parallel 账本/runId/权益/盈亏/笔数/持仓）。

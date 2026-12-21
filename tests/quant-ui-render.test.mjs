@@ -652,21 +652,28 @@ test('1.0.111 IA 分离（渲染）：运行台只渲染实盘会话；模拟盘
   assert.ok(trainingText.includes('训练盘（模拟盘）只在本页'), 'explicit separation copy')
   assert.ok(!trainingText.includes('实盘主轨（live）'), 'no live track card inside 自动训练')
 
-  // paper-only mode: 运行台 shows an explicit live-only gate and NO paper data;
-  // all paper activity is reachable through 自动训练.
-  const paperOnlySnap = { ...dualSnap, dual: { ...uDualEnabled(), enabled: false, mode: 'paper', primary: 'paper', parallelPaper: false }, session: uSession({ status: 'running' }) }
-  const appPaper = createQuantHarness({ snapshot: paperOnlySnap })
-  await appPaper.boot()
-  assert.deepEqual(appPaper.rt.errors, [])
-  assert.ok(appPaper.elementsOf('div').some((el) => el.props['data-desk-paper-only'] === 'true'), 'paper-only desk gate shown')
-  assert.ok(!appPaper.elementsOf('div').some((el) => el.props['data-session-track']), 'paper-only 运行台 renders no paper session/track')
-  assert.ok(appPaper.pageText().includes('实盘未启用'), 'explicit live-disabled title')
-  const goTraining = appPaper.buttons().find((b) => b.props['data-go-training'] === 'true')
-  assert.ok(goTraining, 'go-to-training button')
-  await goTraining.props.onClick({ preventDefault() {}, stopPropagation() {} })
-  await appPaper.settle()
-  assert.ok(appPaper.elementsOf('div').some((el) => el.props['data-training-session-card'] === 'true'), 'paper track available in 自动训练')
-  assert.ok(appPaper.pageText().includes('训练盘会话（自动训练专属）'))
+  // 1.0.112: 运行台实盘保留, EVEN WHEN live session is stopped. It must still
+  // show the live account/session card (stopped) and never fall back to paper.
+  const liveStoppedSnap = {
+    ...dualSnap,
+    session: uSession({ status: 'stopped', stopReason: 'manual' }),
+    sessions: {
+      paper: uDualPaperTrack(),
+      live: { ...uDualLiveTrack(), running: false, session: { ...uDualLiveTrack().session, status: 'stopped' } },
+    },
+  }
+  const appStopped = createQuantHarness({ snapshot: liveStoppedSnap })
+  await appStopped.boot()
+  assert.deepEqual(appStopped.rt.errors, [])
+  scopes = appStopped.elementsOf('div').filter((el) => el.props['data-session-scope'])
+  assert.deepEqual(scopes.map((el) => el.props['data-session-scope']), ['live'], '运行台实盘保留（即使实盘已停止）')
+  tracks = appStopped.elementsOf('div').filter((el) => el.props['data-session-track'])
+  assert.deepEqual(tracks.map((el) => el.props['data-session-track']), ['live'], '停止的实盘仍显示，不回退到 paper')
+  assert.equal(tracks[0].props['data-session-track-running'], 'false', 'live stopped status truthful')
+  const stoppedText = appStopped.pageText()
+  assert.ok(!stoppedText.includes('100,050'), '运行台不显示 paper 权益')
+  assert.ok(stoppedText.includes('实盘会话'), '运行台仍明确显示实盘会话')
+  assert.ok(appStopped.buttons().some((b) => appStopped.textOf(b) === '启动量化'), 'live start control retained')
 
   // no sessions -> training page shows a waiting state, never fabricates a track
   const app2 = createQuantHarness({ snapshot: uSnapshot(BASE_NOW) })
