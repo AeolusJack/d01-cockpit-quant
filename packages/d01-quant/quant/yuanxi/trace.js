@@ -1014,7 +1014,14 @@ function buildTrace(item, ctx, { now, compact = false } = {}) {
   const profile = forecast?.profile ?? ctx.statusMacro?.profile ?? ctx.status?.prewindow?.profile ?? null
   const slotMs = numOrNull(model.entryMs) ?? numOrNull(ctx.statusMacro?.slot) ?? numOrNull(ctx.status?.prewindow?.entryMs) ?? minuteBucket(now)
   const controlModeKey = ctrl?.mode ?? ctx.mode ?? 'legacy'
-  const dedupeKey = [slotMs, profile ?? '-', key, model.version ?? '-', controlModeKey, action].join('|')
+  // 1.0.117: include the model execution state + reasonCode in the dedupe key.
+  // Previously (slot,key,version,mode,action) stayed identical while model.valid
+  // flipped false→true, highConf changed, staleReason changed or fallback moved;
+  // the audit ring therefore kept only the first (often "模型无效"/low-conf)
+  // snapshot of a slot and never showed later valid decisions. State transitions
+  // are now new trace rows; the ring keeps the latest 300.
+  const modelStateKey = [model.valid === true ? 'valid' : 'invalid', model.highConf === true ? 'hc' : 'lo', String(model.staleReason ?? ''), String(arbitration?.fallback ?? '')].join(',')
+  const dedupeKey = [slotMs, profile ?? '-', key, model.version ?? '-', controlModeKey, action, outcome.reasonCode ?? '', modelStateKey].join('|')
   const id = 'trc_' + createHash('sha1').update(dedupeKey).digest('hex').slice(0, 16)
   const title = `${label} · ${action}${outcome.reasonCode ? ` (${outcome.reasonCode})` : ''}`
   return {

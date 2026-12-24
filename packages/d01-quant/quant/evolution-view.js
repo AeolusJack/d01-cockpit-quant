@@ -149,6 +149,8 @@ export function sanitizeTraceRecord(record) {
     modelValid: model.valid === true,
     modelDirection: str(model.direction) || null,
     highConf: model.highConf === true,
+    modelStaleReason: str(model.staleReason) || null,
+    modelCovered: model.covered === true,
     confidence: finite(model.confidence),
     threshold: finite(model.threshold),
     fallback: str(arb.fallback) || null,
@@ -176,6 +178,7 @@ export function readTraceLog(file, { recentLimit = RAW_LOG_RECENT_LIMIT, statsLi
   const actions = {}
   const reasons = {}
   let dataDegraded = 0, modelUnavailable = 0, belowThreshold = 0, blocked = 0, modelValid = 0, modelPresent = 0, highConf = 0, conflict = 0, fallbackFlat = 0, withExplain = 0, modeMatched = 0
+  const modelStaleReasons = {}
   let lastTs = null
   for (const row of sample) {
     const model = asObject(row.model)
@@ -189,6 +192,7 @@ export function readTraceLog(file, { recentLimit = RAW_LOG_RECENT_LIMIT, statsLi
     if (model.valid === true) modelValid += 1
     if (model.present === true) modelPresent += 1
     if (model.highConf === true) highConf += 1
+    if (model.staleReason) modelStaleReasons[str(model.staleReason)] = (modelStaleReasons[str(model.staleReason)] ?? 0) + 1
     if (str(arb.conflict) && str(arb.conflict) !== 'none') conflict += 1
     if (str(arb.fallback) === 'flat') fallbackFlat += 1
     if (row.reason || row.reasonCode || row.title) withExplain += 1
@@ -209,6 +213,9 @@ export function readTraceLog(file, { recentLimit = RAW_LOG_RECENT_LIMIT, statsLi
     stats: {
       actions, reasons, dataDegraded, modelUnavailable, belowThreshold, blocked,
       modelValid, modelPresent, highConf, conflict, fallbackFlat, withExplain, modeMatched,
+      modelStaleReasons,
+      lowConfidence: modelStaleReasons.low_confidence ?? 0,
+      noValidForecast: modelStaleReasons.no_valid_forecast ?? 0,
       sampleSize: sample.length,
     },
   }
@@ -692,6 +699,7 @@ export function buildEvolutionView({
       note: '导出脱敏摘要（id/ts/key/action/reasonCode/reason/model 摘要/arbitration 摘要），不含完整 inputs 特征、持仓明细或密钥。',
     },
     note: RAW_LOG_TTL_NOTE,
+    modelNote: '模型提示口径：modelValid=false 表示“执行层当前没有可交易的有效原始模型预测”（low_confidence=置信度未达门槛；no_valid_forecast=等待下一时段/预测迟到/过期/版本不符）。它不等于模型崩溃或进程故障；校准后的 highConf 仅用于展示，不改变执行。',
   }
 
   const concept = {

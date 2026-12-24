@@ -7171,6 +7171,9 @@ function TacticalPanel({ state, t, compact = false }) {
       return h(Section, { title: en ? 'Training & audit log' : '训练与审计日志', hint: en ? 'Folded by default; recent ≤20; export; not training features yet' : '默认折叠；最近 ≤20；导出；尚未进入训练特征', right: h('span', { 'data-rawlog-total': 'true', style: { fontSize: 9, color: MUTED } }, `${fmtCount(count)} ${en ? 'entries' : '条'}`) },
         h('div', { 'data-rawlog': 'true', 'data-rawlog-count': String(count), 'data-rawlog-open': open ? 'true' : 'false', style: { display: 'flex', flexDirection: 'column', gap: 6 } },
           h('div', { 'data-rawlog-note': 'true', style: { fontSize: 10, color: INK, lineHeight: 1.7, wordBreak: 'break-word', padding: '7px 9px', borderRadius: 7, border: `1px dashed ${LINE}`, background: 'var(--dsw-alias-bg-layer-2, transparent)' } }, note),
+          h('div', { 'data-rawlog-model-summary': 'true', style: { fontSize: 9.5, color: MUTED, lineHeight: 1.65 } },
+            `模型信号：present ${raw.stats?.modelPresent ?? '—'}/${raw.stats?.sampleSize ?? '—'} · valid ${raw.stats?.modelValid ?? '—'} · 高置信 ${raw.stats?.highConf ?? '—'} · fallback flat ${raw.stats?.fallbackFlat ?? '—'} · 低置信 ${raw.stats?.lowConfidence ?? '—'} · 无有效预测 ${raw.stats?.noValidForecast ?? '—'}`),
+          raw.modelNote ? h('div', { 'data-rawlog-model-note': 'true', style: { fontSize: 9, color: MUTED, lineHeight: 1.6 } }, String(raw.modelNote)) : null,
           h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 9.5, color: MUTED, lineHeight: 1.55 } },
             h('span', null, `${fmtCount(count)} ${en ? 'entries' : '条'}${raw.bytes != null ? ` · ${(Number(raw.bytes) / 1024).toFixed(1)} KB` : ''}${raw.updatedAt ? ` · ${evTime(raw.updatedAt)}` : ''}${raw.stats && typeof raw.stats === 'object' ? ` · ${Object.entries(raw.stats).map(([k, v]) => `${k} ${evStr(v)}`).join(' · ')}` : ''}`),
             h('span', { style: { marginLeft: 'auto', color: MUTED } }, `${en ? 'showing at most' : '最多显示'} ${recent.length} / ${en ? 'latest' : '最近'} ${raw.recentLimit ?? 20}`)),
@@ -7188,7 +7191,10 @@ function TacticalPanel({ state, t, compact = false }) {
                   h('span', { style: { fontSize: 9, fontWeight: 650, padding: '0 5px', borderRadius: 999, border: `1px solid ${LINE}`, color: INK } }, action),
                   key ? h('span', { style: { color: INK, fontWeight: 600 } }, key) : null,
                   r?.modelVersion || r?.modelFamily ? h('span', null, `${evStr(r?.modelFamily ?? '')} ${evStr(r?.modelVersion ?? '')}`) : null,
-                  r?.modelValid === false ? h('span', { style: { color: WARN } }, en ? 'model invalid' : '模型无效') : null,
+                  r?.modelValid === false ? h('span', { style: { color: r?.modelStaleReason === 'low_confidence' ? MUTED : WARN } },
+                    en
+                      ? (r?.modelStaleReason === 'low_confidence' ? 'model low confidence (below threshold)' : r?.modelStaleReason === 'no_valid_forecast' ? 'model has no tradable forecast (waiting/late/expired/version)' : 'model has no valid signal')
+                      : (r?.modelStaleReason === 'low_confidence' ? '模型低置信（未达门槛）' : r?.modelStaleReason === 'no_valid_forecast' ? '模型无有效预测（等待/迟到/过期/版本）' : '模型无有效信号')) : null,
                   r?.direction ? h('span', null, `${evStr(r.direction)}${r?.confidence != null ? ` ${evStr(r.confidence)}` : ''}`) : null),
                 reason ? h('div', { style: { fontSize: 9.5, color: MUTED, lineHeight: 1.55, wordBreak: 'break-word' } }, reason) : null)
             }) : h('div', { 'data-rawlog-empty': 'true', style: { fontSize: 9.5, color: MUTED } }, en ? 'No recent summaries.' : '暂无最近摘要。'),

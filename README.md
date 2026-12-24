@@ -1,3 +1,10 @@
+# 1.0.117
+
+- **“训练与审计 模型无效”口径修复**：不是前面 bug 后遗症/模型崩溃，而是 model.valid=false 的统一吓人标签 + 审计不刷新。r206 trial 13:31Z 中途上线，12h 时段 12:00Z 已开始，补出的判定 late/低置信 → 执行层无有效 raw 预测 → fallback flat；live loop 等下一 16:03Z 边界；校准视图高置信 70/172 仅展示不改执行。
+- **标签说人话**：训练与审计行不再统一“模型无效”，改为“模型低置信（未达门槛）”/“模型无有效预测（等待/迟到/过期/版本）”/“模型无有效信号”；新增摘要 present X/Y · valid X · 高置信 X · fallback flat X · 低置信 X · 无有效预测 X 与口径说明（modelValid=false 不代表模型崩溃；校准 highConf 仅展示）。
+- **审计刷新修复**：trace 去重键加入 model.valid/highConf/staleReason/fallback/reasonCode；状态或原因变化会追加新记录，不再卡在 13:32 的第一份 invalid 快照；rawLog 行增加 modelStaleReason/modelCovered，stats 增加 modelStaleReasons/lowConfidence/noValidForecast/modelNote。
+- 新增 tests/audit-label-117.test.mjs 3 项；全量 JS **802 / 801 pass / 1 skip / 0 fail**。
+
 # 1.0.116
 
 - **ONE 改成全量训练数据 + 4 小时一轮**：排查 r212 实际只用了 400/8404 训练块（约 4.8%；train split 814,117 行；trainElapsed 2.18s；每 30min 一轮），训练样本确实太少。现在 maxTrainBlocks=0（v3_train 语义 0=all）→ 每轮全部 8404 块；explorationPlan 的普通/连续拒绝探索/r13t 重启动分支全部保持 0=all（旧代码 400 硬帽会打回抽样）；旧 config 80/300 兼容。
