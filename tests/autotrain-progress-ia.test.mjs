@@ -55,7 +55,7 @@ test('IA separation (1.0.111): 运行台 live-only; paper shadow session card li
   assert.match(training, /data-classic-evolution/)
   assert.match(training, /经典策略自动进化：候选/)
   assert.match(training, /自动训练 = paper 训练盘专属/)
-  assert.match(training, /h\(DualSessionsCard, \{ state, t, scope: 'training' \}\)/, 'paper shadow session card rendered in 自动训练')
+  assert.match(training, /h\(DualSessionsCard, \{ state: viewState, t, scope: 'training' \}\)/, 'paper shadow session card rendered in 自动训练')
   // Desk: live-only card; no paper shadow card, no paper/live dual block, no AutotrainBadge.
   const desk = client.slice(deskStart, deskStart + 3200)
   assert.match(desk, /h\(DualSessionsCard, \{ state, t, scope: 'live' \}\)/, '运行台 renders live-only session card')

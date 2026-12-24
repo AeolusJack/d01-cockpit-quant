@@ -1,3 +1,10 @@
+# 1.0.113
+
+- **运行台只渲染一个“阶段与信号”**：修复 DeskView 在实盘停止后 state.review 仍有值、网格里 SignalTable + 下一行 SignalTable 重复渲染的问题；第二处改为仅 paper-only（!state.venue?.live && state.review）。实盘+历史复盘 → 恰好一个。
+- **修复实盘停止时训练盘完全不 tick（“等趋势”但永不开仓的真正原因）**：后台 60s 循环原来只看 live 会话，live=stopped(manual) 时提前 return，shadow tick 从未执行，paper-parallel/execution-paper/last-snapshot 2 天未更新。现在：liveRunning || (dualEnabled && paper session running) 都会 tick（shadow 分支只碰 paper 账本，绝不碰 live）；/autotrain/start 成功 0.7s 后立即 kick 一次 shadow tick；snapshot 暴露 shadowTick.lastAt，/autotrain/status 暴露 lastShadowTickAt/lastSnapshotAt。
+- **自动训练新增“候选开仓（训练盘）”区**：显示已评估/做多/做空/观望数量、上次训练盘 tick、候选行（标的/方向/阶段/conviction/趋势对齐与经典净分/信号来源）；无候选时显示“全部观望或低于阈值，不会开仓”+最接近阈值观望（conviction≥0.18）+tick 时间；注明候选≠成交（仍需过闸门/风控/最小手数）。训练页自行轮询只读 snapshot?tick=0（live 停止时父级轮询空闲），候选/会话卡实时刷新。
+- 训练提示按实际候选动态显示；运行台保持实盘；模拟盘只在自动训练；训练能力继续共用 config。全量 JS **787 / 786 pass / 1 skip / 0 fail**；新增 shadow-loop-candidates-113 与渲染测试。
+
 # 1.0.112
 
 - **运行台实盘保留（修 1.0.111 的过度隐藏）**：删除 paper-only 闸门；运行台始终渲染实盘侧（live 会话卡、运行控制、实盘账户/持仓、实盘信号/执行/风控）。实盘已停止也保留显示“实盘会话 / 已停止”和“启动量化”，绝不回退 paper。修复 active=true 被误当 running 的问题（停止的实盘卡不再显示运行中）。

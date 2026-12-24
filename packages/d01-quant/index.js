@@ -1044,7 +1044,16 @@ export function apply(ctx) {
       const trainingEquity = dual ? Number(loadState('paper').equity ?? 0) : Number(loadState().equity ?? 0)
       const trainingSource = dual ? 'paper-shadow' : (cfg.trading?.mode === 'paper' ? 'paper' : 'live')
       const trainingSession = dual ? getSession('paper') : (cfg.trading?.mode === 'paper' ? getSession() : null)
-      return { ...state, trainingSource, trainingEquity, trainingSession, trainingSessionRunning: trainingSession?.status === 'running', trainingAccount: dual ? 'paper' : (cfg.trading?.mode === 'paper' ? 'primary' : null), progress: progressOf(state, trainingEquity), evolution: classicEvolutionStatus() }
+      const lastSnap = lastGood() ?? {}
+      return {
+        ...state, trainingSource, trainingEquity, trainingSession,
+        trainingSessionRunning: trainingSession?.status === 'running',
+        trainingAccount: dual ? 'paper' : (cfg.trading?.mode === 'paper' ? 'primary' : null),
+        progress: progressOf(state, trainingEquity), evolution: classicEvolutionStatus(),
+        // 1.0.113: prove the training/shadow tick is alive from the UI.
+        lastShadowTickAt: lastSnap?.shadowTick?.lastAt ?? null,
+        lastSnapshotAt: lastSnap?.ts ?? null,
+      }
     })
     endpoint('evolution/classic', async () => classicEvolutionStatus())
     endpoint('evolution/self', async () => {
@@ -1150,6 +1159,12 @@ export function apply(ctx) {
       const freshLedger = dual ? loadState('paper') : loadState()
       const trainingEquity = Number(freshLedger?.equity ?? capital)
       const trainingSession = getSession(account)
+      // 1.0.113: kick one shadow tick immediately instead of waiting for the
+      // 60s loop. Safe with live stopped: buildSnapshot's shadow path only
+      // touches the paper account/session and never the live ledger/venue.
+      try {
+        setTimeout(() => { if (isLockHeld()) void quantSnapshot({ tick: true }).catch(() => {}) }, 700)
+      } catch { /* best effort */ }
       return {
         ok: true, ...autotrainStatus(), restarted, capitalSource: capMode, capitalUsd: capital,
         trainingSource, trainingEquity, trainingSession, trainingSessionRunning: trainingSession?.status === 'running',
@@ -3850,7 +3865,8 @@ export function apply(ctx) {
     return () => { clearTimeout(timer); clearInterval(timer) }
   }, 'd01-quant: cloud archive')
 
-  // The machine only trades while a session is running; the loop itself is cheap.
+  // The live machine trades while the live session is running; in dual mode the
+  // paper-shadow training track also needs its own tick while it is running.
   ctx.effect(() => {
     if (isLockHeld() && venueInfo().live) void recoverExecution().catch(setQuantError)
     const loop = { timer: null, busy: false }
@@ -3862,7 +3878,12 @@ export function apply(ctx) {
       // before deciding the loop has nothing to do.
       const live = getSession()
       if (live.desired === 'running' && live.status !== 'running') resumeIfNeeded('loop-watchdog')
-      if (getSession().status !== 'running') {
+      const liveRunning = getSession().status === 'running'
+      // 1.0.113: shadow tick independence. The old early-return keyed only on the
+      // LIVE session, so with live stopped/manual (the normal training setup)
+      // the paper shadow never ticked: no candidates, no opens, no journal.
+      const shadowRunning = dualEnabled(loadConfig()) && getSession('paper').status === 'running'
+      if (!liveRunning && !shadowRunning) {
         if (venueInfo().live && pendingOrders().length) await recoverExecution().catch(setQuantError)
         return
       }

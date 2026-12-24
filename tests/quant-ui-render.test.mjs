@@ -129,6 +129,9 @@ function createQuantHarness(options = {}) {
   class FakeResizeObserver { observe() {} unobserve() {} disconnect() {} }
   class FakeCustomEvent { constructor(type, init) { this.type = type; this.detail = init?.detail } }
   const navigatorObj = { language: 'zh-CN', clipboard: { writeText: async () => {} } }
+  const executionVenue = options.liveVenue === true
+    ? { live: true, shadow: false, paper: false, venue: 'live' }
+    : { live: false, shadow: false, paper: true, venue: 'paper' }
 
   async function fakeFetch(input, init = {}) {
     const url = String(input)
@@ -140,7 +143,7 @@ function createQuantHarness(options = {}) {
       const snap = typeof snapshotPayload === 'function' ? snapshotPayload(now) : snapshotPayload
       return jsonResponse(200, snap)
     }
-    if (url === '/d01/api/execution?limit=30') return jsonResponse(200, { ok: true, venue: { live: false, shadow: false, paper: true, venue: 'paper' }, events: [] })
+    if (url === '/d01/api/execution?limit=30') return jsonResponse(200, { ok: true, venue: executionVenue, events: [] })
     if (url.startsWith('/d01/api/execution')) return jsonResponse(200, { ok: true, events: [] })
     if (url === '/d01/api/notify') return jsonResponse(200, { ok: true, items: [] })
     if (url.startsWith('/d01/api/archive')) return jsonResponse(200, { ok: true, sessions: [], total: 0 })
@@ -683,6 +686,64 @@ test('1.0.111 IA 分离（渲染）：运行台只渲染实盘会话；模拟盘
   await app2.settle()
   assert.ok(!app2.elementsOf('div').some((el) => el.props['data-session-track']), 'no fabricated track without sessions')
   assert.ok(app2.pageText().includes('等待训练盘会话状态'), 'explicit waiting state')
+})
+
+test('1.0.113 实盘复盘存在时，运行台只渲染一个「阶段与信号」', async () => {
+  const snap = uSnapshot(BASE_NOW, {
+    venue: { live: true },
+    review: { id: 'rev-113', at: iso(BASE_NOW), reason: 'manual', reasonText: '人工停止', pnlPct: 0.1, trades: 0 },
+  })
+  const app = createQuantHarness({ snapshot: snap, liveVenue: true })
+  await app.boot()
+  assert.deepEqual(app.rt.errors, [], `render errors:\n${app.rt.errors.map((e) => e?.stack ?? String(e)).join('\n')}`)
+  const text = app.pageText()
+  assert.equal((text.match(/阶段与信号/g) || []).length, 1, 'live desk renders exactly one 阶段与信号')
+})
+
+test('1.0.113 自动训练：候选开仓区显示做多/做空候选；无候选时显示观望/接近阈值原因与 tick 时间', async () => {
+  const mk = (key, dir, conv, regime, ta, reason) => ({
+    key, label: key.replace('USDT', '/USDT'), kind: 'crypto', market: 'crypto', price: 10,
+    regime: { id: regime }, signal: { direction: dir, conviction: conv, net: dir === 'short' ? -conv : conv },
+    trendAlign: ta, ensemble: { reason },
+  })
+  const instruments = [
+    mk('AAVEUSDT', 'short', 0.64, 'trendDown', { action: 'align', direction: 'short', classicNet: -0.29 }, '经典/趋势 short'),
+    mk('AAPLUSDT', 'long', 0.67, 'range', { action: 'flat', direction: 'flat', classicNet: 0.11 }, '元始模型 long'),
+    mk('NEARUSDT', 'flat', 0.20, 'range', { action: 'flat', direction: 'flat', classicNet: 0.02 }, '观望'),
+  ]
+  const snap = uSnapshot(BASE_NOW, { dual: uDualEnabled(), sessions: { paper: uDualPaperTrack(), live: uDualLiveTrack() }, instruments, shadowTick: { lastAt: BASE_NOW - 30000 } })
+  const app = createQuantHarness({ snapshot: snap })
+  await app.boot()
+  const chip = app.buttons().find((b) => app.textOf(b) === '自动训练')
+  await chip.props.onClick({ preventDefault() {}, stopPropagation() {} })
+  await app.settle()
+  assert.deepEqual(app.rt.errors, [])
+  assert.ok(app.elementsOf('div').some((el) => el.props['data-training-candidates'] === 'true'), 'candidate section present')
+  const rows = app.elementsOf('div').filter((el) => el.props['data-training-candidate-row'] === 'true')
+  assert.equal(rows.length, 2, 'two directional candidates')
+  const text = app.pageText()
+  assert.ok(text.includes('候选开仓（训练盘）'), 'candidate title')
+  assert.ok(text.includes('做多 1') && text.includes('做空 1') && text.includes('观望 1'), 'direction counts')
+  assert.ok(text.includes('AAVE/USDT') && text.includes('AAPL/USDT'), 'candidate labels')
+  assert.ok(text.includes('上次训练盘 tick'), 'tick time visible')
+  assert.ok(!text.includes('正在等趋势；候选出现“做多/做空”才会开仓'), 'old misleading waiting copy removed')
+
+  // no directional candidates -> explicit reason + near-threshold watchers + tick time
+  const flatOnly = [
+    mk('NEARUSDT', 'flat', 0.20, 'range', { action: 'flat', direction: 'flat', classicNet: 0.02 }, '观望'),
+    mk('LOWUSDT', 'flat', 0.05, 'squeeze', { action: 'flat', direction: 'flat', classicNet: 0.0 }, '观望'),
+  ]
+  const app2 = createQuantHarness({ snapshot: { ...snap, instruments: flatOnly } })
+  await app2.boot()
+  const chip2 = app2.buttons().find((b) => app2.textOf(b) === '自动训练')
+  await chip2.props.onClick({ preventDefault() {}, stopPropagation() {} })
+  await app2.settle()
+  assert.ok(app2.elementsOf('div').some((el) => el.props['data-training-no-candidates'] === 'true'), 'no-candidate explanation')
+  const text2 = app2.pageText()
+  assert.ok(text2.includes('当前没有做多/做空候选'), 'explicit no-candidate text')
+  assert.ok(text2.includes('最接近阈值的观望'), 'near-threshold list')
+  assert.ok(text2.includes('NEAR/USDT'), 'near-threshold symbol')
+  assert.ok(text2.includes('上次训练盘 tick'), 'tick time still visible')
 })
 
 // ── task-58 D：演化 v2（concept v2 / thirdPerson）+ 训练与审计日志（rawLog 折叠/最近≤20/导出）──

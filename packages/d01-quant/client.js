@@ -6299,8 +6299,82 @@ function TacticalPanel({ state, t, compact = false }) {
           '读法：先看一片红/绿还是结构性分化，再看资金从哪流向哪；政策/人物/笔记三个拨盘尚未接入，先显示未知，不参与世界分。'))
     }
 
+    // 1.0.113: auto-training used to say "候选出现做多/做空才会开仓" without
+    // showing any candidates. Render the same evaluated signals the shadow tick
+    // uses (final ensemble direction / conviction / regime / align info) and,
+    // when there are none, the near-threshold watchers + last shadow tick time.
+    function TrainingCandidates({ state, train }) {
+      const snap = state?.snapshot ?? {}
+      const raw = Array.isArray(snap.instruments) ? snap.instruments : []
+      const items = raw.filter(item => item.kind !== 'index' && item.market !== 'cn').map(item => {
+        const dir = item.signal?.direction
+        const ta = item.trendAlign ?? null
+        const ens = item.ensemble ?? item.signal?.ensemble ?? null
+        return {
+          key: item.key, label: item.label ?? item.key, regime: item.regime?.id ?? item.regime?.zh ?? '—',
+          direction: ['long', 'short'].includes(dir) ? dir : 'flat',
+          conviction: Number(item.signal?.conviction ?? 0) || 0,
+          price: item.price, ta,
+          reason: String(ens?.reason ?? item.signal?.reason ?? ta?.reason ?? '—'),
+        }
+      })
+      const long = items.filter(i => i.direction === 'long')
+      const short = items.filter(i => i.direction === 'short')
+      const flat = items.filter(i => i.direction === 'flat')
+      const candidates = [...long, ...short].sort((a, b) => b.conviction - a.conviction)
+      const near = flat.filter(i => i.conviction >= 0.18).sort((a, b) => b.conviction - a.conviction)
+      const tickAt = train?.lastShadowTickAt ?? snap.shadowTick?.lastAt ?? null
+      const snapAt = snap.ts ?? snap.asOf ?? train?.lastSnapshotAt ?? null
+      const timeText = value => {
+        const n = typeof value === 'number' ? value : Date.parse(String(value ?? ''))
+        return Number.isFinite(n) && n > 0 ? new Date(n).toLocaleTimeString('zh-CN', { hour12: false }) : '尚未运行'
+      }
+      return h('div', { 'data-training-candidates': 'true' },
+        h(Section, { title: '候选开仓（训练盘）', hint: '训练盘与实盘共用同一份模型/信号；候选方向还要通过同一套闸门、风控与仓位约束才会成交' },
+        h('div', { 'data-training-candidate-summary': 'true', style: { display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', fontSize: 9.2, color: MUTED, lineHeight: 1.6 } },
+          h('span', { style: { color: INK, fontWeight: 650 } }, `已评估 ${items.length} 个标的`),
+          h('span', { style: { color: UP, fontWeight: 650 } }, `做多 ${long.length}`),
+          h('span', { style: { color: DOWN, fontWeight: 650 } }, `做空 ${short.length}`),
+          h('span', null, `观望 ${flat.length}`),
+          h('span', { 'data-training-candidate-tick': 'true', style: { color: tickAt ? MUTED : WARN } }, `上次训练盘 tick：${timeText(tickAt)}`),
+          h('span', { style: { color: MUTED } }, `盘面快照：${timeText(snapAt)}`)),
+        !items.length
+          ? h('div', { 'data-training-no-candidates': 'true', style: { fontSize: 9.3, color: WARN, lineHeight: 1.65, padding: '5px 7px', borderRadius: 7, border: `1px dashed ${LINE}` } },
+              '尚未收到盘面快照，训练盘无法产生候选、也不会开仓。请确认模型/推理 loop 已启动；训练盘 tick 正常后这里会实时显示做多/做空候选与观望数量。')
+          : candidates.length
+            ? h('div', { 'data-training-candidate-list': 'true', style: { display: 'flex', flexDirection: 'column', gap: 2, fontSize: 9, overflowX: 'auto', maxWidth: '100%' } },
+                h('div', { style: { display: 'grid', gridTemplateColumns: 'minmax(120px, 1.2fr) 42px 84px 74px minmax(180px, 1.3fr) minmax(220px, 2fr)', gap: 6, minWidth: 760, color: MUTED, fontSize: 8, padding: '0 4px' } },
+                  ['标的', '方向', '阶段', 'conviction', '趋势对齐 / 经典净分', '信号来源 / 说明'].map(label => h('span', { key: label, style: { whiteSpace: 'nowrap' } }, label))),
+                candidates.slice(0, 24).map(item => {
+                  const ta = item.ta
+                  const taText = ta
+                    ? `${ta.action === 'align' ? '趋势对齐' : (ta.action ?? '—')} · classicNet ${Number(ta.classicNet ?? 0).toFixed(2)}`
+                    : '—'
+                  return h('div', { key: item.key, 'data-training-candidate-row': 'true', 'data-candidate-key': item.key, 'data-candidate-direction': item.direction, style: { display: 'grid', gridTemplateColumns: 'minmax(120px, 1.2fr) 42px 84px 74px minmax(180px, 1.3fr) minmax(220px, 2fr)', gap: 6, minWidth: 760, padding: '4px 4px', borderTop: `1px solid ${LINE}`, alignItems: 'baseline' } },
+                    h('span', { style: { fontWeight: 600, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } }, item.label),
+                    h('span', { style: { color: item.direction === 'long' ? UP : DOWN, fontWeight: 650 } }, item.direction === 'long' ? '做多' : '做空'),
+                    h('span', { style: { color: MUTED, whiteSpace: 'nowrap' } }, item.regime),
+                    h('span', { style: { fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' } }, item.conviction.toFixed(2)),
+                    h('span', { style: { color: MUTED, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } }, taText),
+                    h('span', { title: item.reason, style: { color: MUTED, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, item.reason))
+                }),
+                candidates.length > 24 ? h('div', { style: { fontSize: 8.5, color: MUTED } }, `仅显示 conviction 最高的 24 个 / 共 ${candidates.length} 个做多/做空候选`) : null,
+                h('div', { style: { fontSize: 8.6, color: MUTED, lineHeight: 1.55, marginTop: 2 } }, '候选≠成交：还要通过核心/playbook/亏损保护/最大持仓/热度/最小手数等闸门。若候选存在但训练持仓长时间仍为 0，请看训练持仓/失败保护与下方训练盘 tick 时间；若 tick 时间不更新，说明训练盘循环未运行。'))
+            : h('div', { 'data-training-no-candidates': 'true', style: { fontSize: 9.3, color: WARN, lineHeight: 1.65, padding: '5px 7px', borderRadius: 7, border: `1px dashed ${LINE}` } },
+                `当前没有做多/做空候选：${items.length} 个标的全部观望或低于阈值（做多 0 / 做空 0 / 观望 ${flat.length}）。训练盘不会在无候选时开仓。`,
+                near.length
+                  ? h('div', { 'data-training-near': 'true', style: { color: MUTED, marginTop: 3 } }, `最接近阈值的观望（按 conviction）：${near.slice(0, 10).map(i => `${i.label} ${i.regime} ${i.conviction.toFixed(2)}`).join(' · ')}`)
+                  : h('div', { style: { color: MUTED, marginTop: 3 } }, '观望标的的 conviction 都很低（<0.18）；等阶段趋势/模型方向明确后才会有候选。'),
+                h('div', { style: { color: MUTED, marginTop: 3 } }, `上次训练盘 tick：${timeText(tickAt)}。若长时间不更新，请检查训练循环/模型 loop；本版已修“实盘停止时训练盘不 tick”的问题。`)),
+        candidates.length ? h('div', { style: { fontSize: 8.6, color: MUTED, lineHeight: 1.55 } }, `上次训练盘 tick：${timeText(tickAt)} · 盘面快照：${timeText(snapAt)}；候选按 conviction 从高到低。`) : null))
+    }
+
     function TrainingView({ state, t, onBack, onOpenSelfEvolve }) {
       const [train, setTrain] = useState(null)
+      // 1.0.113: when the LIVE session is stopped the parent's 5s snapshot poll
+      // is idle; training candidates/session must still refresh while the
+      // paper shadow is ticking. Poll the read-only snapshot here (tick=0).
+      const [liveSnap, setLiveSnap] = useState(null)
       const [shown, setShown] = useState(20)
       const [sessionBusy, setSessionBusy] = useState(false)
       const [capitalMode, setCapitalMode] = useState('keep')
@@ -6331,7 +6405,10 @@ function TacticalPanel({ state, t, compact = false }) {
       const applyTrainingCapital = async () => { await runTrainingStart({}, { restart: true }) }
       useEffect(() => {
         let stop = false
-        const load = async () => { try { const next = await readJson(`${API}/autotrain/status`); if (!stop) setTrain(next) } catch { /* ignore */ } }
+        const load = async () => {
+          try { const next = await readJson(`${API}/autotrain/status`); if (!stop) setTrain(next) } catch { /* ignore */ }
+          try { const snap = await readJson(`${API}/snapshot?tick=0`); if (!stop && snap?.instruments) setLiveSnap(snap) } catch { /* ignore */ }
+        }
         void load()
         const timer = setInterval(load, 5000)
         return () => { stop = true; clearInterval(timer) }
@@ -6343,6 +6420,10 @@ function TacticalPanel({ state, t, compact = false }) {
       const journal = [...(train?.journal ?? [])].reverse()
       const side = value => value === 'long' ? '多' : value === 'short' ? '空' : '—'
       const evo = train?.evolution ?? null
+      const viewState = liveSnap ? { ...(state ?? {}), snapshot: liveSnap } : state
+      const candidateSignals = (viewState?.snapshot?.instruments ?? []).filter(item => item.kind !== 'index' && item.market !== 'cn' && ['long', 'short'].includes(item.signal?.direction))
+      const candidateLong = candidateSignals.filter(item => item.signal?.direction === 'long').length
+      const candidateShort = candidateSignals.filter(item => item.signal?.direction === 'short').length
       // Fixed, shared column templates so header and rows align exactly; header
       // cells use the same alignment as their value cells, and both tables
       // scroll horizontally as a unit on narrow windows (no misaligned headers).
@@ -6357,7 +6438,7 @@ function TacticalPanel({ state, t, compact = false }) {
           h('span', null, '自动训练 = paper 训练盘专属：训练资金 / 训练盘会话 / 训练持仓 / 训练成交 / 经典策略自动进化；模拟盘只在本页，运行台保留实盘。训练学到的权重 / 止损止盈 / 亏损保护与实盘共用同一套 config（通用），未来实盘直接生效。')),
         h(AutotrainCard, { t, sessionRunning, onStart: (form) => runTrainingStart(form, { restart: false }) }),
         // 1.0.111: the paper shadow session card now lives HERE (moved from 运行台).
-        h(DualSessionsCard, { state, t, scope: 'training' }),
+        h(DualSessionsCard, { state: viewState, t, scope: 'training' }),
         h('div', { 'data-training-capital': 'true', style: { display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', fontSize: 9, padding: '5px 7px', border: `1px solid ${LINE}`, borderRadius: 8 } },
           h('span', { style: { color: INK, fontWeight: 650 } }, '训练资金（每次启动训练前可设）：'),
           h('select', { value: capitalMode, onChange: e => setCapitalMode(e.target.value), style: { fontSize: 9, padding: '2px 4px', border: `1px solid ${LINE}`, borderRadius: 5 } },
@@ -6373,7 +6454,8 @@ function TacticalPanel({ state, t, compact = false }) {
         h('div', { style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', fontSize: 9, padding: '2px 2px' } },
           h('span', { style: { color: sessionRunning ? DOWN : WARN, fontWeight: 700 } }, sessionRunning ? '● 训练模拟盘运行中' : '● 训练模拟盘未运行'),
           !sessionRunning && train?.enabled ? h(Chip, { onClick: startSession, disabled: sessionBusy }, sessionBusy ? '启动中…' : '启动训练盘') : null,
-          h('span', { style: { color: MUTED } }, sessionRunning ? '正在等趋势；候选出现“做多/做空”才会开仓。' : (train?.enabled ? '训练开关已开，但模拟盘停了；点左侧按钮恢复。' : '未开始训练。'))),
+          h('span', { style: { color: MUTED } }, sessionRunning ? (candidateSignals.length ? `训练盘运行中；当前有 ${candidateSignals.length} 个做多/做空候选（做多 ${candidateLong} / 做空 ${candidateShort}），满足闸门后开仓；详见下方「候选开仓（训练盘）」。` : '训练盘运行中；当前没有做多/做空候选（全部观望或低于阈值），不会开仓；详见下方「候选开仓（训练盘）」与原因。') : (train?.enabled ? '训练开关已开，但模拟盘停了；点左侧按钮恢复。' : '未开始训练。'))),
+        h(TrainingCandidates, { state: viewState, train }),
         h(Section, { title: '训练持仓', hint: `当前 ${positions.length} 笔；${shadowTraining ? '训练盘持仓 = paper shadow（paper-parallel 账本），不是 live 主轨仓位；模拟盘只在本页' : '训练模拟盘持仓'}；现价、止损、止盈、浮动盈亏实时刷新` },
           positions.length ? h('div', { 'data-training-positions': 'true', style: { display: 'flex', flexDirection: 'column', gap: 3, fontSize: 9, overflowX: 'auto', maxWidth: '100%' } },
             h('div', { 'data-training-positions-header': 'true', style: { display: 'grid', gridTemplateColumns: posCols, gap: 6, minWidth: 920, color: MUTED, fontSize: 8, padding: '0 4px', boxSizing: 'border-box' } },
@@ -6396,7 +6478,7 @@ function TacticalPanel({ state, t, compact = false }) {
                   `${Number(pnl ?? 0) >= 0 ? '+' : ''}${fmtMoney(pnl ?? 0)}${pnlPct != null ? ` (${Number(pnlPct) >= 0 ? '+' : ''}${pnlPct}%)` : ''}`),
                 h('span', { style: { color: MUTED, whiteSpace: 'nowrap', textAlign: 'left' } }, position.openedAt ? new Date(position.openedAt).toLocaleString('zh-CN', { hour12: false }) : '—'))
             }))
-          : h('div', { style: { fontSize: 8.5, color: MUTED } }, sessionRunning ? '训练盘运行中，正在等趋势；上方候选出现“做多/做空”才会开仓。' : '模拟盘未运行，启动训练盘后才会开始观察/开仓。')),
+          : h('div', { style: { fontSize: 8.5, color: MUTED } }, sessionRunning ? '训练盘运行中，当前没有训练持仓；候选出现并通过闸门后才会开仓（见上方「候选开仓（训练盘）」与训练盘 tick 时间）。' : '模拟盘未运行，启动训练盘后才会开始观察/开仓。')),
         h(Section, { title: '训练成交明细', hint: '训练期间每次开仓/平仓、位置与盈亏；最新在上' },
           journal.length ? h('div', { 'data-training-journal': 'true', style: { display: 'flex', flexDirection: 'column', gap: 3, fontSize: 9, overflowX: 'auto', maxWidth: '100%' } },
             h('div', { 'data-training-journal-header': 'true', style: { display: 'grid', gridTemplateColumns: journalCols, gap: 5, minWidth: 880, color: MUTED, fontSize: 8, padding: '0 4px', boxSizing: 'border-box' } },
@@ -7142,7 +7224,11 @@ function TacticalPanel({ state, t, compact = false }) {
             h('div', { style: { display: 'grid', gridTemplateColumns: 'minmax(0,1fr) minmax(0,1fr)', gap: 10, alignItems: 'start' } },
               h(AccountCard, { state, t }),
               state.review && !state.venue?.live ? h(ReviewCard, { review: state.review, t }) : h(SignalTable, { state, t })),
-            state.review ? h(SignalTable, { state, t }) : null,
+            // 1.0.113: in live mode the grid above already renders SignalTable;
+            // a live stop leaves state.review set, which used to render a second
+            // "阶段与信号" table. In paper-only mode the grid holds ReviewCard,
+            // so the table below is only needed there.
+            !state.venue?.live && state.review ? h(SignalTable, { state, t }) : null,
             h(PlaybookPanel, { state }),
             h(RiskControlsPanel, { state }),
             h('div', { style: { fontSize: 9.5, color: MUTED, border: `1px dashed ${LINE}`, borderRadius: 8, padding: '7px 9px' } }, '设置已移到右上角齿轮：菜单、专业/极简、AI 模型、交易所和交易参数都在那里。'),

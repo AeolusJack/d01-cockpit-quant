@@ -2446,6 +2446,11 @@ async function buildSnapshot({ tick = false } = {}) {
     serverNow: Date.now(),
     sessions: dualView.sessions,
     dual: dualView.dual,
+    // 1.0.113: visibility for the training/shadow tick. The background loop used
+    // to run only while the LIVE session was running, so with live stopped the
+    // paper shadow never ticked (no candidates, no opens). The loop now ticks
+    // for a running paper-shadow too; expose the last successful shadow tick.
+    shadowTick: { lastAt: lastPaperShadowAt || null },
     review,
     debug: {
       sessionStatus: getSession().status,
