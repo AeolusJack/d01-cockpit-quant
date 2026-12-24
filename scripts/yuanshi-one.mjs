@@ -67,7 +67,7 @@ export async function configureOne({ stateRoot, patch = {} } = {}) {
   const cur = loadOneConfig(paths)
   const next = { ...cur }
   for (const k of ['enabled', 'autoPromote', 'autoDeploy']) if (typeof patch[k] === 'boolean') next[k] = patch[k]
-  for (const k of ['collectMs', 'trainEveryMin', 'firstTrainDelaySec', 'maxTrainBlocks', 'valGroups', 'epochs', 'maxHours']) if (Number.isFinite(Number(patch[k])) && Number(patch[k]) > 0) next[k] = Number(patch[k])
+  for (const k of ['collectMs', 'trainEveryMin', 'firstTrainDelaySec', 'maxTrainBlocks', 'valGroups', 'epochs', 'maxHours']) if (Number.isFinite(Number(patch[k])) && (Number(patch[k]) > 0 || (k === 'maxTrainBlocks' && Number(patch[k]) === 0))) next[k] = Number(patch[k])
   if (patch.gate && typeof patch.gate === 'object') next.gate = { ...cur.gate, ...patch.gate }
   writeJsonAtomic(paths.config, next)
   if (next.enabled === false) await stopOneEvolve({ stateRoot: root })

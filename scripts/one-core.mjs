@@ -82,8 +82,13 @@ export function onePaths(stateRoot = process.env.D01_STATE_DIR || join(homedir()
 }
 
 export const DEFAULT_ONE_CONFIG = {
-  enabled: true, autoPromote: true, autoDeploy: true, collectMs: 30000, trainEveryMin: 30,
-  firstTrainDelaySec: 90, maxTrainBlocks: 100, valGroups: 24, epochs: 1, maxHours: 0.05,
+  // 1.0.116: full-data / longer-cadence defaults. 400/8404 blocks (~4.8% of the
+  // 814k train rows) trained in ~2s every 30min was severely under-sampled and
+  // produced near-identical candidates for 132 rounds. Now: ALL train blocks
+  // (maxTrainBlocks=0 → v3_train "0 = all"), 4 epochs, maxHours 0.5 safety cap,
+  // one full-data round every 4h (240min). Test/val split unchanged.
+  enabled: true, autoPromote: true, autoDeploy: true, collectMs: 30000, trainEveryMin: 240,
+  firstTrainDelaySec: 90, maxTrainBlocks: 0, valGroups: 24, epochs: 4, maxHours: 0.5,
   // 7-day rolling holdout (~6k test rows) instead of a 1-day holdout (~860
   // rows auto-rejected as noise). one_train.py uses the same defaults.
   holdout: { trainEndDaysAgo: 14, valStartDaysAgo: 13, valEndDaysAgo: 7, testStartDaysAgo: 6 },

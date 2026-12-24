@@ -183,9 +183,16 @@ export function gateCandidate(res, config, active = null) {
  */
 export function explorationPlan({ consecutiveRejects = 0, config = {}, active = null } = {}) {
   const rejects = Number(consecutiveRejects) || 0
+  // 1.0.116: full-data mode. maxTrainBlocks=0 (or fullTrain=true) means ALL
+  // training blocks (8,404 blocks / 814,117 rows on 2026-12-24), not the old
+  // 80–400 block sample (~5–10% of data, 2s GPU). Every exploration branch
+  // must preserve 0=all; otherwise 400 was a hard cap and "full data" silently
+  // fell back to a sample again during long rejection streaks.
+  const fullTrain = config.fullTrain === true || Number(config.maxTrainBlocks) === 0
+  const allOr = value => fullTrain ? 0 : value
   const base = {
     explore: false, initFrom: null,
-    epochs: Number(config.epochs ?? 1), maxTrainBlocks: Number(config.maxTrainBlocks ?? 80), lr: Number(config.lr ?? 0.0002),
+    epochs: Number(config.epochs ?? 1), maxTrainBlocks: allOr(Number(config.maxTrainBlocks ?? 80)), lr: Number(config.lr ?? 0.0002),
     classBalance: 'none', classWeightPower: 0.5, focalGamma: 2.0, seedBase: 41, cycle: 0,
     reason: '常规 warm-start 当前 active',
   }
@@ -201,7 +208,7 @@ export function explorationPlan({ consecutiveRejects = 0, config = {}, active = 
     if (rejects === 8 && active?.checkpoint) {
       return {
         explore: true, initFrom: active.checkpoint, cycle: 1,
-        epochs: 4, maxTrainBlocks: 360, lr: 0.0008,
+        epochs: 4, maxTrainBlocks: allOr(360), lr: 0.0008,
         classBalance: 'none', classWeightPower: 0.5, focalGamma: 2.0, seedBase: 41,
         reason: `连续 ${rejects} 轮被拒：采用离线 r13t 验证过的 r5 重启动（4ep/360blk/lr8e-4，同窗 active 47.20%→候选50.54%、hc 46.23%→51.70%，折叠/regime/反单边均通过），交给完整 gate 复核`,
       }
@@ -224,7 +231,7 @@ export function explorationPlan({ consecutiveRejects = 0, config = {}, active = 
     return {
       explore: true, initFrom, cycle,
       epochs: Math.min(4, 2 + Math.floor(stage / 2)),
-      maxTrainBlocks: Math.min(400, Math.max(120, baseBlocks * 2 + stage * 40)),
+      maxTrainBlocks: allOr(Math.min(400, Math.max(120, baseBlocks * 2 + stage * 40))),
       lr: Number(Math.min(0.0015, baseLr * (2 + 0.5 * stage)).toFixed(6)),
       classBalance, classWeightPower: cycle % 2 === 0 ? 0.5 : 1.0, focalGamma: 2.0,
       seedBase: 41 + ((stage * 13 + 7) % 89),

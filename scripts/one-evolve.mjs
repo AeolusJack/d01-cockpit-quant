@@ -184,7 +184,7 @@ async function trainCycle({ config }) {
   }
   const plan = explorationPlan({ consecutiveRejects: rejects, config, active })
   updateStatus({ training: 'training', lastError: null, trainingStartedAt: startedAt, lastRound: round, lastExploration: plan })
-  log(`train round ${round} start (init=${plan.explore ? (plan.initFrom || active.checkpoint) : active.version}, blocks=${plan.maxTrainBlocks}, epochs=${plan.epochs}, lr=${plan.lr}, classBalance=${plan.classBalance || 'none'}, seedBase=${plan.seedBase || 41}, consecutiveRejects=${rejects})`)
+  log(`train round ${round} start (init=${plan.explore ? (plan.initFrom || active.checkpoint) : active.version}, blocks=${plan.maxTrainBlocks === 0 ? 'ALL' : plan.maxTrainBlocks}, epochs=${plan.epochs}, lr=${plan.lr}, classBalance=${plan.classBalance || 'none'}, seedBase=${plan.seedBase || 41}, consecutiveRejects=${rejects})`)
   const res = await runTrainer({ round, active, config, plan })
   const gate = { ...gateCandidate(res, config, active), bias: res.bias || null, calibration: res.calibration || null, activeBaseline: res.activeBaseline || null }
   const assessment = oneChallengerAssessment(gate, res, active)

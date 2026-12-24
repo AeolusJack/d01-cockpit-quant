@@ -1,3 +1,10 @@
+# 1.0.116
+
+- **ONE 改成全量训练数据 + 4 小时一轮**：排查 r212 实际只用了 400/8404 训练块（约 4.8%；train split 814,117 行；trainElapsed 2.18s；每 30min 一轮），训练样本确实太少。现在 maxTrainBlocks=0（v3_train 语义 0=all）→ 每轮全部 8404 块；explorationPlan 的普通/连续拒绝探索/r13t 重启动分支全部保持 0=all（旧代码 400 硬帽会打回抽样）；旧 config 80/300 兼容。
+- 默认 trainEveryMin 30→240（4h/轮，一天 6 轮）、epochs 1→4、maxHours 0.05→0.5h 安全上限、maxTrainBlocks 100→0；val/test holdout 不变；gate/回滚监控不变。one-evolve 日志 blocks=ALL；configureOne 接受 maxTrainBlocks=0。
+- 注：4h 是周期（每 4h 用全量数据跑一轮，预计 1–3 分钟）；想 8h 把 trainEveryMin 调 480 即可。
+- 新增 tests/full-data-116.test.mjs 3 项；全量 JS **799 / 798 pass / 1 skip / 0 fail**。
+
 # 1.0.115
 
 - **经典自进化救活**：/autotrain/stop、/stop target=both、/close target=paper|both 等 tick 外平仓统一 journal 进 autotrain（在 stopAutotrain 禁用前），并触发候选生成；journal 为空时从 paper 账本 trades 回填（最多 200 笔、去重、按本轮开始时间设 journalOffset、记录 journalBackfilledAt）；小样本 bootstrap minContribSample=min(10,max(5,ceil(rows*0.6)))；验证状态区分 insufficient(样本<8) 与 rejected(样本够但跑输父代/压力/回撤/归因不达标) 并写 rejectionReason。
