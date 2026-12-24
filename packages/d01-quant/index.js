@@ -1065,6 +1065,9 @@ export function apply(ctx) {
       try {
         const r = applyAdaptiveLearning({ trades: loadState('paper')?.trades ?? [], source: 'paper-shadow-500U' })
         logEvent({ kind: 'learning', action: 'adaptive-manual', status: 'ok', note: `在线自适应（手动）处理 ${r.processed} 笔；权重 ${r.weightsChanged?.join(', ') || '—'}${r.tuning ? `；止损×${r.tuning.stopAtrMult} 目标×${r.tuning.target1R}R` : ''}` })
+        if (r.changed) {
+          try { saveStrategyTrace({ reason: `在线自适应（手动）${r.processed} 笔 · 权重 ${r.weightsChanged?.join(', ') || '调整'}${r.tuning ? ` · 止损×${r.tuning.stopAtrMult} 目标×${r.tuning.target1R}R` : ''}`, source: 'adaptive', plans: [] }) } catch { /* trace best effort */ }
+        }
         return { ok: r.ok !== false, ...r, view: adaptivePolicyView() }
       } catch (error) { return { ok: false, error: String(error?.message ?? error).slice(0, 200) } }
     }, 'POST')
@@ -1804,12 +1807,16 @@ export function apply(ctx) {
     // ---- archive: the long-term record used for strategy evolution ----
     endpoint('archive', async (url) => {
       const limit = Math.min(200, Math.max(1, Number(url.searchParams.get('limit') ?? '60')))
-      return { stats: archiveStats(), sessions: listSessions(limit) }
+      // 1.0.114: only the sessions actually running now may be labelled running;
+      // old superseded archive rows are finalized as stopped on read.
+      const activeIds = [getSession(), getSession('paper')].filter(s => s?.status === 'running').map(s => String(s.startedAt))
+      return { stats: archiveStats(), sessions: listSessions(limit, { activeIds }), activeIds }
     })
 
     endpoint('archive/session', async (url) => {
       const id = url.searchParams.get('id')
-      const session = getArchivedSession(id)
+      const activeIds = [getSession(), getSession('paper')].filter(s => s?.status === 'running').map(s => String(s.startedAt))
+      const session = getArchivedSession(id, { activeIds })
       if (!session) return { ok: false, error: 'not found' }
       return { ok: true, session, trades: tradesOf(new Date(session.startedAt ?? Date.now()).toISOString().slice(0, 10)) }
     })

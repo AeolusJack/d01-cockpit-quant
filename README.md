@@ -1,3 +1,11 @@
+# 1.0.114
+
+- **历史库**：归档改为双轨（live 运行/收尾一次；dual 下 paper shadow 训练会话每 tick 归档），不再每 tick 覆盖已停止的旧 live；读取时按当前真正 running 的 live+shadow id 收尾旧行（stopped / stopReason=superseded / stoppedAt=最后更新），并回写 session 文件与 index。旧“运行中”行变已停止；当前训练会话 running 且权益/成交随 tick 更新。
+- **盘面策略**：修复 transform_mode 被 ensemble 覆盖的真实 bug——新增 applyExecutionTransform 在 ensemble 之后执行（主轨+shadow）：反向翻转最终入场并镜像止损/止盈；影子清空新开仓方向。页面新增执行模式横幅、有效执行做多/做空/观望计数、每行“反多/反空/影子·不开新仓”有效方向；点芯片后立即 loadAll({tick:true}) 触发重算，不再等 60s。
+- **认知盲区**：新增 captureTrainingTick——live 停止时以 paper shadow runId/environment=paper 写入采样 market.snapshot 与所有 active 做多/做空 decisions；认知盲区随训练从 4/5→5/5 并出现新 1/5，不再冻结。
+- **轨迹**：在线自适应权重/tuning 真实变化时自动 saveTrace（自动与手动 learn-now），轨迹页新增“保存当前轨迹”并说明只有自适应/经典晋级/回滚/手动保存才入轨迹，普通 tick 不入。
+- 新增 tests/transform-archive-memory-114.test.mjs 4 项；全量 JS **791 / 790 pass / 1 skip / 0 fail**。
+
 # 1.0.113
 
 - **运行台只渲染一个“阶段与信号”**：修复 DeskView 在实盘停止后 state.review 仍有值、网格里 SignalTable + 下一行 SignalTable 重复渲染的问题；第二处改为仅 paper-only（!state.venue?.live && state.review）。实盘+历史复盘 → 恰好一个。

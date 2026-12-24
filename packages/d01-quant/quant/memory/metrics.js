@@ -133,9 +133,12 @@ export function computeMetrics(db, options = {}) {
     }
   }
   const cases = new Map()
+  const lastSeen = new Map()
   for (const decision of decisions) {
     const key = `${decision.instrument}|${decision.regime}`
     cases.set(key, (cases.get(key) ?? 0) + 1)
+    const at = Number(decision.occurred_at ?? 0) || 0
+    if (at > (lastSeen.get(key) ?? 0)) lastSeen.set(key, at)
   }
   for (const [key, count] of cases) {
     if (!contexts.has(key)) {
@@ -149,10 +152,13 @@ export function computeMetrics(db, options = {}) {
   // coverage over contexts that actually have decisions; show only low-sample
   // ACTIVE contexts (1..minSamples-1) sorted by progress, and report unseen
   // (0-decision) contexts separately. Add explicit key/minSamples for the UI.
-  const contextList = [...contexts.values()].map(ctx => ({ ...ctx, key: ctx.instrument, minSamples }))
+  const contextList = [...contexts.values()].map(ctx => ({ ...ctx, key: ctx.instrument, minSamples, lastAt: lastSeen.get(`${ctx.instrument}|${ctx.regime}`) ?? null }))
   const activeContexts = contextList.filter(ctx => ctx.cases > 0)
   const covered = activeContexts.filter(ctx => ctx.cases >= minSamples)
-  const unknown = activeContexts.filter(ctx => ctx.cases < minSamples).sort((a, b) => (b.cases - a.cases) || String(a.key).localeCompare(String(b.key)))
+  // 1.0.114: order blind spots by RECENCY first, then progress. Sorting only by
+  // cases kept old dead contexts at 4/5 pinned to the top forever while fresh
+  // training decisions progressed below; the list looked frozen ("all 4/5").
+  const unknown = activeContexts.filter(ctx => ctx.cases < minSamples).sort((a, b) => ((b.lastAt ?? 0) - (a.lastAt ?? 0)) || (b.cases - a.cases) || String(a.key).localeCompare(String(b.key)))
   const unseen = contextList.filter(ctx => ctx.cases <= 0)
 
   // ---- trading / system ---------------------------------------------------

@@ -955,14 +955,17 @@ function createStore(initial) {
       open ? children : null)
     }
 
-    function Chip({ children, active, onClick, title, tone }) {
+    function Chip({ children, active, onClick, title, tone, disabled, ...rest }) {
       return h('button', {
         type: 'button',
         title,
         onClick,
+        disabled,
+        ...rest,
         style: {
           appearance: 'none',
-          cursor: 'pointer',
+          cursor: disabled ? 'not-allowed' : 'pointer',
+          opacity: disabled ? 0.55 : 1,
           fontSize: 10,
           padding: '2px 9px',
           whiteSpace: 'nowrap',
@@ -1975,11 +1978,36 @@ function TacticalPanel({ state, t, compact = false }) {
       const setMode = (next) => {
         store.patch({ busy: 'mode', error: null })
         void postJson('config/strategy-runtime', { mode: next })
-          .then(data => store.patch({ config: data.config ?? store.get().config, busy: null, note: `执行模式：${next}` }))
+          .then(async data => {
+            store.patch({ config: data.config ?? store.get().config, busy: null, note: `执行模式：${next}` })
+            // 1.0.114: immediately re-evaluate + tick so the table/effective
+            // directions and any entry/exit decisions change right away instead
+            // of looking frozen until the next 60s loop tick.
+            try { await loadAll({ tick: true }) } catch { /* next poll/loop will retry */ }
+          })
           .catch(error => store.patch({ busy: null, error: String(error?.message ?? error) }))
       }
       const marketLabel = { crypto: '币圈', us: '美股', cn: 'A股' }
       const sideOf = (item) => item.signal?.direction === 'long' ? t('side.long') : item.signal?.direction === 'short' ? t('side.short') : Math.abs(item.signal?.net ?? 0) >= (item.market === 'cn' ? 0.18 : 0.24) - 0.06 ? t('side.near') : t('side.flat')
+      // 1.0.114: show the EFFECTIVE execution direction under 正向/反向/影子,
+      // matching the engine's final transform (applied after ensemble). Raw
+      // signal stays visible underneath. Previously the table only showed the
+      // raw signal, so the three mode chips appeared to do nothing.
+      const transform = ['reverse', 'shadow'].includes(mode) ? mode : 'normal'
+      const effectiveOf = (item) => {
+        const raw = item.signal?.direction
+        if (!['long', 'short'].includes(raw)) return 'flat'
+        if (transform === 'shadow') return 'flat'
+        return transform === 'reverse' ? (raw === 'long' ? 'short' : 'long') : raw
+      }
+      const rawCounts = { long: 0, short: 0, flat: 0 }
+      const effectiveCounts = { long: 0, short: 0, flat: 0 }
+      for (const item of instruments) {
+        const raw = item.signal?.direction
+        rawCounts[['long', 'short'].includes(raw) ? raw : 'flat'] += 1
+        effectiveCounts[effectiveOf(item)] += 1
+      }
+      const modeLabel = transform === 'reverse' ? '反向（只反转入场方向，止损/止盈同步镜像）' : transform === 'shadow' ? '影子（暂停新开仓；已有仓位仍按止损止盈/风控管理）' : '正向（按信号方向开仓）'
       return h(Section, {
         title: '盘面与策略判定',
         hint: '同一份快照 · 盘面 → 策略贡献 → 净分 → 闸门',
@@ -1987,8 +2015,8 @@ function TacticalPanel({ state, t, compact = false }) {
           compact
             ? h(Chip, { onClick: () => store.patch({ view: 'tactical' }) }, '展开盘面策略')
             : [h('span', { key: 'label', style: { fontSize: 8.5, color: MUTED } }, '执行'),
-              h(HelpTip, { key: 'mode-help', text: '正常：按信号方向开仓；反向：把方向反过来，用于验证信号是否长期反向；影子：暂停开仓，已有仓位继续执行保护规则。' }),
-              ...([['normal', '正常'], ['reverse', '反向'], ['shadow', '影子']].map(([id, label]) =>
+              h(HelpTip, { key: 'mode-help', text: '正向：按信号方向开仓；反向：把最终入场方向反过来（止损/止盈镜像），用于验证信号是否长期反向；影子：暂停新开仓，已有仓位继续执行保护规则。' }),
+              ...([['normal', '正向'], ['reverse', '反向'], ['shadow', '影子']].map(([id, label]) =>
                 h(Chip, { key: id, active: mode === id, onClick: () => setMode(id) }, label))),
               h(Chip, { key: 'refresh', onClick: () => { void loadAll({ tick: true }) } }, '刷新盘面')]),
       },
@@ -2009,8 +2037,12 @@ function TacticalPanel({ state, t, compact = false }) {
           : h('span', { style: { fontSize: 9, color: MUTED } }, '还没有盘面快照，启动量化后这里会自动刷新。')),
       compact ? null : h(StrategyLoop, { t }),
       compact ? null : h(StrategyLibrary, { t }),
-      h('div', { style: { display: 'grid', gridTemplateColumns: 'minmax(0,1.25fr) 78px 66px 70px minmax(0,1fr)', gap: 6, fontSize: 8.5, color: MUTED, padding: '0 4px 3px' } },
-        h('span', null, '标的 / 趋势'), h('span', null, '净分'), h('span', null, '判定'), h('span', null, '阈值'), h('span', null, '证据与计划')),
+      compact ? null : h('div', { 'data-tactical-mode': transform, style: { display: 'flex', gap: 8, flexWrap: 'wrap', alignItems: 'center', fontSize: 9, lineHeight: 1.6, padding: '5px 7px', borderRadius: 7, border: `1px solid ${transform === 'normal' ? LINE : WARN}`, background: transform === 'normal' ? 'transparent' : 'rgba(226,164,74,0.06)' } },
+        h('b', { style: { color: transform === 'normal' ? INK : WARN } }, `当前执行模式：${modeLabel}`),
+        h('span', { 'data-effective-summary': 'true', style: { color: MUTED } }, `有效执行：做多 ${effectiveCounts.long} / 做空 ${effectiveCounts.short} / 观望 ${effectiveCounts.flat}`),
+        h('span', { style: { color: MUTED } }, `原始信号：做多 ${rawCounts.long} / 做空 ${rawCounts.short} / 观望 ${rawCounts.flat}`)),
+      h('div', { style: { display: 'grid', gridTemplateColumns: 'minmax(0,1.25fr) 78px 104px 70px minmax(0,1fr)', gap: 6, fontSize: 8.5, color: MUTED, padding: '0 4px 3px' } },
+        h('span', null, '标的 / 趋势'), h('span', null, '净分'), h('span', null, '判定（信号→执行）'), h('span', null, '阈值'), h('span', null, '证据与计划')),
       h('div', { style: { maxHeight: 300, overflowY: 'auto', borderTop: `1px solid ${LINE}` } },
         instruments.map(item => {
           const net = item.signal?.net ?? 0
@@ -2018,9 +2050,11 @@ function TacticalPanel({ state, t, compact = false }) {
           const contributions = Array.isArray(item.signal?.contributions) ? item.signal.contributions.slice(0, 3) : []
           const last = item.lastBar
           const plan = item.plan ?? item.reference
+          const eff = effectiveOf(item)
           return h('div', {
             key: item.key,
-            style: { display: 'grid', gridTemplateColumns: 'minmax(0,1.25fr) 78px 66px 70px minmax(0,1fr)', gap: 6, alignItems: 'start', padding: '4px 4px', borderBottom: `1px solid ${LINE}` },
+            'data-tactical-row': 'true', 'data-tactical-key': item.key, 'data-effective-direction': eff, 'data-raw-direction': item.signal?.direction ?? 'flat',
+            style: { display: 'grid', gridTemplateColumns: 'minmax(0,1.25fr) 78px 104px 70px minmax(0,1fr)', gap: 6, alignItems: 'start', padding: '4px 4px', borderBottom: `1px solid ${LINE}` },
           },
           h('div', { style: { display: 'flex', flexDirection: 'column', minWidth: 0 } },
             h('span', { style: { fontSize: 10.5, color: INK, fontWeight: 550, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, `${item.zh ?? item.label} · ${item.label}`),
@@ -2029,7 +2063,10 @@ function TacticalPanel({ state, t, compact = false }) {
               h('span', { style: { color: pctColor(item.pct24) } }, fmtPct(item.pct24)),
               h('span', { title: item.evidence?.reason ?? item.evidence?.source ?? '来源未知' }, `${item.dataQuality === 'live' ? (item.evidence?.closed ? '已收盘' : '形成中') : '行情降级'} · ${last?.ts ? evTime(last.ts) : '时间未知'}`))),
           h(NetBar, { value: net }),
-          h('span', { style: { fontSize: 9.5, color: item.signal?.direction === 'long' ? UP : item.signal?.direction === 'short' ? DOWN : MUTED, fontWeight: 600 } }, sideOf(item)),
+          h('div', { style: { display: 'flex', flexDirection: 'column', gap: 1, minWidth: 0 } },
+            h('span', { style: { fontSize: 9.5, color: eff === 'long' ? UP : eff === 'short' ? DOWN : MUTED, fontWeight: 650 } },
+              transform === 'shadow' ? '影子 · 不开新仓' : transform === 'reverse' ? (eff === 'long' ? '反多' : eff === 'short' ? '反空' : '观望') : sideOf(item)),
+            transform !== 'normal' ? h('span', { style: { fontSize: 8, color: MUTED, whiteSpace: 'nowrap' } }, `原信号 ${sideOf(item)}`) : null),
           h('span', { style: { fontSize: 9, color: MUTED, fontVariantNumeric: 'tabular-nums' } }, `${Math.round(gate * 100)}% · ${Math.round((item.signal?.conviction ?? 0) * 100)}%`),
           h('div', { style: { display: 'flex', flexDirection: 'column', gap: 1, minWidth: 0 } },
             h('span', { style: { fontSize: 8.5, color: MUTED, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }, title: contributions.map(c => `${c.id} ${c.direction} ${c.score} · 权重${c.weight}${c.reason ? ` · ${c.reason}` : ''}`).join('\n') },
@@ -4723,9 +4760,10 @@ function TacticalPanel({ state, t, compact = false }) {
                 h('div', { key: `${item.key ?? item.instrument}|${item.regime}`, style: { display: 'flex', gap: 6, fontSize: 9 } },
                   h('span', { style: { color: INK } }, item.key ?? item.instrument ?? '—'),
                   h('span', { style: { color: MUTED } }, item.regime ?? '未分类'),
+                  item.lastAt ? h('span', { style: { fontSize: 8, color: MUTED } }, new Date(item.lastAt).toLocaleTimeString('zh-CN', { hour12: false })) : null,
                   h('span', { style: { marginLeft: 'auto', color: WARN } }, `${item.cases ?? 0}/${item.minSamples ?? cognitive.minSamples ?? 5} 样本`))),
               (cognitive.unknown ?? []).length === 0 ? h('div', { style: { fontSize: 9, color: MUTED } }, `当前没有 1–${Math.max(1, (cognitive.minSamples ?? 5) - 1)} 样本的活跃盲区；有决策场景已达最小样本（未触及 ${cognitive.unseenContexts ?? 0} 个尚无决策，未计入覆盖率）。`) : null,
-              (cognitive.unknownTotal ?? 0) > 12 ? h('div', { style: { fontSize: 8.5, color: MUTED } }, `仅显示进度最高的 12 个 / 共 ${cognitive.unknownTotal} 个活跃低样本场景`) : null,
+              (cognitive.unknownTotal ?? 0) > 12 ? h('div', { style: { fontSize: 8.5, color: MUTED } }, `仅显示最近活跃的 12 个 / 共 ${cognitive.unknownTotal} 个活跃低样本场景（按最近决策时间排序，旧场景沉底）`) : null,
             ),
           ),
         ),
@@ -7267,10 +7305,19 @@ function TacticalPanel({ state, t, compact = false }) {
       const [sort, setSort] = useState('time')
       const [showAll, setShowAll] = useState(false)
       const [message, setMessage] = useState(null)
+      const [saving, setSaving] = useState(false)
       const load = async () => {
         try { setTraces(await readJson(`${API}/world/strategy/traces`)) } catch (error) { setMessage(String(error?.message ?? error)) }
       }
       useEffect(() => { void load() }, [])
+      const saveTrace = async () => {
+        setSaving(true)
+        try {
+          await postJson('world/strategy/trace', { reason: '手动保存当前参数与计划' })
+          await load()
+          setMessage('已保存当前权重 / 止损止盈 / 计划为新的策略轨迹')
+        } catch (error) { setMessage(String(error?.message ?? error)) } finally { setSaving(false) }
+      }
       const list = Array.isArray(traces) ? traces : []
       const sorted = sort === 'pnl' ? [...list].sort((a, b) => Number(b.pnl ?? 0) - Number(a.pnl ?? 0)) : list
       // 高频策略轨迹只渲染最近的 50 条（其余按需展开）；图表同样只取这段，避免全量 DOM/SVG 预算爆掉。
@@ -7286,16 +7333,17 @@ function TacticalPanel({ state, t, compact = false }) {
       return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 12 } },
         h('div', { style: { display: 'flex', alignItems: 'center', gap: 10, flexWrap: 'wrap' } },
           h('div', { style: { fontSize: 15, fontWeight: 650 } }, '策略轨迹'),
-          h('div', { style: { fontSize: 10.5, color: MUTED } }, '每次调参/保存都记录权重、ATR、行情、盈亏与开盘计划；点圆点查看，满意就回退。'),
+          h('div', { style: { fontSize: 10.5, color: MUTED } }, '策略轨迹：在线自适应调权 / 经典晋级 / 自动回滚 / 手动保存时记录权重、止损止盈、行情与计划；普通 tick 不入轨迹。点圆点查看，满意就回退。'),
           h('div', { style: { marginLeft: 'auto', display: 'flex', gap: 6 } },
             h(Chip, { active: sort === 'time', onClick: () => setSort('time') }, '按时间'),
             h(Chip, { active: sort === 'pnl', onClick: () => setSort('pnl') }, '按盈亏'),
             h(Chip, { onClick: () => { void load() } }, '刷新'),
+            h(Chip, { onClick: () => { void saveTrace() }, disabled: saving, 'data-save-strategy-trace': 'true' }, saving ? '保存中…' : '保存当前轨迹'),
           ),
         ),
         list.length ? h('div', { style: { border: `1px solid ${LINE}`, borderRadius: 12, background: 'var(--dsw-alias-bg-layer-1)', padding: '8px 12px' } },
           h(TraceChart, { traces: [...visible].reverse(), activeId: selected?.id, onPick: trace => setSelectedId(trace.id) }),
-        ) : h('div', { style: { padding: 28, textAlign: 'center', color: MUTED, border: `1px dashed ${LINE}`, borderRadius: 12 } }, '还没有轨迹。自动调参或点“保存当前轨迹”后会出现在这里。'),
+        ) : h('div', { style: { padding: 28, textAlign: 'center', color: MUTED, border: `1px dashed ${LINE}`, borderRadius: 12 } }, '还没有策略轨迹。在线自适应/经典晋级/回滚发生时自动记录，或点右上角“保存当前轨迹”。'),
         list.length ? h('div', { 'data-trajectory-summary': 'true', style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap', fontSize: 9.5, color: MUTED } },
           h('span', null, `显示 ${visible.length} / 共 ${list.length} 条策略轨迹（默认最近 ${TRACE_LIMIT} 条；完整历史见保留/导出策略，不一次铺满页面）`),
           list.length > TRACE_LIMIT
@@ -8255,6 +8303,9 @@ function Panel({ t, locale }) {
       'archive.reason.time': '周期结束停止',
       'archive.reason.trades': '笔数达标停止',
       'archive.reason.manual': '手动停止',
+      'archive.reason.superseded': '已被新会话取代（历史记录自动收尾）',
+      'archive.reason.autotrain-stop': '自动训练停止',
+      'archive.reason.autotrain-restart': '训练盘重启',
       'archive.reason.risk-negative': '风险停止（负向）',
       'archive.reason.risk-positive': '风险停止（正向）',
       'archive.reason.session-stop-risk-negative': '风险停止（负向）',
@@ -8890,6 +8941,7 @@ function Panel({ t, locale }) {
       'archive.reason.time': 'Stopped at period end',
       'archive.reason.trades': 'Stopped on trade cap',
       'archive.reason.manual': 'Manual stop',
+      'archive.reason.superseded': 'Superseded by a newer session (auto-finalized archive entry)',
       'archive.reason.risk-negative': 'Stopped by risk (negative)',
       'archive.reason.risk-positive': 'Stopped by risk (positive)',
       'archive.reason.session-stop-risk-negative': 'Stopped by risk (negative)',

@@ -28,7 +28,7 @@ import { forceEntryPick } from './force-entry.js'
 import { logDecision, logEvent, recentEvents, venueInfo, pendingOrders, resolveStaleOrders } from './execution.js'
 import { userStrategies } from './user.js'
 import { buildReview, getSession, markEquity, noteOpen, noteOpens, notePartial, noteTrade, noteTrades, progressOf, resume as resumeSession, saveReview, sessionView, setPartial, setTrades, stop as stopSession, syncOpens, syncTrades } from './session.js'
-import { listSizingPlans, recordEquity as archiveEquity, recordSizingPlan, recordSession } from './archive.js'
+import { getSession as getArchivedSession, listSizingPlans, recordEquity as archiveEquity, recordSizingPlan, recordSession } from './archive.js'
 import { loadConfig, publicConfig, universeOf } from './config.js'
 import { assess as assessRisk, reaction as riskReaction, correlations, portfolioRisk } from './risk.js'
 import { brainDue, brainReady, consult as brainConsult } from './llm.js'
@@ -38,11 +38,11 @@ import { stateDir } from './paths.js'
 import { kindOf as notifyKind, notify } from './notify.js'
 import { submitProposal, replayOrders } from './order-settlement.js'
 import { check as reconcileLive, closeRemotePositions } from './reconcile.js'
-import { captureTick, configFingerprint } from './memory/capture.js'
+import { captureTick, captureTrainingTick, configFingerprint } from './memory/capture.js'
 import { gateFor, structuredCore } from './memory/core.js'
 import { currentWorldProfile, currentWorldScore, strategicScale } from './world/index.js'
 import { strategyProfileFromState } from './world/profile.js'
-import { matchStrategy } from './world/strategy-evolve.js'
+import { matchStrategy, saveTrace } from './world/strategy-evolve.js'
 import { sessionInfo } from './world/session.js'
 import { flowView } from './world/flow.js'
 import { eventBias, listEvents } from './world/events.js'
@@ -935,6 +935,9 @@ export async function runPaperShadowTick({ instruments = [], config = loadConfig
     update.strategyIds = contributorIds(update.contributions, { includeModel: true })
     update.ensemble = e
   }
+  // 1.0.114: transform mode is the FINAL entry transform (after ensemble), so
+  // 正向/反向/影子 actually change what the shadow training book opens.
+  applyExecutionTransform(updates, transformMode)
   const sizing = {
     limits: config.risk ?? {}, correlations: correlations(instruments),
     perp: { ...PERP_DEFAULTS, ...(config.sizing ?? {}), leverage: Number(config.margin?.leverage ?? 1) },
@@ -1060,6 +1063,17 @@ export async function runPaperShadowTick({ instruments = [], config = loadConfig
     if (closedFull.length) {
       const lr = applyAdaptiveLearning({ trades: closedFull, source: 'paper-shadow-500U' })
       if (lr?.processed) logEvent({ kind: 'learning', action: 'adaptive', status: 'ok', note: `在线自适应 ${lr.processed} 笔 · 权重 ${lr.weightsChanged?.length ? lr.weightsChanged.join(', ') : '—'}${lr.tuning ? ` · 止损×${lr.tuning.stopAtrMult} 目标×${lr.tuning.target1R}R` : ''}${lr.best ? ` · 反事实最优 止损×${lr.best.stopMult}/目标×${lr.best.targetR}R（${lr.best.n} 笔均值 ${lr.best.avgNet}U）` : ''}` })
+      // 1.0.114: a real adaptive weight/tuning change is a strategy trajectory.
+      // Previously only classic promotions/rollbacks/manual saves created a
+      // trace, so the 轨迹 page looked frozen for days while weights changed.
+      if (lr?.changed) {
+        try {
+          saveTrace({
+            reason: `在线自适应 ${lr.processed} 笔 · 权重 ${lr.weightsChanged?.length ? lr.weightsChanged.join(', ') : '调整'}${lr.tuning ? ` · 止损×${lr.tuning.stopAtrMult} 目标×${lr.tuning.target1R}R` : ''}`,
+            source: 'adaptive', plans: [],
+          })
+        } catch { /* trace is best effort */ }
+      }
     }
   } catch (error) { logEvent({ kind: 'learning', action: 'adaptive', status: 'error', note: String(error?.message ?? error).slice(0, 160) }) }
   return { ran: true, key: 'paper', opened, closed: events.length, events, positions: Object.values(current.positions ?? {}), trades: current.trades ?? [], positionCount: Object.keys(current.positions ?? {}).length, equity: summary.equity, stopped, blockAll, entryThreshold }
@@ -1141,6 +1155,51 @@ export function entryDirection(raw, mode) {
   if (!['long', 'short'].includes(raw)) return null
   if (mode === 'reverse') return reverseDirection(raw)
   return mode === 'normal' ? raw : null
+}
+
+/**
+ * 1.0.114: transform mode is an EXECUTION-layer transform. It must be applied
+ * AFTER trendAlign + classic×model ensemble; otherwise ensemble overwrote
+ * `update.direction` and 正向/反向/影子 had no effect on entries at all.
+ * `reverse` flips the final entry direction and mirrors stop/target geometry;
+ * `shadow` blocks new entries but keeps existing-position management.
+ */
+export function applyExecutionTransform(updates, transformMode) {
+  if (!['reverse', 'shadow'].includes(transformMode)) return updates
+  for (const update of updates) {
+    const original = ['long', 'short'].includes(update.direction) ? update.direction : null
+    if (!original) continue
+    if (transformMode === 'shadow') {
+      update.direction = null
+      update.signalDirection = null
+      update.conviction = 0
+      update.closeOnly = false
+      update.closeReason = null
+      update.modelVersion = 'shadow'
+      update.planId = `shadow-${update.key}`
+      update.decisionId = update.planId
+      continue
+    }
+    const next = original === 'long' ? 'short' : 'long'
+    const entry = Number(update.price)
+    const sign = next === 'long' ? 1 : -1
+    const fallback = entry > 0 ? Math.max(entry * 0.008, Number(update.atr || 0) * 1.2) : 0
+    const stopD = (entry > 0 && Number.isFinite(Number(update.stop))) ? Math.abs(entry - Number(update.stop)) : fallback
+    const t1D = (entry > 0 && Number.isFinite(Number(update.target1))) ? Math.abs(Number(update.target1) - entry) : stopD * 1.5
+    const t2D = (entry > 0 && Number.isFinite(Number(update.target2))) ? Math.abs(Number(update.target2) - entry) : stopD * 2.2
+    update.direction = next
+    update.signalDirection = next
+    update.modelVersion = `${update.modelVersion || 'ensemble'}+reverse`
+    update.planId = `reverse-${next}-${update.key}`
+    update.decisionId = update.planId
+    if (entry > 0 && stopD > 0) {
+      update.stop = entry - sign * stopD
+      update.stopDistance = stopD
+      update.target1 = entry + sign * t1D
+      update.target2 = entry + sign * t2D
+    }
+  }
+  return updates
 }
 
 async function buildSnapshot({ tick = false } = {}) {
@@ -1484,6 +1543,10 @@ async function buildSnapshot({ tick = false } = {}) {
         }
       } catch { /* best effort */ }
     }
+    // 1.0.114: apply the execution transform AFTER the primary ensemble loop too;
+    // previously ensemble overwrote the transformed direction, so 反向/影子 were
+    // no-ops for actual entries and the 盘面策略 page appeared not to react.
+    applyExecutionTransform(updates, transformMode)
     // Time / pattern auxiliary playbook (advisory): US premarket/open high-vol
     // window (smaller size, higher bar, wider stop, chase guard), weekend range
     // reversion (crypto RSI extremes), 1h volume-spike + pullback-hold. It only
@@ -2292,6 +2355,16 @@ async function buildSnapshot({ tick = false } = {}) {
     const price = position.lastPrice ?? position.entry ?? 0
     return sum + Math.abs((position.qty ?? 0) * price)
   }, 0)
+  // 1.0.114: archive BOTH real tracks. Previously only the live primary was
+  // archived and the stopped primary file was rewritten every tick, so 历史库
+  // never saw the paper-shadow training runs and stale "running" rows never
+  // changed. Record a track while it runs, or once if it stopped and the
+  // archive still says running (finalization); never keep rewriting a stopped
+  // session.
+  let primaryNeedsFinal = false
+  if (session.status !== 'running' && session.stoppedAt && session.startedAt) {
+    try { primaryNeedsFinal = getArchivedSession(session.startedAt)?.status !== 'stopped' } catch { primaryNeedsFinal = false }
+  }
   if (session.status === 'running') {
     archiveEquity({
       ts: Date.now(),
@@ -2303,14 +2376,40 @@ async function buildSnapshot({ tick = false } = {}) {
       running: true,
     })
   }
-  recordSession({
-    session,
-    review,
-    summary,
-    curve: summary.curve,
-    instruments,
-    events,
-  })
+  if (session.status === 'running' || primaryNeedsFinal) {
+    recordSession({ session, review, summary, curve: summary.curve, instruments, events })
+  }
+  const shadowArchive = dualCfg ? getSession('paper') : null
+  let shadowNeedsFinal = false
+  if (shadowArchive && shadowArchive.status !== 'running' && shadowArchive.stoppedAt && shadowArchive.startedAt) {
+    try { shadowNeedsFinal = getArchivedSession(shadowArchive.startedAt)?.status !== 'stopped' } catch { shadowNeedsFinal = false }
+  }
+  if (shadowArchive && (shadowArchive.status === 'running' || shadowNeedsFinal)) {
+    try {
+      const shadowState = paper.loadState('paper')
+      const shadowSummary = paper.summarise(shadowState, marks)
+      if (shadowArchive.status === 'running') {
+        archiveEquity({
+          ts: Date.now(),
+          equity: Number((shadowSummary.equity ?? 0).toFixed(2)),
+          pnl: Number((shadowSummary.pnl ?? 0).toFixed(2)),
+          pnlPct: shadowSummary.pnlPct ?? null,
+          open: Object.keys(shadowState.positions ?? {}).length,
+          exposure: 0,
+          running: true,
+          track: 'paper-shadow',
+        })
+      }
+      recordSession({
+        session: shadowArchive,
+        review: null,
+        summary: { ...shadowSummary, trades: shadowArchive.trades ?? shadowSummary.trades ?? 0 },
+        curve: shadowSummary.curve,
+        instruments,
+        events: recentPaperShadowEvents(120).events ?? [],
+      })
+    } catch { /* shadow archive must never break a tick */ }
+  }
   const byMarket = {}
   for (const item of instruments) {
     const bucket = byMarket[item.market] ?? { count: 0, long: 0, short: 0, flat: 0, avgConviction: 0 }
@@ -2464,6 +2563,14 @@ async function buildSnapshot({ tick = false } = {}) {
   }
   lastError = null
   try { captureTick(lastSnapshot) } catch { /* memory capture must never break a tick */ }
+  // 1.0.114: live stopped ≠ training stopped. Capture shadow training decisions
+  // too so 认知盲区/记忆随训练真实更新 (captureTick only covers the live primary).
+  try {
+    if (dualCfg) {
+      const trainingSession = getSession('paper')
+      if (trainingSession.status === 'running') captureTrainingTick(lastSnapshot, trainingSession)
+    }
+  } catch { /* training capture must never break a tick */ }
   if (lastSnapshot.instruments?.length) {
     try { writeFileSync(join(stateDir(), 'last-snapshot.json'), JSON.stringify({ ...lastSnapshot, stale: false })) } catch { /* display cache must never break a tick */ }
   }

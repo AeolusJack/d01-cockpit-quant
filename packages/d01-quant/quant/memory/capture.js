@@ -875,6 +875,84 @@ export function captureTick(snapshot) {
   }, { captured: 0, error: lastError })
 }
 
+/**
+ * 1.0.114: memory capture for the paper-shadow TRAINING session. captureTick
+ * only looks at snapshot.session (the live primary); with live stopped the DB
+ * went silent, so 认知盲区 stayed at the same 4/5 rows for days and the training
+ * decisions never reached memory. Record a sampled market snapshot + the
+ * active long/short decisions under the shadow runId/environment=paper.
+ */
+export function captureTrainingTick(snapshot, trainingSession = null) {
+  return guard(() => {
+    if (!snapshot || !trainingSession?.runId || trainingSession.status !== 'running') return { captured: 0 }
+    const mem = memoryDb()
+    const instruments = instrumentsOf(snapshot)
+    if (!instruments.length) return { captured: 0 }
+    const shadowStats = snapshot.sessions?.paper?.stats ?? {}
+    const ts = Number(snapshot.ts ?? Date.now())
+    const captureSnap = {
+      ...snapshot,
+      ts,
+      session: { ...trainingSession, status: 'running' },
+      stats: {
+        ...(snapshot.stats ?? {}), ...shadowStats,
+        equity: shadowStats.equity ?? snapshot.sessions?.paper?.equity ?? null,
+        pnl: shadowStats.pnl ?? null,
+        openPositions: shadowStats.openPositions ?? [],
+      },
+      venue: { ...(snapshot.venue ?? {}), live: false, paper: true, shadow: true },
+    }
+    const nowMs = Date.now()
+    const sample = shouldCaptureSnapshot(captureSnap, nowMs)
+    if (!lineageRuns.has(trainingSession.runId)) {
+      try {
+        recordRunVersion(mem, { runId: trainingSession.runId, config: snapshot.config, startedAt: Number(trainingSession.startedAt ?? ts) })
+        lineageRuns.add(trainingSession.runId)
+      } catch { /* lineage failure must not stop capture */ }
+    }
+    if (!sample.capture) {
+      recordSnapshotDecision(captureSnap, sample, nowMs)
+      return { captured: 0, snapshotCaptured: false, snapshotSample: sample.reason }
+    }
+    insertTick(mem, captureSnap)
+    const tickRow = mem.prepare("SELECT event_id FROM memory_events WHERE type = 'market.snapshot' AND run_id = ? ORDER BY occurred_at DESC LIMIT 1").get(trainingSession.runId)
+    let inserted = 0
+    let index = 0
+    const active = instruments.filter(item => item.kind !== 'index' && item.market !== 'cn' && ['long', 'short'].includes(item.signal?.direction))
+    for (const item of active) {
+      const regime = item.regime?.id ?? null
+      const entry = {
+        id: `shadow:${trainingSession.runId}:${ts}:${item.key}`,
+        key: item.key, label: item.label ?? item.key,
+        action: 'candidate', direction: item.signal?.direction,
+        conviction: item.signal?.conviction ?? null,
+        threshold: item.signal?.threshold ?? null, status: 'candidate',
+        reason: item.ensemble?.reason ?? item.trendAlign?.reason ?? '训练盘候选（paper shadow）',
+        price: item.price, regime,
+      }
+      try {
+        const payload = enrichDecision(mem, captureSnap, entry, tickRow?.event_id ?? null)
+        insertEvent(mem, {
+          eventId: `dec:${trainingSession.runId}:${ts}:${item.key}`,
+          type: 'decision', runId: trainingSession.runId, traceId: trainingSession.runId,
+          environment: 'paper', occurredAt: ts + index, observedAt: nowMs,
+          parentIds: tickRow?.event_id ? [tickRow.event_id] : [],
+          payload: { ...payload, environment: 'paper', track: 'paper-shadow' },
+          instrument: item.key, regime, strategyId: payload.strategyId ?? null,
+          status: 'candidate', availability: 'complete', source: 'engine',
+        })
+        inserted += 1
+      } catch { /* one bad decision must not stop the rest */ }
+      index += 1
+    }
+    try { ensureScenario(mem, captureSnap) } catch { /* best effort */ }
+    recordSnapshotDecision(captureSnap, sample, nowMs)
+    lastCaptureAt = nowMs
+    lastError = null
+    return { captured: inserted, snapshotCaptured: true, snapshotSample: sample.reason, runId: trainingSession.runId }
+  }, { captured: 0 })
+}
+
 /** Session lifecycle hook for /start and /stop (before the first tick exists). */
 export function captureSession(action, session, extra = {}) {
   return guard(() => {
