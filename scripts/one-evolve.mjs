@@ -16,7 +16,7 @@
 import { spawn } from 'node:child_process'
 import { existsSync, readFileSync, writeFileSync, appendFileSync, copyFileSync, mkdirSync, unlinkSync, statSync } from 'node:fs'
 import { join } from 'node:path'
-import { onePaths, ensureOneInit, loadOneConfig, readJsonSafe, writeJsonAtomic, collectAndStore, pidAlive, readEvolution, ONE_VERSION } from './one-core.mjs'
+import { onePaths, ensureOneInit, loadOneConfig, readJsonSafe, writeJsonAtomic, collectAndStore, pidAlive, readEvolution, ONE_VERSION, oneHoldoutDates } from './one-core.mjs'
 import { startLiveMacro, stopLiveMacro } from './yuanshi-macro-train.mjs'
 import { gateCandidate, explorationPlan } from './one-gate.mjs'
 import { ONE_POOL, oneChallengerAssessment, oneShouldTrial, onePickChallenger } from '../packages/d01-quant/quant/world/challenger-ladder.js'
@@ -48,7 +48,8 @@ async function runTrainer({ round, active, config, plan = null }) {
   mkdirSync(outDir, { recursive: true })
   const script = join(fullmarketDir, 'one_train.py')
   if (!existsSync(script)) throw new Error(`one_train.py not found: ${script}`)
-  const args = [script, '--out-dir', outDir, '--tag', tag, '--init-from', plan?.initFrom || active.checkpoint, '--compare-from', active.checkpoint, '--data-dir', liveDataDir, '--state-dir', macroStateDir, '--evidence-state-dir', evidenceStateDir, '--epochs', String(plan?.epochs ?? config.epochs ?? 1), '--max-train-blocks', String(plan?.maxTrainBlocks ?? config.maxTrainBlocks ?? 100), '--val-groups', String(config.valGroups ?? 24), '--max-hours', String(config.maxHours ?? 0.05), '--lr', String(plan?.lr ?? 0.0002), '--device', 'cuda', '--class-balance', String(plan?.classBalance ?? 'none'), '--class-weight-power', String(plan?.classWeightPower ?? 0.5), '--focal-gamma', String(plan?.focalGamma ?? 2.0), '--seed-base', String(plan?.seedBase ?? 41)]
+  const hd = oneHoldoutDates(config)
+  const args = [script, '--out-dir', outDir, '--tag', tag, '--init-from', plan?.initFrom || active.checkpoint, '--compare-from', active.checkpoint, '--data-dir', liveDataDir, '--state-dir', macroStateDir, '--evidence-state-dir', evidenceStateDir, '--epochs', String(plan?.epochs ?? config.epochs ?? 1), '--max-train-blocks', String(plan?.maxTrainBlocks ?? config.maxTrainBlocks ?? 100), '--val-groups', String(config.valGroups ?? 24), '--train-end', hd.trainEnd, '--val-start', hd.valStart, '--val-end', hd.valEnd, '--test-start', hd.testStart, '--max-hours', String(config.maxHours ?? 0.05), '--lr', String(plan?.lr ?? 0.0002), '--device', 'cuda', '--class-balance', String(plan?.classBalance ?? 'none'), '--class-weight-power', String(plan?.classWeightPower ?? 0.5), '--focal-gamma', String(plan?.focalGamma ?? 2.0), '--seed-base', String(plan?.seedBase ?? 41)]
   const logs = { stdout: join(outDir, 'train.stdout.log'), stderr: join(outDir, 'train.stderr.log') }
   const outFd = []; let stdout = ''; let stderr = ''
   const timeoutMs = Math.max(240_000, Math.round((Number(config.maxHours) || 0.05) * 3600_000) + 300_000)

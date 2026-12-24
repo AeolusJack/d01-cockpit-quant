@@ -82,16 +82,21 @@ export function onePaths(stateRoot = process.env.D01_STATE_DIR || join(homedir()
 }
 
 export const DEFAULT_ONE_CONFIG = {
-  // 1.0.116: full-data / longer-cadence defaults. 400/8404 blocks (~4.8% of the
-  // 814k train rows) trained in ~2s every 30min was severely under-sampled and
-  // produced near-identical candidates for 132 rounds. Now: ALL train blocks
-  // (maxTrainBlocks=0 → v3_train "0 = all"), 4 epochs, maxHours 0.5 safety cap,
-  // one full-data round every 4h (240min). Test/val split unchanged.
-  enabled: true, autoPromote: true, autoDeploy: true, collectMs: 30000, trainEveryMin: 240,
-  firstTrainDelaySec: 90, maxTrainBlocks: 0, valGroups: 24, epochs: 4, maxHours: 0.5,
-  // 7-day rolling holdout (~6k test rows) instead of a 1-day holdout (~860
-  // rows auto-rejected as noise). one_train.py uses the same defaults.
-  holdout: { trainEndDaysAgo: 14, valStartDaysAgo: 13, valEndDaysAgo: 7, testStartDaysAgo: 6 },
+  // 1.0.116: full-data (maxTrainBlocks=0 → v3_train "0 = all").
+  // 1.0.118: one round PER DAY (1440min) after the UTC day rolls, with a much
+  // shorter but still statistically valid holdout: train = all data before
+  // today-6d; val = today-5d..today-4d (2 days); test = today-3d.. (3 days).
+  // The old 14d gap wasted 7 days of val + 6 days of test; trainEnd now only
+  // 6 days old, so recent regimes are learned ~8 days sooner and each daily
+  // round gets +1 day (~2,050 rows / 12 blocks) instead of re-training the same
+  // window several times a day. Full 8,500-block training has ~10x the steps
+  // of the old 400-block rounds; lr is reduced 2e-4→5e-5 and epochs 4→2 so an
+  // update is meaningful without the r213/r214 step-size collapse.
+  enabled: true, autoPromote: true, autoDeploy: true, collectMs: 30000, trainEveryMin: 1440,
+  firstTrainDelaySec: 90, maxTrainBlocks: 0, valGroups: 24, epochs: 2, maxHours: 0.5, lr: 0.00005,
+  // val 2d + test 3d. 3-day test still gives ~4.6k samples / ~1k highConf /
+  // 2 folds >=500 each / 4 regime buckets >=250 (verified on 2026-12-24).
+  holdout: { trainEndDaysAgo: 6, valStartDaysAgo: 5, valEndDaysAgo: 4, testStartDaysAgo: 3 },
   // 1.0.97: same-row edge over alwaysDown + no regression vs active; see one-gate.mjs.
   gate: { ...DEFAULT_ONE_GATE },
 }
@@ -113,6 +118,15 @@ export function pidAlive(pid) {
 export function loadOneConfig(paths) {
   const saved = readJsonSafe(paths.config, {}) || {}
   return { ...DEFAULT_ONE_CONFIG, ...saved, holdout: { ...DEFAULT_ONE_CONFIG.holdout, ...(saved.holdout || {}) }, gate: { ...DEFAULT_ONE_CONFIG.gate, ...(saved.gate || {}) } }
+}
+/** UTC date strings for the rolling purged holdout (YYYY-MM-DD). */
+export function oneHoldoutDates(config = {}, now = Date.now()) {
+  const h = { trainEndDaysAgo: 6, valStartDaysAgo: 5, valEndDaysAgo: 4, testStartDaysAgo: 3, ...(config.holdout || {}) }
+  const day = n => new Date(Number(now) - Number(n) * 86_400_000).toISOString().slice(0, 10)
+  return {
+    trainEnd: day(h.trainEndDaysAgo), valStart: day(h.valStartDaysAgo),
+    valEnd: day(h.valEndDaysAgo), testStart: day(h.testStartDaysAgo),
+  }
 }
 export function ensureOneInit(paths) {
   mkdirSync(paths.one, { recursive: true }); mkdirSync(paths.streamDir, { recursive: true }); mkdirSync(paths.modelsDir, { recursive: true }); mkdirSync(paths.candidatesDir, { recursive: true })

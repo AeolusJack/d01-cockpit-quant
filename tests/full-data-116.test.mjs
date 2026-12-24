@@ -28,13 +28,12 @@ test('1.0.116 ONE full-data: maxTrainBlocks=0 means ALL in base and every explor
   assert.equal(legacy.maxTrainBlocks, 160)
 })
 
-test('1.0.116 ONE defaults: 4h cadence, all blocks, 4 epochs, 0.5h safety cap', () => {
-  assert.equal(DEFAULT_ONE_CONFIG.trainEveryMin, 240)
+test('1.0.116 full-data defaults survive 1.0.118 cadence change: all blocks, 0.5h safety cap; daily/2ep/5e-5 tuned in 118', () => {
+  assert.equal(DEFAULT_ONE_CONFIG.trainEveryMin, 1440)
   assert.equal(DEFAULT_ONE_CONFIG.maxTrainBlocks, 0)
-  assert.equal(DEFAULT_ONE_CONFIG.epochs, 4)
+  assert.equal(DEFAULT_ONE_CONFIG.epochs, 2)
+  assert.equal(DEFAULT_ONE_CONFIG.lr, 0.00005)
   assert.equal(DEFAULT_ONE_CONFIG.maxHours, 0.5)
-  // 240min = 4h; user asked 4 or 8h — 4h chosen so full-data rounds run 6x/day
-  assert.equal(DEFAULT_ONE_CONFIG.trainEveryMin / 60, 4)
 })
 
 test('1.0.116 wiring: configure accepts maxTrainBlocks=0; planned blocks passed to one_train; log shows ALL', () => {
@@ -45,6 +44,6 @@ test('1.0.116 wiring: configure accepts maxTrainBlocks=0; planned blocks passed 
   assert.match(ev, /'--max-train-blocks', String\(plan\?\.maxTrainBlocks/)
   assert.match(ev, /plan\.maxTrainBlocks === 0 \? 'ALL' : plan\.maxTrainBlocks/)
   assert.match(ev, /trainEveryMin \|\| 30/)
-  assert.match(core, /trainEveryMin: 240/)
+  assert.match(core, /trainEveryMin: 1440/)
   assert.match(core, /maxTrainBlocks: 0/)
 })
