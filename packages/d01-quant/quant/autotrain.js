@@ -233,13 +233,13 @@ export function recordAutotrain({ equity, closed = [], trades = [], openPosition
     openedAt: position.openedAt ?? null,
     source: position.source ?? 'paper',
   }))
-  for (const trade of (Array.isArray(closed) ? closed : [])) {
-    // 1.0.108: dual live-track calls only mirror equity/open positions; never
-    // append live cents to the paper training journal or learn from them.
-    if (!adjustRisk) break
-    if (isPartialClose(trade)) continue
-    const prevLen = state.journal?.length ?? 0
-    state.journal = [...(state.journal ?? []), {
+  // 1.0.115: journal rows were only appended for tick closes. Closes done by
+  // /autotrain/stop or manual /close bypassed recordAutotrain, and when a
+  // capital reset/restart left journal=0 the classic engine had no learning
+  // samples at all (candidate generation stopped for days). Build rows through
+  // one mapper, recover a lost journal from the paper ledger's real trades, and
+  // let the stop/manual routes journal their closes too (see index.js).
+  const toJournalRow = (trade, src = source) => ({
       at: trade.closedAt ?? new Date().toISOString(),
       key: trade.key ?? null,
       label: trade.label ?? null,
@@ -260,8 +260,34 @@ export function recordAutotrain({ equity, closed = [], trades = [], openPosition
         pnl: trade.costs?.netPnL ?? trade.netPnL ?? trade.pnl, notional: trade.notional ?? (Number(trade.entry) * Number(trade.qty)), pnlPct: trade.pnlPct,
       }),
       openedAt: trade.openedAt ?? null,
-      source: trade.source ?? source,
-    }].slice(-200)
+      source: trade.source ?? src,
+  })
+  const journalKey = row => `${row.at ?? ''}|${row.key ?? ''}|${row.pnl ?? ''}|${row.exit ?? ''}`
+  let backfilledJournal = false
+  if (adjustRisk && source === 'paper' && !(state.journal?.length) && Array.isArray(trades) && trades.length) {
+    const rows = trades.filter(t => t && !isPartialClose(t)).slice(-200).map(t => toJournalRow(t, 'paper'))
+    if (rows.length) {
+      state.journal = rows
+      const runStart = Date.parse(state.lastDecision?.at ?? state.startedAt ?? 0) || 0
+      // Trades closed before this training run are learning history, not current
+      // run progress: offset them so 本轮 trades/PnL stay at 0 after recovery.
+      state.journalOffset = runStart ? rows.filter(r => (Date.parse(r.at ?? 0) || 0) < runStart).length : 0
+      state.journalBackfilledAt = new Date().toISOString()
+      backfilledJournal = true
+    }
+  }
+  const seenJournal = new Set((state.journal ?? []).map(journalKey))
+  for (const trade of (Array.isArray(closed) ? closed : [])) {
+    // 1.0.108: dual live-track calls only mirror equity/open positions; never
+    // append live cents to the paper training journal or learn from them.
+    if (!adjustRisk) break
+    if (isPartialClose(trade)) continue
+    const row = toJournalRow(trade, source)
+    const jk = journalKey(row)
+    if (seenJournal.has(jk)) continue
+    seenJournal.add(jk)
+    const prevLen = state.journal?.length ?? 0
+    state.journal = [...(state.journal ?? []), row].slice(-200)
     // 1.0.108: when the 200-row ring drops old rows, shift journalOffset by the
     // same amount. Without this, "current training run" silently dropped the
     // first 32 rows of the ring (wrong trades/realizedPnl/progress).
@@ -274,7 +300,7 @@ export function recordAutotrain({ equity, closed = [], trades = [], openPosition
   // `netPnL`, which made every adjustment report "本轮净盈亏 0.00".
   const closedTrades = (Array.isArray(closed) ? closed : []).filter(event => event && !isPartialClose(event) && (event.exit != null || event.closedAt))
   const pnl = closedTrades.reduce((sum, trade) => sum + num(tradeNet(trade)), 0)
-  if (closedTrades.length) { try { state.strategyEvolution = evolveFromJournal({ journal: state.journal }) } catch { /* profile is best effort */ } }
+  if (closedTrades.length || backfilledJournal) { try { state.strategyEvolution = evolveFromJournal({ journal: state.journal }) } catch { /* profile is best effort */ } }
   if (!closedTrades.length && !['running', 'defensive'].includes(state.status)) { save(state); return { ...state, progress } }
   // 1.0.108: in dual mode the live-track call only mirrors journal/open
   // positions/peak for display. It must NEVER run drawdown risk-scaling,

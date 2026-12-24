@@ -116,6 +116,13 @@ export function evolveFromJournal({ journal = [], context = {} } = {}) {
   // (alignedRate>=0.5) and relativeReturn>0; cut when it loses or disagrees;
   // change at most one strongest up + one strongest down per candidate.
   const MIN_CONTRIB_SAMPLE = 10
+  // 1.0.115: small-journal bootstrap. With only 5–9 journal trades a fixed
+  // n>=10 floor meant no strategy could ever qualify → no candidate → classic
+  // evolution stalled after every capital reset/restart. Scale the floor down
+  // for small journals (still >=5) while keeping 10 for normal journals; the
+  // step is already shrunk by confidence=n/20 and the candidate must pass the
+  // independent forward validation + robustness/trial gates before promotion.
+  const minContribSample = Math.min(MIN_CONTRIB_SAMPLE, Math.max(5, Math.ceil(rows.length * 0.6)))
   let attributionMeta = { basis: 'legacy_strategyIds_fallback', rowsWithContributions: contribSummary.rowsWithContrib, totalContributions: contribSummary.totalObservations }
   if (useContrib) {
     attributionMeta = {
@@ -123,13 +130,13 @@ export function evolveFromJournal({ journal = [], context = {} } = {}) {
       rowsWithContributions: contribSummary.rowsWithContrib,
       totalContributions: contribSummary.totalObservations,
       overallAvgAlignedReturn: contribSummary.overallAvgAlignedReturn,
-      minSamplePerStrategy: MIN_CONTRIB_SAMPLE,
+      minSamplePerStrategy: minContribSample,
       strategies: contribSummary.strategies,
-      note: '真实贡献归因：每策略方向 × 成交方向 × 实现净收益/名义；样本<10 不动；仅 alignedRate≥50% 且 relativeReturn>0 才上调，亏损/方向错配则下调；每次最多 1 个上调 + 1 个下调（按 |relativeReturn|×√n×对齐率强度选最强）；样本越小步幅越小（confidence=n/20）。',
+      note: `真实贡献归因：每策略方向 × 成交方向 × 实现净收益/名义；样本<${minContribSample} 不动；仅 alignedRate≥50% 且 relativeReturn>0 才上调，亏损/方向错配则下调；每次最多 1 个上调 + 1 个下调（按 |relativeReturn|×√n×对齐率强度选最强）；样本越小步幅越小（confidence=n/20）。`,
     }
     const adjustments = []
     for (const [id, s] of Object.entries(contribSummary.strategies)) {
-      if (!isClassicStrategy(id) || s.n < MIN_CONTRIB_SAMPLE) continue
+      if (!isClassicStrategy(id) || s.n < minContribSample) continue
       const rel = Number(s.relativeReturn) || 0
       const alignedRate = Number(s.alignedRate) || 0
       let dir = 0
@@ -152,7 +159,7 @@ export function evolveFromJournal({ journal = [], context = {} } = {}) {
         changes.push({ id: a.id, before, after, basis: 'contribution_direction_vs_realized_pnl', samples: a.s.n, aligned: a.s.aligned, alignedRate: a.s.alignedRate, avgAlignedReturn: a.s.avgAlignedReturn, relativeReturn: a.s.relativeReturn, selection: a.dir > 0 ? 'strongest-aligned-up' : 'strongest-disagreement-down' })
       }
     }
-    meta.reason += ` 真实贡献归因 ${contribSummary.rowsWithContrib} 笔 / ${contribSummary.totalObservations} 条策略贡献：样本≥${MIN_CONTRIB_SAMPLE}、alignedRate≥50% 且相对收益为正才上调；亏损/错配下调；每轮最多 1 上调 + 1 下调（按证据强度选最强）。`
+    meta.reason += ` 真实贡献归因 ${contribSummary.rowsWithContrib} 笔 / ${contribSummary.totalObservations} 条策略贡献：样本≥${minContribSample}、alignedRate≥50% 且相对收益为正才上调；亏损/错配下调；每轮最多 1 上调 + 1 下调（按证据强度选最强）。`
   } else {
     // Legacy fallback (trades before contributions existed): only strategies
     // explicitly listed in strategyIds, min 20 samples, aggregate PnL direction.
@@ -386,7 +393,26 @@ export async function verifyCandidate(id) {
   if (!candidate || candidate.status === 'champion') throw Error('候选状态已变化')
   candidate.validation = result
   candidate.validationSample = result.sample
-  candidate.status = result.passed ? 'eligible' : 'insufficient'
+  // 1.0.115: "insufficient" must mean the forward window did not produce
+  // enough trades. A window with >= minTrades that simply lost to the parent
+  // was mislabelled insufficient (36/60 old rows actually had 8–23 trades and
+  // failed performance), hiding the real reason from the operator.
+  if (result.passed) {
+    candidate.status = 'eligible'
+    delete candidate.rejectedAt; delete candidate.rejectionReason
+  } else if (Number(result.sample) < Number(evaluationPolicy.minTrades)) {
+    candidate.status = 'insufficient'
+    candidate.rejectionReason = `独立验证样本不足：${result.sample ?? 0} 笔 < ${evaluationPolicy.minTrades} 笔（不算失败，但本轮窗口无法判断）`
+  } else {
+    const why = []
+    if (!(Number(result.net) > Number(result.parentNet))) why.push(`扣费净收益 ${result.net} ≤ 父代 ${result.parentNet}`)
+    if (!(Number(result.stressedNet) > Number(result.baselineStressedNet))) why.push(`压力滑点净收益 ${result.stressedNet} ≤ 父代 ${result.baselineStressedNet}`)
+    if (!(Number(result.drawdownPct) <= Number(result.baselineDrawdownPct) + 1e-9)) why.push(`回撤 ${result.drawdownPct}% > 父代 ${result.baselineDrawdownPct}%`)
+    if (result.attribution?.coverage != null && Number(result.attribution.coverage) < 0.6) why.push(`归因覆盖 ${(Number(result.attribution.coverage) * 100).toFixed(0)}% < 60%`)
+    candidate.status = 'rejected'
+    candidate.rejectedAt = new Date().toISOString()
+    candidate.rejectionReason = `独立前瞻验证未通过（${result.sample} 笔）：${why.join('；') || '未达门槛'}`
+  }
   // A new validation of a different artifact invalidates any old robustness
   // verdict; the same artifact may keep its cached audit (anchored to the same
   // frozen forward window).

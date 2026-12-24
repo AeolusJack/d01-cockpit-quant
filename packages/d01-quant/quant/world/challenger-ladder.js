@@ -16,6 +16,15 @@ export const CLASSIC_POOL = Object.freeze({
   firstReauditDelayMin: 2,  // migrated near-misses get a fast first rolling look
   maxMeanLoss: -180,       // catastrophic mean per window → never pooled
   maxPromoteAttempts: 4,
+  // 1.0.115 trial lane: after ≥2 rolling audits, a bounded near-miss (more
+  // winning than losing windows, passRate>=40%, mean no worse than -40U/window)
+  // may go on PROBATION (trial) — full champion still needs a passed audit.
+  // Previously pooled trial required mean>0 & passRate>=50%, which almost never
+  // happens on 12×4h windows, so validated challengers were watched then retired
+  // forever. Trial is tracked by the rollback monitor and auto-reverted on
+  // drawdown/underperformance; it is not a silent full promotion.
+  trialMaxMeanLoss: -40,
+  trialMinPassRate: 0.4,
 })
 
 /** A failed classic audit is worth watching if it was close (not a blow-up). */
@@ -72,14 +81,15 @@ export function classicCumulative(attempts = [], { maxAttempts = CLASSIC_POOL.ma
     const passRate = windows ? passCount / windows : null
     const anyPassed = rich.some(a => a.passed === true)
     const pooledPositive = rich.length >= 2 && windows >= 12 && meanNetDiff > 0 && wins > losses && passRate >= 0.5
-    const promote = anyPassed || pooledPositive
+    const trialPromising = rich.length >= 2 && windows >= 12 && wins > losses && meanNetDiff > CLASSIC_POOL.trialMaxMeanLoss && passRate >= CLASSIC_POOL.trialMinPassRate
+    const promote = anyPassed || pooledPositive || trialPromising
     const exhausted = !promote && (rich.length >= maxAttempts || (rich.length >= 2 && meanNetDiff < -100 && passRate < 0.25))
     return {
       attempts: rich.length, windows, distinctWindows: windows, countedWindows: all.reduce((s, a) => s + (Number(a.windows) || 0), 0), wins, losses, passCount,
       passRate: passRate == null ? null : Number(passRate.toFixed(4)),
       totalNetDiff: Number(totalNetDiff.toFixed(2)),
       meanNetDiff: meanNetDiff == null ? null : Number(meanNetDiff.toFixed(2)),
-      anyPassed, pooledPositive, promote, trial: promote && !anyPassed, exhausted,
+      anyPassed, pooledPositive, trialPromising, promote, trial: promote && !anyPassed, exhausted,
       windowPolicy: 'unique 4h window starts; rich attempts only', legacyAttemptsIgnored: all.length - rich.length,
     }
   }
@@ -97,14 +107,15 @@ export function classicCumulative(attempts = [], { maxAttempts = CLASSIC_POOL.ma
   const passRate = windows > 0 ? passCount / windows : null
   const anyPassed = valid.some(a => a.passed === true)
   const pooledPositive = valid.length >= 2 && meanNetDiff > 0 && wins > losses && passRate >= 0.5
-  const promote = anyPassed || pooledPositive
+  const trialPromising = valid.length >= 2 && windows >= 12 && wins > losses && meanNetDiff > CLASSIC_POOL.trialMaxMeanLoss && passRate >= CLASSIC_POOL.trialMinPassRate
+  const promote = anyPassed || pooledPositive || trialPromising
   const exhausted = !promote && (valid.length >= maxAttempts || (valid.length >= 2 && meanNetDiff < -100 && passRate < 0.25))
   return {
     attempts: valid.length, windows, distinctWindows: windows, countedWindows: windows, wins, losses, passCount,
     passRate: passRate == null ? null : Number(passRate.toFixed(4)),
     totalNetDiff: Number(totalNetDiff.toFixed(2)),
     meanNetDiff: meanNetDiff == null ? null : Number(meanNetDiff.toFixed(2)),
-    anyPassed, pooledPositive, promote, trial: promote && !anyPassed, exhausted,
+    anyPassed, pooledPositive, trialPromising, promote, trial: promote && !anyPassed, exhausted,
     windowPolicy: 'legacy-undeduplicated', legacyAttemptsIgnored: 0,
   }
 }
@@ -189,12 +200,17 @@ export function oneChallengerAssessment(gate = {}, res = {}, active = null) {
 
 /** Best still-untried challenger by score; watchedRounds is accumulated evidence. */
 export function onePickChallenger(challengers = []) {
-  // Profile-gated when the pool has explicit liveProfileOk flags; legacy/test
-  // pools without the field keep the old behavior.
-  const profileGated = (challengers || []).some(c => c && c.liveProfileOk !== undefined)
+  // 1.0.115: liveProfileOk is a priority, not a hard trial filter. The pool only
+  // contains non-hard-blocked near-misses (overall direction not collapsed,
+  // accuracy/highConf/net within the ONE_POOL floors). Requiring liveProfileOk
+  // === true for trial created a deadlock: all four r206–r210 pool items were
+  // marked false by the old absolute live-profile checks, so oneShouldTrial
+  // always returned 'no-pool-eligible-challenger' while rejects climbed to 132.
+  // Prefer a challenger whose live profile passes; otherwise take the highest
+  // scoring non-degenerate one — trial is probationary and rollback-monitored.
   return [...(challengers || [])]
-    .filter(c => c && c.trialed !== true && c.hardBlocked !== true && Number(c.watchedRounds || 0) >= 1 && (!profileGated || c.liveProfileOk === true))
-    .sort((a, b) => Number(b.score || 0) - Number(a.score || 0) || Number(b.watchedRounds || 0) - Number(a.watchedRounds || 0))[0] || null
+    .filter(c => c && c.trialed !== true && c.hardBlocked !== true && Number(c.watchedRounds || 0) >= 1)
+    .sort((a, b) => (Number(b.liveProfileOk === true) - Number(a.liveProfileOk === true)) || Number(b.score || 0) - Number(a.score || 0) || Number(b.watchedRounds || 0) - Number(a.watchedRounds || 0))[0] || null
 }
 
 /** After a stall, trial the best challenger once it has been watched ≥2 rounds (or rejects≥6). */
@@ -213,5 +229,5 @@ export function oneShouldTrial({ consecutiveRejects = 0, challengers = [] } = {}
   if (rejects < ONE_POOL.trialAfterRejects && best.source !== 'history-seed') {
     return { trial: false, reason: `watching (rejects ${rejects}, watched ${best.watchedRounds} rounds)`, challenger: best }
   }
-  return { trial: true, reason: `近失挑战者 ${best.version} 已观察 ${best.watchedRounds} 轮（连续拒绝 ${rejects}）；非退化，进入试验性上线，由回滚监控跟踪`, challenger: best }
+  return { trial: true, reason: `近失挑战者 ${best.version} 已观察 ${best.watchedRounds} 轮（连续拒绝 ${rejects}）；非退化${best.liveProfileOk === true ? '' : '（实盘周期未全过，按近失试验）'}，进入试验性上线，由回滚监控跟踪`, challenger: best }
 }

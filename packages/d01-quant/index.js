@@ -69,7 +69,7 @@ import { loadSectors } from './quant/world/sources.js'
 import { loadJin10News } from './quant/world/news.js'
 import { loadBlockBeats } from './quant/world/blockbeats.js'
 import { loadWorldOverride, saveWorldOverride } from './quant/world/profile.js'
-import { autotrainStatus, checkpointAutotrain, progressOf, resetAutotrainCapital, setAutoSession, startAutotrain, stopAutotrain } from './quant/autotrain.js'
+import { autotrainStatus, checkpointAutotrain, progressOf, recordAutotrain, resetAutotrainCapital, setAutoSession, startAutotrain, stopAutotrain } from './quant/autotrain.js'
 import { autoEvolveClassic, classicEvolutionStatus } from './quant/classic-evolve.js'
 import { solveGoalPreset } from './quant/goal-preset.js'
 import { listInbox, inboxSummary, scanQuoteGaps, resolveInboxTask } from './quant/world/inbox.js'
@@ -1187,26 +1187,49 @@ export function apply(ctx) {
       const body = await readJson(req).catch(() => ({}))
       return await startTrainingTrack({ ...body, restart: body.restart !== false })
     }, 'POST')
+    // 1.0.115: closes produced by stop/manual-close happen outside a shadow tick.
+    // Journal them into the paper-training autotrain ring so classic evolution
+    // (which needs >=5 closed trades) does not starve after a stop/restart.
+    function journalTrainingClosed(closed = []) {
+      if (!Array.isArray(closed) || !closed.length) return 0
+      try {
+        const cfg = loadConfig()
+        const dual = dualEnabled(cfg)
+        const ledger = dual ? loadState('paper') : loadState()
+        recordAutotrain({
+          equity: Number(ledger.equity ?? 0),
+          closed,
+          trades: Array.isArray(ledger.trades) ? ledger.trades : [],
+          openPositions: Object.values(ledger.positions ?? {}),
+          source: 'paper', adjustRisk: true,
+        })
+        return closed.length
+      } catch { return 0 }
+    }
     endpoint('autotrain/stop', async () => {
       const cfg = loadConfig()
       const dual = dualEnabled(cfg)
       const paperOnly = cfg.trading?.mode === 'paper'
       const account = dual ? 'paper' : (paperOnly ? '' : null)
       const before = autotrainStatus()
-      const state = stopAutotrain('manual')
       // 1.0.110: stop ONLY the training (paper) session. The old code called
       // getSession()/stopSession() without an account and stopped the LIVE
       // primary session from the auto-training tab.
       if (account !== null && before.autoSession && getSession(account).status === 'running') {
         const eq = Number((dual ? loadState('paper') : loadState()).equity ?? 0)
         const result = stopSession('autotrain-stop', eq, account)
+        let closedByStop = []
         if (result.stopped) {
           if (cfg.exitPolicy?.onStop === 'close') {
-            try { if (dual) await closePaperShadow(['all'], 'autotrain-stop'); else await closePaper(['all'], 'autotrain-stop') } catch { /* best effort */ }
+            try { closedByStop = dual ? await closePaperShadow(['all'], 'autotrain-stop') : await closePaper(['all'], 'autotrain-stop') } catch { /* best effort */ }
           }
+          // Record BEFORE stopAutotrain disables learning; preserves journal &
+          // lets classic generate a candidate from the stop-closed trades.
+          if (closedByStop.length) journalTrainingClosed(closedByStop)
           logEvent({ kind: 'session', action: 'stop', status: 'autotrain-stop', note: `自动训练停止，仅停止 ${dual ? 'paper shadow' : 'paper'} 训练会话；live 主轨未动` })
         }
       }
+      const state = stopAutotrain('manual')
       const eq = Number((dual ? loadState('paper') : loadState()).equity ?? 0)
       const trainingSession = account === null ? null : getSession(account)
       return { ...state, progress: progressOf(state, eq), trainingSource: dual ? 'paper-shadow' : (paperOnly ? 'paper' : 'live'), trainingEquity: eq, trainingSession, trainingSessionRunning: trainingSession?.status === 'running' }
@@ -1735,6 +1758,7 @@ export function apply(ctx) {
           const paperResult = await stopPaperShadow(reason)
           paperStopped = paperResult.stopped === true
           paperClosed = (paperResult.closed ?? []).length
+          if (paperClosed) journalTrainingClosed(paperResult.closed)
         }
       }
       // `target=both` in paper-only is just the primary paper stop (no live track).
@@ -1762,6 +1786,7 @@ export function apply(ctx) {
       if (target === 'paper') {
         if (dual) {
           const paperTrades = await closePaperShadow(key ? [key] : ['all'], 'manual-close')
+          journalTrainingClosed(paperTrades)
           const fresh = freshSessionView()
           return {
             ok: true, target: 'paper', primary: 'live', trades: paperTrades, paperTrades,
@@ -1782,6 +1807,7 @@ export function apply(ctx) {
       if (target === 'both') {
         // Paper shadow first (isolated, no real orders), then live primary via closePaper.
         const paperTrades = dual ? await closePaperShadow(key ? [key] : ['all'], 'manual-close') : []
+        journalTrainingClosed(paperTrades)
         const trades = await closePaper(key ? [key] : ['all'], 'manual-close')
         const fresh = freshSessionView()
         return {
@@ -1791,6 +1817,7 @@ export function apply(ctx) {
         }
       }
       const trades = await closePaper(key ? [key] : ['all'], 'manual-close')
+      if (!modeLive) journalTrainingClosed(trades) // paper-only primary is the training book
       // Return the fresh run-control projection immediately (manual close
       // increments session.trades for a running session; stop-flatten does not).
       const fresh = freshSessionView()

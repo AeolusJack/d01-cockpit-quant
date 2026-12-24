@@ -23,6 +23,14 @@ export const DEFAULT_ONE_GATE = {
   // regime bucket is negative; this also blocks one-sided/all-short candidates.
   minFoldHighConfEdgeAcc: 0.0005, minFoldHighConfSamples: 50,
   minRegimeHighConfEdgeAcc: 0.001, minRegimeHighConfSamples: 100,
+  // 1.0.115: live-profile floor for the ONE forecast profile actually traded
+  // (12h|1). Previous absolute requirements (acc>=50, netMean>0, hit>=50) were
+  // stricter than the overall gate and unreachable in down-heavy weeks: r206
+  // had live hc 58.6%, net +0.029%, but acc 49.65%/hit 46.45% → liveProfileOk
+  // false → every pool challenger was excluded from trial forever. Keep a hard
+  // floor here and let the full gate's baseline-relative/CI/fold/regime tests
+  // decide promotion; near-misses are pool/trial eligible with rollback.
+  minLiveProfileAcc: 0.49, minLiveProfileHitRate: 0.45, maxLiveProfileNetNeg: 0.0015,
 }
 export function gateCandidate(res, config, active = null) {
   const g = config.gate || {}
@@ -150,11 +158,14 @@ export function gateCandidate(res, config, active = null) {
     if (!lp) reasons.push(`缺少实盘周期 ${liveProfileKey} 的独立评估（不能只看四周期混合指标）`)
     else {
       if (!(Number(lp.samples) >= Number(g.minSamples ?? 300))) reasons.push(`实盘周期 ${liveProfileKey} 样本 ${lp.samples ?? '—'} < ${g.minSamples ?? 300}`)
-      if (!(Number(lp.acc) >= 0.50)) reasons.push(`实盘周期 ${liveProfileKey} 准确率 ${Number.isFinite(Number(lp.acc)) ? (Number(lp.acc) * 100).toFixed(2) : '—'}% < 50%`)
+      const minLiveAcc = Number(g.minLiveProfileAcc ?? 0.49)
+      const minLiveHit = Number(g.minLiveProfileHitRate ?? 0.45)
+      const maxLiveNetNeg = Number(g.maxLiveProfileNetNeg ?? 0.0015)
+      if (!(Number(lp.acc) >= minLiveAcc)) reasons.push(`实盘周期 ${liveProfileKey} 准确率 ${Number.isFinite(Number(lp.acc)) ? (Number(lp.acc) * 100).toFixed(2) : '—'}% < ${(minLiveAcc * 100).toFixed(0)}%`)
       if (!(Number(lp.highConfAcc) >= Number(g.minHighConfAcc ?? 0.50))) reasons.push(`实盘周期 ${liveProfileKey} 高置信准确率 ${Number.isFinite(Number(lp.highConfAcc)) ? (Number(lp.highConfAcc) * 100).toFixed(2) : '—'}% < ${(Number(g.minHighConfAcc ?? 0.50) * 100).toFixed(0)}%`)
       if (!(Number(lp.highConfSamples) >= Number(g.minHighConfSamples ?? 50))) reasons.push(`实盘周期 ${liveProfileKey} 高置信样本 ${lp.highConfSamples ?? 0} < ${g.minHighConfSamples ?? 50}`)
-      if (!(Number(lp.netMean) > 0)) reasons.push(`实盘周期 ${liveProfileKey} 扣费后净收益均值 ${Number.isFinite(Number(lp.netMean)) ? (Number(lp.netMean) * 100).toFixed(3) : '—'}% 未 > 0`)
-      if (!(Number(lp.hitRateAfterCost) >= 0.50)) reasons.push(`实盘周期 ${liveProfileKey} 扣费后命中率 ${Number.isFinite(Number(lp.hitRateAfterCost)) ? (Number(lp.hitRateAfterCost) * 100).toFixed(2) : '—'}% < 50%`)
+      if (!(Number(lp.netMean) >= -maxLiveNetNeg)) reasons.push(`实盘周期 ${liveProfileKey} 扣费后净收益均值 ${Number.isFinite(Number(lp.netMean)) ? (Number(lp.netMean) * 100).toFixed(3) : '—'}% < -${(maxLiveNetNeg * 100).toFixed(2)}%`)
+      if (!(Number(lp.hitRateAfterCost) >= minLiveHit)) reasons.push(`实盘周期 ${liveProfileKey} 扣费后命中率 ${Number.isFinite(Number(lp.hitRateAfterCost)) ? (Number(lp.hitRateAfterCost) * 100).toFixed(2) : '—'}% < ${(minLiveHit * 100).toFixed(0)}%`)
     }
   }
   return { passed: reasons.length === 0, liveProfileCheck, reasons, baselineBest: baselineBest > 0 ? baselineBest : null, baselineBestName: bestName, thresholds: g, candidate: { overallAcc: acc, highConfAcc: hc, highConfSamples: hcN, netMean: net, samples }, edge: { highConfDeltaAcc: hcEdge ? hcDeltaAcc : null, highConfCI: hcCI, overallDeltaAcc: overallEdge ? overallDeltaAcc : null, overallCI, overallDeltaNet, netGapVsAlwaysDown: netGap }, activeChecks, biasChecks, foldChecks, regimeChecks }

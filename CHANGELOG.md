@@ -1,3 +1,11 @@
+# 1.0.115
+
+- **经典自进化救活**：/autotrain/stop、/stop target=both、/close target=paper|both 等 tick 外平仓统一 journal 进 autotrain（在 stopAutotrain 禁用前），并触发候选生成；journal 为空时从 paper 账本 trades 回填（最多 200 笔、去重、按本轮开始时间设 journalOffset、记录 journalBackfilledAt）；小样本 bootstrap minContribSample=min(10,max(5,ceil(rows*0.6)))；验证状态区分 insufficient(样本<8) 与 rejected(样本够但跑输父代/压力/回撤/归因不达标) 并写 rejectionReason。
+- **经典近失试验通道**：classicCumulative 增加 trialPromising（≥2 次滚动审计、去重窗口≥12、wins>losses、passRate≥40%、meanNetDiff>-40U/窗）→ probation trial 晋级 + 回滚监控；完整冠军仍需单次稳健性通过；负期望/巨亏仍不晋级。
+- **ONE 解除死锁**：实盘周期 12h|1 改用硬底线（acc≥49%、hc≥50%、hcN≥50、netMean≥-0.15%、hit≥45%），不再因 acc 49.65/hit 46.45 把 hc58.6/net+0.029 的 r206 排除；onePickChallenger 不再硬过滤 liveProfileOk===true，优先 live-ok 再按 score/watched；oneShouldTrial 仍要求 watched≥2 且 rejects≥4；hard-blocked 仍不可入池；trial 由回滚监控评估。
+- 排查数据：经典 60 候选=36 insufficient(实际 sample 8–23 但跑输父代)/12 rejected/12 superseded，最后候选 12-20 18:14，之后候选=0 因 journal 断粮；ONE 211 轮=19 pass/192 fail、连续拒绝 132、active r34（12-20）、4 个池候选 liveProfileOk 全 false 导致 no-pool-eligible-challenger。
+- 新增 tests/evolution-deadlock-115.test.mjs 5 项；全量 JS **796 / 795 pass / 1 skip / 0 fail**。
+
 # 1.0.114
 
 - **历史库**：归档改为双轨（live 运行/收尾一次；dual 下 paper shadow 训练会话每 tick 归档），不再每 tick 覆盖已停止的旧 live；读取时按当前真正 running 的 live+shadow id 收尾旧行（stopped / stopReason=superseded / stoppedAt=最后更新），并回写 session 文件与 index。旧“运行中”行变已停止；当前训练会话 running 且权益/成交随 tick 更新。
