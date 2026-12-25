@@ -241,8 +241,13 @@ export function openMemoryDb(location) {
   db.exec('PRAGMA synchronous = NORMAL')
   db.exec('PRAGMA busy_timeout = 4000')
   db.exec('PRAGMA foreign_keys = ON')
-  db.exec('PRAGMA cache_size = -20000')
-  db.exec('PRAGMA temp_store = MEMORY')
+db.exec('PRAGMA cache_size = -20000')
+db.exec('PRAGMA temp_store = MEMORY')
+// 1.0.125: keep the WAL from growing to hundreds of MB; checkpoint more often
+// and truncate WAL after checkpoints. (Existing large WAL is cleaned by
+// memoryMaintenance / POST /memory/optimize.)
+db.exec('PRAGMA wal_autocheckpoint = 200')
+db.exec('PRAGMA journal_size_limit = 67108864')
   db.exec(SCHEMA)
   const version = Number(db.prepare('SELECT value FROM memory_meta WHERE key = ?').get('schema_version')?.value ?? 0)
   if (!version) {
@@ -711,12 +716,17 @@ export function memoryStats(db) {
 export function prune(db, options = {}) {
   const keepDaily = Number(options.keepDailyDays ?? 30)
   const keepTicks = Number(options.keepTickDays ?? 14)
+  const keepDecisions = Number(options.keepDecisionDays ?? 14)
   const now = Date.now()
   const tickCut = now - keepTicks * 86400000
   const dailyCut = now - keepDaily * 86400000
+  const decisionCut = now - Math.max(1, keepDecisions) * 86400000
   const removedTicks = db.prepare("DELETE FROM memory_events WHERE type = 'market.snapshot' AND occurred_at < ?").run(tickCut).changes
   const removedLegacy = db.prepare("DELETE FROM memory_events WHERE type = 'market.bars' AND occurred_at < ?").run(dailyCut).changes
-  return { removedTicks, removedLegacy }
+  // Decisions are the second-biggest growth source (after snapshots); slimmed to
+  // ~1–2KB by capture.slimDecisionPayload and pruned here to keep the DB bounded.
+  const removedDecisions = db.prepare("DELETE FROM memory_events WHERE type = 'decision' AND occurred_at < ?").run(decisionCut).changes
+  return { removedTicks, removedLegacy, removedDecisions, keepTickDays: keepTicks, keepDecisionDays: keepDecisions }
 }
 
 export function diskGuard(db, limitBytes = 5 * 1024 * 1024 * 1024) {

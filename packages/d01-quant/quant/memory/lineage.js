@@ -22,7 +22,15 @@ export function recordRunVersion(db, { runId, config, startedAt = Date.now(), la
   const existing = db.prepare('SELECT * FROM memory_lineage WHERE version_id = ?').get(versionId)
   if (existing) {
     // Same config used again: keep a stable version node, but remember the newest run.
-    const meta = { ...existing.meta, lastRunId: runId, lastStartedAt: startedAt }
+    // `existing.meta` is a JSON *string* in SQLite. Spreading it directly
+    // (`{ ...existing.meta }`) turns the string into a character-indexed
+    // object ({0:'{',1:'"',...}) and each restart/TTL update then persists a
+    // multi-megabyte blob (observed 5 lineage rows = 76MB in memory.db, with
+    // another 75MB WAL). Always parse to an object first and repair legacy
+    // character-indexed rows on the way (see repairLineageMeta).
+    const meta = parseLineageMeta(existing.meta)
+    meta.lastRunId = runId
+    meta.lastStartedAt = startedAt
     db.prepare('UPDATE memory_lineage SET meta = ?, created_at = MAX(created_at, ?) WHERE version_id = ?').run(JSON.stringify(meta), startedAt, versionId)
     return versionId
   }
@@ -37,6 +45,39 @@ export function recordRunVersion(db, { runId, config, startedAt = Date.now(), la
     parentId: previous && previous.version_id !== versionId ? previous.version_id : null,
     meta: { config, runId, startedAt },
   })
+}
+
+/**
+ * Parse `memory_lineage.meta` defensively.
+ * - normal row: JSON object string -> return object (shallow copy)
+ * - damaged legacy row: object whose keys are "0","1","2",... holding the
+ *   characters of the original JSON string -> join back and parse
+ * - anything else -> {} (never spread a raw string into a char map again)
+ */
+export function parseLineageMeta(raw) {
+  let value = raw
+  if (typeof value === 'string' && value.trim()) {
+    try {
+      value = JSON.parse(value)
+    } catch { /* corrupted meta is non-fatal */ return {} }
+  }
+  if (value && typeof value === 'object' && !Array.isArray(value)) {
+    const keys = Object.keys(value)
+    if (keys.length > 64 && keys.every(key => /^\d+$/.test(key))) {
+      const joined = keys
+        .map(key => Number(key))
+        .sort((a, b) => a - b)
+        .map(index => value[String(index)])
+        .join('')
+      try {
+        const recovered = JSON.parse(joined)
+        if (recovered && typeof recovered === 'object' && !Array.isArray(recovered)) return { ...recovered }
+      } catch { /* fall through */ }
+      return {}
+    }
+    return { ...value }
+  }
+  return {}
 }
 
 export function recordStrategyVersion(db, { file, content, ids = [] } = {}) {

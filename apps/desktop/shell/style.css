@@ -146,6 +146,49 @@ body {
 }
 .handoff-button:hover { background: #111418; }
 
+/* In-app update pill (title bar, top right; never covers the cockpit UI). */
+.update-pill {
+  height: 26px;
+  max-width: 270px;
+  padding: 0 11px;
+  border: 1px solid #d7dbe4;
+  border-radius: 999px;
+  background: #fff;
+  color: #3b4250;
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  cursor: pointer;
+  transition: background .15s ease, border-color .15s ease, color .15s ease;
+}
+.update-pill:hover:not(:disabled) { background: #f3f5f9; border-color: #c3cad7; }
+.update-pill:disabled { cursor: default; opacity: .78; }
+.update-pill.status-available {
+  border-color: #7aa7ff;
+  background: #edf4ff;
+  color: #1f4fbf;
+  font-weight: 600;
+}
+.update-pill.status-available:hover:not(:disabled) { background: #e1edff; border-color: #5c92f5; }
+.update-pill.status-downloading,
+.update-pill.status-downloaded,
+.update-pill.status-installing {
+  border-color: #9cc9b1;
+  background: #eef9f3;
+  color: #1f7a4d;
+}
+.update-pill.status-error { border-color: #edc4c0; background: #fff5f4; color: #a3392f; }
+[data-theme="dark"] .update-pill { background: #1b2026; border-color: #343b46; color: #c7ccd5; }
+[data-theme="dark"] .update-pill:hover:not(:disabled) { background: #232a32; border-color: #46505e; }
+[data-theme="dark"] .update-pill.status-available { background: #172b49; border-color: #3868b3; color: #a9c8ff; }
+[data-theme="dark"] .update-pill.status-downloading,
+[data-theme="dark"] .update-pill.status-downloaded,
+[data-theme="dark"] .update-pill.status-installing { background: #14291f; border-color: #2f6b4d; color: #9bdabb; }
+[data-theme="dark"] .update-pill.status-error { background: #371e1c; border-color: #6e3a35; color: #f0aaa3; }
+
 
 [data-theme="dark"] {
   color-scheme: dark;
@@ -182,3 +225,14 @@ body {
   color: var(--dsw-alias-label-secondary); cursor: pointer; font-size: 12px; line-height: 1;
 }
 .theme-button:hover { color: var(--dsw-alias-label-primary); }
+
+/* Windows: Electron titleBarStyle 'hidden' + titleBarOverlay draws the native
+   minimise / maximise / close buttons at the top right (height 44). Drop the
+   86px macOS traffic-light gutter, keep the right side clear of the overlay
+   (3 x ~46px), and make the bar opaque so it matches the overlay colour
+   (#f2f4f7 light / #0f1114 dark, kept in sync by electron/main.cjs). */
+.platform-win .titlebar {
+  padding: 0 148px 0 16px;
+  background: #f2f4f7;
+}
+.platform-win[data-theme="dark"] .titlebar { background: #0f1114; }

@@ -22,12 +22,79 @@
  * Every call is written to `<archive>/brain/<ts>.json` so a later review can ask
  * "was the model right, and did we follow it".
  */
-import { mkdirSync, readFileSync, readdirSync, unlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, readFileSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { request as netRequest } from '../net.js'
 import { archiveDir } from './archive.js'
 import { brainContext, trimBrief } from './context.js'
 import { loadConfig } from './config.js'
+import { stateDir } from './paths.js'
+
+// ---- 1.0.104 LLM token-window ledger / budget --------------------------------
+// Every actual paid API call records its usage in <state>/llm-usage.json.
+// Periodic jobs (brain 60m, actor/news 60m, meta experiences 6h) share this
+// daily budget so an auto-evolution loop can never turn into a runaway bill.
+// The file is small and best-effort; losing one accounting write never blocks
+// a trading decision.
+export function llmUsageFile() { return join(stateDir(), 'llm-usage.json') }
+function emptyUsage() { return { version: 1, updatedAt: 0, days: {}, byTask: {}, recent: [] } }
+function readLlmUsage() {
+  try {
+    const raw = JSON.parse(readFileSync(llmUsageFile(), 'utf8'))
+    if (!raw || typeof raw !== 'object') return emptyUsage()
+    return { ...emptyUsage(), ...raw, days: raw.days && typeof raw.days === 'object' ? raw.days : {}, byTask: raw.byTask && typeof raw.byTask === 'object' ? raw.byTask : {}, recent: Array.isArray(raw.recent) ? raw.recent : [] }
+  } catch { return emptyUsage() }
+}
+function dayKey(at = Date.now()) { return new Date(at).toISOString().slice(0, 10) }
+function usageNumbers(usage = {}) {
+  const prompt = Number(usage?.prompt_tokens) || 0
+  const completion = Number(usage?.completion_tokens) || 0
+  const cached = Number(usage?.prompt_cache_hit_tokens ?? usage?.prompt_tokens_details?.cached_tokens) || 0
+  const total = Number(usage?.total_tokens) || prompt + completion
+  return { prompt, completion, cached, total }
+}
+/** Record one real API call (exported for tests + diagnostics). */
+export function recordLlmUsage({ task = 'generic', model = null, usage = null, ok = true, at = Date.now() } = {}) {
+  try {
+    const state = readLlmUsage()
+    const n = usageNumbers(usage)
+    const key = dayKey(at)
+    const day = state.days[key] || { calls: 0, promptTokens: 0, completionTokens: 0, cachedTokens: 0, totalTokens: 0 }
+    day.calls += 1; day.promptTokens += n.prompt; day.completionTokens += n.completion; day.cachedTokens += n.cached; day.totalTokens += n.total
+    state.days[key] = day
+    const t = state.byTask[task] || { calls: 0, promptTokens: 0, completionTokens: 0, totalTokens: 0 }
+    t.calls += 1; t.promptTokens += n.prompt; t.completionTokens += n.completion; t.totalTokens += n.total
+    state.byTask[task] = t
+    state.recent = [...(state.recent || []), { at, task, model, ok: Boolean(ok), promptTokens: n.prompt, completionTokens: n.completion, cachedTokens: n.cached, totalTokens: n.total }].slice(-200)
+    const keep = Date.now() - 14 * 86400000
+    for (const k of Object.keys(state.days)) if (Date.parse(k + 'T00:00:00Z') < keep) delete state.days[k]
+    state.updatedAt = at
+    mkdirSync(stateDir(), { recursive: true })
+    const file = llmUsageFile(); const tmp = `${file}.tmp`
+    writeFileSync(tmp, JSON.stringify(state, null, 2)); renameSync(tmp, file)
+    return { ok: true, today: day }
+  } catch { return { ok: false } }
+}
+export function llmUsageStatus(config = loadConfig(), now = Date.now()) {
+  const state = readLlmUsage()
+  const today = state.days[dayKey(now)] || { calls: 0, promptTokens: 0, completionTokens: 0, cachedTokens: 0, totalTokens: 0 }
+  const hourAgo = now - 3600000
+  const callsLastHour = (state.recent || []).filter(r => Number(r.at) > hourAgo).length
+  const budget = Math.max(0, Number(config?.llm?.dailyTokenBudget ?? 300000) || 0)
+  return {
+    ok: true, at: now, file: llmUsageFile(), today, budget, remaining: budget > 0 ? Math.max(0, budget - Number(today.totalTokens || 0)) : null,
+    callsLastHour, byTaskToday: Object.fromEntries(Object.entries(state.byTask || {}).map(([k, v]) => [k, v])),
+    windowMinutes: { brain: Math.max(1, Number(config?.llm?.intervalMin) || 60), actors: Math.max(5, Number(config?.llm?.actorScanMinutes) || 60), metaHours: Math.max(1, Number(config?.llm?.metaEveryHours) || 6) },
+    recent: (state.recent || []).slice(-20),
+  }
+}
+function dailyBudgetExceeded(config, now = Date.now()) {
+  const budget = Math.max(0, Number(config?.llm?.dailyTokenBudget ?? 300000) || 0)
+  if (!(budget > 0)) return null
+  const state = readLlmUsage(); const today = state.days[dayKey(now)] || { totalTokens: 0 }
+  if (Number(today.totalTokens || 0) < budget) return null
+  return { used: Number(today.totalTokens), budget }
+}
 
 const STYLES = {
   balanced: '平衡：既不追涨也不逆势，只在筹码和资金给出明确不对称时才加意见。',
@@ -70,7 +137,7 @@ const SYSTEM = [
   '  "adjust": {"交易对": -0.15}（最多 4 个，绝对值不超过系统给定的 maxTweak；没把握就别写）,',
   '  "veto": ["交易对"]（最多 4 个，只有明显不该碰时才用）,',
   '  "watch": ["≤30字：接下来两三小时盯什么，最多 3 条"],',
-  '  "note": "≤50字：给操作者的一句话，说人话"',
+  '  "note": "≤50字：用简洁的产品语言概括给操作者"',
   '}',
 ].join('\n')
 
@@ -284,8 +351,15 @@ export async function requestJson({
   maxTokens = 16000,
   temperature = 0.2,
   timeout = null,
+  task = 'generic',
 } = {}) {
   const cfg = config?.llm ?? {}
+  const exhausted = dailyBudgetExceeded(config)
+  if (exhausted) {
+    const error = new Error(`LLM 日 token 预算已用尽（${exhausted.used}/${exhausted.budget}，task=${task}）；自动任务本日剩余时间暂停，次日 UTC 自动恢复，可在设置调高 dailyTokenBudget`)
+    error.code = 'LLM_DAILY_BUDGET'
+    throw error
+  }
   const model = cfg.model || 'deepseek-chat'
   const isReasoner = /reasoner|r1|think|flash|v4/i.test(model)
   const cap = isReasoner ? 64000 : 8192
@@ -318,6 +392,7 @@ export async function requestJson({
     const content = String(choice?.message?.content ?? '')
     const reasoning = String(choice?.message?.reasoning_content ?? '')
     lastReasoning = reasoning.length
+    recordLlmUsage({ task, model: useModel, usage: payload?.usage ?? null, ok: Boolean(choice) })
     return { payload, choice, content, reasoning, tokens, model: useModel }
   }
 
@@ -402,6 +477,7 @@ export async function consult({ instruments = [], summary = null, session = null
   }
   const result = await requestJson({
     config,
+    task: 'brain',
     system: `${SYSTEM}\n\n${JSON_CONTRACT}`,
     user: `触发原因：${reason}\n\n盘面简报：\n${JSON.stringify(brief)}`,
     maxTokens: Math.max(16000, Number(config.llm.maxTokens ?? 16000)),
@@ -442,10 +518,9 @@ export const decide = consult
  * 通用 JSON 补全：给剧本分析、数据补全等“非交易决策”场景复用同一套
  * config.llm（baseUrl / apiKey / model），避免各处再读一套模型设置。
  */
-export async function completeJson({ system = '只输出严格 JSON，不要解释。', user = '', maxTokens = 16000 } = {}) {
+export async function completeJson({ system = '只输出严格 JSON，不要解释。', user = '', maxTokens = 16000, task = 'generic' } = {}) {
   const config = loadConfig()
   if (!brainReady(config)) throw new Error('LLM 未启用或缺少 apiKey，请在量化设置里配置模型')
-  const result = await requestJson({ config, system: `${system}\n\n${JSON_CONTRACT}`, user, maxTokens })
+  const result = await requestJson({ config, task, system: `${system}\n\n${JSON_CONTRACT}`, user, maxTokens })
   return result.json
 }
-

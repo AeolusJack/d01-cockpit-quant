@@ -81,6 +81,6 @@ export function knowledgeCore({ db = memoryDb(), config = loadConfig() } = {}) {
     totals: Object.fromEntries(categories.map(category => [category.id, category.count])),
     categories,
     researchTypes: researchCounts(),
-    caveat: '知识核心只索引已有证据；经验晋级仍需人工确认，空分类表示还没学会，不代表没有风险。',
+    caveat: '知识核心只索引已有证据；经验自动验证晋级，人工可事后否决；空分类表示还没学会，不代表没有风险。',
   }
 }

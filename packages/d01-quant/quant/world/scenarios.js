@@ -35,7 +35,72 @@ export function listScenarios() {
     changed += 1
   }
   if (changed) writeAll(list)
-  return list.map(withTags).sort((a, b) => String(b.updatedAt ?? '').localeCompare(String(a.updatedAt ?? '')))
+  const rows = list.map(withTags).sort((a, b) => String(b.updatedAt ?? '').localeCompare(String(a.updatedAt ?? '')))
+  const history = scenarioHistory(rows)
+  return rows.map(item => ({ ...item, prediction: predictScenario(item, history) }))
+}
+
+/**
+ * 1.0.121 historical comparison: settled outcomes (auto or manual) give base
+ * rates by impact/kind and realized asset moves. New scenarios get an immediate
+ * expected hit/miss/invalid + which assets historically benefit / suffer.
+ */
+export function scenarioHistory(list = readAll()) {
+  const byImpact = {}
+  const byKind = {}
+  const assets = {}
+  for (const item of list ?? []) {
+    if (!item?.outcome) continue
+    const result = item.outcome.result
+    if (!['hit', 'miss', 'flat'].includes(result)) continue
+    const imp = String(item.impact ?? 'neutral')
+    const kind = String(item.kind ?? 'other')
+    for (const bucket of [byImpact, byKind]) {
+      const key = bucket === byImpact ? imp : kind
+      bucket[key] ??= { hit: 0, miss: 0, flat: 0, total: 0, auto: 0, manual: 0 }
+      bucket[key][result] += 1
+      bucket[key].total += 1
+      bucket[key][item.outcome.by === 'auto' ? 'auto' : 'manual'] += 1
+    }
+    const rets = item.outcome.assetReturns ?? {}
+    for (const [asset, pct] of Object.entries(rets)) {
+      const row = assets[asset] ?? (assets[asset] = { n: 0, sumByImpact: {}, nByImpact: {} })
+      row.n += 1
+      row.sumByImpact[imp] = (row.sumByImpact[imp] ?? 0) + (Number(pct) || 0)
+      row.nByImpact[imp] = (row.nByImpact[imp] ?? 0) + 1
+    }
+  }
+  return { byImpact, byKind, assets, totalSettled: (list ?? []).filter(i => i?.outcome && ['hit', 'miss', 'flat'].includes(i.outcome.result)).length }
+}
+
+export function predictScenario(item, history) {
+  const h = history ?? scenarioHistory()
+  const impact = String(item?.impact ?? 'neutral')
+  if (impact === 'neutral') return { expected: 'flat', label: '中性（无方向假设）', hitRate: null, missRate: null, flatRate: 1, sample: 0, assetDirection: {}, expectedMoves: {}, basis: 'impact_neutral' }
+  const bucket = h.byImpact?.[impact] ?? { hit: 0, miss: 0, flat: 0, total: 0, auto: 0, manual: 0 }
+  const denom = bucket.hit + bucket.miss
+  const sample = bucket.total
+  const expected = denom >= 5 ? (bucket.hit / denom >= 0.5 ? 'hit' : 'miss') : 'unknown'
+  const hitRate = denom ? Number((bucket.hit / denom).toFixed(4)) : null
+  const missRate = denom ? Number((bucket.miss / denom).toFixed(4)) : null
+  const flatRate = bucket.total ? Number((bucket.flat / bucket.total).toFixed(4)) : null
+  const assetDirection = {}
+  const expectedMoves = {}
+  for (const asset of item?.assets ?? []) {
+    const raw = String(asset ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '')
+    const key = raw ? (raw.endsWith('USDT') ? raw : `${raw}USDT`) : ''
+    if (!key) continue
+    assetDirection[key] = impact === 'bullish' ? 1 : -1
+    const row = h.assets?.[key]
+    const n = row?.nByImpact?.[impact] ?? 0
+    if (n > 0) expectedMoves[key] = Number((row.sumByImpact[impact] / n).toFixed(3))
+  }
+  return {
+    expected,
+    label: expected === 'unknown' ? `历史样本不足（同向 n=${denom}，需≥5）` : `${expected === 'hit' ? '偏命中' : '偏未中'}（历史命中率 ${hitRate == null ? '—' : Math.round(hitRate * 100) + '%'}，n=${denom}）`,
+    hitRate, missRate, flatRate, sample, autoSample: bucket.auto ?? 0, manualSample: bucket.manual ?? 0,
+    assetDirection, expectedMoves, basis: 'historical_outcome_base_rate',
+  }
 }
 
 function deriveTags(item = {}) {
@@ -76,6 +141,8 @@ export function saveScenario(input = {}) {
     autoRule: input.autoRule ?? null,
     tags: [],
     outcome: input.outcome && typeof input.outcome === 'object' ? input.outcome : null,
+    createdAt: input.createdAt ?? now,
+    baseline: input.baseline && typeof input.baseline === 'object' ? input.baseline : null,
     updatedAt: now,
   }
   if (!clean.actor || !clean.action) throw new Error('actor 与 action 必填')
@@ -95,7 +162,12 @@ export function removeScenario(id) {
 }
 
 export function scenarioDials(list = readAll()) {
-  const confirmed = list.filter(item => item.confirmed)
+  // 1.0.120: once a scenario is settled (hit/miss/flat), it leaves the active
+  // forward dials and symbol bias; it stays in the list for calibration/Brain
+  // lessons. Previously a resolved scenario kept driving policy/actors dials
+  // forever, so clicking 命中/未中/无效 only affected Brier, not the risk dials.
+  const allConfirmed = list.filter(item => item.confirmed)
+  const confirmed = allConfirmed.filter(item => !item.outcome)
   const scoreOf = items => {
     if (!items.length) return null
     const signs = items.map(item => (item.impact === 'bullish' ? 1 : item.impact === 'bearish' ? -1 : 0))
@@ -109,6 +181,7 @@ export function scenarioDials(list = readAll()) {
     policyCount: confirmed.filter(item => item.kind === 'policy' || item.kind === 'macro').length,
     actorCount: confirmed.filter(item => item.kind === 'actor' || item.kind === 'company').length,
     confirmed: confirmed.length,
+    resolved: allConfirmed.length - confirmed.length,
     total: list.length,
     contributions: confirmed.map(item => ({
       id: item.id, actor: item.actor, action: item.action, probability: item.probability, impact: item.impact, horizon: item.horizon, assets: item.assets,
@@ -116,13 +189,13 @@ export function scenarioDials(list = readAll()) {
   }
 }
 
-export function recordScenarioOutcome(id, result) {
+export function recordScenarioOutcome(id, result, meta = {}) {
   const verdict = ['hit', 'miss', 'flat'].includes(result) ? result : null
   if (!verdict) throw new Error('result 必须是 hit / miss / flat')
   const list = readAll()
   const item = list.find(row => row.id === id)
   if (!item) throw new Error('剧本不存在')
-  item.outcome = { result: verdict, at: new Date().toISOString() }
+  item.outcome = { result: verdict, at: new Date().toISOString(), ...(meta && typeof meta === 'object' ? meta : {}), by: meta?.by === 'auto' ? 'auto' : 'manual' }
   item.updatedAt = item.outcome.at
   writeAll(list)
   return item

@@ -15,6 +15,7 @@
  * best-effort: an archive failure must never break trading.
  */
 import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, statSync, writeFileSync } from 'node:fs'
+import { gunzipSync } from 'node:zlib'
 import { isAbsolute, join, resolve } from 'node:path'
 
 import { loadConfig } from './config.js'
@@ -239,8 +240,50 @@ export function recordEvent(event) {
   return append('events', { ...event, archivedAt: Date.now() }, event.ts ?? Date.now())
 }
 
+/**
+ * 1.0.114: close out archived rows that are still marked "running" even though
+ * their session is no longer active. Before this, runs superseded by a new
+ * session (or stopped without review) stayed "运行中" in 历史库 forever. Called
+ * on read with the ids of the sessions that are genuinely running right now
+ * (live primary + paper shadow). The row/file are finalized once; active runs
+ * are never touched.
+ */
+export function reconcileArchive(activeIds = null) {
+  if (!Array.isArray(activeIds)) return { reconciled: 0 }
+  const { dir } = settings()
+  const index = readIndex(dir)
+  const active = new Set(activeIds.filter(Boolean).map(id => String(id)))
+  let reconciled = 0
+  for (const row of index.sessions ?? []) {
+    if (row.status !== 'running' || row.stoppedAt) continue
+    if (active.has(String(row.id))) continue
+    const file = join(dir, 'sessions', `${row.id}.json`)
+    let payload = null
+    try { payload = JSON.parse(readFileSync(file, 'utf8')) } catch { payload = null }
+    const stoppedAt = Number(payload?.updatedAt ?? payload?.stoppedAt ?? row.startedAt ?? Date.now()) || Date.now()
+    const stopReason = payload?.stopReason ?? 'superseded'
+    row.status = 'stopped'
+    row.stopReason = stopReason
+    row.stoppedAt = stoppedAt
+    if (payload) {
+      payload.status = 'stopped'
+      payload.stopReason = stopReason
+      payload.stoppedAt = stoppedAt
+      try {
+        const tmp = `${file}.tmp`
+        writeFileSync(tmp, JSON.stringify(payload, null, 2))
+        renameSync(tmp, file)
+      } catch { /* index row is still fixed even if file write fails */ }
+    }
+    reconciled += 1
+  }
+  if (reconciled) writeIndex(dir, { ...index, sessions: index.sessions })
+  return { reconciled }
+}
+
 /** Session list for the history view, newest first. */
-export function listSessions(limit = 60) {
+export function listSessions(limit = 60, { activeIds = null } = {}) {
+  if (Array.isArray(activeIds)) reconcileArchive(activeIds)
   const { dir } = settings()
   const index = readIndex(dir)
   if (index.sessions.length) return index.sessions.slice(0, limit)
@@ -265,7 +308,8 @@ export function listSessions(limit = 60) {
 }
 
 /** Full archived run, including curve, trades and review. */
-export function getSession(id) {
+export function getSession(id, { activeIds = null } = {}) {
+  if (Array.isArray(activeIds)) reconcileArchive(activeIds)
   const { dir } = settings()
   const safe = String(id ?? '').replace(/[^0-9-]/g, '')
   if (!safe) return null
@@ -280,13 +324,19 @@ export function getSession(id) {
 export function tradesOf(day) {
   const { dir } = settings()
   const target = day ? String(day).slice(0, 10) : dayStamp()
+  // task-49: older critical trade days are gzip-compressed by retention (never deleted).
+  // Read plain `.jsonl` first; fall back to `.jsonl.gz` so history stays readable.
+  const parse = text => text.split('\n').filter(line => line.trim()).map(line => {
+    try { return JSON.parse(line) } catch { return null }
+  }).filter(Boolean)
   try {
-    return readFileSync(join(dir, 'trades', `${target}.jsonl`), 'utf8')
-      .split('\n')
-      .filter(Boolean)
-      .map(line => JSON.parse(line))
+    return parse(readFileSync(join(dir, 'trades', `${target}.jsonl`), 'utf8'))
   } catch {
-    return []
+    try {
+      return parse(gunzipSync(readFileSync(join(dir, 'trades', `${target}.jsonl.gz`))).toString('utf8'))
+    } catch {
+      return []
+    }
   }
 }
 
@@ -333,6 +383,7 @@ export function prune() {
   for (const kind of ['trades', 'equity', 'events']) {
     try {
       for (const name of readdirSync(join(dir, kind))) {
+        if (name.endsWith('.gz')) continue // compressed day files are managed by retention (TTL/budget), not legacy prune
         const stamp = Date.parse(name.replace('.jsonl', 'T00:00:00'))
         if (Number.isFinite(stamp) && stamp < cutoff) {
           try {

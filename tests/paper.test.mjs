@@ -79,6 +79,26 @@ test('summarise aggregates the full cost picture (spec 21.4)', () => {
   assert.ok(summary.costs.costRatioPct > 0, 'costRatioPct should be positive')
 })
 
+test('1.0.101: a 1h bar that started before entry cannot trigger stop/target on pre-entry prices; a post-entry bar still does', () => {
+  const barBefore = { key: 'BTCUSDT', label: 'BTC/USDT', price: 100, high: 120, low: 90, open: 100, barStart: 500_000, atr: 2, regime: 'bull', conviction: 0, direction: null, stop: 95, target1: 110, stopDistance: 5 }
+  let state = openLong()
+  let r = paper.step(state, [barBefore], { ts: 1_100_000, trail: false })
+  assert.equal(r.events.length, 0, 'pre-entry high/low must not close the position')
+  assert.ok(r.state.positions.BTCUSDT)
+  // Current mark itself through the stop still exits even inside the entry bar.
+  state = openLong()
+  r = paper.step(state, [{ ...barBefore, price: 94 }], { ts: 1_100_000, trail: false })
+  assert.equal(r.events.length, 1); assert.equal(r.events[0].reason, 'stop')
+  // A bar starting after entry may use its high/low: target hit intrabar.
+  state = openLong()
+  r = paper.step(state, [{ ...barBefore, high: 115, low: 99, barStart: 2_000_000 }], { ts: 2_100_000, trail: false })
+  assert.equal(r.events.length, 1); assert.equal(r.events[0].reason, 'target')
+  // And a post-entry low through stop exits at the stop.
+  state = openLong()
+  r = paper.step(state, [{ ...barBefore, high: 101, low: 94, barStart: 2_000_000 }], { ts: 2_100_000, trail: false })
+  assert.equal(r.events.length, 1); assert.equal(r.events[0].reason, 'stop')
+})
+
 test('costs field does not change book equity', () => {
   const state = openLong()
   const equityAfterOpen = state.equity

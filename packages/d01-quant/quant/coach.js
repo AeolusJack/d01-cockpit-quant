@@ -225,7 +225,7 @@ export async function suggest({ limits = {}, config = loadConfig() } = {}) {
     return { ok: false, error: '还没有可用的历史：至少跑完一轮、或写几条笔记之后再让 AI 复盘', digest: { chars: bundle.chars, runs: 0, notes: bundle.notes, trades: bundle.trades } }
   }
   try {
-    const parsed = await completeJson({ system: SYSTEM, user: bundle.text, maxTokens: 16000 })
+    const parsed = await completeJson({ task: 'coach', system: SYSTEM, user: bundle.text, maxTokens: 16000 })
     const suggestion = sanitize(parsed)
     const id = String(Date.now())
     const record = {

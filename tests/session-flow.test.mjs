@@ -47,7 +47,8 @@ test('big-money proxy accepts engine pct24 snapshots', () => {
 
 test('high-influence drafts auto-confirm after 4 hours', () => {
   const created = new Date(Date.now() - 5 * 3600000).toISOString()
-  fs.writeFileSync(path.join(dir, 'world-drafts.json'), JSON.stringify({ items: [{
+  fs.mkdirSync(path.join(dir, 'state'), { recursive: true })
+  fs.writeFileSync(path.join(dir, 'state', 'world-drafts.json'), JSON.stringify({ items: [{
     id: 'dr_auto', kind: 'policy', actor: '美联储', action: '意外加息', probability: 0.8,
     horizon: '1-3m', impact: 'bearish', assets: ['BTC'], trigger: 'FOMC', invalidation: '通胀回落',
     source: 'test', createdAt: created, confidence: 80,
