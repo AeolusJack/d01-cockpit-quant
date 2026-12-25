@@ -1,3 +1,13 @@
+# 1.0.120
+
+- **时间长河数据修复**：训练盘 paper shadow 的开/平仓以前从未写入 memory_events（只写了 decisions/snapshots + live 主轨 orders）→ 12-24 opens/trades/pnl 全 0；现新增 capturePaperShadowOrders（execution-paper → execution.order，run 映射、去重、pnlNet），本次补录 23 条（12-21 三笔 close + 12-24 7 open/13 close）。
+- **过滤委托意图 & 净盈亏**：旧 river 把 kind:order/action:null 的 entry/risk-derisk/target/stop/flip 意图算成开仓（12-19 虚报 2060 开仓，实际 29；12-20 3048→143；12-18 140→10；12-21 234→20）；现只统计真实成交；PnL 改为扣手续费/资金费的净额：12-24 +43.96U（autotrain 13 笔净 43.98；本轮 39.10 + 上轮 4.88；6 胜 7 负）。
+- **连续日期/无采集**：旧河只显示有事件的天 → 12-22/23/25 消失；现连续 12-18..12-25 都显示，无事件天 observed:false 灰球“无采集”，summary 明说“当日无采集事件…不代表完整 0 笔成交”；captureGaps=[12-22,12-23,12-25]；12-25 无记录是因为训练 12-24 23:11 止盈停止 + live stopped，不是漏采；12-22/23 是 1.0.114 前训练决策未入库的历史缺口（不补造）。
+- **UI**：开仓单不再显示“未平”（显示 —），平仓单显示净盈亏；表头“净盈亏(扣费)”；河说明与缺口提示。
+- **经验/成长度说明**：候选=待机械验证队列（Meta Brain 只提出不晋级；自动验证后转 validated/falsified，候选 0↔N 正常）；已证伪=机械反例，保留 7 天作失败记忆；Meta 结果提示“待机械验证；提出≠晋级”；成长度读法说明；Lv4 归纳者/Lv6 沉淀者改为按“提出过的经验（含已证伪）”(proposed) 计，不再因证伪掉级；Lv5 标签改为“已验证/验证中的经验”；实测 3 条旧候选证伪后当前 candidate 2 / falsified 23。
+- **世界剧本 命中/未中/无效**：系统只自动生成 #标签；命中/未中/无效只能人工点（hit=假设兑现、miss=证伪、flat=无效不计 Brier）；未结算 confirmed 剧本进入政策/人物拨盘、6–12月展望、标的 bias；结算后退出拨盘/bias，只留校准（Brier/命中率→reliability，样本≥10 才实质影响）与 Brain 复盘 lesson。修复旧 bug：已结算剧本仍继续计入 scenarioDials/symbolBias；新增 world-scenario-help 说明。
+- 新增 tests/river-experience-120.test.mjs 2 项 + tests/world-outcome-120.test.mjs 1 项；全量 JS **812 / 811 pass / 1 skip / 0 fail**。
+
 # 1.0.119
 
 - **自动训练止盈后没停干净（根因）**：12-24 23:11:51 本地 paper shadow 达 +8% 止盈（peak 545.875 vs baseline 504.877 = +8.12%；最终 543.98 = +7.745%），session 自动 stopped/profit 并平掉 7 笔；但 shadow tick 只停了 session，autotrain 仍 enabled/running + openPositions 7 幽灵持仓；recordAutotrain 用的是平仓前 current；closePaperShadow 的 noteTrades 对已 stopped session 是 no-op，导致 session/review trades=0、止盈 7 笔没进 journal。UI 因此显示“训练中 · 模拟盘未运行”+ 训练持仓 7 笔。

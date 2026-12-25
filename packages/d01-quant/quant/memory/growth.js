@@ -25,19 +25,19 @@ const LEVELS = [
     { key: 'reviewCoveragePct', label: '复盘覆盖率', need: 30, unit: '%' },
   ] },
   { level: 4, name: '归纳者', motto: '从复盘里提炼可检验的假设', criteria: [
-    { key: 'candidates', label: '经验候选', need: 3 },
+    { key: 'proposed', label: '提出过的经验（含已证伪）', need: 3 },
     { key: 'decisions', label: '决策记录', need: 200 },
     { key: 'reviews', label: '复盘记录', need: 2 },
   ] },
   { level: 5, name: '检验者', motto: '假设要跑正反两面才算数', criteria: [
     { key: 'experiments', label: '独立实验', need: 1 },
-    { key: 'validatingPlus', label: '进入验证的经验', need: 1 },
+    { key: 'validatingPlus', label: '已验证/验证中的经验', need: 1 },
     { key: 'decisions', label: '决策记录', need: 300 },
   ] },
   { level: 6, name: '沉淀者', motto: '经验经自动验证晋级，能反过来约束决策', criteria: [
     { key: 'validated', label: '已验证经验', need: 3 },
     { key: 'reviewCoveragePct', label: '复盘覆盖率', need: 50, unit: '%' },
-    { key: 'candidates', label: '经验候选', need: 5 },
+    { key: 'proposed', label: '提出过的经验（含已证伪）', need: 5 },
   ] },
   { level: 7, name: '覆盖者', motto: '知道自己在哪些场景仍然无知', criteria: [
     { key: 'cognitivePct', label: '认知覆盖', need: 60, unit: '%' },
@@ -74,6 +74,7 @@ export function growth(db) {
     reviews: count("SELECT COUNT(*) AS n FROM memory_events WHERE type = 'review'"),
     experiments: count('SELECT COUNT(*) AS n FROM memory_experiments'),
     candidates: count("SELECT COUNT(*) AS n FROM memory_experiences WHERE status = 'candidate'"),
+    proposed: count('SELECT COUNT(*) AS n FROM memory_experiences'),
     validating: count("SELECT COUNT(*) AS n FROM memory_experiences WHERE status = 'validating'"),
     validated: count("SELECT COUNT(*) AS n FROM memory_experiences WHERE status = 'validated'"),
     completenessPct: metrics.evidence?.completenessPct ?? 0,

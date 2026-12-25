@@ -95,7 +95,12 @@ export function removeScenario(id) {
 }
 
 export function scenarioDials(list = readAll()) {
-  const confirmed = list.filter(item => item.confirmed)
+  // 1.0.120: once a scenario is settled (hit/miss/flat), it leaves the active
+  // forward dials and symbol bias; it stays in the list for calibration/Brain
+  // lessons. Previously a resolved scenario kept driving policy/actors dials
+  // forever, so clicking 命中/未中/无效 only affected Brier, not the risk dials.
+  const allConfirmed = list.filter(item => item.confirmed)
+  const confirmed = allConfirmed.filter(item => !item.outcome)
   const scoreOf = items => {
     if (!items.length) return null
     const signs = items.map(item => (item.impact === 'bullish' ? 1 : item.impact === 'bearish' ? -1 : 0))
@@ -109,6 +114,7 @@ export function scenarioDials(list = readAll()) {
     policyCount: confirmed.filter(item => item.kind === 'policy' || item.kind === 'macro').length,
     actorCount: confirmed.filter(item => item.kind === 'actor' || item.kind === 'company').length,
     confirmed: confirmed.length,
+    resolved: allConfirmed.length - confirmed.length,
     total: list.length,
     contributions: confirmed.map(item => ({
       id: item.id, actor: item.actor, action: item.action, probability: item.probability, impact: item.impact, horizon: item.horizon, assets: item.assets,

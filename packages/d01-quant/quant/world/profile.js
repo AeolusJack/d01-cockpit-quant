@@ -76,7 +76,9 @@ export function buildStrategyProfile({ worldScore = null, dials = [], calibratio
   }
   const symbolBias = {}
   for (const scenario of listScenarios()) {
-    if (!scenario.confirmed) continue
+    // Settled scenarios (hit/miss/flat) are history for calibration/Brain; only
+    // still-open hypotheses tilt new entries' symbol bias.
+    if (!scenario.confirmed || scenario.outcome) continue
     const sign = scenario.impact === 'bullish' ? 1 : scenario.impact === 'bearish' ? -1 : 0
     if (!sign) continue
     for (const asset of scenario.assets ?? []) {

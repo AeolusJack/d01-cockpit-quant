@@ -38,7 +38,7 @@ import { stateDir } from './paths.js'
 import { kindOf as notifyKind, notify } from './notify.js'
 import { submitProposal, replayOrders } from './order-settlement.js'
 import { check as reconcileLive, closeRemotePositions } from './reconcile.js'
-import { captureTick, captureTrainingTick, configFingerprint } from './memory/capture.js'
+import { capturePaperShadowOrders, captureTick, captureTrainingTick, configFingerprint } from './memory/capture.js'
 import { gateFor, structuredCore } from './memory/core.js'
 import { currentWorldProfile, currentWorldScore, strategicScale } from './world/index.js'
 import { strategyProfileFromState } from './world/profile.js'
@@ -2589,11 +2589,14 @@ async function buildSnapshot({ tick = false } = {}) {
   // 1.0.114: live stopped ≠ training stopped. Capture shadow training decisions
   // too so 认知盲区/记忆随训练真实更新 (captureTick only covers the live primary).
   try {
-    if (dualCfg) {
-      const trainingSession = getSession('paper')
-      if (trainingSession.status === 'running') captureTrainingTick(lastSnapshot, trainingSession)
-    }
-  } catch { /* training capture must never break a tick */ }
+if (dualCfg) {
+const trainingSession = getSession('paper')
+if (trainingSession.status === 'running') captureTrainingTick(lastSnapshot, trainingSession)
+// 1.0.120: paper-shadow opens/closes → memory_events (time river orders/pnl).
+// Runs even after the session stopped so goal-stop closes and legacy runs backfill.
+capturePaperShadowOrders()
+}
+} catch { /* training capture must never break a tick */ }
   if (lastSnapshot.instruments?.length) {
     try { writeFileSync(join(stateDir(), 'last-snapshot.json'), JSON.stringify({ ...lastSnapshot, stale: false })) } catch { /* display cache must never break a tick */ }
   }

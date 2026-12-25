@@ -6071,11 +6071,13 @@ function TacticalPanel({ state, t, compact = false }) {
       h('span', { style: { minWidth: 90 } }, order.label ?? order.key ?? '—'),
       h('span', { style: { minWidth: 52 } }, order.action === 'close' ? '平仓' : '开仓'),
       h('span', { style: { minWidth: 80, textAlign: 'right', fontVariantNumeric: 'tabular-nums' } }, order.price ?? '—'),
-      h('span', { style: { marginLeft: 'auto', color: order.pnl > 0 ? UP : order.pnl < 0 ? DOWN : MUTED } }, order.pnl == null ? '未平' : fmtMoney(order.pnl))))
+      h('span', { style: { marginLeft: 'auto', color: order.pnl > 0 ? UP : order.pnl < 0 ? DOWN : MUTED } }, order.action === 'close' ? (order.pnl == null ? '—' : fmtMoney(order.pnl)) : '—')))
       return h('div', { style: { display: 'flex', flexDirection: 'column', gap: 10, position: 'relative' } },
         h('div', { style: { fontSize: 9.5, color: MUTED, lineHeight: 1.6 } },
-          '一条按时间流动的河：每个浮球是一天，大小=当天事件量，颜色=当天已实现盈亏。点浮球看当天开单、盈亏和决策，再点“看这一天轨迹”继续下钻。', h('span', { style: { marginLeft: 6, color: MUTED } }, `当前：${(river.environment ?? ev.environment ?? 'all') === 'live' ? '实盘' : (river.environment ?? ev.environment ?? 'all') === 'paper' ? '模拟' : '混合'}`),
+          '一条按时间流动的河：每个浮球是一天，大小=当天采集事件量，颜色=当天已实现净盈亏（扣手续费/资金费；未实现浮盈不计）。灰色/空白球=当天无采集事件（未运行或未采集），不代表完整 0 笔成交。训练盘 paper shadow 的开/平仓已补录；点浮球看当天开单、净盈亏和决策。', h('span', { style: { marginLeft: 6, color: MUTED } }, `当前：${(river.environment ?? ev.environment ?? 'all') === 'live' ? '实盘' : (river.environment ?? ev.environment ?? 'all') === 'paper' ? '模拟' : '混合'}`),
           days.length === 1 ? h('span', { style: { color: WARN, marginLeft: 6 } }, '目前只有 1 天记录（采集从本轮开始），运行越久河会越长。') : null),
+        (river.captureGaps ?? []).length ? h('div', { 'data-river-gaps': 'true', style: { fontSize: 8.8, color: WARN, lineHeight: 1.6 } },
+          `无采集事件的日期：${river.captureGaps.join('、')}。这些天没有可核实的事件记录，不要当作完整 0 笔成交；历史缺口（1.0.114 前训练盘决策未入库）不会被补造，今天无记录=训练/实盘均未运行或尚未采集。`) : null,
         h('div', { style: { width: '100%', overflowX: 'auto', background: 'var(--dsw-alias-bg-base)', borderRadius: 10, border: `1px solid ${LINE}` } },
           h('svg', { viewBox: `0 0 ${width} ${height}`, style: { width: '100%', minWidth: 620, display: 'block' } },
             h('defs', null,
@@ -6092,17 +6094,18 @@ function TacticalPanel({ state, t, compact = false }) {
               const y = centerY(index)
               const radius = 9 + Math.min(15, Math.sqrt(Number(day.events ?? 0) / maxEvents) * 16)
               const pnl = Number(day.pnl ?? 0)
-              const color = pnl > 0 ? UP : pnl < 0 ? DOWN : BRAND
+              const observed = day.observed !== false
+              const color = !observed ? MUTED : (pnl > 0 ? UP : pnl < 0 ? DOWN : BRAND)
               const active = ev.riverDay === day.day
               return h('g', {
                 key: day.day, style: { cursor: 'pointer' },
                 onClick: () => evPatch({ riverDay: active ? null : day.day }),
               },
-              h('circle', { cx: x, cy: y, r: radius + (active ? 5 : 0), fill: active ? color : 'var(--dsw-alias-bg-base)', stroke: color, strokeWidth: active ? 3 : 2, opacity: 0.95 }),
-              h('text', { x, y: y + 3.5, textAnchor: 'middle', fontSize: 8.5, fill: active ? '#fff' : color, fontWeight: 600 }, String(day.trades ?? 0)),
+              h('circle', { cx: x, cy: y, r: (observed ? radius : 8) + (active ? 5 : 0), fill: active ? color : 'var(--dsw-alias-bg-base)', stroke: color, strokeWidth: active ? 3 : 2, opacity: observed ? 0.95 : 0.45 }),
+              h('text', { x, y: y + 3.5, textAnchor: 'middle', fontSize: 8.5, fill: active ? '#fff' : color, fontWeight: 600 }, observed ? String(day.trades ?? 0) : '·'),
               h('text', { x, y: y - radius - 9, textAnchor: 'middle', fontSize: 8.5, fill: INK }, day.day.slice(5)),
-              h('text', { x, y: y + radius + 15, textAnchor: 'middle', fontSize: 8, fill: MUTED }, `${day.decisions} 决策${day.trades ? ` · ${day.trades} 笔` : ''}`),
-              h('title', null, `${day.day} · 决策 ${day.decisions} · 开仓 ${day.opens} · 平仓 ${day.trades} · 盈亏 ${day.pnl}`),
+              h('text', { x, y: y + radius + 15, textAnchor: 'middle', fontSize: 8, fill: observed ? MUTED : WARN }, observed ? `${day.decisions} 决策${day.trades ? ` · ${day.trades} 笔` : ''}` : '无采集'),
+              h('title', null, observed ? `${day.day} · 决策 ${day.decisions} · 开仓 ${day.opens} · 平仓 ${day.trades} · 净盈亏 ${day.pnl}` : `${day.day} · 无采集事件（未运行或未采集；不是完整 0 笔成交）`),
               )
             }),
           ),
@@ -6172,7 +6175,7 @@ function TacticalPanel({ state, t, compact = false }) {
               ? h('div', { style: { display: 'flex', flexDirection: 'column', gap: 0 } },
                 h('div', { style: { display: 'flex', gap: 8, fontSize: 8.5, color: MUTED, padding: '3px 0', borderBottom: `1px solid ${LINE}` } },
                   h('span', { style: { minWidth: 80 } }, '时间'), h('span', { style: { minWidth: 90 } }, '标的'), h('span', { style: { minWidth: 52 } }, '动作'),
-                  h('span', { style: { minWidth: 80, textAlign: 'right' } }, '价格'), h('span', { style: { marginLeft: 'auto' } }, '盈亏')),
+                  h('span', { style: { minWidth: 80, textAlign: 'right' } }, '价格'), h('span', { style: { marginLeft: 'auto' } }, '净盈亏(扣费)')),
                 orderRows)
               : h('div', { style: { fontSize: 9, color: MUTED } }, '这一天没有开平仓记录；上方“决策”里仍能看到当时看到了什么。'),
             (selected.decisionSamples ?? []).length
@@ -6390,7 +6393,7 @@ function TacticalPanel({ state, t, compact = false }) {
               onClick: () => {
                 setMeta({ busy: true, note: null })
                 void postJson('memory/meta', {}).then(data => {
-                  setMeta({ busy: false, note: `Meta Brain 提出 ${data.items?.length ?? 0} 条候选` })
+                  setMeta({ busy: false, note: `Meta Brain 提出 ${data.items?.length ?? 0} 条候选（待机械验证；提出≠晋级）` })
                   void loadEvolution({ keepNode: true })
                 }).catch(error => setMeta({ busy: false, note: String(error?.message ?? error) }))
               },
@@ -6414,6 +6417,8 @@ function TacticalPanel({ state, t, compact = false }) {
               : null,
           ),
           meta.note ? h('div', { style: { fontSize: 9, color: MUTED } }, meta.note) : null,
+          h('div', { 'data-exp-legend': 'true', style: { fontSize: 8.8, color: MUTED, lineHeight: 1.65, border: `1px dashed ${LINE}`, borderRadius: 7, padding: '6px 8px' } },
+            `读法：候选=刚由复盘/Meta Brain 提出、尚未机械验证的假设（当前 ${ev.experiences?.counts?.candidate ?? 0} 条），会自动转成已验证或已证伪，所以候选数会在 0↔N 波动，不代表“经验没了”；已证伪=机械正反检验发现反例（如“跳过某状态会更好”但反向期望并未更好），保留 7 天作失败记忆，不是系统故障；Meta Brain 审查只提出候选，不直接晋级，当前候选需等待自动机械验证（或手动 /memory/auto-evolve）。`),
           h(Section, { title: '失败记忆与亏损保护', hint: `失败教训 ${ev.failureLessons?.total ?? 0} 条 · 暂停标的 ${(ev.failureLessons?.guards?.activeSymbols ?? []).length} · 暂停方向 ${(ev.failureLessons?.guards?.activeSides ?? []).length}` },
             h('div', { style: { fontSize: 8.8, color: MUTED, lineHeight: 1.6 } }, '失败经验/复盘亏损簇/完整回合亏损标的会写入失败记忆；引擎每 tick 读取亏损保护，暂停已知亏损标的与 regime×方向（默认 4h，自动过期）。partial 减仓不算亏损教训。'),
             ((ev.failureLessons?.guards?.activeSymbols ?? []).length || (ev.failureLessons?.guards?.activeSides ?? []).length) ? h('div', { style: { fontSize: 9, color: WARN, lineHeight: 1.6 } }, [...(ev.failureLessons?.guards?.activeSymbols ?? []), ...(ev.failureLessons?.guards?.activeSides ?? [])].map(k => `${k}${ev.failureLessons.guards.symbols?.[k]?.reason ? '：' + ev.failureLessons.guards.symbols[k].reason : ev.failureLessons.guards.sides?.[k]?.reason ? '：' + ev.failureLessons.guards.sides[k].reason : ''}`).join(' · ')) : null,
@@ -6908,6 +6913,8 @@ function TacticalPanel({ state, t, compact = false }) {
         ),
         h('div', { style: { fontSize: 9.5, color: MUTED, lineHeight: 1.7 } },
           '判定只使用可验证的本地证据：事件量、复盘覆盖、独立实验、自动验证晋级的经验、认知覆盖、连续天数与审计卫生。每一级要求全部满足才晋级，单次盈利不会跳级。'),
+        h('div', { 'data-growth-note': 'true', style: { fontSize: 8.8, color: MUTED, lineHeight: 1.65, border: `1px dashed ${LINE}`, borderRadius: 7, padding: '6px 8px' } },
+          `读法：提出过的经验 ${growth.totals?.proposed ?? 0} 条（含已证伪）· 当前待验证候选 ${growth.totals?.candidates ?? 0} · 验证中 ${growth.totals?.validating ?? 0} · 已验证 ${growth.totals?.validated ?? 0}。“归纳者”按提出过的经验（含已证伪）计，不会因为假设被证伪而掉级；待验证候选是临时队列，刚由 Meta Brain/复盘提出时增加，自动验证会转成已验证或已证伪并让候选数回落（0↔N 波动正常）。下一级“检验者”要求已验证+验证中的经验≥1，当前 ${growth.totals?.validatingPlus ?? 0}；候选本身还不算“已验证”。已证伪假设保留 7 天作失败记忆。`),
         growth.next
           ? h('div', { style: { fontSize: 9.5, color: INK } }, `下一级：${growth.next.name} · 已满足 ${growth.nextProgress}%`)
           : h('div', { style: { fontSize: 9.5, color: UP } }, '已到最高级：保持长期、干净、可解释的自我修正。'),
@@ -7337,7 +7344,9 @@ function TacticalPanel({ state, t, compact = false }) {
         setDraft(empty)
       }
       const rows = items ?? []
-      return h(CollapseSection, { title: '世界剧本', hint: '自动分析、自动确认、自动打标；不需要的剧本直接删除即可' },
+      return h(CollapseSection, { title: '世界剧本', hint: '自动分析/确认/#标签；命中/未中/无效是人工结算标签（只有你点才写入，可改点修正；结算后退拨盘，留作校准/复盘）' },
+        h('div', { 'data-world-scenario-help': 'true', style: { fontSize: 8.8, color: MUTED, lineHeight: 1.65, border: `1px dashed ${LINE}`, borderRadius: 7, padding: '6px 8px', marginBottom: 6 } },
+          '作用：未结算的已确认剧本进入政策/人物拨盘、6–12 月政策展望与标的 bias（影响风险倍率/入场阈值/策略权重）；点“命中/未中/无效”后该剧本退出未结算拨盘，只保留为校准样本：Brier/命中率→可靠度（样本≥10 才真正影响自动画像）+ 世界 Brain 的复盘 lesson。“无效”(flat) 表示事件没发生/无法判定，不计入 Brier/命中率，也不进入拨盘。谁打标签：#标签由系统按类型/角色/方向/期限/标的/来源自动生成；命中/未中/无效只能人工点击（系统不会自动判定，也不会因此自动平仓或改单）。'),
         h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(150px,1fr))', gap: 5 } },
           field('角色', text('actor', '如 美联储 / 特朗普 / OPEC')),
           field('类型', h('select', { value: draft.kind, onChange: event => setDraft(prev => ({ ...prev, kind: event.target.value })), style: { fontSize: 9 } },
@@ -7368,6 +7377,7 @@ function TacticalPanel({ state, t, compact = false }) {
                 active: item.outcome?.result === result,
                 onClick: async () => { await postJson('world/scenarios/outcome', { id: item.id, result }); await onChange?.() },
               }, result === 'hit' ? '命中' : result === 'miss' ? '未中' : '无效')) : null,
+              h('span', { style: { fontSize: 7.8, color: item.outcome?.result ? UP : MUTED } }, item.outcome?.result ? `已结算：${item.outcome.result === 'hit' ? '命中' : item.outcome.result === 'miss' ? '未中' : '无效'}（可改点其它标签）` : '未结算'),
               h(Chip, { onClick: async () => { await postJson('world/scenarios/delete', { id: item.id }); await onChange?.() } }, '删除')),
             h('div', { style: { display: 'flex', gap: 4, flexWrap: 'wrap', marginTop: 3 } },
               (item.tags ?? []).slice(0, 7).map(tag => h('span', { key: tag, style: { fontSize: 7.5, color: MUTED, border: `1px solid ${LINE}`, borderRadius: 6, padding: '0 4px' } }, `#${tag}`))),

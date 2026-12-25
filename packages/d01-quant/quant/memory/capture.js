@@ -14,6 +14,8 @@
  * grade (complete / partial / unavailable / not_applicable).
  */
 import { createHash } from 'node:crypto'
+import { existsSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { loadConfig, publicConfig } from '../config.js'
 import { recentEvents } from '../execution.js'
 import { getSession } from '../session.js'
@@ -950,6 +952,64 @@ export function captureTrainingTick(snapshot, trainingSession = null) {
     lastCaptureAt = nowMs
     lastError = null
     return { captured: inserted, snapshotCaptured: true, snapshotSample: sample.reason, runId: trainingSession.runId }
+  }, { captured: 0 })
+}
+
+/**
+ * 1.0.120: paper-shadow executions were never written to memory_events.
+ * captureExecution() only reads the primary execution.json via snapshot.session;
+ * the training shadow writes execution-paper.json. The time river therefore had
+ * decisions/snapshots for training days but ZERO opens/trades/pnl and its order
+ * list showed only live orders (often action:'' → "未平"). Capture every
+ * open/close from execution-paper.json, map it to the paper session run that
+ * was active at that timestamp, dedupe against legacy events, and store the
+ * after-fee net PnL (`pnlNet`) so river PnL matches the training ledger's net.
+ * Safe to call every tick: deterministic event ids + existence checks.
+ */
+export function capturePaperShadowOrders() {
+  return guard(() => {
+    const dir = stateDir()
+    const sessionFile = join(dir, 'session-paper.json')
+    const logFile = join(dir, 'execution-paper.json')
+    if (!existsSync(sessionFile) || !existsSync(logFile)) return { captured: 0 }
+    let session; let log
+    try { session = JSON.parse(readFileSync(sessionFile, 'utf8')) } catch { return { captured: 0 } }
+    try { log = JSON.parse(readFileSync(logFile, 'utf8')) } catch { return { captured: 0 } }
+    const entries = Array.isArray(log?.events) ? log.events : []
+    const runs = [...(session.history || []), { runId: session.runId, startedAt: session.startedAt, stoppedAt: session.stoppedAt }]
+      .filter(r => r && r.runId && Number(r.startedAt) > 0)
+      .map(r => ({ runId: r.runId, startedAt: Number(r.startedAt), stoppedAt: Number(r.stoppedAt || Date.now()) }))
+      .sort((a, b) => a.startedAt - b.startedAt)
+    const db = memoryDb()
+    let inserted = 0
+    for (const entry of entries) {
+      if (!entry || entry.kind !== 'trade' || !['open', 'close'].includes(entry.action)) continue
+      const at = Number(entry.ts ?? 0)
+      if (!(at > 0)) continue
+      let run = null
+      // A goal-stop flatten closes milliseconds after stoppedAt; allow 5min.
+      for (const r of runs) if (at >= r.startedAt - 1000 && at <= r.stoppedAt + 5 * 60000) run = r
+      if (!run) continue
+      const eventId = `exec:paper:${entry.id}`
+      if (db.prepare('SELECT 1 FROM memory_events WHERE event_id = ?').get(eventId)) continue
+      // Legacy 12-21 paper opens were captured as live-style events; don't duplicate.
+      const dup = db.prepare("SELECT 1 FROM memory_events WHERE type='execution.order' AND environment='paper' AND instrument=? AND occurred_at BETWEEN ? AND ? AND json_extract(payload,'$.action')=?").get(entry.key, at - 2000, at + 2000, entry.action)
+      if (dup) continue
+      const gross = Number(entry.pnl)
+      const fee = Number(entry.fee ?? 0) || 0
+      const funding = Number(entry.funding ?? 0) || 0
+      const pnlNet = entry.action === 'close' && Number.isFinite(gross) ? Number((gross - fee - funding).toFixed(6)) : null
+      try {
+        const res = insertEvent(db, {
+          eventId, type: 'execution.order', runId: run.runId, traceId: run.runId, environment: 'paper',
+          occurredAt: at, observedAt: Date.now(), parentIds: [],
+          payload: { ...entry, environment: 'paper', track: 'paper-shadow', account: 'paper', pnlNet, grossPnl: Number.isFinite(gross) ? gross : null, fee, funding },
+          instrument: entry.key ?? null, status: entry.status ?? 'filled', availability: 'complete', source: 'paper-shadow',
+        })
+        if (res?.inserted) inserted += 1
+      } catch { /* one bad order must not stop the rest */ }
+    }
+    return { captured: inserted }
   }, { captured: 0 })
 }
 

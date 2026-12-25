@@ -137,7 +137,29 @@ export function river(db, { from, to, environment = 'all' } = {}) {
       day: row.day, events: row.n, decisions: 0, opens: 0, trades: 0, wins: 0, losses: 0,
       pnl: 0, fees: 0, equityStart: null, equity: null, runs: new Set(), instruments: new Set(),
       actions: {}, orders: [], decisionSamples: [],
+      observed: row.n > 0,
     })
+  }
+  // 1.0.120: keep the river continuous. Days without any captured event used to
+  // vanish (12-22/23/25 disappeared, making "today" look missing). Add zero
+  // buckets for every local calendar day in [from,to] and mark them observed:false
+  // so the UI can say "无采集事件" instead of pretending they were complete 0 days.
+  {
+    const cursor = new Date(start)
+    cursor.setHours(0, 0, 0, 0)
+    const last = new Date(end)
+    last.setHours(0, 0, 0, 0)
+    for (let t = cursor.getTime(); t <= last.getTime();) {
+      const key = dayKey(t)
+      if (!days.has(key)) days.set(key, {
+        day: key, events: 0, decisions: 0, opens: 0, trades: 0, wins: 0, losses: 0,
+        pnl: 0, fees: 0, equityStart: null, equity: null, runs: new Set(), instruments: new Set(),
+        actions: {}, orders: [], decisionSamples: [], observed: false,
+      })
+      const d = new Date(t)
+      d.setDate(d.getDate() + 1)
+      t = d.getTime()
+    }
   }
   const events = listEvents(db, {
     from: start,
@@ -154,6 +176,7 @@ export function river(db, { from, to, environment = 'all' } = {}) {
       day, events: 0, decisions: 0, opens: 0, trades: 0, wins: 0, losses: 0,
       pnl: 0, fees: 0, equityStart: null, equity: null, runs: new Set(), instruments: new Set(),
       actions: {}, orders: [], decisionSamples: [],
+      observed: true,
     }
     if (event.runId) bucket.runs.add(event.runId)
     const p = event.payload ?? {}
@@ -167,13 +190,32 @@ export function river(db, { from, to, environment = 'all' } = {}) {
       }
     }
     if (event.type === 'execution.order') {
-      if (p.action === 'close') {
+      // Many legacy memory_events are order *intents* (kind:'order', action:null,
+      // reason entry/target/stop/risk-derisk/flip). They are NOT fills and must
+      // not inflate opens/trades/PnL (old river counted them as opens → e.g.
+      // 12-19 "2060 opens" while real trade opens were dozens). Only actual
+      // trade events (kind:'trade' or explicit open/close with pnl/exit) count.
+      const rawAction = String(p.action ?? '').toLowerCase()
+      const isTrade = p.kind === 'trade' || rawAction === 'open' || rawAction === 'close' || p.exit != null || p.pnl != null
+      if (!isTrade) continue
+      // 1.0.120: action used to be read strictly from p.action; legacy orders
+      // carried action:'' (usually "entry"), so they showed as open + "未平".
+      // Derive open/close from action, exit/pnl and reason; use after-fee net
+      // PnL so river realized PnL matches autotrain's realized (pnl - fee -
+      // funding). grossPnl/fee/funding are kept for audit.
+      const isClose = rawAction === 'close' || (rawAction !== 'open' && (p.pnl != null || p.exit != null || /close|stop|profit|loss|target|trail|session-stop|risk-|de-risk|lock/.test(String(p.reason ?? ''))))
+      const gross = Number(p.pnl)
+      const fee = Number(p.fee ?? p.fees?.commission ?? 0) || 0
+      const funding = Number(p.funding ?? 0) || 0
+      const netPnl = isClose
+        ? (p.pnlNet != null && Number.isFinite(Number(p.pnlNet)) ? Number(p.pnlNet) : (Number.isFinite(gross) ? Number((gross - fee - funding).toFixed(6)) : 0))
+        : null
+      if (isClose) {
         bucket.trades += 1
-        const pnl = Number(p.pnl) || 0
-        bucket.pnl += pnl
-        if (pnl > 0) bucket.wins += 1
-        else if (pnl < 0) bucket.losses += 1
-        bucket.fees += Number(p.fees ?? 0) || 0
+        bucket.pnl += netPnl ?? 0
+        if ((netPnl ?? 0) > 0) bucket.wins += 1
+        else if ((netPnl ?? 0) < 0) bucket.losses += 1
+        bucket.fees += fee + funding
       } else {
         bucket.opens += 1
       }
@@ -181,7 +223,9 @@ export function river(db, { from, to, environment = 'all' } = {}) {
       if (bucket.orders.length < 120) {
         bucket.orders.push({
           at: event.occurredAt, eventId: event.eventId, key: p.key ?? event.instrument, label: p.label ?? null,
-          action: p.action ?? '', side: p.side ?? '', price: p.price ?? null, pnl: p.pnl ?? null,
+          action: isClose ? 'close' : 'open', side: p.side ?? '', price: p.price ?? null,
+          pnl: isClose ? netPnl : null, grossPnl: isClose && Number.isFinite(gross) ? gross : null,
+          fee: isClose ? fee + funding : null,
           reason: p.reason ?? null, runId: event.runId ?? null,
         })
       }
@@ -236,10 +280,14 @@ export function river(db, { from, to, environment = 'all' } = {}) {
       winRate: bucket.trades ? Number(((bucket.wins / bucket.trades) * 100).toFixed(1)) : null,
       pnl: Math.round(bucket.pnl * 100) / 100,
       equityPct: bucket.equityStart && bucket.equity != null ? Number((((bucket.equity - bucket.equityStart) / bucket.equityStart) * 100).toFixed(2)) : null,
-      summary: `${bucket.decisions} 决策 · ${bucket.opens} 开仓 · ${bucket.trades} 平仓${bucket.trades ? ` · 盈亏 ${Math.round(bucket.pnl * 100) / 100}` : ''}`,
+      summary: !bucket.observed ? '当日无采集事件（未运行或未采集；不代表完整 0 笔成交）' : `${bucket.decisions} 决策 · ${bucket.opens} 开仓 · ${bucket.trades} 平仓${bucket.trades ? ` · 净盈亏 ${Math.round(bucket.pnl * 100) / 100}` : ''}`,
     })),
     runs: [...runs.values()].sort((a, b) => b.start - a.start),
     total: events.length,
+    pnlBasis: 'net_after_fees',
+    note: '盈亏=已实现净盈亏（平仓 gross pnl - fee - funding；未实现浮盈不计）；训练盘 paper shadow 的成交已从 execution-paper 补录。无采集事件的日期保留为 0 并标 observed:false。',
+    captureGaps: ordered.filter(bucket => bucket.observed === false).map(bucket => bucket.day),
+    today: dayKey(end),
   }
 
 }
