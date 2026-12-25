@@ -39,6 +39,7 @@ import { kindOf as notifyKind, notify } from './notify.js'
 import { submitProposal, replayOrders } from './order-settlement.js'
 import { check as reconcileLive, closeRemotePositions } from './reconcile.js'
 import { capturePaperShadowOrders, captureTick, captureTrainingTick, configFingerprint } from './memory/capture.js'
+import { buildAssetPriority } from './asset-priority.js'
 import { gateFor, structuredCore } from './memory/core.js'
 import { currentWorldProfile, currentWorldScore, strategicScale } from './world/index.js'
 import { strategyProfileFromState } from './world/profile.js'
@@ -612,6 +613,7 @@ const opportunityLogged = new Set()
 // /snapshot 以 tick=false 重建视图时不会重新跑核心闸门；保留最近一次结果，
 // 否则页面每次轮询都会把 core 显示成 null。
 let lastCoreSummary = null
+let lastAssetPriority = null
 let lastCoreBuildAt = 0
 let reconcileState = { ok: true, checkedAt: 0 }
 
@@ -960,6 +962,9 @@ export async function runPaperShadowTick({ instruments = [], config = loadConfig
   sizing.balance = { ...(config.balance ?? {}) }
   sizing.exposureMultByKey = {}
   const shadowBlocks = new Set()
+  const assetPriority = buildAssetPriority(instruments, { now: Date.now() })
+  lastAssetPriority = { at: assetPriority.at, top: assetPriority.top, counts: assetPriority.counts, note: assetPriority.note }
+  for (const [key, row] of Object.entries(assetPriority.byKey)) if (row.blockOpen) shadowBlocks.add(key)
   try { const lg = activeLossGuards(); for (const k of lg.symbols) shadowBlocks.add(k); for (const u of updates) if (u.direction && lg.sides.has(`${u.regime ?? 'unknown'}|${u.direction}`)) shadowBlocks.add(u.key) } catch { /* best effort */ }
   const shadowBalance = evaluateBalance({
     updates, openPositions: Object.values(state.positions ?? {}),
@@ -992,6 +997,9 @@ export async function runPaperShadowTick({ instruments = [], config = loadConfig
   const portfolio = portfolioRisk({ ...paper.markedBook(state, marks), config: { ...config, risk: { ...(config.risk ?? {}), maxPositions: sizing.maxPositions } } })
   sizing.riskPerTrade = Number((sizing.riskPerTrade * worldScale * trainingScale * sessionRisk * sniperScale * portfolio.scale).toFixed(6))
   for (const [key, value] of Object.entries(profile?.symbolBias ?? {})) sizing.bias[key] = Number(((sizing.bias[key] ?? 1) * value).toFixed(6))
+  for (const [key, row] of Object.entries(assetPriority.byKey)) {
+    if (row.allocation !== 1) sizing.bias[key] = Number(((sizing.bias[key] ?? 1) * row.allocation).toFixed(6))
+  }
   if (yxPrimaryActive) {
     for (const item of instruments) {
       if (item.signal.engine !== 'yuanxi' || !item.yuanxi?.valid || item.yuanxi.direction === 'flat') continue
@@ -1011,6 +1019,7 @@ export async function runPaperShadowTick({ instruments = [], config = loadConfig
     ? controlEntryThreshold(control, classicEntryThreshold)
     : (yxPrimaryActive ? 0.24 : classicEntryThreshold)
   const beforeKeys = new Set(Object.keys(state.positions ?? {}))
+  updates.sort((a, b) => (Number(shadowBalance.perSymbol?.[b.key]?.score ?? 0) + (assetPriority.byKey[b.key]?.score ?? 50) * 0.01) - (Number(shadowBalance.perSymbol?.[a.key]?.score ?? 0) + (assetPriority.byKey[a.key]?.score ?? 50) * 0.01))
   const blockAll = worldBlock || portfolio.block
   const result = paper.step(state, updates, {
     threshold: entryThreshold, fees: config.fees,
@@ -1613,8 +1622,13 @@ async function buildSnapshot({ tick = false } = {}) {
       if (row.block) balanceBlocks.add(update.key)
       row.applied = { convictionDelta: row.convictionDelta, sizeMult: row.sizeMult, blocked: row.block }
     }
-    // Prefer the best weighted probability (conviction × market weight × hedge bonus).
-    updates.sort((a, b) => Number(balance.perSymbol?.[b.key]?.score ?? 0) - Number(balance.perSymbol?.[a.key]?.score ?? 0))
+    // 1.0.122 asset priority: liquidity/maturity/volatility/major/history, combined
+    // with the balance score so reliable names fill limited slots first.
+    const assetPriority = buildAssetPriority(instruments, { now: Date.now() })
+    lastAssetPriority = { at: assetPriority.at, top: assetPriority.top, counts: assetPriority.counts, note: assetPriority.note }
+    const assetBlocks = new Set()
+    for (const [key, row] of Object.entries(assetPriority.byKey)) if (row.blockOpen) assetBlocks.add(key)
+    updates.sort((a, b) => Number(balance.perSymbol?.[b.key]?.score ?? 0) - Number(balance.perSymbol?.[a.key]?.score ?? 0) + ((assetPriority.byKey[b.key]?.score ?? 50) - (assetPriority.byKey[a.key]?.score ?? 50)) * 0.01)
 
     // Structured core: audited evidence can block new entries or halve risk.
     // It never closes a position and never changes exits — only entries/budget.
@@ -1667,6 +1681,9 @@ async function buildSnapshot({ tick = false } = {}) {
     const portfolio = portfolioRisk({ ...paper.markedBook(state, marks), config: { ...config, risk: { ...(config.risk ?? {}), maxPositions: sizing.maxPositions } } })
     sizing.riskPerTrade = Number((sizing.riskPerTrade * worldScale * trainingScale * sessionRisk * sniperScale * portfolio.scale).toFixed(6))
     for (const [key, value] of Object.entries(profile?.symbolBias ?? {})) sizing.bias[key] = Number(((sizing.bias[key] ?? 1) * value).toFixed(6))
+    for (const [key, row] of Object.entries(assetPriority.byKey)) {
+      if (row.allocation !== 1) sizing.bias[key] = Number(((sizing.bias[key] ?? 1) * row.allocation).toFixed(6))
+    }
     // YUANSHI relative size → risk-budget discount. Absolute notional is still
     // computed by the platform risk kernel from equity, stop distance, leverage,
     // concentration and correlation caps; the model cannot exceed those caps.
@@ -1750,7 +1767,7 @@ async function buildSnapshot({ tick = false } = {}) {
     }
     const proposals = armed ? [] : null
     const blockAll = !validRun() || worldBlock || portfolio.block || recovery.blocked || (armed && reconcileState.ok !== true)
-    let blockOpenForStep = coreGate.blockOpen === true ? true : new Set([...(coreGate.blockOpen ?? []), ...playbookBlocks, ...balanceBlocks])
+    let blockOpenForStep = coreGate.blockOpen === true ? true : new Set([...(coreGate.blockOpen ?? []), ...playbookBlocks, ...balanceBlocks, ...assetBlocks])
     // 1.0.108: loss guards learned from full round trips (both tracks) block
     // known losing symbols and one-sided regime/side buckets for a few hours.
     try {
@@ -2543,6 +2560,7 @@ async function buildSnapshot({ tick = false } = {}) {
     balance,
     trendAlign: trendAlign ? { ...trendAlign, byKey: undefined } : null,
     core: coreSummary ?? lastCoreSummary,
+    assetPriority: lastAssetPriority,
     decision: summarizeDecision({
       instruments,
       summary,

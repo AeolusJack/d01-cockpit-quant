@@ -95,10 +95,14 @@ function activeTrack({ key, primary, source, ledger, account, marks, now, shared
   const progress = progressOf(session, summary.equity, { positionsCount, inheritedPositions, now })
   const view = sessionView(session, { positionsCount, inheritedPositions, now })
   const running = session.status === 'running'
+  const baseline = Number(session.baselineEquity ?? summary.equity ?? 0)
+  const runPnl = Number.isFinite(Number(summary.equity)) && Number.isFinite(baseline) ? Number((Number(summary.equity) - baseline).toFixed(4)) : null
   return {
     key, active: true, running, primary: Boolean(primary), source, ledger,
     session: view, progress, stats: summary,
-    equity: summary.equity, pnl: summary.pnl ?? null,
+    // 1.0.122: pnl = CURRENT RUN pnl (equity - this run's baseline), not lifetime.
+    // Restarting training shows 本轮盈亏 from 0; lifetime stays in stats/lifetimePnl.
+    equity: summary.equity, pnl: runPnl, lifetimePnl: summary.pnl ?? null, baselineEquity: baseline,
     opens: session.opens ?? 0, trades: session.trades ?? 0, closedTrades: session.trades ?? 0,
     positionsCount,
     inheritedPositions, runPositionsCount: Math.max(0, positionsCount - inheritedPositions),

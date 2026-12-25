@@ -8139,7 +8139,9 @@ function TacticalPanel({ state, t, compact = false }) {
           h('span', { style: { color: DOWN, fontWeight: 650 } }, `做空 ${short.length}`),
           h('span', null, `观望 ${flat.length}`),
           h('span', { 'data-training-candidate-tick': 'true', style: { color: tickAt ? MUTED : WARN } }, `上次训练盘 tick：${timeText(tickAt)}`),
-          h('span', { style: { color: MUTED } }, `盘面快照：${timeText(snapAt)}`)),
+          h('span', { style: { color: MUTED } }, `盘面快照：${timeText(snapAt)}`),
+          snap.assetPriority?.top?.length ? h('div', { 'data-asset-priority-note': 'true', style: { flexBasis: '100%', color: MUTED, lineHeight: 1.65 } },
+            `开仓优先级（高→低）：${snap.assetPriority.top.slice(0, 6).map(x => `${x.key} ${x.score}(${x.tier})`).join(' > ')}。${snap.assetPriority.note ?? ''}`) : null),
         !items.length
           ? h('div', { 'data-training-no-candidates': 'true', style: { fontSize: 9.3, color: WARN, lineHeight: 1.65, padding: '5px 7px', borderRadius: 7, border: `1px dashed ${LINE}` } },
               '尚未收到盘面快照，训练盘无法产生候选、也不会开仓。请确认模型/推理 loop 已启动；训练盘 tick 正常后这里会实时显示做多/做空候选与观望数量。')
@@ -8470,7 +8472,8 @@ function TacticalPanel({ state, t, compact = false }) {
         const pr = track.progress && typeof track.progress === 'object' ? track.progress : {}
         const st = track.stats && typeof track.stats === 'object' ? track.stats : {}
         const equity = track.equity ?? st.equity ?? null
-        const pnl = track.pnl ?? (equity != null && s.baselineEquity != null ? equity - s.baselineEquity : (st.pnl ?? null))
+        const runPnl = equity != null && s.baselineEquity != null ? equity - s.baselineEquity : null
+        const pnl = runPnl ?? track.pnl ?? (st.pnl ?? null)
         const pnlPct = (pnl != null && s.baselineEquity) ? (pnl / s.baselineEquity) * 100 : (st.pnlPct ?? null)
         const trades = track.trades ?? track.closedTrades ?? pr.trades ?? s.trades ?? 0
         const opens = track.opens ?? pr.opens ?? s.opens ?? 0
@@ -8496,7 +8499,7 @@ function TacticalPanel({ state, t, compact = false }) {
               h('span', { style: { fontSize: 8.5, color: MUTED } }, t(k)),
               h('span', { title: String(v), style: { fontSize: 10.5, fontWeight: 600, color: c, whiteSpace: 'nowrap', overflow: 'hidden', textOverflow: 'ellipsis' } }, v)))),
           h('div', { style: { display: 'flex', gap: 6, alignItems: 'center', flexWrap: 'wrap', fontSize: 9.5, color: MUTED, lineHeight: 1.5, wordBreak: 'break-word' } },
-            h('span', null, `${t('dual.sources')}: ${dualStr(track.ledger ?? '—')}${track.session?.runId ? ` · ${dualStr(track.session.runId)}` : ''}${track.goals?.hours ? ` · ${track.goals.hours}h` : ''}${track.maxTrades != null ? ` · max ${fmtCount(track.maxTrades)}` : ''}${track.note ? ` · ${dualStr(track.note)}` : ''}`)))
+            h('span', null, `${t('dual.sources')}: ${dualStr(track.ledger ?? '—')}${track.session?.runId ? ` · ${dualStr(track.session.runId)}` : ''}${track.goals?.hours ? ` · ${track.goals.hours}h` : ''}${track.maxTrades != null ? ` · max ${fmtCount(track.maxTrades)}` : ''}${track.note ? ` · ${dualStr(track.note)}` : ''}${trainingScope && st.pnl != null && pnl != null && Math.abs(Number(st.pnl) - Number(pnl)) > 0.01 ? ` · 历史轮次累计 ${fmtMoney(st.pnl)}U（不计入本轮）` : ''}`)))
       }
       return h('div', { 'data-session-scope': scopeKey, 'data-dual-sessions': 'true', 'data-dual-state': stateKey, 'data-dual-enabled': isRunning ? 'true' : 'false', 'data-training-session-card': trainingScope ? 'true' : undefined },
         h(Section, { title: trainingScope ? '训练盘会话（自动训练专属）' : '实盘会话', right: h('div', { style: { display: 'flex', alignItems: 'center', gap: 8, flexWrap: 'wrap' } },

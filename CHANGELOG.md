@@ -1,3 +1,9 @@
+# 1.0.122
+
+- **重启训练后“本轮盈亏”修复**：root cause 是 dual buildDualView 的 `pnl = summary.pnl`（账本累计，equity−500=+45.13），UI 会话卡“本轮盈亏”优先读 track.pnl → 重启后仍显示上一轮 +45.13/+8.3%（实际本轮 +1.14/+0.21%）。现 `pnl = equity − session.baselineEquity`（当前 run），新增 lifetimePnl/累计；UI 优先 baseline 计算的 runPnl，历史累计单列为“历史轮次累计…（不计入本轮）”；trades/opens 用本 run（0/3），journalOffset=13 本轮 realized 从0。
+- **开仓优先级/高风险仓位控制**：新增 asset-priority.js：score=流动性32%（24h成交额，市值代理）+上市天数13%+波动稳定性20%（1−ATR%/10）+主流20%+历史胜率/期望15%（memory_core，样本≥3）−meme 35分；tier core 1.0x / liquid 0.8x / mid 0.5x / high 0.22x / extreme 0（量<3M、上市<45天、ATR≥10% 或低量 meme<10M → blockOpen）；仓位乘数乘 sizing.bias（经典+元始模型共享）；updates 排序=balance.score+priority.score×0.01，高优先级先占有限仓位/市场配额；extreme 合入 live blockOpenForStep / shadow shadowBlocks；仍受核心闸门/亏损保护/敞口限制；snapshot 暴露 assetPriority，自动训练候选区新增优先级说明。
+- 新增 tests/restart-priority-122.test.mjs 3 项；全量 JS **819 / 818 pass / 1 skip / 0 fail**。
+
 # 1.0.121
 
 - **世界剧本自动结算 + 历史对比预测**：新增 createdAt/baseline；autoSettleScenarios 按期限窗口（1–3月 24h / 6–12月 7d / 1年以上 30d）比较创建时→当前价格，自动判 命中/未中/无效（by:auto, price_followthrough；bullish 涨≥阈值=hit、跌≥阈值=miss、中间=flat；bearish 反向；neutral=flat 不计 Brier）；人工仍可覆盖。listScenarios 附 prediction：历史命中率/样本/assetDirection/expectedMoves；样本<5 明确写不足。触发：world 页刷新、记忆后台循环、自动结算按钮、POST /world/scenarios/auto-evaluate。
