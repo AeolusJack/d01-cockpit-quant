@@ -29,7 +29,7 @@ export async function startOneEvolve({ stateRoot, enabled = true } = {}) {
   if (pidAlive(st.pid) && st.pid !== process.pid) return { ok: true, already_running: true, pid: st.pid, state: st.state ?? 'running' }
   try { if (existsSync(paths.stop)) unlinkSync(paths.stop) } catch { /* ignore */ }
   const child = spawnWorker(root)
-  return { ok: true, pid: child.pid ?? null, started: true, already_running: false }
+  return { ok: true, pid: child.pid ?? null, started: true, already_running: false, note: '持续进化已启动；下一轮训练沿用已排定的每日窗口（重启不会重置为立即训练）' }
 }
 
 export async function stopOneEvolve({ stateRoot } = {}) {
@@ -37,6 +37,13 @@ export async function stopOneEvolve({ stateRoot } = {}) {
   const paths = onePaths(root)
   ensureOneInit(paths)
   const st = readJsonSafe(paths.status, {}) || {}
+  // 1.0.125: pause must be persistent. Without flipping config.enabled=false,
+  // /yuanxi/one/status (autoStart) respawns the worker within seconds, so the
+  // pause button appeared to do nothing. Mark paused first, then stop worker.
+  try {
+    const config = loadOneConfig(paths)
+    if (config.enabled !== false) writeJsonAtomic(paths.config, { ...config, enabled: false, pausedAt: new Date().toISOString() })
+  } catch { /* ignore */ }
   try { writeFileSync(paths.stop, `${new Date().toISOString()}\n`) } catch { /* ignore */ }
   const deadline = Date.now() + 3500
   while (Date.now() < deadline && pidAlive(st.pid)) await sleep(120)
@@ -45,8 +52,8 @@ export async function stopOneEvolve({ stateRoot } = {}) {
     forced = true
     try { spawnSync('taskkill', ['/PID', String(st.pid), '/T', '/F'], { stdio: 'ignore', windowsHide: true, timeout: 5000 }) } catch { /* ignore */ }
   }
-  updateState(paths, { state: 'stopped', training: 'idle', pid: null, stoppedAt: new Date().toISOString() })
-  return { ok: true, stopped: pidAlive(st.pid) === false, forced, pid: st.pid ?? null }
+  updateState(paths, { state: 'disabled', training: 'idle', pid: null, stoppedAt: new Date().toISOString(), stopReason: 'paused-by-user' })
+  return { ok: true, stopped: pidAlive(st.pid) === false, forced, pid: st.pid ?? null, paused: true, note: '持续进化已暂停（不会自动重启）；原定训练时间保留，下次点击启动不会立即重训' }
 }
 function updateState(paths, patch) { const cur = readJsonSafe(paths.status, {}) || {}; return writeJsonAtomic(paths.status, { ...cur, ...patch, updatedAt: new Date().toISOString() }) }
 
@@ -81,7 +88,7 @@ export async function configureOne({ stateRoot, patch = {} } = {}) {
     const st = readJsonSafe(paths.status, {}) || {}
     if (!pidAlive(st.pid)) await startOneEvolve({ stateRoot: root })
   }
-  return { ok: true, config: next }
+  return { ok: true, config: next, note: next.enabled === false ? '持续进化已暂停（不会自动重启）' : '配置已保存' }
 }
 
 export async function rollbackOneActive({ stateRoot } = {}) {

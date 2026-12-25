@@ -16,7 +16,7 @@
 import { spawn } from 'node:child_process'
 import { existsSync, readFileSync, writeFileSync, appendFileSync, copyFileSync, mkdirSync, unlinkSync, statSync } from 'node:fs'
 import { join } from 'node:path'
-import { onePaths, ensureOneInit, loadOneConfig, readJsonSafe, writeJsonAtomic, collectAndStore, pidAlive, readEvolution, ONE_VERSION, oneHoldoutDates } from './one-core.mjs'
+import { onePaths, ensureOneInit, loadOneConfig, readJsonSafe, writeJsonAtomic, collectAndStore, pidAlive, readEvolution, ONE_VERSION, oneHoldoutDates, preservedNextTrainAt } from './one-core.mjs'
 import { startLiveMacro, stopLiveMacro } from './yuanshi-macro-train.mjs'
 import { gateCandidate, explorationPlan } from './one-gate.mjs'
 import { ONE_POOL, oneChallengerAssessment, oneShouldTrial, onePickChallenger } from '../packages/d01-quant/quant/world/challenger-ladder.js'
@@ -311,10 +311,17 @@ async function main() {
   try { if (existsSync(paths.stop)) unlinkSync(paths.stop) } catch { /* ignore */ }
   writeJsonAtomic(paths.lock, { pid: process.pid, at: new Date().toISOString() })
   const startedAt = new Date().toISOString()
-  updateStatus({ pid: process.pid, state: 'running', startedAt, training: 'idle', lastError: null, nextTrainAt: new Date(Date.now() + Math.max(10, Number(config.firstTrainDelaySec || 90)) * 1000).toISOString() })
+  // 1.0.125: preserve the scheduled daily training window across restarts.
+  // Before, every worker start set nextTrainAt = now + firstTrainDelaySec (90s),
+  // so any pause/crash/restart silently turned the intended 1-day cadence into
+  // an immediate retrain. Only a truly first/missed schedule uses firstTrainDelay.
+  const priorStatus = readJsonSafe(paths.status, {}) || {}
+  const scheduled = preservedNextTrainAt({ priorNextAt: priorStatus.nextTrainAt, priorLastTrainAt: priorStatus.lastTrainAt, trainEveryMin: config.trainEveryMin, firstTrainDelaySec: config.firstTrainDelaySec, now: Date.now() })
+  const scheduledNext = scheduled.nextAt
+  updateStatus({ pid: process.pid, state: 'running', startedAt, training: 'idle', lastError: null, nextTrainAt: new Date(scheduledNext).toISOString(), trainEveryMin: Number(config.trainEveryMin ?? 30), schedulePreserved: scheduled.preserved, scheduleSource: scheduled.source })
   log(`ONE worker started pid=${process.pid} stateRoot=${stateRoot} collect=${config.collectMs}ms trainEvery=${config.trainEveryMin}min autoPromote=${config.autoPromote} autoDeploy=${config.autoDeploy}`)
   let nextCollectAt = 0
-  let nextTrainAt = Date.now() + Math.max(10, Number(config.firstTrainDelaySec || 90)) * 1000
+  let nextTrainAt = scheduledNext
   const onStop = () => { stopping = true }
   process.on('SIGINT', onStop); process.on('SIGTERM', onStop)
   while (!stopping) {
@@ -331,7 +338,9 @@ async function main() {
         if (config.enabled !== false) {
           try { await trainCycle({ config }) } catch (e) { updateStatus({ training: 'idle', lastError: `train: ${String(e?.message ?? e).slice(0, 200)}`, lastTrainAt: new Date().toISOString(), nextTrainAt: new Date(Date.now() + Math.max(1, Number(config.trainEveryMin || 30)) * 60_000).toISOString() }) }
         }
-        nextTrainAt = Date.now() + Math.max(1, Number(config.trainEveryMin || 30)) * 60_000
+        const latest = readJsonSafe(paths.status, {}) || {}
+        const nextFromStatus = Date.parse(latest.nextTrainAt || '') || 0
+        nextTrainAt = nextFromStatus > Date.now() ? nextFromStatus : Date.now() + Math.max(1, Number(latest.trainEveryMin ?? config.trainEveryMin ?? 30)) * 60_000
       } else {
         const cur = readJsonSafe(paths.status, {}) || {}
         if (cur.state !== 'running' || cur.pid !== process.pid) updateStatus({ pid: process.pid, state: 'running', training: 'idle' })

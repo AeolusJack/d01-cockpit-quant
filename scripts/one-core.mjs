@@ -277,4 +277,19 @@ export function oneStatusView(stateRoot) {
   }
 }
 
+/**
+ * 1.0.125: next scheduled training time that survives worker restarts/pause.
+ * Keep a future stored nextTrainAt or lastTrainAt + trainEveryMin; only use
+ * firstTrainDelaySec for a first-ever run or when the schedule is already past.
+ */
+export function preservedNextTrainAt({ priorNextAt = null, priorLastTrainAt = null, trainEveryMin = 1440, firstTrainDelaySec = 90, now = Date.now() } = {}) {
+  const everyMs = Math.max(1, Number(trainEveryMin || 30)) * 60_000
+  const prevNext = Date.parse(priorNextAt || '') || 0
+  const prevLast = Date.parse(priorLastTrainAt || '') || 0
+  const dueFromLast = prevLast ? prevLast + everyMs : 0
+  const firstAt = now + Math.max(10, Number(firstTrainDelaySec || 90)) * 1000
+  const nextAt = Math.max(firstAt, prevNext > now ? prevNext : 0, dueFromLast > now ? dueFromLast : 0)
+  return { nextAt, everyMs, preserved: prevNext > now || dueFromLast > now, source: prevNext > now ? 'stored_next' : dueFromLast > now ? 'last_plus_interval' : 'first_delay' }
+}
+
 export { readFileSync, existsSync, copyFileSync, mkdirSync, statSync, readdirSync, writeFileSync, appendFileSync }

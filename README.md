@@ -1,3 +1,10 @@
+# 1.0.125
+
+- **暂停持续进化真正生效**：旧 stop 只写 stop.flag/杀 worker，未置 config.enabled=false；/yuanxi/one/status（autoStart，页面每5s轮询）立刻重启 worker → 暂停不了。现 stop 先写 enabled=false+pausedAt、state=disabled、返回 paused:true；autoStart 只对 enabled!==false；UI 显示已暂停/启动持续进化；start 重新置 enabled=true 且沿用排定窗口。
+- **1 天全量训练一次 & 跨重启保留**：trainEveryMin=1440；新增 one-core preservedNextTrainAt：保留未来 nextTrainAt / lastTrainAt+interval，只有首次或过期才用 firstTrainDelaySec(90s)，修复每次重启把 24h 窗口重置为 90s 后立即重训；one-evolve 启动/训练后按状态 nextTrainAt；元始 UI 新增 data-one-schedule（每 1 天（1440 分钟）· 上次 · 下次 · 重启不重置）。
+- **性能治理（记忆库膨胀）**：实测 DB 740MB+WAL 562MB，RSS 2.4GB；memory_events 692MB（decision 53.8k×5.8KB=305MB；market.snapshot 811×345KB=273MB）；根因①快照采样状态全局单例，live/paper 交替 runId → 每 tick first_tick → 116快照/h + 6430 decision/h；②payload 冗余；③decision 无保留期；④WAL 无 checkpoint。修复：samplingByRun 按 run 独立5min；decision 15min/标的 心跳采样（方向翻转立即）；slimSnapshotInstruments/slimDecisionPayload（345KB→~25-30KB；5.8KB→~1-2KB）；prune 增加 keepDecisionDays；维护保留 snapshot 5d/decision 7d，保留 execution.order/review/经验；POST /memory/optimize + 每6h 自动 prune/compact/checkpoint + >250MB 且>24h 才 VACUUM；WAL autocheckpoint=200/journal_size_limit=64MB。
+- 新增 tests/pause-perf-125.test.mjs 4 项；全量 JS **827 / 826 pass / 1 skip / 0 fail**。
+
 # 1.0.124
 
 - **放开实盘最低 5U/1U 门槛**：config 默认 risk.minLiveEquityUsd 0（不设最低），configVersion 11 迁移：旧配置仍为 5 的自动改 0；新增 quant/live-min.js liveEquityGate，index /live/account + /session liveGuard 与 engine liveEquityGuard 统一使用（min=0 永不 block；显式正数仍可选生效，不再 Math.max(1,...)）；reason 去掉充值≥$500 文案。

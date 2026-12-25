@@ -39,6 +39,43 @@ const lineageRuns = new Set()
 // written on every tick. The first tick of a run, a state change, or every
 // `snapshotSampleMinutes` writes a snapshot.
 const snapshotSampling = { runId: null, lastAt: 0, fingerprint: null, intervalMs: 300000, skipped: 0, captured: 0 }
+// 1.0.125: sampling state MUST be per run. The live primary and the paper-shadow
+// training run alternate on every tick; one shared state saw runId change every
+// tick → "first_tick" on both → ~116 huge snapshots/hour and ~6.4k decisions/hour
+// (memory.db grew to 740MB + 562MB WAL). Each run now keeps its own 5-min window.
+const samplingByRun = new Map()
+function samplingStateFor(runId) {
+  const key = String(runId ?? '~')
+  let st = samplingByRun.get(key)
+  if (!st) { st = { runId: key, lastAt: 0, fingerprint: null, intervalMs: 300000, skipped: 0, captured: 0 }; samplingByRun.set(key, st) }
+  return st
+}
+// Decision heartbeat sampling (default 15min per instrument unless direction flips).
+// Memory/decision-log/river keep enough samples; raw per-tick 172 decisions do not
+// need to be persisted every tick (the root cause of ~900MB/day growth).
+const decisionSampling = new Map()
+export function decisionSamplePolicy(snapshot) {
+  const cfg = snapshot?.config ?? {}
+  const r = (cfg.memory && cfg.memory.retention && typeof cfg.memory.retention === 'object' ? cfg.memory.retention : {})
+  let minutes = Number(r.decisionMinutes ?? r.decisionSampleMinutes ?? 15)
+  const env = Number(process.env.D01_DECISION_SAMPLE_MINUTES)
+  if (Number.isFinite(env) && env >= 0) minutes = env
+  return { enabled: Number.isFinite(minutes) && minutes > 0, minutes: Math.max(0.5, minutes || 15) }
+}
+export function shouldCaptureDecision(entry, snapshot, now = Date.now()) {
+  const policy = decisionSamplePolicy(snapshot)
+  if (!policy.enabled) return true
+  const key = String(entry?.key ?? entry?.instrument ?? '')
+  if (!key) return true
+  const dir = String(entry?.direction ?? '')
+  const prev = decisionSampling.get(key)
+  if (!prev || prev.dir !== dir || now - prev.at >= policy.minutes * 60000) {
+    decisionSampling.set(key, { at: now, dir })
+    return true
+  }
+  return false
+}
+export function resetDecisionSamplingForTests() { decisionSampling.clear() }
 
 /** Sampling policy: config.memory.retention / config.retention.sample + env override. Pure. */
 export function snapshotSamplePolicy(snapshot) {
@@ -106,11 +143,51 @@ export function recordSnapshotDecision(snapshot, decision, now, state = snapshot
 /** Test hook: reset the per-process sampling window. */
 export function resetSnapshotSamplingForTests() {
   snapshotSampling.runId = null; snapshotSampling.lastAt = 0; snapshotSampling.fingerprint = null; snapshotSampling.skipped = 0; snapshotSampling.captured = 0
+  samplingByRun.clear()
 }
 
 /** Observability for /memory/summary + retention docs. */
 export function snapshotSamplingStats() {
-  return { runId: snapshotSampling.runId, lastAt: snapshotSampling.lastAt || null, intervalMs: snapshotSampling.intervalMs, captured: snapshotSampling.captured, skipped: snapshotSampling.skipped }
+  if (!samplingByRun.size) return { runId: snapshotSampling.runId, lastAt: snapshotSampling.lastAt || null, intervalMs: snapshotSampling.intervalMs, captured: snapshotSampling.captured, skipped: snapshotSampling.skipped, runs: 0 }
+  const rows = [...samplingByRun.values()]
+  return {
+    runId: rows[rows.length - 1]?.runId ?? null,
+    lastAt: Math.max(...rows.map(r => r.lastAt || 0)) || null,
+    intervalMs: rows[0]?.intervalMs ?? snapshotSampling.intervalMs,
+    captured: rows.reduce((sum, r) => sum + (r.captured ?? 0), 0),
+    skipped: rows.reduce((sum, r) => sum + (r.skipped ?? 0), 0),
+    runs: rows.length,
+  }
+}
+
+/**
+ * 1.0.125 payload slimming. Raw snapshots carried every instrument's features,
+ * plan, tradePlan and 4 contributions (~345KB each); decisions carried the full
+ * signal/reasoning/inputs (~5.8KB). Keep everything the UI/audit/memory queries
+ * read (features, plan, compact signal, reasoning summary, evidence refs), drop
+ * the duplicated verbose parts. Storage precision is unchanged where it matters.
+ */
+export function slimSnapshotInstruments(rows = []) {
+  return (Array.isArray(rows) ? rows : []).map(row => ({
+    key: row.key, label: row.label, market: row.market, kind: row.kind, price: row.price,
+    pct24: row.pct24 ?? null, regime: row.regime ?? null, regimeLabel: row.regimeLabel ?? null,
+    lastBarTs: row.lastBarTs ?? null,
+    signal: row.signal ? { net: row.signal.net ?? null, direction: row.signal.direction ?? null, conviction: row.signal.conviction ?? null, baseNet: row.signal.baseNet ?? null, vetoed: row.signal.vetoed === true } : null,
+  }))
+}
+export function slimSnapshotPayload(payload) {
+  if (!payload || typeof payload !== 'object') return payload
+  return { ...payload, instruments: slimSnapshotInstruments(payload.instruments) }
+}
+export function slimDecisionPayload(payload) {
+  if (!payload || typeof payload !== 'object') return payload
+  const p = { ...payload }
+  if (p.signal) p.signal = { net: p.signal.net ?? null, baseNet: p.signal.baseNet ?? null, direction: p.signal.direction ?? null, conviction: p.signal.conviction ?? null, threshold: p.signal.threshold ?? null, weightedTotal: p.signal.weightedTotal ?? null, weightTotal: p.signal.weightTotal ?? null, engine: p.signal.engine ?? null, modelVersion: p.signal.modelVersion ?? null, vetoed: p.signal.vetoed === true, llmAdjust: p.signal.llmAdjust ?? null }
+  if (Array.isArray(p.reasoning)) p.reasoning = p.reasoning.slice(0, 4).map(r => ({ id: r.id, family: r.family, direction: r.direction, strength: r.strength, weight: r.weight, score: r.score, reason: String(r.reason ?? r.note ?? '').slice(0, 180) }))
+  if (p.inputs && typeof p.inputs === 'object') p.inputs = { key: p.inputs.key, label: p.inputs.label, market: p.inputs.market, price: p.inputs.price, pct24: p.inputs.pct24 ?? null, regime: p.inputs.regime ?? null, regimeLabel: p.inputs.regimeLabel ?? null, features: p.inputs.features ?? null, lastBar: p.inputs.lastBar ?? null, source: p.inputs.source ?? null, latencyMs: p.inputs.latencyMs ?? null }
+  if (p.outputs) p.outputs = { action: p.outputs.action ?? null, direction: p.outputs.direction ?? null, conviction: p.outputs.conviction ?? null, threshold: p.outputs.threshold ?? null, status: p.outputs.status ?? null, reason: p.outputs.reason ?? null }
+  if (p.risk && typeof p.risk === 'object') p.risk = { level: p.risk.level ?? null, group: p.risk.group ?? null, summary: p.risk.summary ?? null, triggers: Array.isArray(p.risk.triggers) ? p.risk.triggers.slice(0, 3) : [] }
+  return p
 }
 
 export function captureHealth() {
@@ -336,7 +413,9 @@ function insertTick(db, snapshot) {
       openPositions: positions,
       costs: snapshot.stats.costs ?? null,
     } : null,
-    instruments: rows,
+    // 1.0.125: slim snapshot rows (~345KB → ~30KB each); full rows are still used
+    // above for graph edges before this payload is built.
+    instruments: slimSnapshotInstruments(rows),
     failures: snapshot.failures ?? [],
     dataNotes: snapshot.dataNotes ?? [],
     timing: snapshot.timing ?? null,
@@ -671,11 +750,12 @@ function captureExecution(db, snapshot, afterTs) {
       if (linkedDecision) parentIds = [...new Set([...parentIds, linkedDecision])]
       availability = entry.status === 'filled' ? 'complete' : 'partial'
     } else if (entry.kind === 'decision') {
+      if (!shouldCaptureDecision(entry, snapshot, at)) continue
       type = 'decision'
       const enriched = enrichDecision(db, snapshot, entry, latestTick)
       regime = enriched.regime
       strategyId = enriched.strategyId
-      payload = enriched
+      payload = slimDecisionPayload(enriched)
       availability = enriched.evidenceAvailability
       parentIds = latestTick ? [latestTick] : []
     } else if (entry.kind === 'risk') {
@@ -854,13 +934,14 @@ export function captureTick(snapshot) {
     const db = memoryDb()
     const after = Number(metaGet(db, 'capture.exec_after', 0)) || 0
     const nowMs = Date.now()
-    const sample = shouldCaptureSnapshot(snapshot, nowMs)
+    const sampleState = samplingStateFor(session.runId)
+    const sample = shouldCaptureSnapshot(snapshot, nowMs, sampleState)
     let snapshotCaptured = false
     if (sample.capture) {
       insertTick(db, snapshot)
       snapshotCaptured = true
     }
-    recordSnapshotDecision(snapshot, sample, nowMs)
+    recordSnapshotDecision(snapshot, sample, nowMs, sampleState)
     if (!lineageRuns.has(session.runId)) {
       try {
         recordRunVersion(db, { runId: session.runId, config: snapshot.config, startedAt: Number(session.startedAt ?? Date.now()) })
@@ -905,7 +986,8 @@ export function captureTrainingTick(snapshot, trainingSession = null) {
       venue: { ...(snapshot.venue ?? {}), live: false, paper: true, shadow: true },
     }
     const nowMs = Date.now()
-    const sample = shouldCaptureSnapshot(captureSnap, nowMs)
+    const sampleState = samplingStateFor(trainingSession.runId)
+    const sample = shouldCaptureSnapshot(captureSnap, nowMs, sampleState)
     if (!lineageRuns.has(trainingSession.runId)) {
       try {
         recordRunVersion(mem, { runId: trainingSession.runId, config: snapshot.config, startedAt: Number(trainingSession.startedAt ?? ts) })
@@ -913,7 +995,7 @@ export function captureTrainingTick(snapshot, trainingSession = null) {
       } catch { /* lineage failure must not stop capture */ }
     }
     if (!sample.capture) {
-      recordSnapshotDecision(captureSnap, sample, nowMs)
+      recordSnapshotDecision(captureSnap, sample, nowMs, sampleState)
       return { captured: 0, snapshotCaptured: false, snapshotSample: sample.reason }
     }
     insertTick(mem, captureSnap)
@@ -932,6 +1014,7 @@ export function captureTrainingTick(snapshot, trainingSession = null) {
         reason: item.ensemble?.reason ?? item.trendAlign?.reason ?? '训练盘候选（paper shadow）',
         price: item.price, regime,
       }
+      if (!shouldCaptureDecision(entry, captureSnap, nowMs)) { index += 1; continue }
       try {
         const payload = enrichDecision(mem, captureSnap, entry, tickRow?.event_id ?? null)
         insertEvent(mem, {
@@ -939,7 +1022,7 @@ export function captureTrainingTick(snapshot, trainingSession = null) {
           type: 'decision', runId: trainingSession.runId, traceId: trainingSession.runId,
           environment: 'paper', occurredAt: ts + index, observedAt: nowMs,
           parentIds: tickRow?.event_id ? [tickRow.event_id] : [],
-          payload: { ...payload, environment: 'paper', track: 'paper-shadow' },
+          payload: { ...slimDecisionPayload(payload), environment: 'paper', track: 'paper-shadow' },
           instrument: item.key, regime, strategyId: payload.strategyId ?? null,
           status: 'candidate', availability: 'complete', source: 'engine',
         })
@@ -948,7 +1031,7 @@ export function captureTrainingTick(snapshot, trainingSession = null) {
       index += 1
     }
     try { ensureScenario(mem, captureSnap) } catch { /* best effort */ }
-    recordSnapshotDecision(captureSnap, sample, nowMs)
+    recordSnapshotDecision(captureSnap, sample, nowMs, sampleState)
     lastCaptureAt = nowMs
     lastError = null
     return { captured: inserted, snapshotCaptured: true, snapshotSample: sample.reason, runId: trainingSession.runId }

@@ -21,6 +21,7 @@ import { ashareBars, cryptoBars, flowWindows, perpBars } from './quant/bars.js'
 import { PAPER_DEFAULTS, canInitializeCapital, loadState, resetState as resetPaperState, summarise } from './quant/paper.js'
 import { markedTrainingView } from './quant/training-view.js'
 import { liveEquityGate } from './quant/live-min.js'
+import { memoryMaintenanceTick, optimizeMemory } from './quant/memory/maintenance.js'
 import { capitalPlan, venueCapital } from './quant/capital.js'
 import { historyDefaults } from './quant/defaults.js'
 import { logEvent, recentEvents, orderView, venueInfo, pendingOrders, resolveStaleOrders } from './quant/execution.js'
@@ -2561,6 +2562,12 @@ export function apply(ctx) {
         try {
           const db = mem()
           const cfg = loadConfig()
+          // 1.0.125: bound memory DB growth (new writes are slimmed + sampled in
+          // capture.js; this prunes old high-frequency rows / truncates WAL).
+          try {
+            const mt = memoryMaintenanceTick({ db, now: Date.now() })
+            if (mt.ran) logEvent({ kind: 'memory', action: 'maintenance', status: 'ok', note: `snapshot -${mt.pruned?.removedTicks ?? 0} / decision -${mt.pruned?.removedDecisions ?? 0} / compact ${mt.compaction?.changed ?? 0} / ${mt.beforeMB}MB→${mt.afterMB}MB${mt.vacuumed ? ' · vacuum' : ''}` })
+          } catch { /* maintenance must never break the memory loop */ }
           // 1.0.121: settle world scenarios whose horizon window elapsed, so
           // hit/miss/flat labels are produced automatically (not only manual).
           try {
@@ -2885,9 +2892,27 @@ export function apply(ctx) {
       const result = pruneMemory(mem(), {
         keepDailyDays: Number(body.keepDailyDays ?? 30),
         keepTickDays: Number(body.keepTickDays ?? 14),
+        keepDecisionDays: Number(body.keepDecisionDays ?? 14),
       })
       logEvent({ kind: 'memory', action: 'prune', status: 'ok', note: JSON.stringify(result).slice(0, 160) })
       return { ok: true, ...result }
+    }, 'POST')
+
+    // 1.0.125: on-demand DB health pass. Compacts legacy 345KB snapshots / 5.8KB
+    // decisions, prunes old high-frequency rows, truncates WAL and VACUUMs.
+    endpoint('memory/optimize', async (_url, req) => {
+      const body = await readJson(req).catch(() => ({}))
+      const result = optimizeMemory({
+        db: mem(),
+        vacuum: body?.vacuum !== false,
+        compact: body?.compact !== false,
+        forceCompact: body?.forceCompact === true,
+        doPrune: body?.prune !== false,
+        keepTickDays: Number(body?.keepTickDays ?? 5),
+        keepDecisionDays: Number(body?.keepDecisionDays ?? 7),
+      })
+      logEvent({ kind: 'memory', action: 'optimize', status: 'ok', note: `snapshot -${result.pruned?.removedTicks ?? 0} / decision -${result.pruned?.removedDecisions ?? 0} / compact ${result.compaction?.changed ?? 0} / ${result.beforeMB}MB→${result.afterMB}MB${result.vacuumed ? ' · vacuum' : ''}` })
+      return result
     }, 'POST')
 
     // 1.0.104: manual trigger for the same automatic experience loop (no
