@@ -284,12 +284,16 @@ export function sizeEntry({ equity, price, stopDistance, perp = PERP_DEFAULTS, l
   }
   // Small live accounts: the exchange minimum is per contract (often < 1 U
   // for fractional-contract equities), so a hard 25 U gate would make a
-  // funded 5 U account unable to size anything at all. Scale the gate down
-  // for tiny bankrolls, while keeping the normal 25 U floor for real books.
+  // funded 5 U account unable to size anything at all. 1.0.124 extends this to
+  // sub-1U live books: below 5U the app's min-notional is 5% of equity (floor
+  // 0.005U) so 0.2–0.99U accounts can still express a 5%+ policy position.
+  // 5–20U keeps 0.25U, 20–100U 0.5U, 100U+ the normal floor.
   const configuredMin = num(perp.minNotional, PERP_DEFAULTS.minNotional)
   // The 25 U venue floor must not swallow a 100–500 U book's policy-sized
   // position; scale it down to 5% of equity for small/medium books.
-  const minNotional = eq < 100 ? Math.min(configuredMin, eq < 20 ? 0.25 : 0.5) : Math.min(configuredMin, Math.max(1, eq * 0.05))
+  const minNotional = eq < 5
+    ? Math.min(configuredMin, Math.max(0.005, eq * 0.05))
+    : eq < 100 ? Math.min(configuredMin, eq < 20 ? 0.25 : 0.5) : Math.min(configuredMin, Math.max(1, eq * 0.05))
   qty = Math.floor(qty * 1e8) / 1e8
   if (!(qty > 0) || qty * entry < minNotional - 0.01) return { qty: 0, reason: 'below-min-notional' }
   // Never fill a position materially below the minimum single-position target

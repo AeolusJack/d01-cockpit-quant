@@ -40,6 +40,7 @@ import { submitProposal, replayOrders } from './order-settlement.js'
 import { check as reconcileLive, closeRemotePositions } from './reconcile.js'
 import { capturePaperShadowOrders, captureTick, captureTrainingTick, configFingerprint } from './memory/capture.js'
 import { buildAssetPriority } from './asset-priority.js'
+import { liveEquityGate } from './live-min.js'
 import { gateFor, structuredCore } from './memory/core.js'
 import { currentWorldProfile, currentWorldScore, strategicScale } from './world/index.js'
 import { strategyProfileFromState } from './world/profile.js'
@@ -1780,14 +1781,15 @@ async function buildSnapshot({ tick = false } = {}) {
     // 1.0.108: a sub-minimum live account cannot satisfy the venue lot /
     // notional / diversification constraints. Keep managing exits, but stop
     // opening new real-money positions; the 500U paper shadow keeps learning.
-    const minLiveEquityUsd = Math.max(1, Number(config.risk?.minLiveEquityUsd ?? 50))
+    const liveGate = liveEquityGate(current?.equity, config.risk?.minLiveEquityUsd)
+    const minLiveEquityUsd = liveGate.minLiveEquityUsd
     // NOTE: summary is computed later in buildSnapshot (after exits); use the
     // current book equity here to avoid a TDZ ReferenceError at tick start.
-    const liveEquityGuard = venueInfo().live && validRun() && Number(current?.equity ?? 0) < minLiveEquityUsd
+    const liveEquityGuard = venueInfo().live && validRun() && liveGate.blocked
     if (liveEquityGuard) blockOpenForStep = true
     if (liveEquityGuard && Date.now() - lastLiveGuardLogAt > 3600000) {
       lastLiveGuardLogAt = Date.now()
-      const note = `实盘权益 ${Number(current?.equity ?? 0).toFixed(2)}U < 最低可执行 ${minLiveEquityUsd}U → 暂停实盘新开仓（已有仓位按止损/目标退出）；模拟训练继续。建议充值至 ≥$500 或切换纯模拟`
+      const note = `${liveGate.reason ?? `实盘权益 ${Number(current?.equity ?? 0).toFixed(2)}U`} → 暂停实盘新开仓（已有仓位按止损/目标退出）；模拟训练继续。`
       logEvent({ kind: 'risk', action: 'live-guard', status: 'blocked', reason: 'live-underfunded', note })
       try { pushMessage({ category: 'risk', title: '实盘资金低于最低可执行规模，已暂停实盘新开仓', body: note, dedupeKey: 'live-guard:underfunded' }) } catch { /* best effort */ }
     }

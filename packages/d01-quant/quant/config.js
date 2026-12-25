@@ -23,7 +23,7 @@ export const DEFAULT_UNIVERSE = [
 ]
 
 export const CONFIG_DEFAULTS = {
-  configVersion: 9,
+  configVersion: 11,
   // Portable data archive. Exchange keys stay in this file and are never exported.
   cloud: { repoPath: join(homedir(), 'D01-Cloud'), remote: 'git@github.com:AeolusJack/d01-cockpit-data.git', auto: true, lastExportAt: null, lastSnapshot: null, lastCommit: null, lastError: null },
   universe: DEFAULT_UNIVERSE,
@@ -47,7 +47,10 @@ export const CONFIG_DEFAULTS = {
   fees: { takerBps: 5, slippageBps: 2, fundingAware: true },
   risk: {
     maxPositions: 6, maxHeatPct: 8, maxPortfolioNotionalPct: 150, maxPerMarket: 8, maxSameSide: 10, maxFactorHeatPct: 4,
-    cooldownMinutes: 20, freezeMinutes: 45, brainFreezeMinutes: 20, minLiveEquityUsd: 5,
+    // 1.0.124: 0 = no app-level minimum equity for live. The old default 5U
+    // (and the old Math.max(1, ...) floor) blocked sub-1U live accounts; a
+    // positive value still acts as an optional user opt-in minimum.
+    cooldownMinutes: 20, freezeMinutes: 45, brainFreezeMinutes: 20, minLiveEquityUsd: 0,
     // 1.0.108: default negative action is freeze-new-entries, not repeated 50%
     // cuts (172 derisks drained winners). If derisk is explicitly chosen, the
     // engine gates it to one action per drawdown step / session and caps it.
@@ -333,6 +336,18 @@ export function loadConfig() {
       fallbackModel: llm.fallbackModel || 'deepseek-chat',
     }
     merged.configVersion = 10
+    try {
+      writeRaw(merged)
+    } catch {
+      /* keep the in-memory migration even if the write fails */
+    }
+  }
+  // v11: remove the old 5U live minimum. Existing configs that still carry the
+  // legacy default 5 are lifted to 0 (disabled); users can still opt into any
+  // positive minimum explicitly afterwards.
+  if ((raw.configVersion ?? 1) < 11) {
+    if (Number(merged.risk?.minLiveEquityUsd) === 5) merged.risk.minLiveEquityUsd = 0
+    merged.configVersion = 11
     try {
       writeRaw(merged)
     } catch {

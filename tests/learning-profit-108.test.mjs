@@ -126,5 +126,10 @@ test('1.0.108 safer defaults: no default flip, fee 5bps, negative action freeze,
   assert.equal(c.fees.takerBps >= 5, true)
   assert.equal(c.exitPolicy.allowFlip, false)
   assert.equal(c.risk.negative.action, 'freeze')
-  assert.ok(Number(c.risk.minLiveEquityUsd) >= 5)
+  // 1.0.124: default live minimum is 0 (disabled); the live equity gate still
+  // exists and honours any explicit positive user minimum.
+  const { liveEquityGate } = await import('../packages/d01-quant/quant/live-min.js')
+  assert.equal(Number(c.risk.minLiveEquityUsd ?? 0), 0)
+  assert.equal(liveEquityGate(0.8, c.risk.minLiveEquityUsd).blocked, false)
+  assert.equal(liveEquityGate(4.37, 5).blocked, true)
 })

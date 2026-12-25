@@ -1,6 +1,6 @@
 {
   "name": "d01-cockpit-desktop",
-  "version": "1.0.123",
+  "version": "1.0.124",
   "private": true,
   "description": "D-01 Cockpit standalone desktop app (macOS / Windows)",
   "main": "electron/main.cjs",

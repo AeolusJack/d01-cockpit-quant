@@ -1,3 +1,9 @@
+# 1.0.124
+
+- **放开实盘最低 5U/1U 门槛**：config 默认 risk.minLiveEquityUsd 0（不设最低），configVersion 11 迁移：旧配置仍为 5 的自动改 0；新增 quant/live-min.js liveEquityGate，index /live/account + /session liveGuard 与 engine liveEquityGuard 统一使用（min=0 永不 block；显式正数仍可选生效，不再 Math.max(1,...)）；reason 去掉充值≥$500 文案。
+- **sub-1U 仓位**：portfolio.js equity<5U 时 minNotional=min(configuredMin, max(0.005, equity×0.05))；0.8U→0.04U 门槛/0.16U 目标，0.5U→0.10U，0.2U→0.04U，均不再 below-min-notional；5–20U 仍 0.25U、20–100U 0.5U、100U+ 正常。交易所自身的 minSz/最小名义仍由 venue 判定（app 无法放开）；现有杠杆/敞口/止损/回撤/核心审计/亏损保护均保留。
+- 新增 tests/live-min-124.test.mjs 2 项；更新 1.0.108 守卫断言；全量 JS **823 / 822 pass / 1 skip / 0 fail**。
+
 # 1.0.123
 
 - **自动训练页两处账户数据统一**：/autotrain/status 之前用 loadState(paper).raw cash equity（未按 marks 重估，如 542.08）→ progress -1.9/-0.35%，而模拟盘会话卡用 buildDualView 的 marked equity（544.79）→ +0.81/+0.15%，两处不一致；训练持仓 openPositions 也取旧 checkpoint 的 lastPrice。新增 training-view.js `markedTrainingView(book, marks)`，/autotrain/status 的 trainingEquity、openPositions、progressOf 全部改用与 dual/session 相同的 paper 账本+marks；止盈止损自愈也用同一 marked equity。两卡显示同一训练账户权益/本轮盈亏/浮动盈亏。

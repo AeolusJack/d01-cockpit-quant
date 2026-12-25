@@ -20,6 +20,7 @@ import { backtest as runBacktestSeries } from './quant/backtest.js'
 import { ashareBars, cryptoBars, flowWindows, perpBars } from './quant/bars.js'
 import { PAPER_DEFAULTS, canInitializeCapital, loadState, resetState as resetPaperState, summarise } from './quant/paper.js'
 import { markedTrainingView } from './quant/training-view.js'
+import { liveEquityGate } from './quant/live-min.js'
 import { capitalPlan, venueCapital } from './quant/capital.js'
 import { historyDefaults } from './quant/defaults.js'
 import { logEvent, recentEvents, orderView, venueInfo, pendingOrders, resolveStaleOrders } from './quant/execution.js'
@@ -773,14 +774,14 @@ export function apply(ctx) {
         : await Promise.all([venueBalance(), venuePositions()])
       const equity = Number.isFinite(wallet?.balance) ? wallet.balance : Number(wallet?.available ?? 0)
       const available = Number(wallet?.available ?? 0)
-      const minLiveEquityUsd = Math.max(1, Number(loadConfig().risk?.minLiveEquityUsd ?? 50))
+      const liveGate = liveEquityGate(equity, loadConfig().risk?.minLiveEquityUsd)
       return {
         ok: true,
         paper: false,
         equity,
         available,
-        minLiveEquityUsd,
-        liveGuard: { blocked: equity < minLiveEquityUsd, reason: equity < minLiveEquityUsd ? `实盘权益 ${equity.toFixed(2)}U < 最低可执行 ${minLiveEquityUsd}U：暂停实盘新开仓，已有仓位按止损/目标退出；500U 纸面训练继续。建议充值至 ≥$500 或切换纯模拟。` : null },
+        minLiveEquityUsd: liveGate.minLiveEquityUsd,
+        liveGuard: { blocked: liveGate.blocked, reason: liveGate.reason ? `${liveGate.reason}500U 纸面训练继续。` : null },
         positions: Array.isArray(rows) ? rows.map(row => ({ key: row.key ?? row.symbol, side: row.side, qty: row.baseQty ?? Math.abs(row.amt ?? row.qty ?? 0), entry: row.entryPrice ?? row.entry ?? 0, price: row.markPrice ?? row.price ?? 0, unrealised: row.unrealised ?? 0 })) : [],
       }
     } catch (error) {
@@ -1641,14 +1642,14 @@ export function apply(ctx) {
     // 1.0.108: make the three books + live-equity guard explicit. `equity/stats`
     // are the primary mirror ledger (full round trips only).
     const sessionGuardFor = (fresh, capital) => {
-      const minLiveEquityUsd = Math.max(1, Number(loadConfig().risk?.minLiveEquityUsd ?? 50))
       const liveEquity = Number(capital?.equity ?? capital?.plan?.equity ?? 0)
+      const liveGate = liveEquityGate(liveEquity, loadConfig().risk?.minLiveEquityUsd)
       const statsObj = fresh.stats || {}
       return {
         statsObj,
         books: { primary: Number(fresh.equity ?? 0), live: liveEquity || null },
         statsBasis: statsObj.statsBasis ?? 'full round trips only; partial risk cuts reported separately',
-        liveGuard: { blocked: venueInfo().live && liveEquity > 0 && liveEquity < minLiveEquityUsd, minLiveEquityUsd, equity: liveEquity || null, reason: venueInfo().live && liveEquity > 0 && liveEquity < minLiveEquityUsd ? `实盘 ${liveEquity.toFixed(2)}U < 最低可执行 ${minLiveEquityUsd}U：暂停实盘新开仓；纸面训练继续。` : null },
+        liveGuard: { blocked: venueInfo().live && liveEquity > 0 && liveGate.blocked, minLiveEquityUsd: liveGate.minLiveEquityUsd, equity: liveEquity || null, reason: venueInfo().live && liveEquity > 0 && liveGate.reason ? `${liveGate.reason}纸面训练继续。` : null },
       }
     }
     endpoint('session', async () => {
