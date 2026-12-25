@@ -26,12 +26,12 @@ export function structuredCore(db, { from = startOfDays(30), to = Date.now(), mi
   const trades = db.prepare(`SELECT instrument, regime, payload, occurred_at FROM memory_events
     WHERE type = 'execution.order' AND occurred_at BETWEEN ? AND ? ORDER BY occurred_at DESC LIMIT 6000`).all(from, to)
   const audits = db.prepare("SELECT id, instrument, severity, rule FROM memory_audit WHERE status = 'pending'").all()
-  const experiences = db.prepare("SELECT id, scope, status, metrics FROM memory_experiences WHERE status IN ('validated','validating','candidate')").all()
+  const experiences = db.prepare("SELECT id, scope, status, metrics, test_spec FROM memory_experiences WHERE status IN ('validated','validating','candidate')").all()
 
   const cells = new Map()
   const cell = (key, regime) => {
     const id = `${key}|${regime ?? '*'}`
-    if (!cells.has(id)) cells.set(id, { instrument: key, regime: regime ?? '*', decisions: 0, trades: 0, wins: 0, pnl: 0, auditCritical: 0, auditWarning: 0, constraints: [], experienceIds: [], auditIds: [] })
+    if (!cells.has(id)) cells.set(id, { instrument: key, regime: regime ?? '*', decisions: 0, trades: 0, wins: 0, pnl: 0, auditCritical: 0, auditWarning: 0, constraints: [], experienceIds: [], auditIds: [], riskAvoid: false })
     return cells.get(id)
   }
   const perInstrument = new Map()
@@ -70,6 +70,24 @@ export function structuredCore(db, { from = startOfDays(30), to = Date.now(), mi
   for (const exp of experiences) {
     const scope = parse(exp.scope, {}) ?? {}
     const metrics = parse(exp.metrics, {}) ?? {}
+    const spec = parse(exp.test_spec, {}) ?? {}
+    const riskAvoid = spec.intent === 'risk-avoid' || spec.claim === 'risk_avoid'
+    if (riskAvoid) {
+      // Validated risk-avoidance lessons are survival rules: pause NEW entries
+      // for that instrument / regime (existing positions are managed normally).
+      // Only validated ones block; validating/candidate only warn via caution.
+      if (exp.status !== 'validated') continue
+      const target = scope.key ?? scope.instrument ?? spec.key ?? null
+      if (!target) continue
+      for (const item of cells.values()) {
+        if (item.instrument !== target) continue
+        if (scope.regime && item.regime !== '*' && scope.regime !== item.regime) continue
+        item.constraints.push(`已验证风险规避经验「${exp.id}」：暂停该标的/状态新开仓（生存优先）`)
+        item.experienceIds.push(exp.id)
+        item.riskAvoid = true
+      }
+      continue
+    }
     const expectancy = Number(metrics.expectancy ?? metrics.normal?.expectancy)
     const negative = expectancy < 0 || Number(metrics.netPnl) < 0 || Number(metrics.pnl) < 0
     if (!negative || exp.status === 'candidate') continue
@@ -137,6 +155,19 @@ export function gateFor(instruments, { db, config } = {}) {
   if (!enabled) return result
   const rows = db.prepare('SELECT * FROM memory_core').all()
   const byKey = new Map(rows.map(row => [row.id, row]))
+  // 1.0.121: validated risk-avoidance experiences are survival rules; read them
+  // directly so the block works even when the symbol/regime has no memory_core
+  // cell yet (e.g. a symbol with failure lessons but no recent paper decisions).
+  const riskAvoidRules = []
+  try {
+    for (const row of db.prepare("SELECT id, scope, test_spec FROM memory_experiences WHERE status = 'validated'").all()) {
+      const spec = parse(row.test_spec, {}) ?? {}
+      if (!(spec.intent === 'risk-avoid' || spec.claim === 'risk_avoid')) continue
+      const scope = parse(row.scope, {}) ?? {}
+      const key = scope.key ?? scope.instrument ?? spec.key ?? null
+      if (key) riskAvoidRules.push({ id: row.id, key: String(key), regime: scope.regime ?? spec.regime ?? null })
+    }
+  } catch { /* experience read optional */ }
   // 核心表是批处理产物，可能落后于最新审计；闸门直接读未处理审计兜底，
   // 保证“关键数据有问题就禁止新开仓”不会被旧缓存绕过。
   const live = db.prepare(`SELECT instrument, severity, COUNT(*) AS n FROM memory_audit
@@ -151,9 +182,16 @@ export function gateFor(instruments, { db, config } = {}) {
   for (const item of instruments ?? []) {
     const key = item.key
     const regime = item.regime?.id ?? '*'
+    const avoidRule = riskAvoidRules.find(r => r.key === key && (!r.regime || r.regime === regime))
+    if (avoidRule && core.riskAvoidBlock !== false) {
+      result.blockOpen.add(key)
+      result.gates.push({ key, label: item.label, action: 'block_open', quality: 'risk_avoid', reason: `已验证风险规避经验「${avoidRule.id}」：暂停该标的/状态新开仓（生存优先）` })
+      continue
+    }
     const exact = byKey.get(`core:${key}:${regime}`)
     const wildcard = byKey.get(`core:${key}:*`)
     const cell = exact ?? wildcard
+    const constraints = parse(cell?.constraints, []) ?? []
     const criticalCount = critical.get(key) ?? 0
     const warningCount = warning.get(key) ?? 0
     if ((criticalCount > 0 || cell?.quality === 'blocked') && blockOnCritical) {
@@ -161,9 +199,16 @@ export function gateFor(instruments, { db, config } = {}) {
       result.gates.push({ key, label: item.label, action: 'block_open', quality: 'blocked', reason: criticalCount > 0 ? `有 ${criticalCount} 条关键数据审计未处理` : '关键数据审计未通过' })
       continue
     }
+    // 1.0.121: validated risk-avoidance experience → pause new entries for this
+    // instrument/regime. Existing positions are untouched (gate only blocks opens).
+    const riskAvoid = constraints.find(text => /风险规避经验/.test(String(text)))
+    if (riskAvoid && core.riskAvoidBlock !== false) {
+      result.blockOpen.add(key)
+      result.gates.push({ key, label: item.label, action: 'block_open', quality: 'risk_avoid', reason: riskAvoid })
+      continue
+    }
     if (warningCount > 0 || cell?.quality === 'caution') {
       result.bias[key] = cautionBias
-      const constraints = parse(cell?.constraints, []) ?? []
       result.gates.push({ key, label: item.label, action: 'reduce_risk', quality: 'caution', reason: warningCount > 0 ? `有 ${warningCount} 条待修正数据` : (constraints[0] ?? '核心标注需谨慎') })
     }
   }

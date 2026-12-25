@@ -1,3 +1,11 @@
+# 1.0.121
+
+- **世界剧本自动结算 + 历史对比预测**：新增 createdAt/baseline；autoSettleScenarios 按期限窗口（1–3月 24h / 6–12月 7d / 1年以上 30d）比较创建时→当前价格，自动判 命中/未中/无效（by:auto, price_followthrough；bullish 涨≥阈值=hit、跌≥阈值=miss、中间=flat；bearish 反向；neutral=flat 不计 Brier）；人工仍可覆盖。listScenarios 附 prediction：历史命中率/样本/assetDirection/expectedMoves；样本<5 明确写不足。触发：world 页刷新、记忆后台循环、自动结算按钮、POST /world/scenarios/auto-evaluate。
+- **事件冲击**：eventShockFor 聚合 48h 内未结算、概率>50% 的已确认剧本（按标的、8h 半衰）；buildStrategyProfile 将其加入 direction/riskScale/threshold/weights 与 symbolBias(1+score×0.28)；engine 每 tick 现算 strategyProfileFromState → 经典策略与元始模型共享同一冲击后风险画像（风险预算/阈值/权重/标的 bias）；不改写模型原始预测，下一轮训练从 Evidence Fabric 吸收事件。世界页显示当前事件冲击。
+- **风险规避型经验**：旧 normal-vs-mirror 对“暂停某状态/标的”假设不适用（镜像=反向做，不是不做），所以几乎全证伪——设计修正。新增 testSpec.intent=risk-avoid：去掉该 regime/symbol 子集后看最大回撤/总收益是否改善，且子集本身是亏损簇；有效→validated、非亏损簇→falsified、改善不足→expired；distillReview 从最差 regime/标的自动提候选，Meta prompt 支持 intent；core/gateFor 对 validated 风险规避经验暂停该标的/状态新开仓（quality risk_avoid，仅新开仓，现有仓位照止损止盈）；已验证规则长期保留，不要求每次触发。
+- UI：世界页自动结算按钮/预测行/事件冲击摘要/说明；经验 legend 区分 alpha 与 risk-avoid，并说明验证通过后会暂停新开仓。
+- 新增 tests/scenario-auto-risk-121.test.mjs 4 项；更新 120 文案断言；全量 JS **816 / 815 pass / 1 skip / 0 fail**。
+
 # 1.0.120
 
 - **时间长河数据修复**：训练盘 paper shadow 的开/平仓以前从未写入 memory_events（只写了 decisions/snapshots + live 主轨 orders）→ 12-24 opens/trades/pnl 全 0；现新增 capturePaperShadowOrders（execution-paper → execution.order，run 映射、去重、pnlNet），本次补录 23 条（12-21 三笔 close + 12-24 7 open/13 close）。

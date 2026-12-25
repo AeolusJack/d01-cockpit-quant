@@ -223,6 +223,7 @@ export function backtest(candles, options = {}) {
     reasons,
     // 1.0.108: regime-conditioned comparisons for experience validation.
     byRegime,
+    ...(options.includeTrades === true ? { tradeList: trades } : {}),
     ...statsFrom(trades),
   }
 }

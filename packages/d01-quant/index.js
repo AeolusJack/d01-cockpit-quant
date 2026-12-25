@@ -82,6 +82,7 @@ import { actorDraftSummary, autoConfirmDrafts, confirmActorDraft, discardActorDr
 import { saveManualQuotes } from './quant/world/sources.js'
 import { saveEvent, removeEvent, eventView, ingestNewsEvents, confirmEvents } from './quant/world/events.js'
 import { recordScenarioOutcome } from './quant/world/scenarios.js'
+import { autoSettleScenarios, scenarioLearningSnapshot } from './quant/world/scenario-learn.js'
 import { listScenarios as worldScenarios, saveScenario as saveWorldScenario, removeScenario as removeWorldScenario } from './quant/world/scenarios.js'
 import { cacheKeys, proxyInfo } from './net.js'
 import { stateDir, stateRoot } from './quant/paths.js'
@@ -1332,7 +1333,25 @@ export function apply(ctx) {
     endpoint('world/strategy/rollback', async (url, req) => rollbackStrategyTrace((await readJson(req)).id), 'POST')
     endpoint('world/scenarios', async () => ({ ok: true, items: worldScenarios() }))
     endpoint('world/scenarios/save', async (url, req) => {
-      const scenario = saveWorldScenario(await readJson(req))
+      const body = await readJson(req)
+      // 1.0.121: record the creation-time prices of affected assets so the
+      // automatic outcome evaluator can compare creation→now even when no
+      // decision event happens between the two moments.
+      let baseline = null
+      try {
+        const snap = lastGood()
+        const prices = {}
+        const byKey = new Map((snap?.instruments ?? []).map(i => [String(i.key), Number(i.price)]))
+        for (const raw of Array.isArray(body.assets) ? body.assets : String(body.assets ?? '').split(/[,，\s]+/)) {
+          const asset = String(raw ?? '').toUpperCase().replace(/[^A-Z0-9]/g, '')
+          if (!asset) continue
+          const key = asset.endsWith('USDT') ? asset : `${asset}USDT`
+          const price = byKey.get(key)
+          if (Number.isFinite(price) && price > 0) prices[key] = price
+        }
+        if (Object.keys(prices).length) baseline = { at: Date.now(), prices }
+      } catch { /* baseline optional */ }
+      const scenario = saveWorldScenario(baseline ? { ...body, baseline } : body)
       if (!scenario.confirmed) pushMessage({
         category: scenario.kind === 'policy' || scenario.kind === 'macro' ? 'policy' : 'actor',
         title: `新${scenario.kind === 'policy' || scenario.kind === 'macro' ? '政策' : '人物'}剧本待确认`,
@@ -1345,6 +1364,14 @@ export function apply(ctx) {
     }, 'POST')
     endpoint('world/scenarios/delete', async (url, req) => removeWorldScenario((await readJson(req)).id), 'POST')
     endpoint('world/scenarios/outcome', async (url, req) => { const body = await readJson(req); return recordScenarioOutcome(body.id, body.result) }, 'POST')
+    // 1.0.121: manual trigger for the same automatic settlement run by the
+    // memory loop / world view (horizon windows 24h/7d/30d).
+    endpoint('world/scenarios/auto-evaluate', async () => {
+      const snap = lastGood()
+      const result = autoSettleScenarios({ instruments: snap?.instruments ?? [], force: false })
+      try { if (result.evaluated) logEvent({ kind: 'world', action: 'auto-settle', status: 'ok', note: `自动结算 ${result.evaluated} 条：命中 ${result.hit} / 未中 ${result.miss} / 无效 ${result.flat}；跳过 ${result.skipped}` }) } catch { /* log optional */ }
+      return { ok: true, ...result, learning: scenarioLearningSnapshot() }
+    }, 'POST')
     endpoint('world/events', async () => eventView())
     endpoint('world/events/save', async (url, req) => saveEvent(await readJson(req)), 'POST')
     endpoint('world/events/delete', async (url, req) => removeEvent((await readJson(req)).id), 'POST')
@@ -2521,6 +2548,13 @@ export function apply(ctx) {
         try {
           const db = mem()
           const cfg = loadConfig()
+          // 1.0.121: settle world scenarios whose horizon window elapsed, so
+          // hit/miss/flat labels are produced automatically (not only manual).
+          try {
+            const settled = autoSettleScenarios({ force: false })
+            if (settled.evaluated) logEvent({ kind: 'world', action: 'auto-settle', status: 'ok', note: `自动结算 ${settled.evaluated} 条：命中 ${settled.hit} / 未中 ${settled.miss} / 无效 ${settled.flat}；跳过 ${settled.skipped}` })
+            // Rebuild core after new validated risk-avoid lessons? autoEvolve below does when changed.
+          } catch { /* settlement must never break memory loop */ }
           let meta = null
           try {
             const metrics = computeMetrics(db, { from: Date.now() - 7 * 86400000, to: Date.now() })

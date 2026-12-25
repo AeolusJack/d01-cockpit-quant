@@ -4688,7 +4688,7 @@ function TacticalPanel({ state, t, compact = false }) {
           ),
           meta.note ? h('div', { style: { fontSize: 9, color: MUTED } }, meta.note) : null,
           h('div', { 'data-exp-legend': 'true', style: { fontSize: 8.8, color: MUTED, lineHeight: 1.65, border: `1px dashed ${LINE}`, borderRadius: 7, padding: '6px 8px' } },
-            `读法：候选=刚由复盘/Meta Brain 提出、尚未机械验证的假设（当前 ${ev.experiences?.counts?.candidate ?? 0} 条），会自动转成已验证或已证伪，所以候选数会在 0↔N 波动，不代表“经验没了”；已证伪=机械正反检验发现反例（如“跳过某状态会更好”但反向期望并未更好），保留 7 天作失败记忆，不是系统故障；Meta Brain 审查只提出候选，不直接晋级，当前候选需等待自动机械验证（或手动 /memory/auto-evolve）。`),
+            `读法：候选=刚由复盘/Meta Brain 提出、尚未机械验证的假设（当前 ${ev.experiences?.counts?.candidate ?? 0} 条），会自动转成已验证或已证伪，所以候选数会在 0↔N 波动，不代表“经验没了”；已证伪=机械检验未通过（alpha 类看正反镜像；风险规避类看去掉该子集后回撤/亏损是否下降），保留 7 天作失败记忆，不是系统故障；Meta Brain 审查只提出候选，不直接晋级。风险规避经验（testSpec.intent='risk-avoid'）是生存规则：验证“该标的/状态是亏损簇，暂停后回撤/亏损下降”，通过后网格 gate 暂停该标的/状态新开仓（现有仓位照常管理）；不要求提高收益，也不是“这次没触发就无效”。`),
           h(Section, { title: '失败记忆与亏损保护', hint: `失败教训 ${ev.failureLessons?.total ?? 0} 条 · 暂停标的 ${(ev.failureLessons?.guards?.activeSymbols ?? []).length} · 暂停方向 ${(ev.failureLessons?.guards?.activeSides ?? []).length}` },
             h('div', { style: { fontSize: 8.8, color: MUTED, lineHeight: 1.6 } }, '失败经验/复盘亏损簇/完整回合亏损标的会写入失败记忆；引擎每 tick 读取亏损保护，暂停已知亏损标的与 regime×方向（默认 4h，自动过期）。partial 减仓不算亏损教训。'),
             ((ev.failureLessons?.guards?.activeSymbols ?? []).length || (ev.failureLessons?.guards?.activeSides ?? []).length) ? h('div', { style: { fontSize: 9, color: WARN, lineHeight: 1.6 } }, [...(ev.failureLessons?.guards?.activeSymbols ?? []), ...(ev.failureLessons?.guards?.activeSides ?? [])].map(k => `${k}${ev.failureLessons.guards.symbols?.[k]?.reason ? '：' + ev.failureLessons.guards.symbols[k].reason : ev.failureLessons.guards.sides?.[k]?.reason ? '：' + ev.failureLessons.guards.sides[k].reason : ''}`).join(' · ')) : null,
@@ -5590,12 +5590,21 @@ function TacticalPanel({ state, t, compact = false }) {
       )
     }
 
-    function WorldScenarios({ items, calibration, t, onChange }) {
+    function WorldScenarios({ items, calibration, learning, eventShock, t, onChange }) {
       const empty = { kind: 'policy', actor: '', action: '', probability: 0.5, horizon: '1-3m', impact: 'neutral', assets: '', trigger: '', invalidation: '', source: '', confirmed: false }
       const [draft, setDraft] = useState(empty)
       const [saving, setSaving] = useState(false)
       const [error, setError] = useState(null)
       const [seen, setSeen] = useState(8)
+      const [autoNote, setAutoNote] = useState(null)
+      const autoEvaluate = async () => {
+        setAutoNote('自动结算中…')
+        try {
+          const r = await postJson('world/scenarios/auto-evaluate', {})
+          setAutoNote(`自动结算 ${r.evaluated ?? 0} 条：命中 ${r.hit ?? 0} / 未中 ${r.miss ?? 0} / 无效 ${r.flat ?? 0}（窗口未到/无价格跳过 ${r.skipped ?? 0}）`)
+          await onChange?.()
+        } catch (e) { setAutoNote(`失败：${String(e?.message ?? e)}`) }
+      }
       const field = (label, input) => h('label', { style: { display: 'flex', flexDirection: 'column', gap: 2, fontSize: 8, color: MUTED } }, label, input)
       const text = (key, placeholder) => h('input', {
         value: draft[key], placeholder,
@@ -5616,7 +5625,13 @@ function TacticalPanel({ state, t, compact = false }) {
       const rows = items ?? []
       return h(CollapseSection, { title: '世界剧本', hint: '自动分析/确认/#标签；命中/未中/无效是人工结算标签（只有你点才写入，可改点修正；结算后退拨盘，留作校准/复盘）' },
         h('div', { 'data-world-scenario-help': 'true', style: { fontSize: 8.8, color: MUTED, lineHeight: 1.65, border: `1px dashed ${LINE}`, borderRadius: 7, padding: '6px 8px', marginBottom: 6 } },
-          '作用：未结算的已确认剧本进入政策/人物拨盘、6–12 月政策展望与标的 bias（影响风险倍率/入场阈值/策略权重）；点“命中/未中/无效”后该剧本退出未结算拨盘，只保留为校准样本：Brier/命中率→可靠度（样本≥10 才真正影响自动画像）+ 世界 Brain 的复盘 lesson。“无效”(flat) 表示事件没发生/无法判定，不计入 Brier/命中率，也不进入拨盘。谁打标签：#标签由系统按类型/角色/方向/期限/标的/来源自动生成；命中/未中/无效只能人工点击（系统不会自动判定，也不会因此自动平仓或改单）。'),
+          '作用：未结算的已确认剧本进入政策/人物拨盘、6–12 月政策展望与标的 bias（影响风险倍率/入场阈值/策略权重）；结算（人工点或自动）后退出未结算拨盘，只保留为校准样本：Brier/命中率→可靠度（样本≥10 才真正影响自动画像）+ 世界 Brain 的复盘 lesson。“无效”(flat) 表示事件没发生/无法判定，不计入 Brier/命中率，也不进入拨盘。谁打标签：#标签由系统按类型/角色/方向/期限/标的/来源自动生成；命中/未中/无效可人工点击修正，也会由系统按期限窗口自动结算（1–3 月→24h、6–12 月→7d、1 年以上→30d；比较创建时→当前价格，记 by:auto）。历史样本用于给新剧本预测命中率与对哪些标的偏多/偏空。事件冲击：48h 内未结算、概率>50% 的剧本按 8h 半衰聚合到标的，经统一风险画像即时影响经典策略与元始模型（风险预算/阈值/策略权重/标的 bias；不改写模型原始预测）。'),
+        h('div', { 'data-world-shock': 'true', style: { fontSize: 8.8, color: MUTED, lineHeight: 1.65 } },
+          `自动结算：累计 ${learning?.settled ?? 0} 条（自动 ${learning?.autoSettled ?? 0}）· 命中 ${learning?.counts?.hit ?? 0} / 未中 ${learning?.counts?.miss ?? 0} / 无效 ${learning?.counts?.flat ?? 0} · 到期待结算 ${learning?.pendingDue ?? 0} 条 `,
+          h(Chip, { onClick: () => { void autoEvaluate() } }, '自动结算/学习'),
+          autoNote ? h('span', { style: { marginLeft: 6, color: WARN } }, autoNote) : null),
+        eventShock ? h('div', { 'data-world-shock-summary': 'true', style: { fontSize: 8.8, color: INK, lineHeight: 1.65 } },
+          `当前事件冲击：${eventShock.activeScenarios ?? 0} 条未结算事件 · 聚合 ${Number(eventShock.aggregate ?? 0).toFixed(2)} · 偏多 ${(eventShock.longKeys ?? []).map(k => k.key).join(', ') || '—'} · 偏空 ${(eventShock.shortKeys ?? []).map(k => k.key).join(', ') || '—'}（作用于经典 + 元始模型共享风险画像）`) : null,
         h('div', { style: { display: 'grid', gridTemplateColumns: 'repeat(auto-fit,minmax(150px,1fr))', gap: 5 } },
           field('角色', text('actor', '如 美联储 / 特朗普 / OPEC')),
           field('类型', h('select', { value: draft.kind, onChange: event => setDraft(prev => ({ ...prev, kind: event.target.value })), style: { fontSize: 9 } },
@@ -5648,7 +5663,10 @@ function TacticalPanel({ state, t, compact = false }) {
                 onClick: async () => { await postJson('world/scenarios/outcome', { id: item.id, result }); await onChange?.() },
               }, result === 'hit' ? '命中' : result === 'miss' ? '未中' : '无效')) : null,
               h('span', { style: { fontSize: 7.8, color: item.outcome?.result ? UP : MUTED } }, item.outcome?.result ? `已结算：${item.outcome.result === 'hit' ? '命中' : item.outcome.result === 'miss' ? '未中' : '无效'}（可改点其它标签）` : '未结算'),
+              item.outcome?.by === 'auto' ? h('span', { style: { fontSize: 7.6, color: MUTED } }, `自动·${item.outcome.method === 'price_followthrough' ? '价格跟随' : item.outcome.by}`) : null,
               h(Chip, { onClick: async () => { await postJson('world/scenarios/delete', { id: item.id }); await onChange?.() } }, '删除')),
+            item.prediction ? h('div', { 'data-scenario-prediction': 'true', style: { color: item.prediction.expected === 'unknown' ? MUTED : (item.prediction.expected === 'hit' ? UP : DOWN), marginTop: 2, fontSize: 8.5 } },
+              `历史对比预测：${item.prediction.label}${Object.keys(item.prediction.expectedMoves ?? {}).length ? ` · 同类历史平均：${Object.entries(item.prediction.expectedMoves).map(([k, v]) => `${k} ${v > 0 ? '+' : ''}${v}%`).join(' / ')}` : ''}`) : null,
             h('div', { style: { display: 'flex', gap: 4, flexWrap: 'wrap', marginTop: 3 } },
               (item.tags ?? []).slice(0, 7).map(tag => h('span', { key: tag, style: { fontSize: 7.5, color: MUTED, border: `1px solid ${LINE}`, borderRadius: 6, padding: '0 4px' } }, `#${tag}`))),
             h('div', { style: { color: MUTED, marginTop: 2 } }, `触发：${item.trigger} · 失效：${item.invalidation} · 标的：${(item.assets ?? []).join(', ') || '—'}`))),
@@ -6301,7 +6319,7 @@ function TacticalPanel({ state, t, compact = false }) {
               h('ul', { style: { margin: '3px 0 0', paddingLeft: 14, fontSize: 8.5, color: MUTED, lineHeight: 1.6 } },
                 (data.outlook?.invalidation ?? []).map((line, index) => h('li', { key: index }, line)))))) ,
         h('div', { id: 'd01-world-inbox' }, h(WorldInbox, { t, inbox: data.inbox, onChange: load })),
-        h(WorldScenarios, { items: data.scenarios?.items ?? [], calibration: data.scenarios?.calibration, t, onChange: load }),
+        h(WorldScenarios, { items: data.scenarios?.items ?? [], calibration: data.scenarios?.calibration, learning: data.scenarios?.learning, eventShock: data.eventShock, t, onChange: load }),
         h('div', { id: 'd01-world-drafts' }, h(AutoDrafts, { t, onChange: load })),
         h(Section, { title: '全球板块热力图', hint: '只按国家/地区 + 行业/板块聚合，不逐个列标的；颜色=加权涨跌，面积/资金=成交/净流入强度；点板块看广度与龙头' },
           h('div', { style: { fontSize: 9.5, fontWeight: 650, color: MUTED, marginBottom: 4 } }, '国家 / 地区（按资产数量与加权涨跌）'),

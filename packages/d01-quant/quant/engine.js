@@ -982,7 +982,7 @@ export async function runPaperShadowTick({ instruments = [], config = loadConfig
     }
   }
   const worldScore = currentWorldScore()
-  const profile = currentWorldProfile() ?? strategyProfileFromState()
+    const profile = strategyProfileFromState()
   const worldScale = profile?.riskScale ?? strategicScale(worldScore).scale
   const training = autotrainRisk(state.equity)
   const trainingScale = training.enabled ? Number(training.riskScale ?? 1) : 1
@@ -1652,7 +1652,10 @@ async function buildSnapshot({ tick = false } = {}) {
     // 世界分只做“战略闸门”：风险偏好强时略增风险预算，偏弱时减半，
     // 极弱时阻止新开仓；它永远不改止损/止盈，也不平已有仓位。
     const worldScore = currentWorldScore()
-    const profile = currentWorldProfile() ?? strategyProfileFromState()
+    // 1.0.121: build fresh each tick so a newly arrived world event/outcome shock
+    // changes this tick's risk budget, threshold, weights and symbol bias (both
+    // classic and YuanShi model use this shared sizing/profile).
+    const profile = strategyProfileFromState()
     const worldScale = profile?.riskScale ?? strategicScale(worldScore).scale
     const training = autotrainRisk(state.equity)
     const trainingScale = training.enabled ? Number(training.riskScale ?? 1) : 1

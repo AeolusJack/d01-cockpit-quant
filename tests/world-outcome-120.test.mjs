@@ -57,7 +57,7 @@ test('1.0.120 world UI + consumers: explanation of who tags & who uses; settled 
   assert.match(client, /'data-world-scenario-help': 'true'/)
   assert.match(client, /命中\/未中\/无效是人工结算标签（只有你点才写入，可改点修正；结算后退拨盘，留作校准\/复盘）/)
   assert.match(client, /未结算的已确认剧本进入政策\/人物拨盘、6–12 月政策展望与标的 bias/)
-  assert.match(client, /#标签由系统按类型\/角色\/方向\/期限\/标的\/来源自动生成；命中\/未中\/无效只能人工点击/)
+  assert.match(client, /#标签由系统按类型\/角色\/方向\/期限\/标的\/来源自动生成；命中\/未中\/无效可人工点击修正，也会由系统按期限窗口自动结算/)
   assert.match(client, /“无效”\(flat\) 表示事件没发生\/无法判定，不计入 Brier\/命中率/)
   assert.match(client, /已结算：\$\{item\.outcome\.result === 'hit' \? '命中'/)
   const sc = read('packages/d01-quant/quant/world/scenarios.js')

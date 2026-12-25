@@ -14,7 +14,7 @@ import { perpBars, ashareBars } from '../bars.js'
 import { defOf } from '../engine.js'
 import { loadConfig, publicConfig } from '../config.js'
 import { completeJson } from '../llm.js'
-import { learnExperienceFailure, recordFailureLesson } from './failure-lessons.js'
+import { getFailureLessons, learnExperienceFailure, recordFailureLesson } from './failure-lessons.js'
 import {
   getExperience, insertExperience, updateExperience, listExperiences, getEvent,
   insertExperiment, getExperiment, listExperiments, sha, metaGet, metaSet, upsertNode, upsertEdge, memoryDb, insertEvent,
@@ -89,7 +89,7 @@ function loadBarsFor(key, limit = 500, config = loadConfig(), endTime = null) {
   return Promise.resolve(bars).then(candles => ({ def, candles }))
 }
 
-function runVersion(def, config, candles, transformMode, startIndex = null) {
+function runVersion(def, config, candles, transformMode, startIndex = null, includeTrades = false) {
   return backtest(candles, {
     key: def.key,
     warmup: 150,
@@ -101,6 +101,7 @@ function runVersion(def, config, candles, transformMode, startIndex = null) {
     trail: config.exitPolicy?.trail ?? null,
     strategies: config.strategies ?? {},
     transformMode,
+    includeTrades,
   })
 }
 
@@ -132,6 +133,56 @@ function compareVersions(normal, reverse, minTrades = 8) {
   return { sample, enough, delta: Number(delta.toFixed(3)), verdict }
 }
 
+/**
+ * 1.0.121 risk-avoidance experience lane. A "pause/skip this regime or symbol"
+ * hypothesis cannot be tested by normal-vs-mirror (mirror is the opposite
+ * direction, not "do nothing"); the old mirror-only validator therefore
+ * falsified almost every risk lesson. Risk lessons are now validated by
+ * skipping the risky subset and comparing DRAWDOWN / total PnL / loss cluster:
+ * validated = dropping the subset reduces max drawdown or improves total PnL
+ * and the subset itself is a losing cluster. This is how survival lessons
+ * (pause a losing symbol / regime) become durable constraints.
+ */
+function riskStatsFrom(list = []) {
+  const rows = Array.isArray(list) ? list : []
+  const wins = rows.filter(t => Number(t.pnl) > 0)
+  const losses = rows.filter(t => Number(t.pnl) <= 0)
+  const grossWin = wins.reduce((s, t) => s + Number(t.pnl || 0), 0)
+  const grossLoss = Math.abs(losses.reduce((s, t) => s + Number(t.pnl || 0), 0))
+  const curve = []
+  let equity = 100
+  for (const t of rows) { equity += Number(t.pnl || 0); curve.push(equity) }
+  let peak = 100; let dd = 0
+  for (const v of curve) { peak = Math.max(peak, v); dd = Math.max(dd, (peak - v) / peak) }
+  return {
+    trades: rows.length, wins: wins.length, losses: losses.length,
+    winRate: rows.length ? Number(((wins.length / rows.length) * 100).toFixed(1)) : null,
+    avgWin: wins.length ? Number((grossWin / wins.length).toFixed(2)) : null,
+    avgLoss: losses.length ? Number((grossLoss / losses.length).toFixed(2)) : null,
+    profitFactor: grossLoss > 0 ? Number((grossWin / grossLoss).toFixed(2)) : null,
+    expectancy: rows.length ? Number(((grossWin - grossLoss) / rows.length).toFixed(2)) : null,
+    totalPnlPct: Number((equity - 100).toFixed(2)),
+    maxDrawdownPct: Number((dd * 100).toFixed(2)),
+  }
+}
+
+export function compareRiskAvoid({ trades = [], regime = null, side = null, minTrades = 8 } = {}) {
+  const subset = (trades ?? []).filter(t => (!regime || t.regime === regime) && (!side || t.side === side))
+  const rest = (trades ?? []).filter(t => !subset.includes(t))
+  const sub = riskStatsFrom(subset); const rem = riskStatsFrom(rest); const all = riskStatsFrom(trades)
+  const sample = sub.trades
+  const enough = sample >= minTrades
+  const ddCut = Number((all.maxDrawdownPct - rem.maxDrawdownPct).toFixed(2))
+  const pnlGain = Number((rem.totalPnlPct - all.totalPnlPct).toFixed(2))
+  const riskCluster = sample > 0 && (sub.totalPnlPct < 0 || ((sub.expectancy ?? 0) < 0 && (sub.winRate ?? 100) < 45))
+  let verdict
+  if (!enough) verdict = { label: '样本不足', reason: `该状态/子集只有 ${sample} 笔 < ${minTrades}，按未知处理（不会当成安全）` }
+  else if (!riskCluster) verdict = { label: '风险规避无效', reason: `该子集本身不是亏损簇（${sample} 笔净 ${sub.totalPnlPct}%，胜率 ${sub.winRate}%）；暂停没有依据` }
+  else if (ddCut >= 0.5 || pnlGain >= 1) verdict = { label: '风险规避有效', reason: `去掉该子集后：最大回撤 ${all.maxDrawdownPct}%→${rem.maxDrawdownPct}%，总收益 ${all.totalPnlPct}%→${rem.totalPnlPct}%；子集 ${sample} 笔净 ${sub.totalPnlPct}%` }
+  else verdict = { label: '无差异', reason: `该子集是亏损簇，但去掉后回撤/收益改善不足（回撤 ${all.maxDrawdownPct}%→${rem.maxDrawdownPct}%，收益 ${all.totalPnlPct}%→${rem.totalPnlPct}%）` }
+  return { intent: 'risk-avoid', sample, enough, subset: sub, rest: rem, all, ddCut, pnlGain, delta: pnlGain, verdict }
+}
+
 /** Mechanical check: does the current configuration beat its mirror image? */
 export async function validateExperience(id, { days = 180, step = 1, db = memoryDb() } = {}) {
   if (typeof id !== 'string' || !id.trim()) return { ok: false, error: '缺少经验 id（请先点开一条经验再校验）' }
@@ -139,6 +190,7 @@ export async function validateExperience(id, { days = 180, step = 1, db = memory
   if (!experience) return { ok: false, error: 'not found' }
   if (TERMINAL.has(experience.status) && experience.status !== 'validated') return { ok: false, error: `经验已 ${experience.status}，不再运行验证` }
   const spec = experience.testSpec ?? {}
+  const riskAvoid = spec.intent === 'risk-avoid' || spec.claim === 'risk_avoid'
   const key = spec.key ?? experience.scope?.key ?? experience.scope?.instrument ?? 'BTCUSDT'
   if (!defOf(key)) return { ok: false, code: 'instrument_not_found', error: `标的不在当前市场目录/已不可回测：${key}（该经验不再有用，自动清理）` }
   const config = loadConfig()
@@ -150,8 +202,8 @@ export async function validateExperience(id, { days = 180, step = 1, db = memory
   }
   const { def, candles } = loaded
   if (!candles?.length) return { ok: false, error: '没有可用 K 线' }
-  const normal = runVersion(def, config, candles, 'normal')
-  const reverse = runVersion(def, config, candles, 'reverse')
+  const normal = runVersion(def, config, candles, 'normal', null, riskAvoid)
+  const reverse = riskAvoid ? null : runVersion(def, config, candles, 'reverse')
   // 1.0.108: regime-conditioned hypotheses are tested on the trades of that
   // regime only. The old validator ignored testSpec.regime and compared the
   // global strategy, so regime lessons ("trendUp 做多无优势") were judged on
@@ -159,7 +211,9 @@ export async function validateExperience(id, { days = 180, step = 1, db = memory
   let comparison
   let regimeSample = null
   const regime = spec.regime ? String(spec.regime) : null
-  if (regime && normal.byRegime?.[regime] && reverse.byRegime?.[regime]) {
+  if (riskAvoid) {
+    comparison = compareRiskAvoid({ trades: normal.tradeList ?? [], regime, side: spec.side ? String(spec.side) : null })
+  } else if (regime && normal.byRegime?.[regime] && reverse.byRegime?.[regime]) {
     const rn = normal.byRegime[regime], rr = reverse.byRegime[regime]
     const nn = { trades: rn.trades ?? 0, wins: rn.wins ?? 0, expectancy: rn.trades ? (rn.pnl ?? 0) / rn.trades : 0 }
     const nr = { trades: rr.trades ?? 0, wins: rr.wins ?? 0, expectancy: rr.trades ? (rr.pnl ?? 0) / rr.trades : 0 }
@@ -171,16 +225,33 @@ export async function validateExperience(id, { days = 180, step = 1, db = memory
   } else {
     comparison = compareVersions(normal, reverse)
   }
-  const metrics = {
-    normal: summaryOf(normal),
-    reverse: summaryOf(reverse),
-    sample: comparison.sample,
-    verdict: comparison.verdict,
-    applied: normal.applied,
-    transformMode: spec.transformMode ?? 'normal',
-    regime: regime || null,
-    regimeSample,
-  }
+  const metrics = riskAvoid
+    ? {
+        intent: 'risk-avoid',
+        normal: summaryOf(normal),
+        risk: { subset: comparison.subset, rest: comparison.rest, all: comparison.all, ddCut: comparison.ddCut, pnlGain: comparison.pnlGain },
+        sample: comparison.sample,
+        verdict: comparison.verdict,
+        applied: normal.applied,
+        transformMode: 'normal',
+        regime: regime || null,
+        regimeSample: null,
+        // core.js reads expectancy/netPnl<0 to build a risk constraint; the
+        // risky subset's negative expectancy is the evidence for avoiding it.
+        expectancy: comparison.subset?.expectancy ?? 0,
+        netPnl: comparison.subset?.totalPnlPct ?? 0,
+        pnl: comparison.subset?.totalPnlPct ?? 0,
+      }
+    : {
+        normal: summaryOf(normal),
+        reverse: summaryOf(reverse),
+        sample: comparison.sample,
+        verdict: comparison.verdict,
+        applied: normal.applied,
+        transformMode: spec.transformMode ?? 'normal',
+        regime: regime || null,
+        regimeSample,
+      }
   const experimentId = `ex:${sha(`${id}|${Date.now()}`, 12)}`
   const row = insertExperiment(db, {
     id: experimentId,
@@ -199,7 +270,9 @@ export async function validateExperience(id, { days = 180, step = 1, db = memory
   // Humans can still veto a validated experience later (disputed/falsified/archived).
   const outcome = experienceAutoOutcome(comparison)
   const nextStatus = outcome === 'insufficient' ? (experience.status === 'candidate' ? 'candidate' : experience.status) : outcome
-  const autoNote = outcome === 'validated'
+  const autoNote = riskAvoid
+    ? `风险规避机械检验：${comparison.verdict.reason}；${outcome === 'validated' ? '已自动晋级（生存规则，暂停/降风险优先于收益）' : outcome === 'falsified' ? '暂停无依据，自动证伪' : outcome === 'expired' ? '改善不足，自动过期' : '样本不足，保留候选' }。`
+    : outcome === 'validated'
     ? `自动机械检验通过：${comparison.verdict.reason}；已自动晋级（auto-evolve），人工可事后标争议/证伪/归档否决。`
     : outcome === 'falsified'
       ? `自动机械检验：${comparison.verdict.reason}；已自动证伪。`
@@ -225,9 +298,47 @@ const AUTO_APPROVER = 'auto-evolve'
 export function experienceAutoOutcome(comparison = {}) {
   if (!comparison?.enough) return 'insufficient'
   const label = comparison?.verdict?.label
-  if (label === '方向一致') return 'validated'
-  if (label === '反向更强') return 'falsified'
+  if (label === '方向一致' || label === '风险规避有效') return 'validated'
+  if (label === '反向更强' || label === '风险规避无效') return 'falsified'
   return 'expired'
+}
+
+/**
+ * 1.0.121: seed risk-avoidance candidates from durable failure lessons when no
+ * fresh review loss cluster exists. Count>=2 failure-lesson hits for a symbol
+ * become a "should we pause new entries?" risk hypothesis (validated by
+ * compareRiskAvoid, not by mirror).
+ */
+export function proposeRiskAvoidCandidates({ db = memoryDb(), now = Date.now() } = {}) {
+  const created = []
+  try {
+    const lessons = getFailureLessons().lessons ?? []
+    const groups = new Map()
+    for (const item of lessons) {
+      const key = String(item?.scope?.key ?? (String(item?.title ?? '').match(/^([A-Z0-9]+USDT)/)?.[1] ?? '')).trim()
+      if (!key || !defOf(key)) continue
+      const g = groups.get(key) ?? { key, count: 0, lesson: item.lesson ?? '', title: item.title ?? '' }
+      g.count += Number(item.count ?? 1) || 1
+      groups.set(key, g)
+    }
+    const recent = new Set(listExperiences(db, { limit: 40 }).map(x => x.title))
+    for (const g of [...groups.values()].filter(x => x.count >= 2).sort((a, b) => b.count - a.count).slice(0, 2)) {
+      const title = `风险规避：${g.key} 近期失败教训累积 ${g.count} 次，是否应暂停新开仓`
+      if (recent.has(title)) continue
+      try {
+        const row = insertExperience(db, {
+          id: `exp:${sha(`${title}|${now}`, 12)}`, title,
+          hypothesis: `${g.key} 在失败记忆中反复出现（累计 ${g.count} 次）：${g.lesson || g.title}；暂停该标的新开仓应能降低最大回撤/亏损（风险规避检验：对比去掉该标的后回撤与总收益，不要求提高收益）。`,
+          scope: { key: g.key, side: 'both' }, status: 'candidate', supportIds: [], counterIds: [],
+          dataset: { source: 'failure_lessons', asOf: now, n: g.count }, asOf: now, metrics: { n: g.count, source: 'failure_lessons' },
+          version: 1, testSpec: { key: g.key, intent: 'risk-avoid', claim: 'risk_avoid', transformMode: 'normal' },
+          lineage: {}, parentId: null, source: 'failure_lessons', note: '由失败记忆自动提炼：风险规避型经验；通过后暂停该标的/状态新开仓（生存优先）。',
+        })
+        if (row) { upsertNode(db, { nodeId: row.id, kind: 'experience', label: title, status: 'candidate', meta: { source: 'failure_lessons' } }); created.push(row); recent.add(title) }
+      } catch { /* best effort */ }
+    }
+  } catch { /* failure lessons optional */ }
+  return { ok: true, created }
 }
 
 function removeExperienceRows(db, id) {
@@ -249,6 +360,7 @@ export async function autoEvolveExperiences({ db = memoryDb(), now = Date.now(),
   const all = () => db.prepare('SELECT * FROM memory_experiences ORDER BY updated_at ASC').all()
   const validated = [], falsified = [], expired = [], insufficient = [], pruned = [], errors = [], failureLessons = []
   const parse = text => { try { return JSON.parse(text || 'null') } catch { return null } }
+  try { proposeRiskAvoidCandidates({ db, now }) } catch { /* best effort */ }
   const before = all()
   const pending = before.filter(row => ['candidate', 'validating'].includes(row.status))
   let attempts = 0
@@ -345,11 +457,17 @@ export async function autoMetaPropose({ db = memoryDb(), config = loadConfig(), 
  */
 export function validationPlan(experience) {
   const spec = experience?.testSpec ?? {}
+  const riskAvoid = spec.intent === 'risk-avoid' || spec.claim === 'risk_avoid'
   return {
     key: spec.key ?? experience?.scope?.key ?? 'BTCUSDT',
     transformMode: spec.transformMode ?? 'normal',
-    checks: ['同一数据集、同一费用口径', '正反变换镜像对照', '样本 >= 8 笔才给出方向判断', '机械检验通过即自动晋级；人工可事后否决'],
-    caveat: '机械对照只检验方向是否优于镜像，不证明因果；自动晋级后可被人工标争议/证伪/归档否决，样本外与滚动验证仍由后续实验补充。',
+    intent: riskAvoid ? 'risk-avoid' : 'alpha',
+    checks: riskAvoid
+      ? ['同一数据集、同一费用口径', '去掉该标的/状态子集后：最大回撤是否下降 / 总收益是否改善', '子集本身必须是亏损簇（净收益<0 或低胜率负期望）', '样本 >= 8 笔才给判断；检验通过即自动晋级为风险规避经验（网格 gate 会暂停该标的/状态新开仓）']
+      : ['同一数据集、同一费用口径', '正反变换镜像对照', '样本 >= 8 笔才给出方向判断', '机械检验通过即自动晋级；人工可事后否决'],
+    caveat: riskAvoid
+      ? '风险规避检验看“避开该子集能否降低回撤/亏损”，不要求提高收益；单次未触发不等于无效（是结构性风险簇才保留）。样本外与滚动验证仍由后续实验补充。'
+      : '机械对照只检验方向是否优于镜像，不证明因果；自动晋级后可被人工标争议/证伪/归档否决，样本外与滚动验证仍由后续实验补充。',
   }
 }
 
@@ -381,6 +499,28 @@ export function distillReview(review, snapshot = null, { db = memoryDb(), now = 
   }
   // Regime hypotheses are genuinely regime-conditioned in 1.0.108; use the
   // average (pnl / n), not the total, and never claim a total is a per-trade mean.
+  // 1.0.121 risk-avoidance lane: a losing regime/symbol becomes a survival
+  // hypothesis validated by "skip subset → lower drawdown/loss", not by the
+  // mirror test (which falsified nearly every risk lesson).
+  if (worst && worst.pnl < 0 && Number(worst.n) >= 3) {
+    pushCandidate({
+      title: `风险规避：${worst.regime} 状态（${key}）是否应暂停/降权`,
+      hypothesis: `在 ${key} 的 ${worst.regime} 状态开仓近期 ${worst.n} 笔完整回合净 ${worst.pnl}U（均 ${(worst.pnl / Math.max(1, worst.n)).toFixed(3)}U/笔）；暂停或降权该状态应能降低最大回撤/亏损、提高生存率（风险规避检验：去掉该子集后看回撤与总收益，而不是看是否跑赢镜像）。`,
+      scope: { ...scope, regime: worst.regime }, metrics: { n: worst.n, totalPnl: worst.pnl, avgPnl: Number((worst.pnl / Math.max(1, worst.n)).toFixed(4)), intent: 'risk-avoid' },
+      testSpec: { key, regime: worst.regime, intent: 'risk-avoid', claim: 'risk_avoid', transformMode: 'normal' }, source: 'review', note: '由复盘亏损簇自动提炼：验证避开该状态是否降低回撤/亏损；通过后作为生存规则暂停该标的状态新开仓。',
+    })
+  }
+  {
+    const worstNeg = [...bySymbol].filter(r => Number(r.n) >= 4 && Number(r.pnl) < 0 && usableKey(r.key)).sort((a, b) => (a.pnl ?? 0) - (b.pnl ?? 0))[0]
+    if (worstNeg) {
+      pushCandidate({
+        title: `风险规避：${worstNeg.key} 是否应暂停新开仓`,
+        hypothesis: `${worstNeg.key} 近期 ${worstNeg.n} 笔完整回合净 ${worstNeg.pnl}U、胜率 ${worstNeg.winRate ?? '—'}%；暂停该标的新开仓应能降低最大回撤/亏损（风险规避检验：对比去掉该标的后回撤与总收益）。`,
+        scope: { key: worstNeg.key, side: 'both' }, metrics: { n: worstNeg.n, totalPnl: worstNeg.pnl, avgPnl: worstNeg.avg, winRate: worstNeg.winRate, intent: 'risk-avoid' },
+        testSpec: { key: worstNeg.key, intent: 'risk-avoid', claim: 'risk_avoid', transformMode: 'normal' }, source: 'review', note: '由亏损标的自动提炼：通过后网格 gate 会暂停该标的/状态新开仓（生存优先，不要求提高收益）。',
+      })
+    }
+  }
   if (worst && worst.pnl < 0) {
     pushCandidate({
       title: `${worst.regime} 状态：当前规则方向是否相对镜像有正 edge`,
@@ -538,9 +678,10 @@ export async function metaPropose({ db = memoryDb(), config = loadConfig(), metr
   const prompt = [
     '你是个人交易研究系统的审查者。只输出 JSON。',
     '基于给定指标与近期经验，提出最多 3 条可证伪的候选经验。',
+    '可提出两类：默认是方向/期望优势（正反镜像检验）；也可以是风险规避（testSpec.intent="risk-avoid"，可带 regime 或 side；验证看去掉该标的/状态子集是否降低最大回撤/亏损）。当前系统更需要能提高生存率的稳定风险规避经验。',
     '不要声称因果；每条必须给出 scope（key/regime）、可复现的检验方向与风险提示。',
     'scope.key 与 testSpec.key 必须是可回测的标的代码（如 BTCUSDT/ETHUSDT/SOLUSDT/BNBUSDT/AAOIUSDT），不要写 regime: / yuanshi: 等标签。',
-    '格式：{"items":[{"title":"","hypothesis":"","scope":{"key":""},"testSpec":{"key":"","transformMode":"normal"},"reason":""}]}',
+    '格式：{"items":[{"title":"","hypothesis":"","scope":{"key":"","regime":""},"testSpec":{"key":"","transformMode":"normal","intent":"risk-avoid"},"reason":""}]}',
   ].join('\n')
   let parsed
   try {

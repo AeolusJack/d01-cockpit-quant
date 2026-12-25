@@ -88,7 +88,7 @@ test('1.0.120 UI/rules: river drops 未平 + shows gaps/net basis; experience ca
   // insights legend: candidate = pending mechanical validation; falsified = counterexample, kept 7d, not a failure
   assert.match(client, /'data-exp-legend': 'true'/)
   assert.match(client, /候选=刚由复盘\/Meta Brain 提出、尚未机械验证的假设/)
-  assert.match(client, /已证伪=机械正反检验发现反例/)
+  assert.match(client, /已证伪=机械检验未通过（alpha 类看正反镜像；风险规避类看去掉该子集后回撤\/亏损是否下降）/)
   assert.match(client, /Meta Brain 审查只提出候选，不直接晋级/)
   // meta click note says proposed ≠ promoted
   assert.match(client, /Meta Brain 提出 \$\{data\.items\?\.length \?\? 0\} 条候选（待机械验证；提出≠晋级）/)
