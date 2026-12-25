@@ -235,6 +235,33 @@ export function noteTrades(count = 1, account = '') {
 }
 
 /**
+ * 1.0.119: a goal stop (profit/loss/time) happens BEFORE the flatten closes the
+ * positions, so the session is already `stopped` when closePaperShadow records
+ * the trades; noteTrades() no-ops for stopped sessions and the review ended up
+ * with trades:0 / opens:7 even though seven closes were in the ledger. Count
+ * those stop-flatten closes explicitly (and keep review.trades in sync).
+ */
+export function recordClosedTrades(count = 1, account = '') {
+  const state = read(account)
+  const n = Math.max(0, Math.floor(Number(count) || 0))
+  if (!n) return state
+  const trades = (state.trades ?? 0) + n
+  const next = { ...state, trades }
+  if (state.review) next.review = { ...state.review, trades: Math.max(Number(state.review.trades) || 0, trades) }
+  return write(next, account)
+}
+
+/** Legacy repair: raise a stopped session's trades/review count to the ledger count. */
+export function finalizeTrades(count, account = '') {
+  const state = read(account)
+  const target = Math.max(0, Math.floor(Number(count) || 0))
+  if ((state.trades ?? 0) >= target) return state
+  const next = { ...state, trades: target }
+  if (state.review) next.review = { ...state.review, trades: Math.max(Number(state.review.trades) || 0, target) }
+  return write(next, account)
+}
+
+/**
  * Risk de-risk / profit-lock only close a *portion* of a position. They are
  * real realized P&L, but they are not a completed round trip: they must not
  * inflate `trades` (the "已平仓" counter and maxTrades cap). Count them in a

@@ -27,7 +27,7 @@ import { buildDecisionContributions, contributorIds } from './attribution.js'
 import { forceEntryPick } from './force-entry.js'
 import { logDecision, logEvent, recentEvents, venueInfo, pendingOrders, resolveStaleOrders } from './execution.js'
 import { userStrategies } from './user.js'
-import { buildReview, getSession, markEquity, noteOpen, noteOpens, notePartial, noteTrade, noteTrades, progressOf, resume as resumeSession, saveReview, sessionView, setPartial, setTrades, stop as stopSession, syncOpens, syncTrades } from './session.js'
+import { buildReview, getSession, markEquity, noteOpen, noteOpens, notePartial, noteTrade, noteTrades, progressOf, recordClosedTrades, resume as resumeSession, saveReview, sessionView, setPartial, setTrades, stop as stopSession, syncOpens, syncTrades } from './session.js'
 import { getSession as getArchivedSession, listSizingPlans, recordEquity as archiveEquity, recordSizingPlan, recordSession } from './archive.js'
 import { loadConfig, publicConfig, universeOf } from './config.js'
 import { assess as assessRisk, reaction as riskReaction, correlations, portfolioRisk } from './risk.js'
@@ -46,7 +46,7 @@ import { matchStrategy, saveTrace } from './world/strategy-evolve.js'
 import { sessionInfo } from './world/session.js'
 import { flowView } from './world/flow.js'
 import { eventBias, listEvents } from './world/events.js'
-import { autotrainRisk, recordAutotrain } from './autotrain.js'
+import { autoStopAutotrain, autotrainRisk, recordAutotrain } from './autotrain.js'
 import { memoryDb } from './memory/store.js'
 import { cached, json } from '../net.js'
 import { pushMessage } from './messages.js'
@@ -794,7 +794,16 @@ export async function closePaperShadow(keys = ['all'], reason = 'manual-close', 
   }
   if (closed.length) {
     paper.saveState(state, 'paper')
-    noteTrades(closed.length, 'paper')
+    // 1.0.119: goal-stop flattens happen after the session status is already
+    // 'stopped'; noteTrades() is a no-op then. Count them explicitly so
+    // session.trades/review.trades match the ledger (was 0 while 7 closes).
+    const sess = getSession('paper')
+    if (sess.status === 'running') noteTrades(closed.length, 'paper')
+    // Only GOAL auto-stops count the stop-flatten closes. Manual stop keeps the
+    // established "flatten after stop is not counted in trades" semantics (see
+    // yuanxi-dual-sessions test); autotrain's stop-flatten closes are journaled
+    // separately anyway.
+    else if (['profit', 'loss', 'time', 'trades'].includes(String(sess.stopReason ?? ''))) recordClosedTrades(closed.length, 'paper')
   }
   return closed
 }
@@ -1008,7 +1017,7 @@ export async function runPaperShadowTick({ instruments = [], config = loadConfig
     trail: scaleTrail(config.exitPolicy?.trail ?? null, overlay?.trailBias),
     sizing, blockOpen: coreGate.blockOpen === true ? true : new Set([...(coreGate.blockOpen ?? []), ...shadowBlocks]), blockAll, proposals: null, allowFlip: config.exitPolicy?.allowFlip === true,
   })
-  const current = result.state
+  let current = result.state
   paper.saveState(current, 'paper')
   const events = result.events ?? []
   const opened = Object.keys(current.positions ?? {}).filter(key => !beforeKeys.has(key))
@@ -1043,15 +1052,23 @@ export async function runPaperShadowTick({ instruments = [], config = loadConfig
   let summary = paper.summarise(current, marks)
   const markOutcome = markEquity(summary.equity, 'paper')
   let stopped = false
+  let stopReason = null
   if (markOutcome.stopped) {
     stopped = true
+    stopReason = markOutcome.reason ?? 'goal'
     if (config.exitPolicy?.onStop === 'close' && Object.keys(current.positions ?? {}).length) {
-      await closePaperShadow(['all'], `session-stop:${markOutcome.reason}`, { marks })
+      // 1.0.119: capture the stop-flatten closes, reload the ledger and merge
+      // them into this tick's events. Previously the stale pre-close `current`
+      // was returned (openPositions still 7, trades without the 7 closes,
+      // closed events empty), so autotrain never journaled the goal-stop exits.
+      const closedOnStop = await closePaperShadow(['all'], `session-stop:${stopReason}`, { marks })
+      if (closedOnStop.length) events.push(...closedOnStop)
+      current = paper.loadState('paper')
       summary = paper.summarise(paper.loadState('paper'), marks)
     }
-    paperLogEvent({ kind: 'session', action: 'stop', status: markOutcome.reason ?? 'goal', note: `paper shadow · ${markOutcome.reason ?? 'goal'}` })
+    paperLogEvent({ kind: 'session', action: 'stop', status: stopReason, note: `paper shadow · ${stopReason}` })
     try {
-  const review = buildReview({ session: getSession('paper'), summary, events, instruments, trades: current.trades ?? [] })
+      const review = buildReview({ session: getSession('paper'), summary, events, instruments, trades: current.trades ?? [] })
       saveReview(review, 'paper')
     } catch { /* best effort */ }
   }
@@ -1076,7 +1093,7 @@ export async function runPaperShadowTick({ instruments = [], config = loadConfig
       }
     }
   } catch (error) { logEvent({ kind: 'learning', action: 'adaptive', status: 'error', note: String(error?.message ?? error).slice(0, 160) }) }
-  return { ran: true, key: 'paper', opened, closed: events.length, events, positions: Object.values(current.positions ?? {}), trades: current.trades ?? [], positionCount: Object.keys(current.positions ?? {}).length, equity: summary.equity, stopped, blockAll, entryThreshold }
+  return { ran: true, key: 'paper', opened, closed: events.length, events, positions: Object.values(current.positions ?? {}), trades: current.trades ?? [], positionCount: Object.keys(current.positions ?? {}).length, equity: summary.equity, stopped, stopReason, blockAll, entryThreshold }
 }
 
 /**
@@ -2044,6 +2061,12 @@ async function buildSnapshot({ tick = false } = {}) {
             openPositions: shadow.positions ?? [], source: 'paper', adjustRisk: true,
           })
         } catch { /* best effort */ }
+        // 1.0.119: goal auto-stop must also end the autotrain run. Otherwise
+        // autotrain stays enabled/running with a stale openPositions snapshot
+        // while the paper session is already stopped ("训练中 · 模拟盘未运行").
+        if (shadow.stopped) {
+          try { autoStopAutotrain(shadow.stopReason ?? 'goal', { equity: shadow.equity }) } catch { /* best effort */ }
+        }
       }
     } catch (error) {
       try { paperLogEvent({ kind: 'session', action: 'paper-shadow-error', status: 'error', note: String(error?.message ?? error).slice(0, 180) }) } catch { /* best effort */ }

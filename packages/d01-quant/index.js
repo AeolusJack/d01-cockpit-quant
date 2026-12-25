@@ -22,7 +22,7 @@ import { PAPER_DEFAULTS, canInitializeCapital, loadState, resetState as resetPap
 import { capitalPlan, venueCapital } from './quant/capital.js'
 import { historyDefaults } from './quant/defaults.js'
 import { logEvent, recentEvents, orderView, venueInfo, pendingOrders, resolveStaleOrders } from './quant/execution.js'
-import { getSession, start as startSession, stop as stopSession } from './quant/session.js'
+import { finalizeTrades, getSession, start as startSession, stop as stopSession } from './quant/session.js'
 import { traceView } from './quant/yuanxi/trace.js'
 import { explainView } from './quant/yuanxi/explain.js'
 import { userStrategyInfo } from './quant/user.js'
@@ -69,7 +69,7 @@ import { loadSectors } from './quant/world/sources.js'
 import { loadJin10News } from './quant/world/news.js'
 import { loadBlockBeats } from './quant/world/blockbeats.js'
 import { loadWorldOverride, saveWorldOverride } from './quant/world/profile.js'
-import { autotrainStatus, checkpointAutotrain, progressOf, recordAutotrain, resetAutotrainCapital, setAutoSession, startAutotrain, stopAutotrain } from './quant/autotrain.js'
+import { autoStopAutotrain, autotrainStatus, checkpointAutotrain, progressOf, recordAutotrain, resetAutotrainCapital, setAutoSession, startAutotrain, stopAutotrain } from './quant/autotrain.js'
 import { autoEvolveClassic, classicEvolutionStatus } from './quant/classic-evolve.js'
 import { solveGoalPreset } from './quant/goal-preset.js'
 import { listInbox, inboxSummary, scanQuoteGaps, resolveInboxTask } from './quant/world/inbox.js'
@@ -1036,14 +1036,37 @@ export function apply(ctx) {
     })
     endpoint('world/override', async () => loadWorldOverride())
     endpoint('autotrain/status', async () => {
-      const state = autotrainStatus()
+      let state = autotrainStatus()
       const cfg = loadConfig()
       const dual = dualEnabled(cfg)
+      const paperOnly = cfg.trading?.mode === 'paper'
+      const account = dual ? 'paper' : (paperOnly ? '' : null)
       // Auto-train is the paper training track: in dual mode its equity/positions
       // are the paper shadow ledger (paper-parallel.json), not the live primary.
       const trainingEquity = dual ? Number(loadState('paper').equity ?? 0) : Number(loadState().equity ?? 0)
       const trainingSource = dual ? 'paper-shadow' : (cfg.trading?.mode === 'paper' ? 'paper' : 'live')
-      const trainingSession = dual ? getSession('paper') : (cfg.trading?.mode === 'paper' ? getSession() : null)
+      let trainingSession = dual ? getSession('paper') : (paperOnly ? getSession() : null)
+      // 1.0.119: self-heal legacy goal-stop states. The paper session can stop
+      // itself on profit/loss/time and pre-1.0.119 left autotrain enabled/running
+      // with a stale openPositions list (UI: "训练中 · 模拟盘未运行" + phantom
+      // 训练持仓). Reconcile once: journal the stop-flatten closes from the
+      // ledger, finalize session trades/review, then end autotrain (passed for
+      // profit, failed for loss) and clear openPositions.
+      if (account !== null && state.enabled === true && state.status === 'running' && trainingSession && trainingSession.status !== 'running' && state.autoSession !== false) {
+        try {
+          const book = dual ? loadState('paper') : loadState()
+          const runStart = Number(trainingSession.startedAt ?? state.startedAt ?? 0)
+          const runClosed = (book.trades ?? []).filter(t => t && Number(t.closedAt ?? 0) >= runStart && !['risk-derisk', 'risk-lock'].includes(String(t.reason ?? '')))
+          const equity = Number(book.equity ?? trainingEquity)
+          try {
+            recordAutotrain({ equity, closed: runClosed, trades: book.trades ?? [], openPositions: Object.values(book.positions ?? {}), source: 'paper', adjustRisk: true })
+          } catch { /* best effort */ }
+          try { if (runClosed.length) finalizeTrades(runClosed.length, account) } catch { /* best effort */ }
+          try { autoStopAutotrain(trainingSession.stopReason || 'goal', { equity }) } catch { /* best effort */ }
+          state = autotrainStatus()
+          trainingSession = account === 'paper' ? getSession('paper') : getSession()
+        } catch { /* reconciliation must never break status */ }
+      }
       const lastSnap = lastGood() ?? {}
       return {
         ...state, trainingSource, trainingEquity, trainingSession,

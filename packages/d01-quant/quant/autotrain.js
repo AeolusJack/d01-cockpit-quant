@@ -89,6 +89,8 @@ export function startAutotrain(options = {}, equity = null) {
     enabled: true,
     status: 'running',
     startedAt: new Date().toISOString(),
+    stopReason: null,
+    stoppedAt: null,
     startEquity: Number.isFinite(Number(equity)) ? Number(equity) : null,
     peakEquity: Number.isFinite(Number(equity)) ? Number(equity) : null,
     targetDays: clamp(num(options.targetDays, 30), 1, 365),
@@ -111,11 +113,49 @@ export function stopAutotrain(reason = 'manual') {
   const state = load()
   state.enabled = false
   state.status = reason === 'passed' ? 'passed' : reason === 'failed' ? 'failed' : 'stopped'
+  state.stopReason = reason
+  state.stoppedAt = new Date().toISOString()
   // A stopped training run is flat: never let a cached position list survive
   // into the next run or the UI.
   state.openPositions = []
   log(state, 'stop', reason === 'passed' ? '人工确认达标' : reason === 'failed' ? '人工判定失败' : '人工停止训练')
   save(state)
+  return state
+}
+
+/**
+ * 1.0.119: the paper-shadow session can stop itself on goal (profit/loss/time/
+ * maxTrades) inside runPaperShadowTick/markEquity, without going through
+ * /autotrain/stop. The old code only stopped the session, leaving autotrain
+ * enabled/running with a stale openPositions snapshot → UI showed
+ * "训练中 · 模拟盘未运行" plus a phantom 训练持仓 list. Now the shadow tick
+ * (and /autotrain/status reconciliation for legacy stuck states) closes the
+ * autotrain run as well: enabled=false, status passed/failed/stopped, stopReason,
+ * stoppedAt, and openPositions=[]; progress then reports the stopped status.
+ */
+export function autoStopAutotrain(reason = 'profit', { equity = null } = {}) {
+  const state = load()
+  const wasRunning = state.enabled === true || state.status === 'running'
+  const status = reason === 'profit' ? 'passed' : reason === 'loss' ? 'failed' : reason === 'time' ? 'stopped' : 'stopped'
+  state.enabled = false
+  state.status = status
+  state.stopReason = reason
+  state.stoppedAt = new Date().toISOString()
+  state.openPositions = []
+  const prog = equity != null && Number.isFinite(Number(equity)) ? progressOf(state, Number(equity)) : null
+  const title = reason === 'profit' ? '达到止盈目标，自动停止训练' : reason === 'loss' ? '达到止损目标，自动停止训练' : '训练模拟盘结束，自动停止训练'
+  log(state, 'auto_stop', title, { stopReason: reason, equity: prog?.equity ?? null, pnl: prog?.pnl ?? null, pnlPct: prog?.profitPct ?? null })
+  save(state)
+  if (wasRunning) {
+    try {
+      pushMessage({
+        category: 'system',
+        title: reason === 'profit' ? '自动训练达标：已自动停止' : '自动训练已自动停止',
+        body: `${title}${prog ? `；权益 ${prog.equity}U，盈亏 ${prog.pnl}U（${prog.profitPct}%）` : ''}；训练持仓已清空，live 主轨未动。`,
+        dedupeKey: `autotrain:auto-stop:${state.startedAt}`,
+      })
+    } catch { /* message best effort */ }
+  }
   return state
 }
 

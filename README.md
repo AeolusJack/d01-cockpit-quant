@@ -1,3 +1,9 @@
+# 1.0.119
+
+- **自动训练止盈后没停干净（根因）**：12-24 23:11:51 本地 paper shadow 达 +8% 止盈（peak 545.875 vs baseline 504.877 = +8.12%；最终 543.98 = +7.745%），session 自动 stopped/profit 并平掉 7 笔；但 shadow tick 只停了 session，autotrain 仍 enabled/running + openPositions 7 幽灵持仓；recordAutotrain 用的是平仓前 current；closePaperShadow 的 noteTrades 对已 stopped session 是 no-op，导致 session/review trades=0、止盈 7 笔没进 journal。UI 因此显示“训练中 · 模拟盘未运行”+ 训练持仓 7 笔。
+- **修复**：新增 autoStopAutotrain（profit→passed/loss→failed/其它→stopped；enabled=false、stopReason/stoppedAt、openPositions=[]、history auto_stop、progress 状态）；shadow tick 捕获 closePaperShadow 返回的 closedOnStop 并入 events、重新 load ledger/summarise、重建 review、返回 stopReason；snapshot 在 shadow.stopped 时调用 autoStopAutotrain；closePaperShadow 在 session 已 stopped 时用 recordClosedTrades 记数；新增 finalizeTrades 历史修复；/autotrain/status 自愈旧卡死状态（补 journal、finalize trades、autoStop）；UI 文案改为“已达标 · 已止盈停止”/“● 已达标停止（止盈）”、空持仓说明已止盈清空，不再显示“训练中 · 模拟盘未运行”。
+- 新增 tests/autotrain-autostop-119.test.mjs 3 项；全量 JS **808 / 807 pass / 1 skip / 0 fail**。
+
 # 1.0.118
 
 - **最优数据方案**：holdout 从 14 天压到 5 天（val 2 天 + test 3 天，train 到“今天-6 天”）；2026-12-24 起 trainEnd 12-10→12-18，立即多纳入 8 天 = +16,512 行 / +96 块（814,117→830,629 行；8,404→8,500 块）；之后每天 +~2,050 行 / +12 块。最近 8 天已进训练，只有最后 5 天留作 val/test（不泄漏）。

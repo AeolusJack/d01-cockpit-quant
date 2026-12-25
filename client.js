@@ -3620,8 +3620,8 @@ h('div', { style: { height: '100%', width: `${(Math.max(0, Math.min(1, value)) *
       const history = [...(train?.history ?? [])]
         .filter(entry => !(entry.action === 'cut_risk' && entry.reason === '本轮净盈亏 0.00' && Number(entry.pnl ?? 0) === 0))
         .reverse()
-      const actionText = { start: '启动', raise_risk: '提高风险', cut_risk: '降低风险', passed: '达标', time_review: '到期复盘', stop: '停止', defensive: '回撤保护' }
-      const statusText = { running: '训练中', passed: '已达标', review: '到期待复盘', defensive: '回撤保护', stopped: '已停止', idle: '未开始' }[train?.status] ?? '未开始'
+      const actionText = { start: '启动', raise_risk: '提高风险', cut_risk: '降低风险', passed: '达标', time_review: '到期复盘', stop: '停止', auto_stop: '自动停止', defensive: '回撤保护' }
+      const statusText = { running: '训练中', passed: '已达标 · 已止盈停止', review: '到期待复盘', defensive: '回撤保护', stopped: '已停止', failed: '已止损停止', idle: '未开始' }[train?.status] ?? '未开始'
       const pct = value => `${Math.max(0, Math.min(100, Number(value) || 0)).toFixed(1)}%`
       return h('div', { style: { marginTop: 8, padding: '9px 10px', border: `1px solid ${train?.enabled ? DOWN : LINE}`, borderRadius: 8, background: train?.enabled ? `${DOWN}09` : 'var(--dsw-alias-bg-layer-1)' } },
         h('div', { style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', fontSize: 9 } },
@@ -8226,9 +8226,10 @@ function TacticalPanel({ state, t, compact = false }) {
           `训练账户：${fmtMoney(train?.trainingEquity ?? 0)}U（${shadowTraining ? 'paper shadow 训练盘' : (train?.trainingSource === 'paper' ? '纸面训练盘' : '—')}）· 训练持仓 ${positions.length} 笔 · 训练成交累计 ${(train?.journal ?? []).length} 笔（progress.trades=${train?.progress?.trades ?? 0} 本轮）· 模拟盘只在本页；运行台只显示实盘。`,
           h('div', { style: { marginTop: 2, color: evo?.candidates?.length ? INK : MUTED } }, `经典策略自动进化：候选 ${evo?.candidates?.length ?? 0} 个 · 最近运行 ${evo?.at ? new Date(evo.at).toLocaleString('zh-CN', { hour12: false }) : '—'} · ${evo?.note ?? '等待调度'}`)),
         h('div', { style: { display: 'flex', gap: 8, alignItems: 'center', flexWrap: 'wrap', fontSize: 9, padding: '2px 2px' } },
-          h('span', { style: { color: sessionRunning ? DOWN : WARN, fontWeight: 700 } }, sessionRunning ? '● 训练模拟盘运行中' : '● 训练模拟盘未运行'),
+          h('span', { style: { color: sessionRunning ? DOWN : (train?.enabled ? WARN : (train?.status === 'passed' ? UP : MUTED)), fontWeight: 700 } },
+            sessionRunning ? '● 训练模拟盘运行中' : (train?.enabled ? '● 训练中 · 模拟盘未运行' : (train?.status === 'passed' ? '● 已达标停止（止盈）' : (train?.status === 'failed' ? '● 已止损停止' : '● 训练模拟盘已停止')))),
           !sessionRunning && train?.enabled ? h(Chip, { onClick: startSession, disabled: sessionBusy }, sessionBusy ? '启动中…' : '启动训练盘') : null,
-          h('span', { style: { color: MUTED } }, sessionRunning ? (candidateSignals.length ? `训练盘运行中；当前有 ${candidateSignals.length} 个做多/做空候选（做多 ${candidateLong} / 做空 ${candidateShort}），满足闸门后开仓；详见下方「候选开仓（训练盘）」。` : '训练盘运行中；当前没有做多/做空候选（全部观望或低于阈值），不会开仓；详见下方「候选开仓（训练盘）」与原因。') : (train?.enabled ? '训练开关已开，但模拟盘停了；点左侧按钮恢复。' : '未开始训练。'))),
+          h('span', { style: { color: MUTED } }, sessionRunning ? (candidateSignals.length ? `训练盘运行中；当前有 ${candidateSignals.length} 个做多/做空候选（做多 ${candidateLong} / 做空 ${candidateShort}），满足闸门后开仓；详见下方「候选开仓（训练盘）」。` : '训练盘运行中；当前没有做多/做空候选（全部观望或低于阈值），不会开仓；详见下方「候选开仓（训练盘）」与原因。') : (train?.enabled ? '训练开关已开，但模拟盘停了；点左侧按钮恢复。' : (train?.status === 'passed' ? '训练已达标并自动停止（止盈）；训练持仓已清空，重新开始训练后才会再开仓；live 主轨未受影响。' : (train?.status === 'failed' ? '训练已触发止损并自动停止；训练持仓已清空，live 主轨未受影响。' : '未开始训练。'))))),
         h(TrainingCandidates, { state: viewState, train }),
         h(Section, { title: '训练持仓', hint: `当前 ${positions.length} 笔；${shadowTraining ? '训练盘持仓 = paper shadow（paper-parallel 账本），不是 live 主轨仓位；模拟盘只在本页' : '训练模拟盘持仓'}；现价、止损、止盈、浮动盈亏实时刷新` },
           positions.length ? h('div', { 'data-training-positions': 'true', style: { display: 'flex', flexDirection: 'column', gap: 3, fontSize: 9, overflowX: 'auto', maxWidth: '100%' } },
@@ -8252,7 +8253,7 @@ function TacticalPanel({ state, t, compact = false }) {
                   `${Number(pnl ?? 0) >= 0 ? '+' : ''}${fmtMoney(pnl ?? 0)}${pnlPct != null ? ` (${Number(pnlPct) >= 0 ? '+' : ''}${pnlPct}%)` : ''}`),
                 h('span', { style: { color: MUTED, whiteSpace: 'nowrap', textAlign: 'left' } }, position.openedAt ? new Date(position.openedAt).toLocaleString('zh-CN', { hour12: false }) : '—'))
             }))
-          : h('div', { style: { fontSize: 8.5, color: MUTED } }, sessionRunning ? '训练盘运行中，当前没有训练持仓；候选出现并通过闸门后才会开仓（见上方「候选开仓（训练盘）」与训练盘 tick 时间）。' : '模拟盘未运行，启动训练盘后才会开始观察/开仓。')),
+          : h('div', { style: { fontSize: 8.5, color: MUTED } }, sessionRunning ? '训练盘运行中，当前没有训练持仓；候选出现并通过闸门后才会开仓（见上方「候选开仓（训练盘）」与训练盘 tick 时间）。' : (train?.status === 'passed' ? '训练已达标并自动停止（止盈），当前无训练持仓；盈亏已结算进训练账本，重新开始训练后才会再开仓。' : (train?.status === 'failed' ? '训练已触发止损并自动停止，当前无训练持仓；重新开始训练后才会再开仓。' : '模拟盘未运行，启动训练盘后才会开始观察/开仓。')))),
         h(Section, { title: '训练成交明细', hint: '训练期间每次开仓/平仓、位置与盈亏；最新在上' },
           journal.length ? h('div', { 'data-training-journal': 'true', style: { display: 'flex', flexDirection: 'column', gap: 3, fontSize: 9, overflowX: 'auto', maxWidth: '100%' } },
             h('div', { 'data-training-journal-header': 'true', style: { display: 'grid', gridTemplateColumns: journalCols, gap: 5, minWidth: 880, color: MUTED, fontSize: 8, padding: '0 4px', boxSizing: 'border-box' } },
@@ -8430,8 +8431,9 @@ function TacticalPanel({ state, t, compact = false }) {
       const isRunning = Boolean(track && (track.running === true || track.session?.status === 'running'))
       const isShadowTrack = track?.source === 'shadow'
       const stateKey = isRunning ? scopeKey : 'idle'
+      const stopReason = track?.session?.stopReason ?? track?.stopReason ?? null
       const stateLabel = trainingScope
-        ? (isRunning ? `训练模拟盘运行中（${isShadowTrack ? 'paper shadow' : 'paper'}）` : '训练模拟盘未运行')
+        ? (isRunning ? `训练模拟盘运行中（${isShadowTrack ? 'paper shadow' : 'paper'}）` : (stopReason === 'profit' ? '训练已达标停止（止盈）' : (stopReason === 'loss' ? '训练已止损停止' : '训练模拟盘已停止')))
         : (isRunning ? t('dual.onlyLive') : t('dual.idle'))
       const stateColor = isRunning ? DOWN : MUTED
       const dualStr = (v) => (v == null ? '' : (typeof v === 'object' ? JSON.stringify(v) : String(v)))
