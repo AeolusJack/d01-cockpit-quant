@@ -1,3 +1,9 @@
+# 1.0.123
+
+- **自动训练页两处账户数据统一**：/autotrain/status 之前用 loadState(paper).raw cash equity（未按 marks 重估，如 542.08）→ progress -1.9/-0.35%，而模拟盘会话卡用 buildDualView 的 marked equity（544.79）→ +0.81/+0.15%，两处不一致；训练持仓 openPositions 也取旧 checkpoint 的 lastPrice。新增 training-view.js `markedTrainingView(book, marks)`，/autotrain/status 的 trainingEquity、openPositions、progressOf 全部改用与 dual/session 相同的 paper 账本+marks；止盈止损自愈也用同一 marked equity。两卡显示同一训练账户权益/本轮盈亏/浮动盈亏。
+- **浮动盈亏百分比展示 2 位小数**：训练持仓、运行台持仓表、账户持仓表三处 `unrealisedPct/pnlPct` 统一 `toFixed(2)`；存储与返回仍保留 4 位精度（如 1.1111），仅展示舍入，避免长小数挤占布局；金额仍 2 位。
+- 新增 tests/training-sync-123.test.mjs 2 项；更新 autotrain-shadow 状态源断言；全量 JS **821 / 820 pass / 1 skip / 0 fail**。
+
 # 1.0.122
 
 - **重启训练后“本轮盈亏”修复**：root cause 是 dual buildDualView 的 `pnl = summary.pnl`（账本累计，equity−500=+45.13），UI 会话卡“本轮盈亏”优先读 track.pnl → 重启后仍显示上一轮 +45.13/+8.3%（实际本轮 +1.14/+0.21%）。现 `pnl = equity − session.baselineEquity`（当前 run），新增 lifetimePnl/累计；UI 优先 baseline 计算的 runPnl，历史累计单列为“历史轮次累计…（不计入本轮）”；trades/opens 用本 run（0/3），journalOffset=13 本轮 realized 从0。

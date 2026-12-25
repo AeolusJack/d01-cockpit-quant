@@ -3301,7 +3301,7 @@ h('div', { style: { height: '100%', width: `${(Math.max(0, Math.min(1, value)) *
                 h('span', { style: { textAlign: 'right', fontVariantNumeric: 'tabular-nums' } }, fmtPrice(row.price ?? bp.price)),
                 h('span', { style: { textAlign: 'right', fontVariantNumeric: 'tabular-nums' } }, Number.isFinite(lev) && lev > 0 ? `${lev}x` : '—'),
                 h('span', { style: { textAlign: 'right', fontVariantNumeric: 'tabular-nums' } }, Number.isFinite(margin) ? (Math.abs(margin) < 0.01 ? margin.toFixed(4) : fmtMoney(margin)) : '—'),
-                h('span', { style: { textAlign: 'right', color: pctColor(row.unrealised), fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' } }, `${fmtMoney(row.unrealised ?? 0)}${Number.isFinite(pnlPct) ? ` (${pnlPct >= 0 ? '+' : ''}${pnlPct}%)` : ''}`),
+                h('span', { style: { textAlign: 'right', color: pctColor(row.unrealised), fontVariantNumeric: 'tabular-nums', whiteSpace: 'nowrap' } }, `${fmtMoney(row.unrealised ?? 0)}${Number.isFinite(pnlPct) ? ` (${pnlPct >= 0 ? '+' : ''}${Number(pnlPct).toFixed(2)}%)` : ''}`),
                 h('span', { style: { textAlign: 'center' } }, h('button', { type: 'button', 'data-live-close': row.key, title: `手动平掉 ${row.key}（实盘 reduceOnly；只平该标的）`, onClick: () => { void closePositions(row.key) }, style: { fontSize: 9, padding: '1px 6px', borderRadius: 6, cursor: 'pointer', border: `1px solid ${LINE}`, background: 'transparent', color: INK } }, '平')))
               })
             )
@@ -3410,7 +3410,7 @@ h('div', { style: { height: '100%', width: `${(Math.max(0, Math.min(1, value)) *
                 h('span', { style: num, title: '开仓均价' }, fmtPrice(position.entry ?? current)),
                 h('span', { style: num, title: '当前标记价' }, fmtPrice(current)),
                 h('span', { style: { ...num, color: pctColor(position.unrealised), fontWeight: 600 }, title: `浮动盈亏（当前名义市值 ${fmtMoney(notional)}）` },
-                  `${(position.unrealised ?? 0) >= 0 ? '+' : ''}${fmtMoney(position.unrealised ?? 0)}${position.unrealisedPct != null ? ` (${position.unrealisedPct >= 0 ? '+' : ''}${position.unrealisedPct}%)` : ''}`),
+                  `${(position.unrealised ?? 0) >= 0 ? '+' : ''}${fmtMoney(position.unrealised ?? 0)}${position.unrealisedPct != null ? ` (${Number(position.unrealisedPct) >= 0 ? '+' : ''}${Number(position.unrealisedPct).toFixed(2)}%)` : ''}`),
                 h('span', { style: num, title: position.stop == null ? '未设止损' : `止损 ${fmtPrice(position.stop)}${position.stopPct != null ? `（距入场约 ${position.stopPct}%）` : ''}` }, position.stop == null ? '—' : fmtPrice(position.stop)),
                 h('span', { style: num, title: position.takeProfit == null ? '未设止盈' : `止盈 ${fmtPrice(position.takeProfit)}${position.takeProfitPct != null ? `（距入场约 ${position.takeProfitPct}%）` : ''}` }, position.takeProfit == null ? '—' : fmtPrice(position.takeProfit)),
                 h('button', {
@@ -8280,7 +8280,7 @@ function TacticalPanel({ state, t, compact = false }) {
                 h('span', { style: { fontVariantNumeric: 'tabular-nums', textAlign: 'right', whiteSpace: 'nowrap' } }, (live.takeProfit ?? position.takeProfit) == null ? '—' : fmtPrice(live.takeProfit ?? position.takeProfit)),
                 h('span', { style: { fontVariantNumeric: 'tabular-nums', textAlign: 'right', whiteSpace: 'nowrap' } }, fmtPrice(live.price ?? position.price ?? position.entry)),
                 h('span', { style: { fontVariantNumeric: 'tabular-nums', textAlign: 'right', color: pctColor(pnl), fontWeight: 600, whiteSpace: 'nowrap' } },
-                  `${Number(pnl ?? 0) >= 0 ? '+' : ''}${fmtMoney(pnl ?? 0)}${pnlPct != null ? ` (${Number(pnlPct) >= 0 ? '+' : ''}${pnlPct}%)` : ''}`),
+                  `${Number(pnl ?? 0) >= 0 ? '+' : ''}${fmtMoney(pnl ?? 0)}${pnlPct != null ? ` (${Number(pnlPct) >= 0 ? '+' : ''}${Number(pnlPct).toFixed(2)}%)` : ''}`),
                 h('span', { style: { color: MUTED, whiteSpace: 'nowrap', textAlign: 'left' } }, position.openedAt ? new Date(position.openedAt).toLocaleString('zh-CN', { hour12: false }) : '—'))
             }))
           : h('div', { style: { fontSize: 8.5, color: MUTED } }, sessionRunning ? '训练盘运行中，当前没有训练持仓；候选出现并通过闸门后才会开仓（见上方「候选开仓（训练盘）」与训练盘 tick 时间）。' : (train?.status === 'passed' ? '训练已达标并自动停止（止盈），当前无训练持仓；盈亏已结算进训练账本，重新开始训练后才会再开仓。' : (train?.status === 'failed' ? '训练已触发止损并自动停止，当前无训练持仓；重新开始训练后才会再开仓。' : '模拟盘未运行，启动训练盘后才会开始观察/开仓。')))),

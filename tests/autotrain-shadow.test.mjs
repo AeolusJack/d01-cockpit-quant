@@ -25,9 +25,11 @@ test('training positions map shadow lastPrice/target1 into price/unrealised/take
 })
 
 test('/autotrain/status in dual uses paper-shadow equity + exposes trainingSource; TrainingView renders train.openPositions as shadow positions', () => {
-  assert.match(index, /const trainingEquity = dual \? Number\(loadState\('paper'\)\.equity \?\? 0\) : Number\(loadState\(\)\.equity \?\? 0\)/)
+  // 1.0.123: training equity is now the marked paper book (same as the paper-shadow session card)
+  assert.match(index, /const markedTraining = account !== null \? markedTrainingView\(trainingBook, trainingMarks\) : null/)
+  assert.match(index, /const trainingEquity = markedTraining \? Number\(markedTraining\.equity\) : Number\(trainingBook\.equity \?\? 0\)/)
   assert.match(index, /const trainingSource = dual \? 'paper-shadow' : \(cfg\.trading\?\.mode === 'paper' \? 'paper' : 'live'\)/)
-  assert.match(index, /\.\.\.state, trainingSource, trainingEquity, trainingSession,\s*\n\s*trainingSessionRunning: trainingSession\?\.status === 'running',/)
+  assert.match(index, /\.\.\.state, trainingSource, trainingEquity, trainingSession,\s*\n(?:.*\n){0,5}\s*trainingSessionRunning: trainingSession\?\.status === 'running',/)
   assert.match(index, /trainingAccount: dual \? 'paper' : \(cfg\.trading\?\.mode === 'paper' \? 'primary' : null\),/)
   assert.match(client, /const shadowTraining = train\?\.trainingSource === 'paper-shadow'/)
   assert.match(client, /const positions = train\?\.openPositions \?\? \[\]/)

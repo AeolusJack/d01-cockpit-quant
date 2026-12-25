@@ -19,6 +19,7 @@ import { resolveControlConfig, toStoredControlConfig } from './quant/yuanxi/arbi
 import { backtest as runBacktestSeries } from './quant/backtest.js'
 import { ashareBars, cryptoBars, flowWindows, perpBars } from './quant/bars.js'
 import { PAPER_DEFAULTS, canInitializeCapital, loadState, resetState as resetPaperState, summarise } from './quant/paper.js'
+import { markedTrainingView } from './quant/training-view.js'
 import { capitalPlan, venueCapital } from './quant/capital.js'
 import { historyDefaults } from './quant/defaults.js'
 import { logEvent, recentEvents, orderView, venueInfo, pendingOrders, resolveStaleOrders } from './quant/execution.js'
@@ -1044,7 +1045,15 @@ export function apply(ctx) {
       const account = dual ? 'paper' : (paperOnly ? '' : null)
       // Auto-train is the paper training track: in dual mode its equity/positions
       // are the paper shadow ledger (paper-parallel.json), not the live primary.
-      const trainingEquity = dual ? Number(loadState('paper').equity ?? 0) : Number(loadState().equity ?? 0)
+      // 1.0.123: the auto-training card and the paper-shadow session card must
+      // agree. Mark the same paper book with the same last-snapshot prices as
+      // buildDualView instead of showing autotrain's stale raw cash equity.
+      const trainingBook = account !== null ? loadState(account) : loadState()
+      let trainingMarks = {}
+      try { trainingMarks = marksOf() ?? {} } catch { trainingMarks = {} }
+      const markedTraining = account !== null ? markedTrainingView(trainingBook, trainingMarks) : null
+      const trainingEquity = markedTraining ? Number(markedTraining.equity) : Number(trainingBook.equity ?? 0)
+      const trainingOpenPositions = markedTraining ? markedTraining.openPositions : (state.openPositions ?? [])
       const trainingSource = dual ? 'paper-shadow' : (cfg.trading?.mode === 'paper' ? 'paper' : 'live')
       let trainingSession = dual ? getSession('paper') : (paperOnly ? getSession() : null)
       // 1.0.119: self-heal legacy goal-stop states. The paper session can stop
@@ -1055,10 +1064,10 @@ export function apply(ctx) {
       // profit, failed for loss) and clear openPositions.
       if (account !== null && state.enabled === true && state.status === 'running' && trainingSession && trainingSession.status !== 'running' && state.autoSession !== false) {
         try {
-          const book = dual ? loadState('paper') : loadState()
+          const book = trainingBook
           const runStart = Number(trainingSession.startedAt ?? state.startedAt ?? 0)
           const runClosed = (book.trades ?? []).filter(t => t && Number(t.closedAt ?? 0) >= runStart && !['risk-derisk', 'risk-lock'].includes(String(t.reason ?? '')))
-          const equity = Number(book.equity ?? trainingEquity)
+          const equity = trainingEquity
           try {
             recordAutotrain({ equity, closed: runClosed, trades: book.trades ?? [], openPositions: Object.values(book.positions ?? {}), source: 'paper', adjustRisk: true })
           } catch { /* best effort */ }
@@ -1071,6 +1080,9 @@ export function apply(ctx) {
       const lastSnap = lastGood() ?? {}
       return {
         ...state, trainingSource, trainingEquity, trainingSession,
+        // Current marks for floating PnL (autotrain checkpoint openPositions are
+        // stale between ticks); same numbers as the paper-shadow session card.
+        openPositions: trainingOpenPositions,
         trainingSessionRunning: trainingSession?.status === 'running',
         trainingAccount: dual ? 'paper' : (cfg.trading?.mode === 'paper' ? 'primary' : null),
         progress: progressOf(state, trainingEquity), evolution: classicEvolutionStatus(),
