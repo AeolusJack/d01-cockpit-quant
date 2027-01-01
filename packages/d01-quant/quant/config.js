@@ -9,6 +9,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from '
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { stateDir } from './paths.js'
+import { resolveControlConfig, toStoredControlConfig } from './yuanxi/arbitration.js'
 
 const STATE_DIR = stateDir()
 const FILE = join(STATE_DIR, 'config.json')
@@ -22,7 +23,7 @@ export const DEFAULT_UNIVERSE = [
 ]
 
 export const CONFIG_DEFAULTS = {
-  configVersion: 9,
+  configVersion: 11,
   // Portable data archive. Exchange keys stay in this file and are never exported.
   cloud: { repoPath: join(homedir(), 'D01-Cloud'), remote: 'git@github.com:AeolusJack/d01-cockpit-data.git', auto: true, lastExportAt: null, lastSnapshot: null, lastCommit: null, lastError: null },
   universe: DEFAULT_UNIVERSE,
@@ -36,17 +37,44 @@ export const CONFIG_DEFAULTS = {
   // time (or by hand). It exists to collect data, not to protect capital.
   mode: { extreme: false, extremeNote: null },
   // 'keep' | 'close'; trail moves the stop up once a position is in profit
-  exitPolicy: { onStop: 'keep', trail: { enabled: true, beAtR: 1, trailAtR: 1.6, trailR: 0.8 } },
+  exitPolicy: { onStop: 'keep', allowFlip: false, trail: { enabled: true, beAtR: 1, trailAtR: 1.6, trailR: 0.8 } },
   margin: { mode: 'isolated', leverage: 2 },      // 逐仓 by default, 2x
   // Position sizing envelope. `margin.leverage` decides the multiplier; these
   // cap how much one symbol and the whole book may occupy. The engine scales
   // the risk budget by the tape's regime before applying them.
-  sizing: { maxSymbolPct: 0.2, maxGrossPct: 1.5, minNotional: 25, maintenanceMarginRate: 0.005 },
-  fees: { takerBps: 4, slippageBps: 2, fundingAware: true },
+  sizing: { maxSymbolPct: 0.2, maxGrossPct: 1.5, minNotional: 25, maintenanceMarginRate: 0.005, positionMode: 'auto', singlePositionPct: 0.15, minPositionPct: 0.05, maxPositionPct: 0.30, maxVolumeParticipationPct: 0.0005, riskPerTrade: 0.01, smallBookRiskPct: 0.05, mediumBookRiskPct: 0.02, riskHardCapMult: 2, maxLeverage: 1.5, profitLockEnabled: true, profitLockTriggerPct: 20, profitLockRatioPct: 50, manualNotionalUsd: 0, minSinglePositionPct: 0.20, minSinglePositionUsd: 25, smallBookUsd: 100 },
+  // 1.0.108: observed OKX taker fills were 5.0bps; slippage stays explicit.
+  fees: { takerBps: 5, slippageBps: 2, fundingAware: true },
   risk: {
-    negative: { action: 'derisk', drawdownPct: 2.5, velocityPct: 1.2, fundingApr: 120, basisBps: 45 },
+    maxPositions: 6, maxHeatPct: 8, maxPortfolioNotionalPct: 150, maxPerMarket: 8, maxSameSide: 10, maxFactorHeatPct: 4,
+    // 1.0.124: 0 = no app-level minimum equity for live. The old default 5U
+    // (and the old Math.max(1, ...) floor) blocked sub-1U live accounts; a
+    // positive value still acts as an optional user opt-in minimum.
+    cooldownMinutes: 20, freezeMinutes: 45, brainFreezeMinutes: 20, minLiveEquityUsd: 0,
+    // 1.0.108: default negative action is freeze-new-entries, not repeated 50%
+    // cuts (172 derisks drained winners). If derisk is explicitly chosen, the
+    // engine gates it to one action per drawdown step / session and caps it.
+    negative: { action: 'freeze', drawdownPct: 2.5, velocityPct: 1.2, fundingApr: 120, basisBps: 45, drawdownStepPct: 5, maxDeriskActions: 2, deriskCooldownMinutes: 60 },
     positive: { action: 'notify', givebackPct: 1.2, armPct: 1.5 },
   },
+  // Time / pattern auxiliary playbook (advisory only; see quant/playbook.js).
+  playbook: {
+    usVolatileEnabled: true, usStartHour: 7.5, usSplitHour: 10.5, usEndHour: 11.5,
+    usSizeMult: 0.7, usThresholdAddPct: 3, usStopWidenPct: 120, usChaseGuardAtr: 2,
+    weekendModeEnabled: true, weekendSizeMult: 0.85, weekendRsiLow: 32, weekendRsiHigh: 68, weekendBoostPct: 5,
+    volumeRetestEnabled: true, volumeSpikeMult: 1.8, volumeProxyAtr: 1.6, volumeRetestMinPct: 0.15, volumeRetestMaxPct: 1.2, volumeRetestBoostPct: 5,
+  },
+  // Long/short balance + hedge tilt + market allocation (crypto vs US/other).
+  balance: {
+    enabled: true, maxSideSharePct: 70, maxNetExposurePct: 60, minBalancePositions: 4,
+    hedgeBoostPct: 5, hedgeSizeMultPct: 100,
+    cryptoWeight: 1, usWeight: 1.1, otherWeight: 0.9,
+    cryptoMaxSharePct: 70, usMaxSharePct: 70, otherMaxSharePct: 40,
+  },
+  // Stage/trend direction alignment (trendUp→long, trendDown→short; classicNet confirmation).
+  trendAlign: { enabled: true, minClassic: 0.08, flatNonTrend: true, stopAtrMult: 1.5, target1R: 2.0, target2R: 3.0, hedgeEnabled: true, hedgeMax: 3, hedgeRsiHigh: 68, hedgeRsiLow: 32, hedgeConviction: 0.42 },
+  // Forced-entry valve: don't wait forever; and one-sided book → small hedge leg.
+  forcedEntry: { enabled: true, afterMinutes: 15, minPositions: 2, bothSides: true, sideMinPositions: 1, hedgeSizePct: 30, maxPriceUsd: 50, convictionBonus: 0.02 },
   // Rule library tuning: which built-in rules are off, and per-rule weight nudges.
   strategies: {
     disabled: [],
@@ -86,6 +114,12 @@ export const CONFIG_DEFAULTS = {
     allowTrail: true,
     maxCallsPerHour: 6,
     maxTweak: 0.3,
+    // 1.0.104 token windows / budget: all automatic LLM jobs share this daily
+    // ceiling (recorded in state/llm-usage.json). Actors/news is batched once
+    // per 60m and only for unseen headlines; Meta-Brain runs at most once/6h.
+    dailyTokenBudget: 300000,
+    actorScanMinutes: 60,
+    metaEveryHours: 6,
     // Reasoning models spend most of the budget thinking before they answer; on
     // 900 tokens they returned an empty content and looked like a JSON failure.
     maxTokens: 16000,
@@ -95,6 +129,53 @@ export const CONFIG_DEFAULTS = {
     // right, and did we follow it". Off means the run leaves no files behind.
     keepAudit: true,
     auditMax: 200,
+  },
+  // YUANSHI model bridge. Disabled by default: when off, the classic combiner
+  // and every existing execution path behave exactly as before. See
+  // docs/YUANSHI-INTEGRATION.md for the data/forecast/outcome contract.
+  yuanxi: {
+    enabled: false,
+    // 'yuanshi' = the single parameter-conditioned unified model family
+    // (one weight set for every timeframe/horizon; versions are
+    // `ys-unified-*`). 'mtf' = separately trained per-timeframe models.
+    // 'ys' = frozen 1h-bar/8h-horizon 43-factor ensemble. 'rules' = classic
+    // D-01 strategies only (no model calls). Legacy 'unified' is accepted as
+    // an alias of 'yuanshi'.
+    engine: 'yuanshi',
+    // When a model engine (yuanshi/mtf/ys) produces no valid signal for the
+    // slot: 'rules' hands control back to the classic D-01 combiner; 'flat'
+    // keeps the model bridge in charge and lets stalePolicy flatten/hold.
+    // Only a real "no signal" condition triggers this; a CPU-only service is
+    // NOT a fallback reason (the service runs on CPU when CUDA is absent).
+    autoFallback: true,
+    fallbackEngine: 'rules',
+    timeframe: '12h',
+    horizonBars: 1,
+    delaySec: 5,
+    graceSec: 30,
+    historyBars: null,
+    // 'primary' lets the active YUANSHI model own direction/size for covered
+    // crypto perps; 'advisory' only records and displays its forecasts.
+    mode: 'primary',
+    baseUrl: 'http://127.0.0.1:8787',
+    token: null,
+    // 'auto': paper uses Binance public data (matching paper marks), live
+    // follows the armed execution venue. Explicit 'binance' / 'okx' pins it.
+    venue: 'auto',
+    // What to do with a covered symbol when no valid forecast exists:
+    // 'flatten' closes it and blocks new entries; 'hold' keeps the old
+    // position under its stops but blocks new entries.
+    stalePolicy: 'flatten',
+    prewindowMin: 58,
+    settleDelayMin: 120,
+    requestTimeoutMs: 7000,
+    minAbsSize: 0,
+    allowLateResearch: false,
+    // null → display the service's own flags (authoritative). The model
+    // service is started with --auto-train / --auto-promote; the cockpit does
+    // not silently flip training policy from a settings save.
+    autoTrainEnabled: null,
+    autoPromote: null,
   },
   // Out-of-band push so a stop-loss never happens silently.
   notify: {
@@ -218,6 +299,9 @@ export function loadConfig() {
       maxTokens: Math.max(16000, Number(llm.maxTokens) || 0),
       timeoutMs: Math.max(180000, Number(llm.timeoutMs) || 0),
       fallbackModel: llm.fallbackModel || 'deepseek-chat',
+      dailyTokenBudget: Math.max(0, Number(llm.dailyTokenBudget ?? 300000) || 0),
+      actorScanMinutes: Math.max(5, Number(llm.actorScanMinutes ?? 60) || 60),
+      metaEveryHours: Math.max(1, Number(llm.metaEveryHours ?? 6) || 6),
     }
     merged.configVersion = 8
     try {
@@ -258,6 +342,18 @@ export function loadConfig() {
       /* keep the in-memory migration even if the write fails */
     }
   }
+  // v11: remove the old 5U live minimum. Existing configs that still carry the
+  // legacy default 5 are lifted to 0 (disabled); users can still opt into any
+  // positive minimum explicitly afterwards.
+  if ((raw.configVersion ?? 1) < 11) {
+    if (Number(merged.risk?.minLiveEquityUsd) === 5) merged.risk.minLiveEquityUsd = 0
+    merged.configVersion = 11
+    try {
+      writeRaw(merged)
+    } catch {
+      /* keep the in-memory migration even if the write fails */
+    }
+  }
   return merged
 }
 
@@ -273,6 +369,7 @@ const SECRET_PATHS = [
   ['trading', 'okx', 'apiSecret'],
   ['trading', 'okx', 'passphrase'],
   ['llm', 'apiKey'],
+  ['yuanxi', 'token'],
 ]
 
 export function isMasked(value) {
@@ -352,7 +449,39 @@ export function saveSizing(sizing) {
 }
 
 export function saveConfig(patch) {
-  const next = deepMerge(loadConfig(), guardChannelKeys(guardSecrets(patch)))
+  const guarded = guardChannelKeys(guardSecrets(patch))
+  // "Classic × model" control: clamp/validate on every write path (UI route,
+  // /yuanxi/config, scripts, direct saveConfig). Legacy: mode '' / absent.
+  // The flat `controlMode` alias is folded into `control.mode` and cleared to
+  // '' so a stale flat alias can never override a later control-object save.
+  if (guarded && typeof guarded === 'object' && guarded.yuanxi && typeof guarded.yuanxi === 'object') {
+    const yx = guarded.yuanxi
+    const hasControl = yx.control !== undefined && yx.control !== null
+    const flatMode = yx.controlMode !== undefined ? yx.controlMode : yx.control_mode
+    const hasFlat = flatMode !== undefined
+    if (hasControl || hasFlat) {
+      const incoming = hasControl
+        ? (typeof yx.control === 'object' && !Array.isArray(yx.control)
+          ? yx.control
+          : (typeof yx.control === 'string' ? { mode: yx.control } : {}))
+        : {}
+      const merged = {
+        ...resolveControlConfig(loadConfig().yuanxi ?? {}),
+        ...incoming,
+        // A non-empty flat controlMode overrides the nested mode (activation
+        // writes both with the same value). An empty flat value with a non-empty
+        // nested mode (rollback restore: controlMode:'' + control.mode:<old>)
+        // must not wipe the restored nested mode; only a bare controlMode:''
+        // (no nested mode) clears control to legacy.
+        ...(hasFlat && !(
+          (flatMode === null || flatMode === undefined || String(flatMode).trim() === '')
+          && typeof incoming.mode === 'string' && incoming.mode.trim() !== ''
+        ) ? { mode: flatMode === null || flatMode === undefined ? '' : flatMode } : {}),
+      }
+      guarded.yuanxi = { ...yx, control: toStoredControlConfig({ control: merged }), controlMode: '', control_mode: '' }
+    }
+  }
+  const next = deepMerge(loadConfig(), guarded)
   return writeRaw(next)
 }
 
@@ -434,6 +563,16 @@ export function publicConfig() {
       keyMask: config.llm.apiKey ? mask(config.llm.apiKey) : null,
       hasKey: Boolean(config.llm.apiKey),
     },
+    yuanxi: (() => {
+      const yx = config.yuanxi ?? {}
+      const token = process.env.D01_YUANXI_TOKEN || yx.token || null
+      return {
+        ...yx,
+        token: null,
+        tokenMask: token ? mask(token) : null,
+        hasToken: Boolean(token),
+      }
+    })(),
   }
 }
 

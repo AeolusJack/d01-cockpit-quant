@@ -153,7 +153,25 @@ export async function startServer({ port = 0, hostname = '127.0.0.1' } = {}) {
     windowToken,
     close: async () => {
       for (const dispose of disposers.splice(0)) { try { dispose() } catch { /* noop */ } }
-      await new Promise(resolveClose => server.close(resolveClose))
+      await new Promise((resolveClose) => {
+        let settled = false
+        const done = () => {
+          if (settled) return
+          settled = true
+          clearTimeout(timer)
+          resolveClose()
+        }
+        // While a window is still open (app.quit() -> before-quit -> shutdown),
+        // the renderer's keep-alive sockets would otherwise keep server.close()
+        // waiting forever and the app would never finish quitting. Stop
+        // accepting, then drop every remaining connection; the timer is only a
+        // last-resort guard.
+        const timer = setTimeout(done, 1500)
+        if (typeof timer.unref === 'function') timer.unref()
+        server.close(done)
+        if (typeof server.closeAllConnections === 'function') server.closeAllConnections()
+        else if (typeof server.closeIdleConnections === 'function') server.closeIdleConnections()
+      })
     },
   }
 }

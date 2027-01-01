@@ -382,9 +382,10 @@ export async function autoFixAudit(db, { config = null, limit = 30, useLlm = tru
     try {
       const brief = remaining.map(row => ({ id: row.id, rule: row.rule, severity: row.severity, message: row.message, event: row.event_id, instrument: row.instrument, suggested: parse(row.patch, {}) }))
       const parsed = await completeJson({
+        task: 'audit',
         system: '你是量化数据审计员。只输出 JSON：{"fixes":[{"id":"审计id","patch":{...},"note":"理由"}]}。只允许修正 action/direction/conviction/evidence/price/lastBarTs/side；不能编造行情，不能改 run_id。无法确定的条目不要输出。',
         user: JSON.stringify(brief),
-        maxTokens: 16000,
+        maxTokens: 6000,
       })
       for (const fix of parsed?.fixes ?? []) {
         const target = remaining.find(row => row.id === fix.id)

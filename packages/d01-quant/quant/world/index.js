@@ -5,6 +5,8 @@ import { isLockHeld } from '../runtime-lock.js'
 import { scoreOutlook } from './forecast-history.js'
 import { CATALOG, loadGlobalQuotes, loadSectors } from './sources.js'
 import { listScenarios, scenarioDials, scenarioCalibration } from './scenarios.js'
+import { autoSettleScenarios, scenarioLearningSnapshot } from './scenario-learn.js'
+import { eventShockFor, eventShockSummary } from './event-shock.js'
 import { inboxSummary, listInbox, pruneQuoteGaps, scanQuoteGaps } from './inbox.js'
 import { listNotes } from '../notes.js'
 import { buildStrategyProfile, loadWorldOverride } from './profile.js'
@@ -185,7 +187,12 @@ export async function worldView({ includeSectors = true, force = false } = {}) {
   const worldScore = known.length >= 2 ? avg(known) : null
   lastWorldScore = worldScore
   const capitulation = (breadth != null && risk != null && breadth < -0.35 && risk < 0.1) ? -0.8 : null
+  // 1.0.121: settle due scenarios automatically (24h/7d/30d windows) before
+  // reading dials/calibration, then build a fresh event shock for both tracks.
+  let scenarioSettlement = null
+  try { scenarioSettlement = autoSettleScenarios({ now, instruments: snapshot?.instruments ?? [], force: false }) } catch { /* best effort */ }
   const scenarios = listScenarios()
+  const shock = eventShockFor({ scenarios, now })
   const scenarioView = scenarioDials(scenarios)
   const trend126 = avg(items.map(row => row.trend126).filter(Number.isFinite).map(Math.sign))
   const policy = scenarioDials(scenarios.filter(row => row.horizon === '6-12m' && !row.outcome)).policy
@@ -225,7 +232,7 @@ export async function worldView({ includeSectors = true, force = false } = {}) {
   // Calendar and cross-market linkage tilt the strategic gate a little. They
   // never change exits; they only shift new-entry risk budget.
   lastWorldScore = worldScore == null ? null : clamp(worldScore + (calendar.score ?? 0) * 0.15 + linkageScore * 0.2 + (flow.score ?? 0) * 0.12)
-  const profile = buildStrategyProfile({ worldScore, dials, calibration: scenarioCalibration(), notes: noteView, override: loadWorldOverride() })
+  const profile = buildStrategyProfile({ worldScore, dials, calibration: scenarioCalibration(), notes: noteView, override: loadWorldOverride(), eventShock: shock })
   const registry = strategyProfile()
   lastProfile = profile
   const totalWeight = [...globals, ...locals].reduce((sum, row) => sum + (row.weight ?? 1), 0)
@@ -235,7 +242,8 @@ export async function worldView({ includeSectors = true, force = false } = {}) {
     world: { score: worldScore, confidence: worldScore == null ? 0 : Number((known.length / 3 * 0.5).toFixed(2)), label: worldScore == null ? '未知' : worldScore > 0.15 ? '偏多' : worldScore < -0.15 ? '偏空' : '中性' },
     dials,
     outlook,
-    scenarios: { ...scenarioView, items: scenarios, calibration: scenarioCalibration(scenarios) },
+    scenarios: { ...scenarioView, items: scenarios, calibration: scenarioCalibration(scenarios), settlement: scenarioSettlement, learning: scenarioLearningSnapshot({ now }) },
+    eventShock: eventShockSummary(shock),
     calendar,
     session,
     flow,

@@ -2,13 +2,13 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { mkdtempSync, readFileSync, existsSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { basename, join } from 'node:path'
 
 const root = mkdtempSync(join(tmpdir(), 'd01-lifecycle-'))
 process.env.D01_STATE_DIR = root
 process.env.D01_COLD_DIR = join(root, 'cold')
 
-const { openMemoryDb } = await import('../packages/d01-quant/quant/memory/store.js')
+const { openMemoryDb, closeMemoryDb } = await import('../packages/d01-quant/quant/memory/store.js')
 const { archiveBatch, archiveOlderThan, exportTraining, storageStatus, queryCold } = await import('../packages/d01-quant/quant/data-lifecycle.js')
 
 test('archives old events, extracts market features and removes them from hot', async () => {
@@ -44,8 +44,8 @@ test('hot storage status separates cold directory', () => {
   const status = storageStatus()
   assert.equal(status.ok, true)
   assert.ok(status.hotBytes > 0)
-  assert.ok(status.coldDir.endsWith('/cold'))
-  assert.ok(status.hotDir.endsWith('/state'))
+  assert.equal(basename(status.coldDir), 'cold')
+  assert.equal(basename(status.hotDir), 'state')
   assert.equal(status.hotCapGb, 5)
 })
 
@@ -69,5 +69,10 @@ test('loads archived events on demand by time window and type', async () => {
 })
 
 test('cleanup test directory', () => {
-  if (process.env.D01_COLD_DIR && process.env.D01_COLD_DIR.startsWith(root)) rmSync(root, { recursive: true, force: true })
+  // storageStatus() uses the module-level memoryDb singleton; on Windows the
+  // open SQLite handle otherwise keeps state/memory.db locked during rmSync.
+  try { closeMemoryDb() } catch { /* already closed */ }
+  if (process.env.D01_COLD_DIR && process.env.D01_COLD_DIR.startsWith(root)) {
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
+  }
 })

@@ -141,7 +141,52 @@ function tapeOf(instruments, holdingKeys, limit = 12) {
     atrPct: at(item.features?.atrPct),
     fundApr: at(item.extras?.fundingApr),
     holding: holdingKeys.includes(item.key) || undefined,
+    model: item.yuanxi?.covered
+      ? {
+        v: item.yuanxi.modelVersion ?? null,
+        valid: Boolean(item.yuanxi.valid),
+        dir: item.yuanxi.direction ?? null,
+        size: at(item.yuanxi.size),
+        mu: at(item.signal?.modelNet ?? item.yuanxi.net),
+        late: Boolean(item.yuanxi.late) || undefined,
+      }
+      : undefined,
   }))
+}
+
+/**
+ * YUANSHI's own output, kept separate from the majority-vote tape. The brain is
+ * told explicitly when the model is the primary direction source, so it can
+ * reason about regime / event risk instead of re-deriving a signal from
+ * indicators the model already consumed.
+ */
+function modelOf(instruments) {
+  const rows = (instruments ?? [])
+    .filter(item => item?.yuanxi?.covered)
+    .slice(0, 12)
+    .map(item => ({
+      k: item.key,
+      v: item.yuanxi.modelVersion ?? null,
+      valid: Boolean(item.yuanxi.valid),
+      dir: item.yuanxi.direction ?? null,
+      size: at(item.yuanxi.size),
+      mu: at(item.yuanxi.net),
+      up: at(item.yuanxi.up),
+      down: at(item.yuanxi.down),
+      entry: item.yuanxi.entryMs ?? null,
+      until: item.yuanxi.validUntilMs ?? null,
+      late: Boolean(item.yuanxi.late) || undefined,
+      primary: Boolean(item.yuanxi.primary),
+      reason: item.yuanxi.valid ? undefined : 'no_valid_forecast',
+    }))
+  if (!rows.length) return null
+  return {
+    role: rows.some(row => row.primary) ? 'primary_direction_and_size' : 'advisory',
+    rule: rows.some(row => row.primary)
+      ? 'The YUANSHI model owns direction and size. You may veto/freeze new entries and lean on trailing stops, but must not flip direction or resize positions.'
+      : 'Classic strategies own direction; YUANSHI forecasts are context only.',
+    rows,
+  }
 }
 
 function bookOf(summary, session, progress, risk) {
@@ -198,6 +243,8 @@ export async function brainContext({ instruments = [], summary = null, session =
   if (!macro) missing.push('macroWeather')
   const capital = capitalOf(config)
   const past = pastOf()
+  const model = modelOf(instruments)
+  if (!model) missing.push('modelForecast')
 
   return {
     at: new Date().toISOString().slice(0, 16).replace('T', ' '),
@@ -208,6 +255,7 @@ export async function brainContext({ instruments = [], summary = null, session =
     mood: moodOf(crypto),
     crowd: crowdOf(equity),
     tape: tapeOf(instruments, holdingKeys),
+    model,
     book: bookOf(summary, session, progress, risk),
     // 钱从哪来：本金不动，仓位上限就不该跟着感觉走。
     capital,
@@ -266,7 +314,7 @@ function pastOf(limit = 4) {
 /** Rough token guard: keep the brief under ~3.5k characters. */
 export function trimBrief(brief, limit = 3600) {
   const clone = JSON.parse(JSON.stringify(brief))
-  const order = ['tape', 'mood', 'crowd', 'world', 'myNotes', 'lastCall', 'money']
+  const order = ['tape', 'model', 'mood', 'crowd', 'world', 'myNotes', 'lastCall', 'money']
   let size = JSON.stringify(clone).length
   for (const key of order) {
     if (size <= limit) break

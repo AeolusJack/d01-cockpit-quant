@@ -14,6 +14,8 @@
  * grade (complete / partial / unavailable / not_applicable).
  */
 import { createHash } from 'node:crypto'
+import { existsSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
 import { loadConfig, publicConfig } from '../config.js'
 import { recentEvents } from '../execution.js'
 import { getSession } from '../session.js'
@@ -32,6 +34,161 @@ const VERSION = 1
 let lastError = null
 let lastCaptureAt = 0
 const lineageRuns = new Set()
+// task-49: market.snapshot sampling state. Per-tick snapshots are the main
+// memory.db growth source (~19KB/row); decisions/orders/risk/reviews are still
+// written on every tick. The first tick of a run, a state change, or every
+// `snapshotSampleMinutes` writes a snapshot.
+const snapshotSampling = { runId: null, lastAt: 0, fingerprint: null, intervalMs: 300000, skipped: 0, captured: 0 }
+// 1.0.125: sampling state MUST be per run. The live primary and the paper-shadow
+// training run alternate on every tick; one shared state saw runId change every
+// tick → "first_tick" on both → ~116 huge snapshots/hour and ~6.4k decisions/hour
+// (memory.db grew to 740MB + 562MB WAL). Each run now keeps its own 5-min window.
+const samplingByRun = new Map()
+function samplingStateFor(runId) {
+  const key = String(runId ?? '~')
+  let st = samplingByRun.get(key)
+  if (!st) { st = { runId: key, lastAt: 0, fingerprint: null, intervalMs: 300000, skipped: 0, captured: 0 }; samplingByRun.set(key, st) }
+  return st
+}
+// Decision heartbeat sampling (default 15min per instrument unless direction flips).
+// Memory/decision-log/river keep enough samples; raw per-tick 172 decisions do not
+// need to be persisted every tick (the root cause of ~900MB/day growth).
+const decisionSampling = new Map()
+export function decisionSamplePolicy(snapshot) {
+  const cfg = snapshot?.config ?? {}
+  const r = (cfg.memory && cfg.memory.retention && typeof cfg.memory.retention === 'object' ? cfg.memory.retention : {})
+  let minutes = Number(r.decisionMinutes ?? r.decisionSampleMinutes ?? 15)
+  const env = Number(process.env.D01_DECISION_SAMPLE_MINUTES)
+  if (Number.isFinite(env) && env >= 0) minutes = env
+  return { enabled: Number.isFinite(minutes) && minutes > 0, minutes: Math.max(0.5, minutes || 15) }
+}
+export function shouldCaptureDecision(entry, snapshot, now = Date.now()) {
+  const policy = decisionSamplePolicy(snapshot)
+  if (!policy.enabled) return true
+  const key = String(entry?.key ?? entry?.instrument ?? '')
+  if (!key) return true
+  const dir = String(entry?.direction ?? '')
+  const prev = decisionSampling.get(key)
+  if (!prev || prev.dir !== dir || now - prev.at >= policy.minutes * 60000) {
+    decisionSampling.set(key, { at: now, dir })
+    return true
+  }
+  return false
+}
+export function resetDecisionSamplingForTests() { decisionSampling.clear() }
+
+/** Sampling policy: config.memory.retention / config.retention.sample + env override. Pure. */
+export function snapshotSamplePolicy(snapshot) {
+  const cfg = snapshot?.config ?? {}
+  const r = (cfg.retention && typeof cfg.retention === 'object' ? cfg.retention.sample : null)
+    ?? (cfg.memory && cfg.memory.retention && typeof cfg.memory.retention === 'object' ? cfg.memory.retention : {})
+    ?? {}
+  let minutes = Number(r.snapshotMinutes ?? r.snapshotSampleMinutes ?? 5)
+  const env = Number(process.env.D01_SNAPSHOT_SAMPLE_MINUTES)
+  if (Number.isFinite(env) && env >= 0) minutes = env
+  if (!Number.isFinite(minutes) || minutes <= 0) return { enabled: false, minutes: 0, intervalMs: 0, onChange: r.onChange !== false }
+  const m = Math.max(0.5, minutes)
+  return { enabled: true, minutes: m, intervalMs: Math.round(m * 60000), onChange: r.onChange !== false }
+}
+
+/**
+ * Fingerprint of the *state* that makes a snapshot worth keeping: run lifecycle,
+ * freeze, risk level, open positions, trade counts, disabled strategies, venue.
+ * Equity/price noise is deliberately excluded (that is what sampling removes).
+ */
+export function snapshotFingerprint(snapshot) {
+  const s = snapshot ?? {}
+  const stats = s.stats ?? {}
+  const positions = (Array.isArray(stats.openPositions) ? stats.openPositions : [])
+    .map(p => `${p.key ?? p.symbol ?? ''}:${p.side ?? ''}:${p.qty ?? ''}`).sort().join('|')
+  const disabled = s.strategies && Array.isArray(s.strategies.disabled) ? s.strategies.disabled.slice().sort().join(',') : ''
+  const risk = s.risk?.level ?? s.risk?.state ?? s.risk?.action ?? (s.core?.level ?? '')
+  const parts = [
+    `run=${s.session?.runId ?? ''}`, `status=${s.session?.status ?? ''}`, `frozen=${s.frozen === true}`, `frozenBy=${s.frozenBy ?? ''}`,
+    `risk=${risk}`, `positions=${positions}`, `posN=${positions ? positions.split('|').length : 0}`,
+    `trades=${stats.trades ?? ''}`, `wins=${stats.wins ?? ''}`, `losses=${stats.losses ?? ''}`,
+    `disabled=${disabled}`, `venue=${s.venue?.live === true ? 'live' : 'paper'}`, `sessionExtreme=${s.session?.extreme === true}`,
+  ]
+  return createHash('sha1').update(parts.join(';')).digest('hex')
+}
+
+/**
+ * Decide whether this tick should persist a market.snapshot event.
+ * Always: first tick of a run (also after process restart), state change,
+ * or when the interval elapsed. Never if sampling is disabled (0 minutes).
+ */
+export function shouldCaptureSnapshot(snapshot, now = Date.now(), state = snapshotSampling) {
+  const policy = snapshotSamplePolicy(snapshot)
+  const runId = snapshot?.session?.runId ?? null
+  const fp = snapshotFingerprint(snapshot)
+  const st = state ?? snapshotSampling
+  const base = { fingerprint: fp, intervalMs: policy.intervalMs }
+  if (!policy.enabled) return { ...base, capture: true, reason: 'sampling_disabled' }
+  if (st.runId !== runId) return { ...base, capture: true, reason: 'first_tick' }
+  if (policy.onChange && st.fingerprint !== fp) return { ...base, capture: true, reason: 'state_changed' }
+  if (now - st.lastAt >= policy.intervalMs) return { ...base, capture: true, reason: 'interval' }
+  return { ...base, capture: false, reason: 'sampled' }
+}
+
+export function recordSnapshotDecision(snapshot, decision, now, state = snapshotSampling) {
+  const st = state ?? snapshotSampling
+  if (!decision.capture) { st.skipped = (st.skipped ?? 0) + 1; return }
+  st.runId = snapshot?.session?.runId ?? null
+  st.lastAt = now
+  st.fingerprint = decision.fingerprint
+  st.intervalMs = decision.intervalMs
+  st.captured = (st.captured ?? 0) + 1
+}
+
+/** Test hook: reset the per-process sampling window. */
+export function resetSnapshotSamplingForTests() {
+  snapshotSampling.runId = null; snapshotSampling.lastAt = 0; snapshotSampling.fingerprint = null; snapshotSampling.skipped = 0; snapshotSampling.captured = 0
+  samplingByRun.clear()
+}
+
+/** Observability for /memory/summary + retention docs. */
+export function snapshotSamplingStats() {
+  if (!samplingByRun.size) return { runId: snapshotSampling.runId, lastAt: snapshotSampling.lastAt || null, intervalMs: snapshotSampling.intervalMs, captured: snapshotSampling.captured, skipped: snapshotSampling.skipped, runs: 0 }
+  const rows = [...samplingByRun.values()]
+  return {
+    runId: rows[rows.length - 1]?.runId ?? null,
+    lastAt: Math.max(...rows.map(r => r.lastAt || 0)) || null,
+    intervalMs: rows[0]?.intervalMs ?? snapshotSampling.intervalMs,
+    captured: rows.reduce((sum, r) => sum + (r.captured ?? 0), 0),
+    skipped: rows.reduce((sum, r) => sum + (r.skipped ?? 0), 0),
+    runs: rows.length,
+  }
+}
+
+/**
+ * 1.0.125 payload slimming. Raw snapshots carried every instrument's features,
+ * plan, tradePlan and 4 contributions (~345KB each); decisions carried the full
+ * signal/reasoning/inputs (~5.8KB). Keep everything the UI/audit/memory queries
+ * read (features, plan, compact signal, reasoning summary, evidence refs), drop
+ * the duplicated verbose parts. Storage precision is unchanged where it matters.
+ */
+export function slimSnapshotInstruments(rows = []) {
+  return (Array.isArray(rows) ? rows : []).map(row => ({
+    key: row.key, label: row.label, market: row.market, kind: row.kind, price: row.price,
+    pct24: row.pct24 ?? null, regime: row.regime ?? null, regimeLabel: row.regimeLabel ?? null,
+    lastBarTs: row.lastBarTs ?? null,
+    signal: row.signal ? { net: row.signal.net ?? null, direction: row.signal.direction ?? null, conviction: row.signal.conviction ?? null, baseNet: row.signal.baseNet ?? null, vetoed: row.signal.vetoed === true } : null,
+  }))
+}
+export function slimSnapshotPayload(payload) {
+  if (!payload || typeof payload !== 'object') return payload
+  return { ...payload, instruments: slimSnapshotInstruments(payload.instruments) }
+}
+export function slimDecisionPayload(payload) {
+  if (!payload || typeof payload !== 'object') return payload
+  const p = { ...payload }
+  if (p.signal) p.signal = { net: p.signal.net ?? null, baseNet: p.signal.baseNet ?? null, direction: p.signal.direction ?? null, conviction: p.signal.conviction ?? null, threshold: p.signal.threshold ?? null, weightedTotal: p.signal.weightedTotal ?? null, weightTotal: p.signal.weightTotal ?? null, engine: p.signal.engine ?? null, modelVersion: p.signal.modelVersion ?? null, vetoed: p.signal.vetoed === true, llmAdjust: p.signal.llmAdjust ?? null }
+  if (Array.isArray(p.reasoning)) p.reasoning = p.reasoning.slice(0, 4).map(r => ({ id: r.id, family: r.family, direction: r.direction, strength: r.strength, weight: r.weight, score: r.score, reason: String(r.reason ?? r.note ?? '').slice(0, 180) }))
+  if (p.inputs && typeof p.inputs === 'object') p.inputs = { key: p.inputs.key, label: p.inputs.label, market: p.inputs.market, price: p.inputs.price, pct24: p.inputs.pct24 ?? null, regime: p.inputs.regime ?? null, regimeLabel: p.inputs.regimeLabel ?? null, features: p.inputs.features ?? null, lastBar: p.inputs.lastBar ?? null, source: p.inputs.source ?? null, latencyMs: p.inputs.latencyMs ?? null }
+  if (p.outputs) p.outputs = { action: p.outputs.action ?? null, direction: p.outputs.direction ?? null, conviction: p.outputs.conviction ?? null, threshold: p.outputs.threshold ?? null, status: p.outputs.status ?? null, reason: p.outputs.reason ?? null }
+  if (p.risk && typeof p.risk === 'object') p.risk = { level: p.risk.level ?? null, group: p.risk.group ?? null, summary: p.risk.summary ?? null, triggers: Array.isArray(p.risk.triggers) ? p.risk.triggers.slice(0, 3) : [] }
+  return p
+}
 
 export function captureHealth() {
   return { ok: !lastError, error: lastError, lastAt: lastCaptureAt || null }
@@ -256,7 +413,9 @@ function insertTick(db, snapshot) {
       openPositions: positions,
       costs: snapshot.stats.costs ?? null,
     } : null,
-    instruments: rows,
+    // 1.0.125: slim snapshot rows (~345KB → ~30KB each); full rows are still used
+    // above for graph edges before this payload is built.
+    instruments: slimSnapshotInstruments(rows),
     failures: snapshot.failures ?? [],
     dataNotes: snapshot.dataNotes ?? [],
     timing: snapshot.timing ?? null,
@@ -591,11 +750,12 @@ function captureExecution(db, snapshot, afterTs) {
       if (linkedDecision) parentIds = [...new Set([...parentIds, linkedDecision])]
       availability = entry.status === 'filled' ? 'complete' : 'partial'
     } else if (entry.kind === 'decision') {
+      if (!shouldCaptureDecision(entry, snapshot, at)) continue
       type = 'decision'
       const enriched = enrichDecision(db, snapshot, entry, latestTick)
       regime = enriched.regime
       strategyId = enriched.strategyId
-      payload = enriched
+      payload = slimDecisionPayload(enriched)
       availability = enriched.evidenceAvailability
       parentIds = latestTick ? [latestTick] : []
     } else if (entry.kind === 'risk') {
@@ -711,9 +871,12 @@ function captureReview(db, snapshot) {
   const session = snapshot.session ?? {}
   const review = snapshot.review
   if (!review || !session.runId) return
-  const eventId = `rev:${session.runId}:${review.sessionStartedAt ?? session.startedAt ?? 0}`
+  // 1.0.108: periodic reviews share the run but have distinct reviewedAt;
+  // key each review by its own timestamp so every interim review is captured
+  // (the old run+start key silently ignored all but the first one).
+  const eventId = `rev:${session.runId}:${review.reviewedAt ?? review.sessionStartedAt ?? session.startedAt ?? 0}`
   if (db.prepare('SELECT 1 FROM memory_events WHERE event_id = ?').get(eventId)) return 0
-  const at = Number(session.stoppedAt ?? Date.now())
+  const at = Number(review.reviewedAt ?? review.at ?? session.stoppedAt ?? Date.now())
   const trades = db.prepare("SELECT event_id FROM memory_events WHERE type = 'execution.order' AND run_id = ? AND payload LIKE '%\"action\":\"close\"%'").all(session.runId).map(row => row.event_id)
   insertEvent(db, {
     eventId,
@@ -770,7 +933,15 @@ export function captureTick(snapshot) {
     if (!active) return { captured: 0 }
     const db = memoryDb()
     const after = Number(metaGet(db, 'capture.exec_after', 0)) || 0
-    insertTick(db, snapshot)
+    const nowMs = Date.now()
+    const sampleState = samplingStateFor(session.runId)
+    const sample = shouldCaptureSnapshot(snapshot, nowMs, sampleState)
+    let snapshotCaptured = false
+    if (sample.capture) {
+      insertTick(db, snapshot)
+      snapshotCaptured = true
+    }
+    recordSnapshotDecision(snapshot, sample, nowMs, sampleState)
     if (!lineageRuns.has(session.runId)) {
       try {
         recordRunVersion(db, { runId: session.runId, config: snapshot.config, startedAt: Number(session.startedAt ?? Date.now()) })
@@ -783,8 +954,146 @@ export function captureTick(snapshot) {
     if (before > 0) metaSet(db, 'capture.exec_after', Date.now())
     lastCaptureAt = Date.now()
     lastError = null
-    return { captured: before }
+    return { captured: before, snapshotCaptured, snapshotSample: sample.reason }
   }, { captured: 0, error: lastError })
+}
+
+/**
+ * 1.0.114: memory capture for the paper-shadow TRAINING session. captureTick
+ * only looks at snapshot.session (the live primary); with live stopped the DB
+ * went silent, so 认知盲区 stayed at the same 4/5 rows for days and the training
+ * decisions never reached memory. Record a sampled market snapshot + the
+ * active long/short decisions under the shadow runId/environment=paper.
+ */
+export function captureTrainingTick(snapshot, trainingSession = null) {
+  return guard(() => {
+    if (!snapshot || !trainingSession?.runId || trainingSession.status !== 'running') return { captured: 0 }
+    const mem = memoryDb()
+    const instruments = instrumentsOf(snapshot)
+    if (!instruments.length) return { captured: 0 }
+    const shadowStats = snapshot.sessions?.paper?.stats ?? {}
+    const ts = Number(snapshot.ts ?? Date.now())
+    const captureSnap = {
+      ...snapshot,
+      ts,
+      session: { ...trainingSession, status: 'running' },
+      stats: {
+        ...(snapshot.stats ?? {}), ...shadowStats,
+        equity: shadowStats.equity ?? snapshot.sessions?.paper?.equity ?? null,
+        pnl: shadowStats.pnl ?? null,
+        openPositions: shadowStats.openPositions ?? [],
+      },
+      venue: { ...(snapshot.venue ?? {}), live: false, paper: true, shadow: true },
+    }
+    const nowMs = Date.now()
+    const sampleState = samplingStateFor(trainingSession.runId)
+    const sample = shouldCaptureSnapshot(captureSnap, nowMs, sampleState)
+    if (!lineageRuns.has(trainingSession.runId)) {
+      try {
+        recordRunVersion(mem, { runId: trainingSession.runId, config: snapshot.config, startedAt: Number(trainingSession.startedAt ?? ts) })
+        lineageRuns.add(trainingSession.runId)
+      } catch { /* lineage failure must not stop capture */ }
+    }
+    if (!sample.capture) {
+      recordSnapshotDecision(captureSnap, sample, nowMs, sampleState)
+      return { captured: 0, snapshotCaptured: false, snapshotSample: sample.reason }
+    }
+    insertTick(mem, captureSnap)
+    const tickRow = mem.prepare("SELECT event_id FROM memory_events WHERE type = 'market.snapshot' AND run_id = ? ORDER BY occurred_at DESC LIMIT 1").get(trainingSession.runId)
+    let inserted = 0
+    let index = 0
+    const active = instruments.filter(item => item.kind !== 'index' && item.market !== 'cn' && ['long', 'short'].includes(item.signal?.direction))
+    for (const item of active) {
+      const regime = item.regime?.id ?? null
+      const entry = {
+        id: `shadow:${trainingSession.runId}:${ts}:${item.key}`,
+        key: item.key, label: item.label ?? item.key,
+        action: 'candidate', direction: item.signal?.direction,
+        conviction: item.signal?.conviction ?? null,
+        threshold: item.signal?.threshold ?? null, status: 'candidate',
+        reason: item.ensemble?.reason ?? item.trendAlign?.reason ?? '训练盘候选（paper shadow）',
+        price: item.price, regime,
+      }
+      if (!shouldCaptureDecision(entry, captureSnap, nowMs)) { index += 1; continue }
+      try {
+        const payload = enrichDecision(mem, captureSnap, entry, tickRow?.event_id ?? null)
+        insertEvent(mem, {
+          eventId: `dec:${trainingSession.runId}:${ts}:${item.key}`,
+          type: 'decision', runId: trainingSession.runId, traceId: trainingSession.runId,
+          environment: 'paper', occurredAt: ts + index, observedAt: nowMs,
+          parentIds: tickRow?.event_id ? [tickRow.event_id] : [],
+          payload: { ...slimDecisionPayload(payload), environment: 'paper', track: 'paper-shadow' },
+          instrument: item.key, regime, strategyId: payload.strategyId ?? null,
+          status: 'candidate', availability: 'complete', source: 'engine',
+        })
+        inserted += 1
+      } catch { /* one bad decision must not stop the rest */ }
+      index += 1
+    }
+    try { ensureScenario(mem, captureSnap) } catch { /* best effort */ }
+    recordSnapshotDecision(captureSnap, sample, nowMs, sampleState)
+    lastCaptureAt = nowMs
+    lastError = null
+    return { captured: inserted, snapshotCaptured: true, snapshotSample: sample.reason, runId: trainingSession.runId }
+  }, { captured: 0 })
+}
+
+/**
+ * 1.0.120: paper-shadow executions were never written to memory_events.
+ * captureExecution() only reads the primary execution.json via snapshot.session;
+ * the training shadow writes execution-paper.json. The time river therefore had
+ * decisions/snapshots for training days but ZERO opens/trades/pnl and its order
+ * list showed only live orders (often action:'' → "未平"). Capture every
+ * open/close from execution-paper.json, map it to the paper session run that
+ * was active at that timestamp, dedupe against legacy events, and store the
+ * after-fee net PnL (`pnlNet`) so river PnL matches the training ledger's net.
+ * Safe to call every tick: deterministic event ids + existence checks.
+ */
+export function capturePaperShadowOrders() {
+  return guard(() => {
+    const dir = stateDir()
+    const sessionFile = join(dir, 'session-paper.json')
+    const logFile = join(dir, 'execution-paper.json')
+    if (!existsSync(sessionFile) || !existsSync(logFile)) return { captured: 0 }
+    let session; let log
+    try { session = JSON.parse(readFileSync(sessionFile, 'utf8')) } catch { return { captured: 0 } }
+    try { log = JSON.parse(readFileSync(logFile, 'utf8')) } catch { return { captured: 0 } }
+    const entries = Array.isArray(log?.events) ? log.events : []
+    const runs = [...(session.history || []), { runId: session.runId, startedAt: session.startedAt, stoppedAt: session.stoppedAt }]
+      .filter(r => r && r.runId && Number(r.startedAt) > 0)
+      .map(r => ({ runId: r.runId, startedAt: Number(r.startedAt), stoppedAt: Number(r.stoppedAt || Date.now()) }))
+      .sort((a, b) => a.startedAt - b.startedAt)
+    const db = memoryDb()
+    let inserted = 0
+    for (const entry of entries) {
+      if (!entry || entry.kind !== 'trade' || !['open', 'close'].includes(entry.action)) continue
+      const at = Number(entry.ts ?? 0)
+      if (!(at > 0)) continue
+      let run = null
+      // A goal-stop flatten closes milliseconds after stoppedAt; allow 5min.
+      for (const r of runs) if (at >= r.startedAt - 1000 && at <= r.stoppedAt + 5 * 60000) run = r
+      if (!run) continue
+      const eventId = `exec:paper:${entry.id}`
+      if (db.prepare('SELECT 1 FROM memory_events WHERE event_id = ?').get(eventId)) continue
+      // Legacy 12-21 paper opens were captured as live-style events; don't duplicate.
+      const dup = db.prepare("SELECT 1 FROM memory_events WHERE type='execution.order' AND environment='paper' AND instrument=? AND occurred_at BETWEEN ? AND ? AND json_extract(payload,'$.action')=?").get(entry.key, at - 2000, at + 2000, entry.action)
+      if (dup) continue
+      const gross = Number(entry.pnl)
+      const fee = Number(entry.fee ?? 0) || 0
+      const funding = Number(entry.funding ?? 0) || 0
+      const pnlNet = entry.action === 'close' && Number.isFinite(gross) ? Number((gross - fee - funding).toFixed(6)) : null
+      try {
+        const res = insertEvent(db, {
+          eventId, type: 'execution.order', runId: run.runId, traceId: run.runId, environment: 'paper',
+          occurredAt: at, observedAt: Date.now(), parentIds: [],
+          payload: { ...entry, environment: 'paper', track: 'paper-shadow', account: 'paper', pnlNet, grossPnl: Number.isFinite(gross) ? gross : null, fee, funding },
+          instrument: entry.key ?? null, status: entry.status ?? 'filled', availability: 'complete', source: 'paper-shadow',
+        })
+        if (res?.inserted) inserted += 1
+      } catch { /* one bad order must not stop the rest */ }
+    }
+    return { captured: inserted }
+  }, { captured: 0 })
 }
 
 /** Session lifecycle hook for /start and /stop (before the first tick exists). */

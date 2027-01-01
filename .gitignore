@@ -15,6 +15,7 @@ Thumbs.db
 .idea/
 apps/desktop/node_modules/
 apps/desktop/dist/
+apps/desktop/dist-installer/
 apps/desktop/runtime/
 apps/desktop/shell/dist/
 apps/desktop/electron-zip/

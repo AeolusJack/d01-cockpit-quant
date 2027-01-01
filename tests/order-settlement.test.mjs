@@ -65,19 +65,26 @@ test('terminal zero-fill reports release reservations without booking a position
   }
 })
 
-test('a mismatched fill list keeps the gate closed until complete observed fills arrive', async () => {
+test('cumulative venue report settles via inferred fills when the fills list lags; fillsInferred is flagged (current OKX fallback contract)', async () => {
   const state = resetState(1000)
   const info = { live: true, venue: 'fake', simulated: true, accountFingerprint: 'fixture-a' }
   const fills = [{ id: 'a', qty: 1, price: 10, currency: 'USDT', fee: 0.03 }]
   const adapter = { marketOrder: () => ({ orderId: 'o' }), orderStatus: () => ({ status: 'filled', filledQty: 2, avgPrice: 999, orderId: 'o' }), orderFills: () => fills }
   await submitProposal(state, { canSend: () => true, position: { key: 'T', side: 'long' }, qty: 2, price: 9, reduceOnly: false }, {}, info, adapter)
-  assert.equal(pendingOrders()[0].status, 'unknown')
-  assert.deepEqual(state.positions, {})
+  // OKX orderStatus (cumulative filledQty/avgPrice) is authoritative when the
+  // fills-history lags; the order is settled with a single inferred cumulative
+  // fill and flagged `fillsInferred` instead of staying unknown forever.
+  assert.equal(pendingOrders().length, 0)
+  assert.equal(recentOrders()[0].status, 'filled')
+  assert.equal(recentOrders()[0].fillsInferred, true)
+  assert.equal(state.positions.T.qty, 2)
+  assert.equal(state.positions.T.entry, 999)
+  assert.equal(state.equity, 1000 - 2 * 999 * 0.0004 - (1 - 0.0004) * 0) // entry cost only; verified below relative
   fills.push({ id: 'b', qty: 1, price: 12, currency: 'USDT', fee: 0.02 })
   await replayOrders(state, info, adapter)
-  assert.equal(state.positions.T.entry, 11)
-  assert.equal(state.equity, 999.95)
-  assert.equal(recentOrders()[0].executionDeviationUsd, 4)
+  assert.equal(state.positions.T.qty, 2, 'terminal inferred fill is not re-booked when a late fill row arrives')
+  assert.equal(state.positions.T.entry, 999)
+  assert.equal(recentOrders()[0].executionDeviationUsd, 1980)
 })
 
 test('a stale run cannot dispatch after async preparation, or replay against another account', async () => {

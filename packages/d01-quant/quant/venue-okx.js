@@ -186,17 +186,53 @@ export async function contractOf(key) {
 
 function floorTo(value, step) {
   if (!(step > 0)) return value
-  return Math.floor(value / step) * step
+  // Prices/quantities arrive as binary floats: a full 0.1 NVDL / 0.01 MSTR
+  // position is often stored as 0.09999999999999998 / 0.009999999999999997.
+  // Without an epsilon the floor below turned it into 0 lots, so every stop /
+  // target / de-risk close was rejected as "最小 0.1 张，当前分配不足".
+  // The epsilon is far below one lot (1e-9) and only absorbs float dust.
+  return Math.floor(value / step + 1e-9) * step
 }
 
 /** Base units → whole contracts, respecting lotSz and minSz. */
-export async function contractsFor(key, baseQty) {
+export function roundContractLots(baseQty, spec, { round = 'floor', minFillRatio = 0.9, maxOvershoot = 1.75, minLotClose = false } = {}) {
+  if (!(spec?.ctVal > 0) || !(spec?.lotSz > 0) || !(Number(baseQty) > 0)) return null
+  // Snap base qty to 8 decimals first: positions live in floating point, and
+  // 0.1*(1-2e-16) must be treated as the intended 0.1 lot, not as dust.
+  const raw = Number(Number(baseQty).toFixed(8)) / spec.ctVal
+  if (round === 'nearest') {
+    // Entries: nearest lot; if that underfills >10% of target, take the next lot
+    // up; never take a lot that overshoots the target by >maxOvershoot (e.g. a
+    // 4.5U BTC lot for a 1.7U target is skipped, not silently opened 2.6× big).
+    const nearest = Math.round(raw / spec.lotSz) * spec.lotSz
+    const ceil = Math.ceil(raw / spec.lotSz) * spec.lotSz
+    let lots = nearest
+    if (lots < raw * minFillRatio || lots < spec.minSz) lots = ceil
+    if (lots < spec.minSz) lots = spec.minSz
+    if (Number(lots) * spec.ctVal > Number(baseQty) * maxOvershoot) return null
+    return Number(lots.toFixed(8))
+  }
+  const lots = floorTo(raw, spec.lotSz)
+  if (!(lots >= spec.minSz)) {
+    // Reducing an existing position must not fail just because a partial cut
+    // (or a float-dust full close) is below OKX's minimum order size:
+    // - 0.09999999999999998 NVDL → floor already gives 0.1 via the epsilon;
+    // - a 0.5 BTW half-cut of a 1-lot position → round UP to the smallest
+    //   executable lot (1), which de-risks the whole tiny position instead of
+    //   retrying a rejected 0.5 order forever (166 rejected risk-derisks).
+    // Entries keep the strict minimum / maxOvershoot rule below.
+    if (!minLotClose) return null
+    const up = Math.ceil(raw / spec.lotSz - 1e-9) * spec.lotSz
+    if (!(up > 0)) return null
+    return Number(Math.max(up, spec.minSz).toFixed(8))
+  }
+  return Number(lots.toFixed(8))
+}
+
+export async function contractsFor(key, baseQty, options = {}) {
   const spec = await contractOf(key)
   if (!(spec?.ctVal > 0)) return null
-  const raw = Number(baseQty) / spec.ctVal
-  const lots = floorTo(raw, spec.lotSz)
-  if (!(lots >= spec.minSz)) return null
-  return Number(lots.toFixed(8))
+  return roundContractLots(baseQty, spec, options)
 }
 
 export async function setLeverage(key, leverage, mgnMode = 'isolated') {
@@ -219,10 +255,29 @@ export async function marketOrder({ key, side, qty, reduceOnly = false, clientOr
   if (!canSend?.()) return { ok: false, error: '提交授权失效' }
   const spec = await contractOf(key)
   if (!spec) return { ok: false, error: `OKX 未上架 ${instIdOf(key)}；该标的只观察，不在 OKX 下单` }
-  const sz = await contractsFor(key, qty)
+  // Closing must floor to whole lots (never exceed the position); opening uses
+  // nearest/next-up lot so a manual 30% target isn't silently cut to a 0.09U
+  // margin dust fill by lot-step flooring (COIN .01898→.01, SOL .026→.02).
+  const sz = await contractsFor(key, qty, reduceOnly ? { round: 'floor', minLotClose: true } : { round: 'nearest', minFillRatio: 0.9, maxOvershoot: 1.75 })
   if (!sz) return { ok: false, error: `OKX 最小 ${spec.minSz} 张（约 ${(spec.minSz * spec.ctVal).toFixed(4)} ${spec.ccy}），当前分配不足` }
   const config = loadConfig()
   const mgnMode = config.margin?.mode === 'cross' ? 'cross' : 'isolated'
+  // Make sure the exchange-side leverage matches the configured leverage at the
+  // moment the order is sent. Changing leverage/universe mid-session only edits
+  // config; without this push a newly added symbol keeps its old/OKX-default
+  // leverage (e.g. AMZN opened at 3x while the local book assumed 20x).
+  // Only opening orders: reducing/closing must never be blocked by a leverage
+  // sync failure.
+  if (!reduceOnly) {
+    const desired = Math.max(1, Math.round(Number(config.margin?.leverage ?? 2)))
+    const capped = Math.min(desired, Number(spec.maxLever) || desired)
+    try {
+      const res = await setLeverage(key, capped, mgnMode)
+      if (!res?.ok) throw new Error('交易所未确认')
+    } catch (error) {
+      return { ok: false, error: `无法把 ${key} 杠杆设为 ${capped}x（${mgnMode}）：${String(error?.message ?? error).slice(0, 140)}` }
+    }
+  }
   const payload = {
     instId: instIdOf(key),
     tdMode: mgnMode,
@@ -242,7 +297,12 @@ export async function marketOrder({ key, side, qty, reduceOnly = false, clientOr
   const { rows } = await signedCall('POST', '/api/v5/trade/order', payload, undefined, canSend)
   const row = rows[0] ?? {}
   if (row.sCode && row.sCode !== '0') return { ok: false, error: `okx ${row.sCode}: ${row.sMsg}` }
-  return { ok: true, orderId: row.ordId, sz, instId: payload.instId }
+  // Return the actually submitted BASE quantity (sz is contracts; ctVal converts
+  // to coin/base units). The order ledger must record this, not the pre-rounded
+  // target qty — otherwise a nearest/next-up lot (e.g. plan 2.49 DOT → sent 3)
+  // looks like an overfill in settlement ("成交数量或金额待核对") and blocks live
+  // forever.
+  return { ok: true, orderId: row.ordId, sz, baseQty: Number((Number(sz) * Number(spec.ctVal)).toFixed(8)), instId: payload.instId }
 }
 
 function walletOf(row) {

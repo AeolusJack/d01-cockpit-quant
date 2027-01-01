@@ -15,6 +15,7 @@ import { join, relative, resolve } from 'node:path'
 import { pipeline } from 'node:stream/promises'
 import { stateDir, coldDir } from './paths.js'
 import { memoryDb, memoryPath } from './memory/store.js'
+import { retentionStatus } from './retention.js'
 
 export const DEFAULT_HOT_CAP_GB = 5
 export const DEFAULT_RETENTION_DAYS = 90
@@ -246,6 +247,8 @@ export function storageStatus() {
   const total = db.prepare('SELECT count(*) AS n, round(sum(length(payload))/1024.0/1024.0,1) AS mb FROM memory_events').get()
   const eligibleSnapshots = db.prepare("SELECT count(*) AS n, round(sum(length(payload))/1024.0/1024.0,1) AS mb FROM memory_events WHERE type = 'market.snapshot' AND occurred_at < ?").get(now - DEFAULT_SNAPSHOT_RETENTION_DAYS * 86400000)
   const eligibleHistory = db.prepare("SELECT count(*) AS n, round(sum(length(payload))/1024.0/1024.0,1) AS mb FROM memory_events WHERE type <> 'market.snapshot' AND occurred_at < ?").get(now - DEFAULT_RETENTION_DAYS * 86400000)
+  let retention = null
+  try { retention = retentionStatus({ now }) } catch (error) { retention = { ok: false, error: String(error?.message ?? error).slice(0, 120) } }
   return {
     ok: true,
     hotDir: paths.hot,
@@ -264,6 +267,8 @@ export function storageStatus() {
     lastMaintenance: manifest.updatedAt,
     retentionDays: DEFAULT_RETENTION_DAYS,
     snapshotRetentionDays: DEFAULT_SNAPSHOT_RETENTION_DAYS,
+    // task-49: compact hot/warm/cold/archive summary + lastRun/nextDue/policy (no raw log list)
+    retention,
   }
 }
 

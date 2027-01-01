@@ -1,13 +1,16 @@
 // 人物 / 政策剧本的自动分析层：
-// 抓公开新闻标题 → 规则识别 actor/action/impact → 生成草稿 → 人工确认后才写入 scenarios。
-// 这里不做“预测事实”，只把可核查的新闻整理成待确认的情景。
+// 抓公开新闻标题 → 规则识别 actor/action/impact → 生成草稿 → 自动确认写入 scenarios。
+// 1.0.104: 不等待人工确认；人工可在剧本页删除/否决。LLM 只在“出现新标题”的
+// 60 分钟窗口里批量调用一次（旧标题缓存跳过），避免每轮重复烧 token。
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { homedir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { listScenarios, saveScenario } from './scenarios.js'
 import { brainReady, completeJson } from '../llm.js'
+import { loadConfig } from '../config.js'
+import { stateDir } from '../paths.js'
 
-const FILE = join(process.env.D01_STATE_DIR ?? join(homedir(), '.dsh', 'd01-quant', 'state'), 'world-drafts.json')
+const FILE = () => join(stateDir(), 'world-drafts.json')
+const CACHE_FILE = () => join(stateDir(), 'world-llm-cache.json')
 const RULES = [
   { kind: 'policy', actor: '美联储', match: /美联储|鲍威尔|FOMC|联邦基金利率/, bullish: /降息|鸽派|暂停加息|宽松/, bearish: /加息|鹰派|缩表|推迟降息/, assets: ['BTC', 'QQQ', 'SPY', 'GLD'], trigger: 'FOMC 声明或点阵图变化', invalidation: '通胀与就业数据反向' },
   { kind: 'policy', actor: '中国央行', match: /央行|人民银行|降准|降息|MLF|LPR/, bullish: /降准|降息|宽松|投放/, bearish: /收紧|回笼|上调/, assets: ['000001', '399001', 'HSI', 'CNY'], trigger: '公开市场操作或 LPR 调整', invalidation: '信贷与汇率数据反向' },
@@ -22,9 +25,19 @@ const RULES = [
 let lastScan = 0
 let lastError = null
 
-function load() { try { const data = JSON.parse(readFileSync(FILE, 'utf8')); return Array.isArray(data.items) ? data.items : [] } catch { return [] } }
-function save(items) { mkdirSync(dirname(FILE), { recursive: true }); writeFileSync(FILE, JSON.stringify({ version: 1, updatedAt: new Date().toISOString(), items: items.slice(-120) }, null, 2)) }
+function load() { try { const data = JSON.parse(readFileSync(FILE(), 'utf8')); return Array.isArray(data.items) ? data.items : [] } catch { return [] } }
+function save(items) { mkdirSync(dirname(FILE()), { recursive: true }); writeFileSync(FILE(), JSON.stringify({ version: 1, updatedAt: new Date().toISOString(), items: items.slice(-120) }, null, 2)) }
 function hash(text) { let h = 0; for (const ch of text) h = ((h << 5) - h + ch.charCodeAt(0)) | 0; return Math.abs(h).toString(36) }
+function newsKey(item) { return hash(`${item?.title ?? ''}|${item?.url ?? ''}`) }
+function loadLlmCache() { try { const c = JSON.parse(readFileSync(CACHE_FILE(), 'utf8')); return { seen: c?.seen && typeof c.seen === 'object' ? c.seen : {}, lastLlmAt: Number(c?.lastLlmAt) || 0 } } catch { return { seen: {}, lastLlmAt: 0 } } }
+function saveLlmCache(cache) {
+  try {
+    const cut = Date.now() - 7 * 86400000
+    const seen = Object.fromEntries(Object.entries(cache.seen || {}).filter(([, at]) => Number(at) > cut).sort((a, b) => Number(b[1]) - Number(a[1])).slice(0, 2000))
+    mkdirSync(stateDir(), { recursive: true })
+    writeFileSync(CACHE_FILE(), JSON.stringify({ version: 1, updatedAt: new Date().toISOString(), seen, lastLlmAt: cache.lastLlmAt || 0 }, null, 2))
+  } catch { /* cache is best effort */ }
+}
 
 async function fetchNews() {
   try {
@@ -69,9 +82,10 @@ function normalizeLlm(result, news) {
 
 async function analyzeWithLlm(news) {
   if (!brainReady()) return { items: [], error: 'LLM 未启用或缺少 apiKey，使用规则识别' }
-  const digest = news.slice(0, 20).map((item, index) => `${index + 1}. ${item.title}\n${item.summary.slice(0, 180)}`).join('\n')
+  const digest = news.slice(0, 20).map((item, index) => `${index + 1}. ${item.title}\n${item.summary.slice(0, 140)}`).join('\n')
   const result = await completeJson({
-    maxTokens: 16000,
+    task: 'actors',
+    maxTokens: 4500,
     system: [
       '你是全球宏观与资本市场的情景分析员。只依据用户给的新闻标题与摘要，不编造事实、人名、数字或网址。',
       '把新闻拆成“谁（actor）—做了什么/可能做什么（action）—偏多还是偏空（impact）—影响哪些标的—什么触发—什么失效”。',
@@ -115,7 +129,9 @@ function draftsFromNews(news) {
 
 export async function scanActorDrafts({ force = false } = {}) {
   const now = Date.now()
-  if (!force && now - lastScan < 15 * 60 * 1000) return { created: [], cached: true }
+  const cfg = loadConfig()
+  const windowMin = Math.max(5, Number(cfg.llm?.actorScanMinutes ?? 60) || 60)
+  if (!force && now - lastScan < windowMin * 60 * 1000) return { created: [], cached: true }
   lastScan = now
   const news = await fetchNews()
   if (!news.length) { lastError = '新闻源暂不可用'; return { created: [], error: lastError } }
@@ -124,11 +140,25 @@ export async function scanActorDrafts({ force = false } = {}) {
   const currentIds = new Set(current.map(item => item.id))
   let llmDrafts = []
   let llmError = null
-  try {
-    const llm = await analyzeWithLlm(news)
-    llmDrafts = llm.items
-    llmError = llm.error
-  } catch (err) { llmError = `模型分析失败：${String(err?.message ?? err).slice(0, 120)}` }
+  let llmSkipped = null
+  let llmBatch = 0
+  const cache = loadLlmCache()
+  const fresh = news.filter(item => !cache.seen[newsKey(item)]).slice(0, 20)
+  // Token window: only send headlines we have never sent before, batched in one
+  // request. No new headlines → zero LLM calls this window.
+  if (!fresh.length) {
+    llmSkipped = 'no-new-headlines'
+  } else {
+    llmBatch = fresh.length
+    try {
+      const llm = await analyzeWithLlm(fresh)
+      llmDrafts = llm.items
+      llmError = llm.error
+      for (const item of fresh) cache.seen[newsKey(item)] = now
+      cache.lastLlmAt = now
+      saveLlmCache(cache)
+    } catch (err) { llmError = `模型分析失败：${String(err?.message ?? err).slice(0, 120)}` }
+  }
   const ruleDrafts = draftsFromNews(news)
   const merged = [...llmDrafts, ...ruleDrafts]
   const seen = new Set()
@@ -139,7 +169,7 @@ export async function scanActorDrafts({ force = false } = {}) {
   if (created.length) save([...current, ...created])
   lastError = llmError
   const auto = autoConfirmDrafts({ force: true })
-  return { created, scanned: news.length, llm: Boolean(llmDrafts.length), llmError, auto }
+  return { created, scanned: news.length, llm: Boolean(llmDrafts.length), llmSkipped, llmBatch, llmError, auto }
 }
 
 const INFLUENCE = [
@@ -163,7 +193,7 @@ export function autoConfirmDrafts({ now = Date.now(), force = false } = {}) {
     const influence = influenceOf(draft)
     const ttl = influence >= 0.75 ? 4 : influence >= 0.55 ? 12 : 24
     if (force || (ageHours >= ttl && influence >= 0.6)) {
-      const scenario = saveScenario({ ...draft, confirmed: true, confirmedBy: 'auto', confirmedAt: new Date(now).toISOString(), autoRule: `影响力 ${influence} · 超时 ${ttl}h 自动确认` })
+      const scenario = saveScenario({ ...draft, confirmed: true, confirmedBy: 'auto', confirmedAt: new Date(now).toISOString(), autoRule: `影响力 ${influence} · 自动确认（人工可删除/否决）` })
       confirmed.push({ id: draft.id, actor: draft.actor, influence, scenarioId: scenario.id })
     } else if (ageHours >= 24) {
       expired.push({ id: draft.id, actor: draft.actor, influence })
