@@ -22,7 +22,7 @@ test('1.0.113 shadow tick independence: background loop ticks while paper shadow
 test('1.0.113 shadow tick time is exposed and training start kicks a tick', () => {
   const idx = read('packages/d01-quant/index.js')
   const engine = read('packages/d01-quant/quant/engine.js')
-  assert.match(engine, /shadowTick: \{ lastAt: lastPaperShadowAt \|\| null \}/)
+  assert.match(engine, /shadowTick: \{ lastAt: lastPaperShadowAt \|\| null, diag: lastShadowDiag \}/)
   assert.match(idx, /lastShadowTickAt: lastSnap\?\.shadowTick\?\.lastAt \?\? null/)
   assert.match(idx, /lastSnapshotAt: lastSnap\?\.ts \?\? null/)
   // starting/restarting training must not wait 60s for the loop

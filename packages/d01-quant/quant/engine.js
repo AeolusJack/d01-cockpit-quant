@@ -615,6 +615,7 @@ const opportunityLogged = new Set()
 // 否则页面每次轮询都会把 core 显示成 null。
 let lastCoreSummary = null
 let lastAssetPriority = null
+let lastShadowDiag = null
 let lastCoreBuildAt = 0
 let reconcileState = { ok: true, checkedAt: 0 }
 
@@ -988,8 +989,13 @@ export async function runPaperShadowTick({ instruments = [], config = loadConfig
     }
   }
   const worldScore = currentWorldScore()
-    const profile = strategyProfileFromState()
-  const worldScale = profile?.riskScale ?? strategicScale(worldScore).scale
+  const profile = strategyProfileFromState()
+  // 1.0.126: training must keep learning in a weak macro tape. WorldScore < -0.6
+  // hard-blocks NEW LIVE entries (by design), but inheriting that block here made
+  // paper-shadow open 0 positions for the whole risk-off period. Training still
+  // takes the weak-tape risk discount (×0.6) + portfolio/autotrain scales; only
+  // an explicit human world override (profile.blockOpen) can stop training.
+  const worldScale = Math.min(Number(profile?.riskScale ?? 1) || 1, strategicScale(worldScore).scale)
   const training = autotrainRisk(state.equity)
   const trainingScale = training.enabled ? Number(training.riskScale ?? 1) : 1
   const sessionRisk = sessionInfo('us').riskMult
@@ -1013,7 +1019,7 @@ export async function runPaperShadowTick({ instruments = [], config = loadConfig
     if (!Number.isFinite(mult) || mult <= 0 || mult === 1) continue
     sizing.bias[item.key] = Number(((sizing.bias[item.key] ?? 1) * Math.max(0.05, Math.min(1.5, mult))).toFixed(6))
   }
-  const worldBlock = Boolean(profile?.blockOpen) || strategicScale(worldScore).block
+  const worldBlock = Boolean(profile?.blockOpen)
   const fastTraining = Boolean(config.training?.fast)
   const classicEntryThreshold = Number(profile?.threshold ?? 0.24) - (fastTraining ? 0.02 : 0)
   const entryThreshold = controlMode
@@ -1028,9 +1034,18 @@ export async function runPaperShadowTick({ instruments = [], config = loadConfig
     sizing, blockOpen: coreGate.blockOpen === true ? true : new Set([...(coreGate.blockOpen ?? []), ...shadowBlocks]), blockAll, proposals: null, allowFlip: config.exitPolicy?.allowFlip === true,
   })
   let current = result.state
+  lastShadowDiag = {
+    at: Date.now(), worldScore: Number.isFinite(Number(worldScore)) ? Number(Number(worldScore).toFixed(4)) : null,
+    worldScale, worldBlock, manualWorldBlock: Boolean(profile?.blockOpen), worldScoreHardBlock: strategicScale(worldScore).block,
+    threshold: entryThreshold, directional: updates.filter(u => ['long', 'short'].includes(u.direction)).length,
+    eligible: updates.filter(u => ['long', 'short'].includes(u.direction) && u.conviction >= entryThreshold && u.dataQuality === 'live' && !shadowBlocks.has(u.key) && !(coreGate.blockOpen instanceof Set && coreGate.blockOpen.has(u.key))).length,
+    opened: 0, positions: Object.keys(current.positions ?? {}).length,
+  }
   paper.saveState(current, 'paper')
   const events = result.events ?? []
   const opened = Object.keys(current.positions ?? {}).filter(key => !beforeKeys.has(key))
+  lastShadowDiag.opened = opened.length
+  lastShadowDiag.positions = Object.keys(current.positions ?? {}).length
   for (const key of opened) {
     const pos = current.positions[key]
     noteOpen('paper')
@@ -2595,7 +2610,7 @@ async function buildSnapshot({ tick = false } = {}) {
     // to run only while the LIVE session was running, so with live stopped the
     // paper shadow never ticked (no candidates, no opens). The loop now ticks
     // for a running paper-shadow too; expose the last successful shadow tick.
-    shadowTick: { lastAt: lastPaperShadowAt || null },
+    shadowTick: { lastAt: lastPaperShadowAt || null, diag: lastShadowDiag },
     review,
     debug: {
       sessionStatus: getSession().status,

@@ -1,3 +1,9 @@
+# 1.0.126
+
+- **训练持仓一直 0 笔修复**：启动后 session running、账本 487.96、171/172 行情 live、70 个方向候选、49 个合格（扣 extreme/风险规避/INIT），但 world.score=-0.6834 → strategicScale block=true → paper shadow 的 worldBlock OR 世界硬闸门 → blockAll=true → paper.step 跳过全部 updates（tick 仍在跑所以 lastShadow 正常）。修复：shadow 的 worldBlock 只看人工 world override (profile.blockOpen)；世界弱只取 ×0.6 风险折扣 min(profile.riskScale, strategicScale.scale)；保留门槛/风险规避/extreme/亏损保护/市场配额。实盘路径仍保留 worldScore<-0.6 禁新开（设计不变）。新增 snapshot.shadowTick.diag（worldScore/worldScale/worldBlock/worldScoreHardBlock/threshold/directional/eligible/opened/positions）便于诊断。
+- 未改用户参数：forcedEntry.maxPriceUsd=0.000001 实际关掉了实盘强开阀（与训练盘无关），如需要可调回 50。
+- 新增 tests/training-world-gate-126.test.mjs 2 项；更新 shadowTick 断言；全量 JS **829 / 828 pass / 1 skip / 0 fail**。
+
 # 1.0.125
 
 - **暂停持续进化真正生效**：旧 stop 只写 stop.flag/杀 worker，未置 config.enabled=false；/yuanxi/one/status（autoStart，页面每5s轮询）立刻重启 worker → 暂停不了。现 stop 先写 enabled=false+pausedAt、state=disabled、返回 paused:true；autoStart 只对 enabled!==false；UI 显示已暂停/启动持续进化；start 重新置 enabled=true 且沿用排定窗口。
